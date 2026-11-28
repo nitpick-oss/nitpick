@@ -12,7 +12,7 @@ jobs:
   # The suite runs once on each engine the server supports, against real servers.
   # NITPICK_REQUIRE_DATABASES turns a database test that cannot find its server into
   # a failure: skipped, it would be a test that did not run, reported as a pass.
-  test:
+  databases:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -94,6 +94,18 @@ jobs:
 
       - name: Build
         run: go build ./...
+
+  # The branch ruleset requires a check named `test`. The matrix reports one check
+  # per engine, so this one passes only when every engine did.
+  test:
+    needs: databases
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every engine passed
+        env:
+          RESULT: ${{ needs.databases.result }}
+        run: test "$RESULT" = success
 
   # The chart is rendered for every database it can run on, so a template that
   # fails for one engine, or lets the two settings contradict each other, fails
