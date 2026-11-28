@@ -11,6 +11,8 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/nitpick-oss/nitpick/internal/database"
+
 	"github.com/nitpick-oss/nitpick/internal/wire"
 )
 
@@ -44,6 +46,9 @@ var historyName = regexp.MustCompile(`^([0-9a-f]{64})\.([0-9]+)\.json$`)
 // copy over a newer one. The directory is only read.
 func (s *DBStore) ImportDir(ctx context.Context, dir string) (ImportCounts, error) {
 	var c ImportCounts
+	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+		return c, fmt.Errorf("%s is not a directory", dir)
+	}
 	files, err := filepath.Glob(filepath.Join(dir, "*.json"))
 	if err != nil {
 		return c, err
@@ -106,6 +111,11 @@ func (s *DBStore) importRecord(ctx context.Context, p string, c *ImportCounts) e
 			return nil
 		}
 		if err := tx.Create(&next).Error; err != nil {
+			if database.IsDuplicate(err) {
+				// A running server wrote this hash between the read and now. Read
+				// again: the row is there, and counts as present.
+				return database.ErrRetry
+			}
 			return err
 		}
 		moved = true

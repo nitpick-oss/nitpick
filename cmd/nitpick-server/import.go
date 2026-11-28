@@ -70,8 +70,9 @@ type importResult struct {
 }
 
 // importDir copies the notary records in dir and the insights reviews in
-// dir/insights. A directory a server still holds is refused: it would keep writing
-// to files this has already read.
+// dir/insights. It holds the directories' lock files for the whole copy, so a
+// file-backed server that starts meanwhile is refused and cannot add to files
+// already read. A directory a server already holds is refused up front.
 func importDir(ctx context.Context, db *database.DB, dir string) (importResult, error) {
 	var res importResult
 	info, err := os.Stat(dir)
@@ -79,9 +80,11 @@ func importDir(ctx context.Context, db *database.DB, dir string) (importResult, 
 		return res, fmt.Errorf("%s is not a directory", dir)
 	}
 	for _, d := range []string{dir, filepath.Join(dir, "insights")} {
-		if err := refuseIfInUse(d); err != nil {
+		release, err := holdDirectory(d)
+		if err != nil {
 			return res, err
 		}
+		defer release()
 	}
 	if res.Notary, err = notary.NewDBStore(db).ImportDir(ctx, dir); err != nil {
 		return res, err
@@ -98,22 +101,21 @@ func importDir(ctx context.Context, db *database.DB, dir string) (importResult, 
 	return res, err
 }
 
-// refuseIfInUse fails when a process holds dir's lock file. A directory with no
-// lock file, or one that cannot be locked for a reason other than being held, has
-// no server writing to it.
-func refuseIfInUse(dir string) error {
+// holdDirectory takes the lock file a file-backed server takes on dir and returns
+// what gives it up. It fails when a process already holds it. A directory with no
+// lock file has no server writing to it, and is held by nothing.
+func holdDirectory(dir string) (func(), error) {
 	p := filepath.Join(dir, ".lock")
 	if _, err := os.Stat(p); err != nil {
-		return nil
+		return func() {}, nil
 	}
 	l := flock.New(p)
 	ok, err := l.TryLock()
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("lock %s: %w", dir, err)
 	}
 	if !ok {
-		return fmt.Errorf("%s is in use by another process: stop the server that is writing to it first", dir)
+		return nil, fmt.Errorf("%s is in use by another process: stop the server that is writing to it first", dir)
 	}
-	_ = l.Unlock()
-	return nil
+	return func() { _ = l.Unlock() }, nil
 }

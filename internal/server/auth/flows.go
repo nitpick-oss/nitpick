@@ -130,8 +130,13 @@ func (f *flows) put(ctx context.Context, fl *flow) (string, error) {
 		return "", err
 	}
 	if f.max > 0 {
-		if n, err := f.st.Count(ctx, "flow:"); err == nil && n >= f.max {
-			_, _ = f.st.DeleteOldest(ctx, "flow:")
+		n, err := f.st.Count(ctx, "flow:")
+		if err != nil {
+			f.fail("count sign-ins in progress", err)
+		} else if n >= f.max {
+			if _, err := f.st.DeleteOldest(ctx, "flow:"); err != nil {
+				f.fail("make room for a sign-in", err)
+			}
 		}
 	}
 	b, err := json.Marshal(flowFields{Binding: fl.binding, Secret: fl.secret, Verifier: fl.verifier, Next: fl.next})

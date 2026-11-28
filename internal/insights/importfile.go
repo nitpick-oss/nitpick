@@ -12,8 +12,8 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-// ImportCounts say what Import did with a reviews file. Each line lands in exactly
-// one of them.
+// ImportCounts say what Import did with a reviews file. Each line that is not blank
+// lands in exactly one of them.
 type ImportCounts struct {
 	// Moved were copied into the database.
 	Moved int

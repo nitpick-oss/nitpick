@@ -183,3 +183,26 @@ func TestImportNeedsADataDirectoryAndADatabase(t *testing.T) {
 		t.Errorf("no database: code %d %q", code, errb.String())
 	}
 }
+
+// The lock is kept while the copy runs, so a server that starts during it is
+// refused instead of writing to files the import has already read.
+func TestImportKeepsTheDirectoryLockedWhileItCopies(t *testing.T) {
+	db := databasetest.One(t, append(append(notary.Models(), insights.Models()...), server.Models()...))
+	dir := legacyDir(t)
+	if err := os.WriteFile(filepath.Join(dir, ".lock"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	release, err := holdDirectory(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	other := flock.New(filepath.Join(dir, ".lock"))
+	if ok, _ := other.TryLock(); ok {
+		_ = other.Unlock()
+		t.Fatal("a second process took the lock the import holds")
+	}
+	if _, err := importDir(context.Background(), db, dir); err == nil {
+		t.Fatal("an import ran over a directory that was held")
+	}
+}

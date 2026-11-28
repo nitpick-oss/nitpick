@@ -120,10 +120,16 @@ func (l *Limiter) makeRoom(ctx context.Context) {
 		return
 	}
 	n, err := l.st.Count(ctx, l.prefix()+":")
-	if err != nil || n < l.Keys {
+	if err != nil {
+		l.fail("count sign-in limits", err)
 		return
 	}
-	_, _ = l.st.DeleteOldest(ctx, l.prefix()+":")
+	if n < l.Keys {
+		return
+	}
+	if _, err := l.st.DeleteOldest(ctx, l.prefix()+":"); err != nil {
+		l.fail("make room for a sign-in limit", err)
+	}
 }
 
 // Take charges an attempt before the work it pays for, atomically with the

@@ -323,9 +323,20 @@ func TestBadComponentsAreRefusedAtStartup(t *testing.T) {
 		"a repeated provider":          {Providers: []Provider{fakeProvider{id: "p"}, fakeProvider{id: "p"}}},
 		"a reserved provider id":       {Providers: []Provider{fakeProvider{id: "login"}}},
 	} {
+		// With a database, so that what refuses the configuration is its defect and
+		// not the missing database New also refuses.
+		cfg.DB = testDB(t)
 		if _, err := New(cfg); err == nil {
 			t.Errorf("%s was accepted", name)
 		}
+	}
+}
+
+// A server with nowhere to keep its sessions is refused, and says so.
+func TestAServerWithNoDatabaseIsRefusedAndSaysWhy(t *testing.T) {
+	_, err := New(Config{})
+	if err == nil || !strings.Contains(err.Error(), "needs a database") {
+		t.Fatalf("err = %v, want the refusal to name the missing database", err)
 	}
 }
 

@@ -1,8 +1,11 @@
 package notary
 
 import (
+	"context"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/nitpick-oss/nitpick/internal/database/databasetest"
 	"github.com/nitpick-oss/nitpick/internal/wire"
@@ -117,4 +120,61 @@ func TestARecordWithAnyTextInItsFieldsRoundTripsOnBothEngines(t *testing.T) {
 			t.Errorf("listing a record with a %d-byte version: %v, %v", len(r.Tool), page, err)
 		}
 	})
+}
+
+// An import that runs while servers are writing the same hashes meets rows that
+// appear between its read and its insert. That must count as present and not abort
+// the import, or a migration run beside a live server fails at random.
+func TestImportBesideServersWritingTheSameHashesNeverAborts(t *testing.T) {
+	db := testDB(t)
+	store := NewDBStore(db)
+	dir := t.TempDir()
+	src, err := wire.NewFileStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const n = 40
+	for i := 0; i < n; i++ {
+		rec := wire.Record{Schema: 4, Hash: storetest.Hash(i), Model: "file", Created: time.Now(), Answers: map[string]string{"k": "{}"}, Batches: 1, Complete: true}
+		if err := src.Put(context.Background(), rec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var wg sync.WaitGroup
+	errs := make(chan error, 2*n)
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			rec := wire.Record{Schema: 4, Hash: storetest.Hash(i), Model: "live", Created: time.Now(), Answers: map[string]string{"k": "{}"}, Batches: 1, Complete: true}
+			errs <- store.Put(context.Background(), rec)
+		}()
+	}
+	var counts ImportCounts
+	var importErr error
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		counts, importErr = store.ImportDir(context.Background(), dir)
+	}()
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Errorf("a live write failed: %v", err)
+		}
+	}
+	if importErr != nil {
+		t.Fatalf("the import aborted beside live writers: %v", importErr)
+	}
+	if got := counts.Records + counts.Present; got != n {
+		t.Errorf("import accounted for %d of %d files (%+v)", got, n, counts)
+	}
+}
+
+func TestImportOfADirectoryThatIsNotThereIsAnErrorAndNotAnEmptySuccess(t *testing.T) {
+	store := NewDBStore(testDB(t))
+	if _, err := store.ImportDir(context.Background(), t.TempDir()+"/nope"); err == nil {
+		t.Fatal("a mistyped data directory imported zero records and reported success")
+	}
 }
