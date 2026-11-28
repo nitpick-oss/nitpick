@@ -22,6 +22,9 @@ jobs:
         with:
           ref: ${{ inputs.tag }}
           fetch-depth: 0
+          # Not the workflow's read-only token: a stored credential would override
+          # the App token the push below carries.
+          persist-credentials: false
       - id: app
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
