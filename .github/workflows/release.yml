@@ -67,11 +67,22 @@ jobs:
           fi
 
       # The Action is used as @vN; the major tag follows every vN.x.y
-      # release so that pin gets the fixes without a rewrite.
+      # release so that pin gets the fixes without a rewrite. The tag ruleset
+      # lets only the nitpick App create or move a tag, and the workflow's own
+      # token cannot be added to it, so the push uses the App's token.
+      - id: app
+        if: ${{ !contains(github.ref_name, '-') }}
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.NITPICK_APP_ID }}
+          private-key: ${{ secrets.NITPICK_APP_PRIVATE_KEY }}
+
       - name: Move the major tag
         if: ${{ !contains(github.ref_name, '-') }}
+        env:
+          APP_TOKEN: ${{ steps.app.outputs.token }}
         run: |
           major="${GITHUB_REF_NAME%%.*}"
           [ "$major" = "$GITHUB_REF_NAME" ] && exit 0
           git tag -f "$major" "$GITHUB_REF_NAME"
-          git push -f origin "$major"
+          git push -f "https://x-access-token:${APP_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "refs/tags/$major"

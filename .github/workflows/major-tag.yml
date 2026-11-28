@@ -1,0 +1,39 @@
+name: Major tag
+
+# Points the floating major tag (v3) at a release tag. The Release workflow does
+# this for every release; this is for one it could not, such as the first release
+# of a new major.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The release tag the major tag should follow, such as v3.0.0
+        required: true
+
+permissions: {}
+
+jobs:
+  move:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.tag }}
+          fetch-depth: 0
+      - id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.NITPICK_APP_ID }}
+          private-key: ${{ secrets.NITPICK_APP_PRIVATE_KEY }}
+      - name: Move the major tag
+        env:
+          APP_TOKEN: ${{ steps.app.outputs.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          case "$TAG" in v[0-9]*.[0-9]*.[0-9]*) ;; *) echo "$TAG is not a release tag like v3.0.0" >&2; exit 1 ;; esac
+          case "$TAG" in *-*) echo "$TAG is a pre-release" >&2; exit 1 ;; esac
+          major="${TAG%%.*}"
+          git tag -f "$major" "$TAG"
+          git push -f "https://x-access-token:${APP_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "refs/tags/$major"
