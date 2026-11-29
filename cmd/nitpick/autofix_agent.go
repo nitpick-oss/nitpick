@@ -41,7 +41,7 @@ func rolesFor(gh autofixForge, atHead vcs.Ref, clients roleClients, ac config.Au
 				first = f.Path
 				break
 			}
-			repo, rerr = newForgeRepo(ctx, gh, atHead, first)
+			repo, rerr = newForgeRepo(ctx, gh, atHead, first, denied)
 			if rerr != nil {
 				say(out, "autofix: the reviewer, implementer and critic could not run (%v)\n", rerr)
 			}
@@ -92,6 +92,9 @@ type forgeRepo struct {
 	// ext is the extension of the file the finding names. A search reads files of the
 	// same kind, nearest the finding first.
 	ext, near string
+	// denied is the write guards' bar, applied to every read this view makes. What is read
+	// goes to a model provider.
+	denied []string
 
 	mu    sync.Mutex
 	cache map[string]string
@@ -99,16 +102,25 @@ type forgeRepo struct {
 
 // newForgeRepo lists the head revision. It fails when the listing is truncated or cannot
 // be read, so the caller can say why no agent ran.
-func newForgeRepo(ctx context.Context, gh autofixForge, ref vcs.Ref, findingPath string) (*forgeRepo, error) {
+func newForgeRepo(ctx context.Context, gh autofixForge, ref vcs.Ref, findingPath string, denied []string) (*forgeRepo, error) {
 	paths, err := gh.TreePaths(ctx, ref)
 	if err != nil {
 		return nil, err
 	}
 	sort.Strings(paths)
-	return &forgeRepo{gh: gh, ref: ref, paths: paths, ext: path.Ext(findingPath), near: path.Dir(findingPath), cache: map[string]string{}}, nil
+	var kept []string
+	for _, p := range paths {
+		if !vcs.DeniedPathBy(p, denied) {
+			kept = append(kept, p)
+		}
+	}
+	return &forgeRepo{gh: gh, ref: ref, paths: kept, ext: path.Ext(findingPath), near: path.Dir(findingPath), denied: denied, cache: map[string]string{}}, nil
 }
 
 func (r *forgeRepo) Read(ctx context.Context, p string) (string, error) {
+	if vcs.DeniedPathBy(p, r.denied) {
+		return "", fmt.Errorf("%s is not available to an automatic fix", p)
+	}
 	r.mu.Lock()
 	c, ok := r.cache[p]
 	r.mu.Unlock()
@@ -164,9 +176,15 @@ func (r *forgeRepo) Search(ctx context.Context, text string) ([]string, error) {
 		pool = pool[:searchFiles]
 	}
 	var out []string
+	unread := 0
 	for _, p := range pool {
 		c, err := r.Read(ctx, p)
-		if err != nil || len(c) > searchFileBytes {
+		if err != nil {
+			unread++
+			continue
+		}
+		if len(c) > searchFileBytes {
+			unread++
 			continue
 		}
 		for i, line := range strings.Split(c, "\n") {
@@ -174,6 +192,11 @@ func (r *forgeRepo) Search(ctx context.Context, text string) ([]string, error) {
 				out = append(out, fmt.Sprintf("%s:%d: %s", p, i+1, strings.TrimSpace(line)))
 			}
 		}
+	}
+	if unread > 0 {
+		// Silence would read as "the cause is not here", which is the one thing a model
+		// searching for a cause must not be told when it may be wrong.
+		out = append(out, fmt.Sprintf("(%d of the files searched could not be read, so a match may be in one of them)", unread))
 	}
 	return out, nil
 }

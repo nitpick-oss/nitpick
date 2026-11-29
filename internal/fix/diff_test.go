@@ -102,3 +102,47 @@ func TestASmallRewriteKeepsTheLinesItSharesAsContext(t *testing.T) {
 		t.Errorf("a shared line was not kept as context:\n%s", got)
 	}
 }
+
+func TestAChangeOnlyToTheFinalNewlineIsShownAndSaysSo(t *testing.T) {
+	got := UnifiedDiff("x", "a\nb\n", "a\nb")
+	if got == "" {
+		t.Fatal("removing the final newline produced no diff, so the critic would see nothing")
+	}
+	if !strings.Contains(got, "-b") || !strings.Contains(got, "+b\n\\ No newline at end of file") {
+		t.Errorf("diff = %q, want the last line marked as having no newline", got)
+	}
+	back := UnifiedDiff("x", "a\nb", "a\nb\n")
+	if !strings.Contains(back, "\\ No newline at end of file") {
+		t.Errorf("adding the final newline: %q", back)
+	}
+}
+
+func TestALineAddedAfterOneWithNoFinalNewlineIsNotShownAsKept(t *testing.T) {
+	got := UnifiedDiff("x", "a\nb", "a\nb\nc\n")
+	if strings.Contains(got, "\n b\n") {
+		t.Errorf("the line without a newline was shown as kept: %q", got)
+	}
+	if !strings.Contains(got, "-b\n\\ No newline at end of file") || !strings.Contains(got, "+b\n+c") {
+		t.Errorf("diff = %q", got)
+	}
+}
+
+func TestADiffThatAddsTheFinalNewlineAppliesWithGit(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("no git")
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "p.go"), []byte("package p"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("git", "apply", "--whitespace=nowarn", "-")
+	cmd.Dir = dir
+	cmd.Stdin = strings.NewReader(UnifiedDiff("p.go", "package p", "package p\n"))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git apply: %v\n%s", err, out)
+	}
+	got, _ := os.ReadFile(filepath.Join(dir, "p.go"))
+	if string(got) != "package p\n" {
+		t.Fatalf("applied = %q, want a final newline", got)
+	}
+}

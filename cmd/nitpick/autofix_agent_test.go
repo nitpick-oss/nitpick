@@ -153,13 +153,14 @@ func TestEachRoleRunsOnItsOwnModelAndTheThreeShareOneListingOfTheHead(t *testing
 }
 
 func TestListingShowsTheFilesAndDirectoriesDirectlyUnderADirectory(t *testing.T) {
-	r, err := newForgeRepo(context.Background(), agentForge(), vcs.Ref{Head: "head01"}, "server/server.go")
+	r, err := newForgeRepo(context.Background(), agentForge(), vcs.Ref{Head: "head01"}, "server/server.go", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	root, _ := r.List(context.Background(), "")
 	slices.Sort(root)
-	if want := []string{".env", "docs/", "parse/", "server/"}; !slices.Equal(root, want) {
+	// The built-in guards refuse .env, so the view does not list it.
+	if want := []string{"docs/", "parse/", "server/"}; !slices.Equal(root, want) {
 		t.Errorf("root = %v, want %v", root, want)
 	}
 	parse, _ := r.List(context.Background(), "parse")
@@ -174,7 +175,7 @@ func TestASearchReadsFilesOfTheFindingsKindNearestFirstAndCapsHowManyItReads(t *
 	for i := 0; i < 100; i++ {
 		f.files["far/dir"+string(rune('a'+i%26))+"/f"+string(rune('a'+i/26))+".go"] = "package far\n"
 	}
-	r, err := newForgeRepo(context.Background(), f, vcs.Ref{Head: "head01"}, "parse/parse.go")
+	r, err := newForgeRepo(context.Background(), f, vcs.Ref{Head: "head01"}, "parse/parse.go", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,5 +191,58 @@ func TestASearchReadsFilesOfTheFindingsKindNearestFirstAndCapsHowManyItReads(t *
 	_, _ = r.Search(context.Background(), "Helper")
 	if len(f.reads) != before {
 		t.Errorf("a second search fetched files again: %d then %d", before, len(f.reads))
+	}
+}
+
+func TestTheForgeViewNeverReadsASecretPathAndDoesNotListIt(t *testing.T) {
+	f := agentForge()
+	// Even with no extra patterns, the built-in guards refuse .env.
+	r, err := newForgeRepo(context.Background(), f, vcs.Ref{Head: "head01"}, "server/server.go", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Read(context.Background(), ".env"); err == nil {
+		t.Fatal("the view read .env")
+	}
+	if slices.Contains(f.reads, ".env") {
+		t.Error(".env was fetched before the guard refused it")
+	}
+	r, err = newForgeRepo(context.Background(), f, vcs.Ref{Head: "head01"}, "", []string{"credentials*", "secrets/"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.files["secrets/token.txt"], f.files["credentials.json"] = "AKIA\n", "{}\n"
+	f.treeCalls = 0
+	r2, _ := newForgeRepo(context.Background(), f, vcs.Ref{Head: "head01"}, "", []string{"credentials*", "secrets/"})
+	for _, p := range []string{"secrets/token.txt", "credentials.json"} {
+		if _, err := r2.Read(context.Background(), p); err == nil {
+			t.Errorf("%q was read although the guards refuse it", p)
+		}
+	}
+	root, _ := r2.List(context.Background(), "")
+	for _, p := range root {
+		if strings.HasPrefix(p, "secrets") || strings.HasPrefix(p, "credentials") {
+			t.Errorf("a denied path was listed: %q", p)
+		}
+	}
+	if slices.Contains(f.reads, "secrets/token.txt") || slices.Contains(f.reads, "credentials.json") {
+		t.Errorf("a denied path was fetched from the forge: %v", f.reads)
+	}
+	_ = r
+}
+
+func TestASearchThatCouldNotReadEveryFileSaysSo(t *testing.T) {
+	f := agentForge()
+	f.files["big.go"] = strings.Repeat("x", searchFileBytes+1)
+	f.files["gone.go"] = "Helper // present in the tree listing"
+	r, err := newForgeRepo(context.Background(), f, vcs.Ref{Head: "head01"}, "x/y.go", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delete(f.files, "gone.go") // listed, but the forge cannot serve it
+	hits, _ := r.Search(context.Background(), "Helper")
+	joined := strings.Join(hits, "\n")
+	if !strings.Contains(joined, "could not be read") {
+		t.Errorf("a search that skipped files read as complete: %v", hits)
 	}
 }

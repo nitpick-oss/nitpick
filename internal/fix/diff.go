@@ -20,6 +20,9 @@ func UnifiedDiff(path, oldText, newText string) string {
 		return ""
 	}
 	a, b := splitLines(oldText), splitLines(newText)
+	// A file whose last line has no newline ends in that state, and a change to it has to
+	// say so or a reader takes the line as it is not.
+	a, b = marked(a, oldText), marked(b, newText)
 	ops := editScript(a, b)
 
 	var out strings.Builder
@@ -28,6 +31,22 @@ func UnifiedDiff(path, oldText, newText string) string {
 		out.WriteString(h)
 	}
 	return out.String()
+}
+
+// noNewline is written after the last line of a text that does not end in a newline, as
+// unified diff writes it. It is part of the line, so two texts that differ only in the
+// final newline have a difference to show.
+const noNewline = "\n\\ No newline at end of file"
+
+// marked returns the lines, with the last one marked when the text does not end in a
+// newline.
+func marked(lines []string, text string) []string {
+	if text == "" || strings.HasSuffix(text, "\n") || len(lines) == 0 {
+		return lines
+	}
+	out := append([]string(nil), lines...)
+	out[len(out)-1] += noNewline
+	return out
 }
 
 // splitLines splits text into lines without their newline. A text that ends in a
