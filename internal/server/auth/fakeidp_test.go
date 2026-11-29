@@ -29,6 +29,7 @@ type fakeIDP struct {
 
 	// What the next ID token says.
 	subject       string
+	extra         map[string]any // more claims, which win over the ones above
 	groups        any
 	name          string
 	audience      string // "" means the client id
@@ -137,6 +138,9 @@ func (p *fakeIDP) idToken(clientID, nonce string) string {
 	}
 	if p.groups != nil {
 		claims["groups"] = p.groups
+	}
+	for k, v := range p.extra {
+		claims[k] = v
 	}
 	tok := jwt.NewWithClaims(p.alg, claims)
 	tok.Header["kid"] = p.kid

@@ -8,6 +8,7 @@ import (
 
 	mysqldriver "github.com/go-sql-driver/mysql"
 	"github.com/jackc/pgx/v5/pgconn"
+	"gorm.io/gorm"
 )
 
 // migrateLockKey is the advisory lock the migration takes. Postgres wants a
@@ -59,7 +60,16 @@ func (d *DB) Migrate(ctx context.Context, models ...any) error {
 		return fmt.Errorf("no migration lock for %q", d.Dialect)
 	}
 
-	if err := d.WithContext(ctx).AutoMigrate(models...); err != nil {
+	// MySQL compares strings without regard to case under its default collation, so a
+	// unique key could not tell "Ana" from "ana", and an exact match would not be
+	// exact. New tables are made with a binary collation that pads nothing, which
+	// compares as Postgres does: utf8mb4_bin would still call "ana" and "ana " equal.
+	// A table that already exists keeps the collation it was made with.
+	tx := d.WithContext(ctx)
+	if d.Dialect == MySQL {
+		tx = tx.Set("gorm:table_options", "DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin")
+	}
+	if err := tx.AutoMigrate(models...); err != nil {
 		return fmt.Errorf("migrate the schema: %w", err)
 	}
 	return nil
@@ -91,4 +101,34 @@ func IsDuplicate(err error) bool {
 		return my.Number == 1062
 	}
 	return false
+}
+
+// InexactTables lists the tables, among those of the given models, whose strings MySQL
+// compares without regard to case or trailing spaces. The migration makes new tables
+// exact and leaves a table that exists as it was, so a database first created by an
+// earlier release still has some. Postgres compares exactly, and has none.
+func (d *DB) InexactTables(ctx context.Context, models ...any) ([]string, error) {
+	if d.Dialect != MySQL {
+		return nil, nil
+	}
+	var names []string
+	for _, m := range models {
+		stmt := &gorm.Statement{DB: d.DB}
+		if err := stmt.Parse(m); err != nil {
+			return nil, err
+		}
+		names = append(names, stmt.Schema.Table)
+	}
+	var rows []struct{ Name string }
+	err := d.WithContext(ctx).Raw(
+		"SELECT table_name AS name FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name IN ? AND table_collation <> ? ORDER BY table_name",
+		names, "utf8mb4_0900_bin").Scan(&rows).Error
+	if err != nil {
+		return nil, fmt.Errorf("read the table collations: %w", err)
+	}
+	out := make([]string, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, r.Name)
+	}
+	return out, nil
 }

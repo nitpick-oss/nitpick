@@ -13,6 +13,23 @@ type Identity struct {
 	Name     string   // what to show; may be empty, then Subject is shown
 	Groups   []string // groups the provider reported
 	Roles    []Role   // what the server's rules granted
+
+	// DirectoryKey is the name a provisioning directory knows the person by, when it is
+	// not Subject: an OpenID Connect subject is the issuer and an opaque id, while SCIM
+	// lists a userName or an externalId. Empty means the directory is asked by Subject.
+	DirectoryKey string
+
+	// DirectoryGen is the directory's revocation count when the person signed in. The
+	// server sets it; a provider does not.
+	DirectoryGen uint64
+}
+
+// directoryName is what the directory is asked about.
+func (i Identity) directoryName() string {
+	if i.DirectoryKey != "" {
+		return i.DirectoryKey
+	}
+	return i.Subject
 }
 
 // Has reports whether the identity holds a role.

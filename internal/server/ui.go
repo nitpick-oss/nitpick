@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 )
 
 //go:embed templates/*.html
@@ -78,21 +79,56 @@ func (s *Server) mountUI() error {
 
 // SignIn implements Host.
 func (s *Server) SignIn(w http.ResponseWriter, r *http.Request, id Identity, next string) {
-	granted := s.roles.Grant(id)
-	if err := s.sessions.Start(r.Context(), w, granted); err != nil {
+	res, err := s.access.resolve(r.Context(), id, true)
+	if err != nil {
+		s.log.Error("resolve access", "error", err)
+		s.auditFault(r.Context(), "access", "the access check could not be read")
+		http.Error(w, "could not check this account", http.StatusServiceUnavailable)
+		return
+	}
+	granted := res.Identity
+	if res.Denial != denyNone {
+		s.record(r.Context(), AuditEvent{Actor: actorOf(id), Action: "sign_in", Outcome: "denied", Detail: string(res.Denial)})
+		s.LoginFailed(w, r, http.StatusForbidden, "This account may not sign in. Ask an administrator.")
+		return
+	}
+	// The session keeps the groups the provider reported and nothing the directory
+	// added. The directory's groups are read again on each request, so a group removed
+	// there stops granting its role at once.
+	kept := id
+	kept.Roles = granted.Roles
+	kept.DirectoryGen = res.Generation
+	if err := s.sessions.Start(r.Context(), w, kept); err != nil {
 		s.log.Error("start session", "error", err)
 		http.Error(w, "could not start a session", http.StatusInternalServerError)
 		return
 	}
 	s.log.Info("signed in", "provider", granted.Provider, "subject", granted.Subject, "roles", granted.Roles)
+	s.record(r.Context(), AuditEvent{Actor: actorOf(granted), Action: "sign_in", Outcome: "ok"})
 	http.Redirect(w, r, safeNext(next), http.StatusSeeOther)
 }
 
 // CSRF implements Host.
 func (s *Server) CSRF() *CSRF { return s.csrf }
 
+// providerOf is the provider a sign-in path belongs to: /auth/oidc/callback is oidc.
+func providerOf(p string) string {
+	rest, ok := strings.CutPrefix(p, "/auth/")
+	if !ok {
+		return "the server"
+	}
+	id, _, _ := strings.Cut(rest, "/")
+	if id == "" || id == "login" {
+		return "the server"
+	}
+	return id
+}
+
 // LoginFailed implements Host.
 func (s *Server) LoginFailed(w http.ResponseWriter, r *http.Request, status int, message string) {
+	// No account is named: a refused password is for a name an attacker chose, and a
+	// provider's refusal does not say whose it was.
+	s.recordThrottled(r.Context(), "signin-failed", 10*time.Second, AuditEvent{Action: "sign_in", Outcome: "denied", Detail: "refused by " + providerOf(r.URL.Path)})
 	s.renderLogin(w, r, status, message, r.FormValue("next"))
 }
 
@@ -121,6 +157,9 @@ func (s *Server) renderLogin(w http.ResponseWriter, r *http.Request, status int,
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 	// protect already checked CSRF for a session that exists.
+	if id, ok := IdentityFrom(r.Context()); ok {
+		s.record(r.Context(), AuditEvent{Actor: actorOf(id), Action: "sign_out", Outcome: "ok"})
+	}
 	s.sessions.End(w, r)
 	http.Redirect(w, r, "/auth/login", http.StatusSeeOther)
 }

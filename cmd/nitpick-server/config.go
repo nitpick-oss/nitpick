@@ -54,17 +54,37 @@ type fileConfig struct {
 			RedirectURL      string   `yaml:"redirect_url"`
 			Scopes           []string `yaml:"scopes"`
 			GroupsClaim      string   `yaml:"groups_claim"`
+			DirectoryClaim   string   `yaml:"directory_claim"`
 			Label            string   `yaml:"label"`
 		} `yaml:"oidc"`
 
+		OAuth2 *struct {
+			Preset           string   `yaml:"preset"`
+			BaseURL          string   `yaml:"base_url"`
+			ClientID         string   `yaml:"client_id"`
+			ClientSecretFile string   `yaml:"client_secret_file"`
+			RedirectURL      string   `yaml:"redirect_url"`
+			AuthURL          string   `yaml:"auth_url"`
+			TokenURL         string   `yaml:"token_url"`
+			UserURL          string   `yaml:"user_url"`
+			GroupsURL        string   `yaml:"groups_url"`
+			Scopes           []string `yaml:"scopes"`
+			SubjectField     string   `yaml:"subject_field"`
+			NameField        string   `yaml:"name_field"`
+			DirectoryField   string   `yaml:"directory_field"`
+			GroupField       string   `yaml:"group_field"`
+			Label            string   `yaml:"label"`
+		} `yaml:"oauth2"`
+
 		SAML *struct {
-			IDPMetadataFile string `yaml:"idp_metadata_file"`
-			EntityID        string `yaml:"entity_id"`
-			ACSURL          string `yaml:"acs_url"`
-			KeyFile         string `yaml:"key_file"`
-			CertFile        string `yaml:"cert_file"`
-			GroupsAttribute string `yaml:"groups_attribute"`
-			Label           string `yaml:"label"`
+			IDPMetadataFile    string `yaml:"idp_metadata_file"`
+			EntityID           string `yaml:"entity_id"`
+			ACSURL             string `yaml:"acs_url"`
+			KeyFile            string `yaml:"key_file"`
+			CertFile           string `yaml:"cert_file"`
+			GroupsAttribute    string `yaml:"groups_attribute"`
+			DirectoryAttribute string `yaml:"directory_attribute"`
+			Label              string `yaml:"label"`
 		} `yaml:"saml"`
 	} `yaml:"auth"`
 
@@ -73,7 +93,37 @@ type fileConfig struct {
 		Provider string `yaml:"provider"`
 		User     string `yaml:"user"`
 		Group    string `yaml:"group"`
+		Deny     bool   `yaml:"deny"`
 	} `yaml:"roles"`
+
+	// RoleHierarchy maps a role to the roles holding it also confers.
+	RoleHierarchy map[string][]string `yaml:"role_hierarchy"`
+
+	Audit struct {
+		// Retention is how long the audit trail is kept. Unset is 90 days; 0 keeps it
+		// for ever.
+		Retention *time.Duration `yaml:"retention"`
+	} `yaml:"audit"`
+
+	// SCIM turns the server's people and groups over to a provisioning feed.
+	SCIM *struct {
+		// Provider is the sign-in provider the feed governs.
+		Provider string `yaml:"provider"`
+		// Match is the SCIM attribute that equals the provider's name for a person:
+		// userName (the default) or externalId.
+		Match string `yaml:"match"`
+		// RequireProvisioned refuses a sign-in from anyone the feed has not listed.
+		// Unset is true.
+		RequireProvisioned *bool `yaml:"require_provisioned"`
+		// BaseURL is the public address of the server, for the location of resources.
+		BaseURL string `yaml:"base_url"`
+		// Groups says whose groups a governed person has: directory (the default), provider
+		// or both.
+		Groups string `yaml:"groups"`
+		// AllowMutableKey accepts a directory key that a person may be able to change
+		// for themselves, such as an email or a login. Unset refuses one.
+		AllowMutableKey bool `yaml:"allow_mutable_key"`
+	} `yaml:"scim"`
 }
 
 // loadConfig reads and checks a configuration file. An empty path is no file: no
@@ -99,7 +149,7 @@ func loadConfig(path string) (*fileConfig, error) {
 }
 
 // knownComponents are the components this binary can run.
-var knownComponents = map[string]bool{"notary": true, "insights": true}
+var knownComponents = map[string]bool{"notary": true, "insights": true, "access": true, "scim": true}
 
 func (c *fileConfig) check() error {
 	seen := map[string]bool{}
@@ -120,6 +170,93 @@ func (c *fileConfig) check() error {
 			return fmt.Errorf("roles[%d]: provider %q is not configured under auth", i, r.Provider)
 		}
 	}
+	if d := c.Audit.Retention; d != nil && *d < 0 {
+		return errors.New("audit: retention must not be negative")
+	}
+	return c.checkSCIM(seen)
+}
+
+// checkSCIM refuses a SCIM section that could not work, or a component with no
+// section. A feed that governs no sign-in would provision people who then sign in
+// without it.
+func (c *fileConfig) checkSCIM(components map[string]bool) error {
+	switch {
+	case c.SCIM == nil && components["scim"]:
+		return errors.New("scim: the component is enabled but there is no scim section naming the provider it governs")
+	case c.SCIM != nil && !components["scim"]:
+		return errors.New("scim: there is a scim section but scim is not listed under components")
+	case c.SCIM == nil:
+		return nil
+	}
+	if c.SCIM.Provider == "" || c.SCIM.Provider == "password" || !c.hasProvider(c.SCIM.Provider) {
+		return fmt.Errorf("scim: provider %q must be a configured oidc, saml or oauth2 provider; a password account is not one a feed provisions", c.SCIM.Provider)
+	}
+	if m := c.SCIM.Match; m != "" && m != "userName" && m != "externalId" {
+		return fmt.Errorf("scim: match %q must be userName or externalId", m)
+	}
+	if g := c.SCIM.Groups; g != "" && g != "directory" && g != "provider" && g != "both" {
+		return fmt.Errorf("scim: groups %q must be directory, provider or both", g)
+	}
+	return c.checkDirectoryKey()
+}
+
+// immutableKeys are the names known not to change for a person: an identifier the
+// identity provider assigns when it creates the account. Matching a SCIM user to a
+// sign-in by any other name, an email or a login or a username, lets a person who takes
+// the name take the access, so those are refused unless the operator accepts that.
+var (
+	immutableClaims = map[string]bool{"sub": true, "oid": true, "id": true, "uid": true, "guid": true, "objectid": true, "object_id": true}
+	immutableFields = map[string]bool{"id": true, "uid": true, "guid": true, "node_id": true}
+	immutableSAML   = map[string]bool{"objectidentifier": true, "objectguid": true, "immutableid": true, "persistentid": true, "uid": true, "guid": true, "sub": true, "oid": true, "id": true}
+)
+
+// samlName is the name a SAML attribute goes by, lower case. A URL such as
+// http://schemas.microsoft.com/identity/claims/objectidentifier is known by its last
+// segment. Anything else is known by the whole name, so a made-up name that ends in an
+// accepted one, such as email:uid, is not mistaken for it.
+func samlName(attr string) string {
+	lower := strings.ToLower(attr)
+	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
+		if i := strings.LastIndex(lower, "/"); i >= 0 {
+			return lower[i+1:]
+		}
+	}
+	return lower
+}
+
+// checkDirectoryKey refuses a SCIM-governed provider whose directory key is missing or
+// not a name known to stay the same. Without a key the directory is asked by the
+// provider's opaque subject, which no SCIM name equals, so SCIM would deny everyone or,
+// with require_provisioned off, govern no one. With a name a person can change, one
+// account could take over another's directory entry by taking its name.
+func (c *fileConfig) checkDirectoryKey() error {
+	allow := c.SCIM.AllowMutableKey
+	hint := "name an identifier that never changes, such as the Entra ID object id (claim oid) with match: externalId, or set scim.allow_mutable_key: true to accept the risk that a person who takes the name takes the access"
+	refuse := func(what, name string, known map[string]bool) error {
+		if known[name] || allow {
+			return nil
+		}
+		return fmt.Errorf("scim: %s %q is not known to stay the same for a person: %s", what, name, hint)
+	}
+	switch c.SCIM.Provider {
+	case "oidc":
+		claim := c.Auth.OIDC.DirectoryClaim
+		if claim == "" {
+			return errors.New("scim governs oidc but auth.oidc.directory_claim is empty, so the directory would be asked by the issuer and subject, which no SCIM name equals: " + hint)
+		}
+		return refuse("auth.oidc.directory_claim", claim, immutableClaims)
+	case "oauth2":
+		field := c.Auth.OAuth2.DirectoryField
+		if field == "" {
+			return errors.New("scim governs oauth2 but auth.oauth2.directory_field is empty, so the directory would be asked by the provider's id, which no SCIM name equals: " + hint)
+		}
+		return refuse("auth.oauth2.directory_field", field, immutableFields)
+	case "saml":
+		// Empty is the NameID, which the identity provider signs.
+		if attr := c.Auth.SAML.DirectoryAttribute; attr != "" {
+			return refuse("auth.saml.directory_attribute", samlName(attr), immutableSAML)
+		}
+	}
 	return nil
 }
 
@@ -131,6 +268,8 @@ func (c *fileConfig) hasProvider(id string) bool {
 		return c.Auth.OIDC != nil
 	case "saml":
 		return c.Auth.SAML != nil
+	case "oauth2":
+		return c.Auth.OAuth2 != nil
 	}
 	return false
 }
@@ -158,10 +297,39 @@ func (c *fileConfig) roleRules() []server.RoleRule {
 	var rules []server.RoleRule
 	for _, r := range c.Roles {
 		rules = append(rules, server.RoleRule{
-			Roles: []server.Role{server.Role(r.Role)}, Provider: r.Provider, User: r.User, Group: r.Group,
+			Roles: []server.Role{server.Role(r.Role)}, Provider: r.Provider, User: r.User, Group: r.Group, Deny: r.Deny,
 		})
 	}
 	return rules
+}
+
+// roleMap builds the role rules and the hierarchy the file describes.
+func (c *fileConfig) roleMap() (*server.RoleMap, error) {
+	m, err := server.NewRoleMap(c.roleRules())
+	if err != nil {
+		return nil, err
+	}
+	if len(c.RoleHierarchy) == 0 {
+		return m, nil
+	}
+	includes := make(map[server.Role][]server.Role, len(c.RoleHierarchy))
+	for role, subs := range c.RoleHierarchy {
+		for _, sub := range subs {
+			includes[server.Role(role)] = append(includes[server.Role(role)], server.Role(sub))
+		}
+		if len(subs) == 0 {
+			includes[server.Role(role)] = nil
+		}
+	}
+	return m.WithHierarchy(includes)
+}
+
+// auditRetention is how long the audit trail is kept.
+func (c *fileConfig) auditRetention() time.Duration {
+	if c.Audit.Retention == nil {
+		return 90 * 24 * time.Hour
+	}
+	return *c.Audit.Retention
 }
 
 // providers builds every configured sign-in provider. Each is built here, at
@@ -202,7 +370,7 @@ func (c *fileConfig) providers(ctx context.Context, log *slog.Logger) ([]server.
 		}
 		p, err := auth.NewOIDC(ctx, auth.OIDCConfig{
 			Issuer: o.Issuer, ClientID: o.ClientID, ClientSecret: secret, RedirectURL: o.RedirectURL,
-			Scopes: o.Scopes, GroupsClaim: o.GroupsClaim, Label: o.Label,
+			Scopes: o.Scopes, GroupsClaim: o.GroupsClaim, DirectoryClaim: o.DirectoryClaim, Label: o.Label,
 			TrustForwardedFor: c.Auth.TrustForwardedFor,
 		}, log)
 		if err != nil {
@@ -211,8 +379,29 @@ func (c *fileConfig) providers(ctx context.Context, log *slog.Logger) ([]server.
 		out = append(out, p)
 	}
 
+	if o := c.Auth.OAuth2; o != nil {
+		secret := ""
+		if o.ClientSecretFile != "" {
+			b, err := os.ReadFile(o.ClientSecretFile)
+			if err != nil {
+				return nil, fmt.Errorf("auth.oauth2: %w", err)
+			}
+			secret = strings.TrimSpace(string(b))
+		}
+		p, err := auth.NewOAuth2(auth.OAuth2Config{
+			Preset: o.Preset, BaseURL: o.BaseURL, ClientID: o.ClientID, ClientSecret: secret, RedirectURL: o.RedirectURL,
+			AuthURL: o.AuthURL, TokenURL: o.TokenURL, UserURL: o.UserURL, GroupsURL: o.GroupsURL, Scopes: o.Scopes,
+			SubjectField: o.SubjectField, NameField: o.NameField, DirectoryField: o.DirectoryField, GroupField: o.GroupField,
+			Label: o.Label, TrustForwardedFor: c.Auth.TrustForwardedFor,
+		}, log)
+		if err != nil {
+			return nil, fmt.Errorf("auth.oauth2: %w", err)
+		}
+		out = append(out, p)
+	}
+
 	if s := c.Auth.SAML; s != nil {
-		p, err := buildSAML(s.IDPMetadataFile, s.EntityID, s.ACSURL, s.KeyFile, s.CertFile, s.GroupsAttribute, s.Label, c.Auth.TrustForwardedFor, log)
+		p, err := buildSAML(s.IDPMetadataFile, s.EntityID, s.ACSURL, s.KeyFile, s.CertFile, s.GroupsAttribute, s.DirectoryAttribute, s.Label, c.Auth.TrustForwardedFor, log)
 		if err != nil {
 			return nil, fmt.Errorf("auth.saml: %w", err)
 		}
@@ -221,7 +410,7 @@ func (c *fileConfig) providers(ctx context.Context, log *slog.Logger) ([]server.
 	return out, nil
 }
 
-func buildSAML(metadataFile, entityID, acs, keyFile, certFile, groups, label string, trustForwardedFor bool, log *slog.Logger) (*auth.SAML, error) {
+func buildSAML(metadataFile, entityID, acs, keyFile, certFile, groups, directory, label string, trustForwardedFor bool, log *slog.Logger) (*auth.SAML, error) {
 	if metadataFile == "" || entityID == "" || acs == "" || keyFile == "" || certFile == "" {
 		return nil, errors.New("idp_metadata_file, entity_id, acs_url, key_file and cert_file are all required")
 	}
@@ -251,7 +440,7 @@ func buildSAML(metadataFile, entityID, acs, keyFile, certFile, groups, label str
 	}
 	return auth.NewSAML(auth.SAMLConfig{
 		IDPMetadata: meta, EntityID: entityID, ACSURL: acsURL, Key: signer, Certificate: cert,
-		GroupsAttribute: groups, Label: label, TrustForwardedFor: trustForwardedFor,
+		GroupsAttribute: groups, DirectoryAttribute: directory, Label: label, TrustForwardedFor: trustForwardedFor,
 	}, log)
 }
 
@@ -272,4 +461,22 @@ func parseIDPMetadata(raw []byte) (*saml.EntityDescriptor, error) {
 		}
 	}
 	return nil, errors.New("no identity provider described")
+}
+
+// warnAboutGroupRules names the group rules whose meaning scim.groups changes. With the
+// default, directory, a person the feed governs has the groups SCIM lists and no others,
+// so a rule for the governed provider that was written for a group the provider reports
+// matches nothing, and a deny rule written that way stops denying. A rule written for a
+// SCIM group is right, and the server cannot tell the two apart.
+func (c *fileConfig) warnAboutGroupRules(log *slog.Logger) {
+	if c.SCIM == nil || c.SCIM.Groups == "provider" || c.SCIM.Groups == "both" {
+		return
+	}
+	for _, r := range c.Roles {
+		if r.Provider == c.SCIM.Provider && r.Group != "" {
+			log.Warn("a role rule for a group on a provider SCIM governs matches the groups SCIM lists, and not the groups the provider reports",
+				"role", r.Role, "provider", r.Provider, "group", r.Group, "deny", r.Deny,
+				"fix", "set scim.groups to provider or both if this rule names a group the provider reports")
+		}
+	}
 }

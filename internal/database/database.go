@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -76,7 +77,37 @@ func Open(ctx context.Context, rawURL string) (*DB, error) {
 		_ = sqlDB.Close()
 		return nil, fmt.Errorf("reach the %s database: %w", dialect, redact(err, rawURL))
 	}
-	return &DB{DB: g, Dialect: dialect}, nil
+	d := &DB{DB: g, Dialect: dialect}
+	if dialect == MySQL {
+		if err := checkMySQLVersion(ctx, sqlDB); err != nil {
+			_ = sqlDB.Close()
+			return nil, err
+		}
+	}
+	return d, nil
+}
+
+// checkMySQLVersion refuses a server that cannot compare strings exactly. The tables
+// are made with the utf8mb4_0900_bin collation, which MySQL has from 8.0 and MariaDB
+// does not have.
+func checkMySQLVersion(ctx context.Context, db *sql.DB) error {
+	var version string
+	if err := db.QueryRowContext(ctx, "SELECT VERSION()").Scan(&version); err != nil {
+		return fmt.Errorf("read the mysql version: %w", err)
+	}
+	return AcceptableMySQL(version)
+}
+
+// AcceptableMySQL says whether a server with this version string can be used.
+func AcceptableMySQL(version string) error {
+	if strings.Contains(strings.ToLower(version), "mariadb") {
+		return fmt.Errorf("the server is MariaDB (%s), which this server does not support: use MySQL 8.0 or newer, or Postgres", version)
+	}
+	major, _, _ := strings.Cut(version, ".")
+	if n, err := strconv.Atoi(major); err != nil || n < 8 {
+		return fmt.Errorf("the server is MySQL %s: use MySQL 8.0 or newer, or Postgres", version)
+	}
+	return nil
 }
 
 // Close closes the connection pool.

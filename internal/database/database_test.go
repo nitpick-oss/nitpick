@@ -175,3 +175,88 @@ func TestADuplicateKeyIsRecognisedOnBothEngines(t *testing.T) {
 		}
 	})
 }
+
+type caseProbe struct {
+	ID   uint   `gorm:"primaryKey;autoIncrement"`
+	Name string `gorm:"size:100;uniqueIndex"`
+}
+
+func (caseProbe) TableName() string { return "case_probe" }
+
+// A string key is exact on both engines: "Ana" and "ana" are two keys, and "ana " is a
+// third, and an equality match for one does not find another. MySQL's default collation
+// would say the first two are the same, and its binary one the last two.
+func TestStringKeysAreComparedExactlyOnEachEngine(t *testing.T) {
+	databasetest.Each(t, []any{&caseProbe{}}, func(t *databasetest.Sub) {
+		db := t.DB
+		for _, name := range []string{"Ana", "ana", "ANA", "ana ", " ana"} {
+			if err := db.Create(&caseProbe{Name: name}).Error; err != nil {
+				t.Fatalf("%q was refused beside a name that differs only in case: %v", name, err)
+			}
+		}
+		var n int64
+		if err := db.Model(&caseProbe{}).Where("name = ?", "ana").Count(&n).Error; err != nil || n != 1 {
+			t.Fatalf("name = 'ana' matched %d rows (%v), want exactly 1", n, err)
+		}
+		if err := db.Model(&caseProbe{}).Where("name = ?", "ana ").Count(&n).Error; err != nil || n != 1 {
+			t.Fatalf("name = 'ana ' matched %d rows (%v), want exactly 1", n, err)
+		}
+	})
+}
+
+func TestOnlyMySQLEightOrNewerIsAccepted(t *testing.T) {
+	for v, ok := range map[string]bool{
+		"8.0.36": true, "8.4.3": true, "9.1.0": true, "8.0.36-0ubuntu0.22.04.1": true,
+		"5.7.44": false, "5.6.51": false, "": false, "garbage": false,
+		"10.11.6-MariaDB-1:10.11.6+maria~ubu2204": false, "11.4.2-MariaDB": false,
+	} {
+		if err := database.AcceptableMySQL(v); (err == nil) != ok {
+			t.Errorf("%q accepted = %v, want %v (%v)", v, err == nil, ok, err)
+		}
+	}
+}
+
+type oldProbe struct {
+	ID   uint   `gorm:"primaryKey"`
+	Name string `gorm:"size:50"`
+}
+
+func (oldProbe) TableName() string { return "old_probe" }
+
+type newProbe struct {
+	ID   uint   `gorm:"primaryKey"`
+	Name string `gorm:"size:50"`
+}
+
+func (newProbe) TableName() string { return "new_probe" }
+
+// A database first made by an earlier release has tables that compare loosely. The
+// migration does not change them, so the server has to be able to say which they are.
+func TestATableMadeBeforeExactComparisonIsReportedAndOneMadeAfterIsNot(t *testing.T) {
+	databasetest.Each(t, nil, func(t *databasetest.Sub) {
+		db := t.DB
+		if db.Dialect == database.MySQL {
+			if err := db.Exec("CREATE TABLE old_probe (id BIGINT UNSIGNED PRIMARY KEY, name VARCHAR(50)) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci").Error; err != nil {
+				t.Fatal(err)
+			}
+		} else if err := db.Exec("CREATE TABLE old_probe (id BIGINT PRIMARY KEY, name VARCHAR(50))").Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Migrate(context.Background(), &newProbe{}); err != nil {
+			t.Fatal(err)
+		}
+		got, err := db.InexactTables(context.Background(), &oldProbe{}, &newProbe{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if db.Dialect == database.Postgres {
+			if len(got) != 0 {
+				t.Errorf("postgres compares exactly, but %v were reported", got)
+			}
+			return
+		}
+		if len(got) != 1 || got[0] != "old_probe" {
+			t.Errorf("reported %v, want only old_probe", got)
+		}
+	})
+}

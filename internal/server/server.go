@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nitpick-oss/nitpick/internal/database"
@@ -28,6 +29,16 @@ type Config struct {
 
 	// Roles maps an identity to the roles it holds.
 	Roles *RoleMap
+
+	// Rules adds role rules kept outside the configuration. They are read on each request.
+	Rules RuleSource
+
+	// Directory is a provisioning feed. It can refuse a person, add groups and end
+	// sessions. Nil means there is none.
+	Directory Directory
+
+	// Audit keeps the audit trail. Nil keeps none.
+	Audit Auditor
 
 	Sessions SessionConfig
 	Logger   *slog.Logger
@@ -51,6 +62,8 @@ type Server struct {
 	components []Component
 	providers  []Provider
 	roles      *RoleMap
+	access     *access
+	audit      Auditor
 	sessions   *Sessions
 	state      *state.Store
 	csrf       *CSRF
@@ -59,6 +72,9 @@ type Server struct {
 	assets     *assets
 	crossSite  map[string]bool
 	tmpl       *template.Template
+
+	throttleMu sync.Mutex
+	throttle   map[string]*throttled
 }
 
 // New validates the configuration and builds the handler. It refuses what would
@@ -85,6 +101,8 @@ func New(cfg Config) (*Server, error) {
 		components: cfg.Components,
 		providers:  cfg.Providers,
 		roles:      cfg.Roles,
+		access:     &access{roles: cfg.Roles, rules: cfg.Rules, directory: cfg.Directory},
+		audit:      cfg.Audit,
 		sessions:   NewSessions(cfg.State, cfg.Sessions),
 		state:      cfg.State,
 		csrf:       csrf,
@@ -226,9 +244,24 @@ func (s *Server) protect(next http.Handler) http.Handler {
 			return
 		}
 
-		id, secret, signedIn := s.sessions.Lookup(r)
+		sess, signedIn := s.sessions.lookup(r)
+		secret := sess.CSRF
 		if signedIn {
-			r = r.WithContext(withIdentity(r.Context(), id))
+			// Roles are worked out again on each request. If that cannot be done, or the
+			// person was switched off, the session counts as not there.
+			res, err := s.access.resolve(r.Context(), sess.Identity, false)
+			switch {
+			case err != nil:
+				s.log.Error("resolve access", "error", err)
+				s.auditFault(r.Context(), "access", "the access check could not be read")
+				signedIn = false
+			case res.Denial != denyNone:
+				s.sessions.drop(r.Context(), r)
+				s.record(r.Context(), AuditEvent{Actor: actorOf(sess.Identity), Action: "session", Outcome: "denied", Detail: string(res.Denial)})
+				signedIn = false
+			default:
+				r = r.WithContext(withIdentity(r.Context(), res.Identity))
+			}
 		}
 
 		// A cookie authorises this request, so another site can ask for it with a

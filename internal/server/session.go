@@ -144,34 +144,56 @@ func (s *Sessions) Start(ctx context.Context, w http.ResponseWriter, id Identity
 // later, since the idle limit counts from it.
 func (s *Sessions) touchEvery() time.Duration { return min(s.cfg.Idle/10, 30*time.Second) }
 
+// Session is a signed-in session as a request sees it.
+type Session struct {
+	Identity Identity
+	CSRF     [32]byte
+}
+
 // Lookup returns the identity of the request's session and the CSRF secret bound to
 // it, and counts the request as activity. A session past either timeout is removed
 // and not returned.
 func (s *Sessions) Lookup(r *http.Request) (Identity, [32]byte, bool) {
+	sess, ok := s.lookup(r)
+	return sess.Identity, sess.CSRF, ok
+}
+
+// drop ends the session a request holds, by its cookie, when the server finds it may
+// no longer be used.
+func (s *Sessions) drop(ctx context.Context, r *http.Request) {
+	if c, err := r.Cookie(SessionCookie); err == nil {
+		if err := s.st.Delete(ctx, sessionKey(c.Value)); err != nil {
+			s.fail("end a session", err)
+		}
+	}
+}
+
+func (s *Sessions) lookup(r *http.Request) (Session, bool) {
+	none := Session{}
 	c, err := r.Cookie(SessionCookie)
 	if err != nil || c.Value == "" {
-		return Identity{}, [32]byte{}, false
+		return none, false
 	}
 	ctx := r.Context()
 	key := sessionKey(c.Value)
 	e, ok, err := s.st.Get(ctx, key)
 	if err != nil {
 		s.fail("read a session", err)
-		return Identity{}, [32]byte{}, false
+		return none, false
 	}
 	if !ok {
-		return Identity{}, [32]byte{}, false
+		return none, false
 	}
 	var sess stored
 	if err := json.Unmarshal(e.Value, &sess); err != nil {
 		s.fail("decode a session", err)
 		_ = s.st.Delete(ctx, key)
-		return Identity{}, [32]byte{}, false
+		return none, false
 	}
 	now := s.st.Now()
 	if s.expired(sess, now) {
 		_ = s.st.Delete(ctx, key)
-		return Identity{}, [32]byte{}, false
+		return none, false
 	}
 	if now.Sub(sess.LastSeen) >= s.touchEvery() {
 		alive := false
@@ -196,13 +218,13 @@ func (s *Sessions) Lookup(r *http.Request) (Identity, [32]byte, bool) {
 			s.fail("record session activity", err)
 			// The session was read and is valid; only its last-seen time could not be
 			// written, which ends it a little sooner and does not need to end it now.
-			return sess.Identity, sess.CSRF, true
+			return Session{Identity: sess.Identity, CSRF: sess.CSRF}, true
 		}
 		if !alive {
-			return Identity{}, [32]byte{}, false
+			return none, false
 		}
 	}
-	return sess.Identity, sess.CSRF, true
+	return Session{Identity: sess.Identity, CSRF: sess.CSRF}, true
 }
 
 // End signs the request's session out and tells the browser to drop the cookie.

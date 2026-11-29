@@ -28,6 +28,10 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- if .Values.insightsExistingSecret -}}{{ .Values.insightsExistingSecret }}{{- else -}}{{ include "notary.fullname" . }}-insights{{- end -}}
 {{- end -}}
 
+{{- define "notary.scimSecretName" -}}
+{{- if .Values.scimExistingSecret -}}{{ .Values.scimExistingSecret }}{{- else -}}{{ include "notary.fullname" . }}-scim{{- end -}}
+{{- end -}}
+
 {{/* Pods of the bundled database. Their name differs from the server's so the server's Service never selects them. */}}
 {{- define "notary.dbSelector" -}}
 app.kubernetes.io/name: {{ include "notary.name" . }}-db

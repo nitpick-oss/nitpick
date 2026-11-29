@@ -25,15 +25,25 @@ type oidcSite struct {
 
 func newOIDCSite(t *testing.T, idp *fakeIDP, rules ...server.RoleRule) *oidcSite {
 	t.Helper()
+	return newOIDCSiteWith(t, idp, nil, rules...)
+}
+
+// newOIDCSiteWith is newOIDCSite with a change to the provider's configuration.
+func newOIDCSiteWith(t *testing.T, idp *fakeIDP, mod func(*OIDCConfig), rules ...server.RoleRule) *oidcSite {
+	t.Helper()
 	// The provider must be told the server's address before the server has one, so
 	// serve through a placeholder and fill it in.
 	var handler http.Handler
 	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { handler.ServeHTTP(w, r) }))
 	t.Cleanup(ts.Close)
-	o, err := NewOIDC(context.Background(), OIDCConfig{
+	cfg := OIDCConfig{
 		Issuer: idp.srv.URL, ClientID: "client-1", ClientSecret: "secret", RedirectURL: ts.URL + "/auth/oidc/callback",
 		GroupsClaim: "groups", HTTPClient: idp.srv.Client(),
-	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	}
+	if mod != nil {
+		mod(&cfg)
+	}
+	o, err := NewOIDC(context.Background(), cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -512,5 +522,55 @@ func TestABrowserWithADifferentBindingCookieCannotFinishAFlow(t *testing.T) {
 	_ = resp.Body.Close()
 	if resp.StatusCode == http.StatusSeeOther {
 		t.Fatal("a browser with a different binding cookie finished another browser's flow")
+	}
+}
+
+func TestAnEmailIsOfferedToTheDirectoryOnlyWhenTheProviderSaysItIsVerified(t *testing.T) {
+	for name, tc := range map[string]struct {
+		verified any
+		want     string
+	}{
+		"verified":         {true, "ana@example.com"},
+		"verified as text": {"true", "ana@example.com"},
+		"not verified":     {false, ""},
+		"not said at all":  {nil, ""},
+		"the wrong type":   {1, ""},
+		"false as text":    {"false", ""},
+	} {
+		idp := newFakeIDP(t)
+		idp.extra = map[string]any{"email": "ana@example.com"}
+		if tc.verified != nil {
+			idp.extra["email_verified"] = tc.verified
+		}
+		s := newOIDCSiteWith(t, idp, func(c *OIDCConfig) { c.DirectoryClaim = "email" })
+		s.finish(s.begin("/ui/"))
+		if got := lastIdentity(t, s.site).DirectoryKey; got != tc.want {
+			t.Errorf("%s: the directory key = %q, want %q", name, got, tc.want)
+		}
+	}
+}
+
+func TestAClaimOtherThanEmailIsOfferedAsIs(t *testing.T) {
+	idp := newFakeIDP(t)
+	idp.extra = map[string]any{"oid": "7f0c-object-id"}
+	s := newOIDCSiteWith(t, idp, func(c *OIDCConfig) { c.DirectoryClaim = "oid" })
+	s.finish(s.begin("/ui/"))
+	if got := lastIdentity(t, s.site).DirectoryKey; got != "7f0c-object-id" {
+		t.Errorf("the directory key = %q", got)
+	}
+}
+
+func TestAProviderThatOmitsGroupsBecauseThereAreTooManyDoesNotSignThePersonIn(t *testing.T) {
+	for name, extra := range map[string]map[string]any{
+		"entra: claim names": {"_claim_names": map[string]any{"groups": "src1"}},
+		"entra: hasgroups":   {"hasgroups": true},
+	} {
+		idp := newFakeIDP(t)
+		idp.extra = extra
+		s := newOIDCSite(t, idp, server.RoleRule{Roles: []server.Role{"admin"}, Provider: "oidc", Group: "ops"})
+		resp, _ := s.finish(s.begin("/ui/"))
+		if resp.StatusCode == http.StatusSeeOther {
+			t.Errorf("%s: a person whose groups were omitted was signed in", name)
+		}
 	}
 }

@@ -26,6 +26,10 @@ type OIDCConfig struct {
 	// GroupsClaim is the ID token claim that lists the person's groups, for the
 	// role rules. Empty means "groups".
 	GroupsClaim string
+	// DirectoryClaim is the ID token claim that holds the name a SCIM directory knows
+	// the person by: "preferred_username" or "email" for a userName, "oid" for the
+	// externalId Entra ID sends. Empty means the directory is asked by the subject.
+	DirectoryClaim string
 	// Label is what the login page calls the provider.
 	Label string
 	// HTTPClient reaches the provider. Nil is the default client.
@@ -203,12 +207,50 @@ func (o *OIDC) callback(w http.ResponseWriter, r *http.Request, host server.Host
 		o.fail(w, r, host, "the ID token has no subject")
 		return
 	}
+	if groupsOmitted(claims, o.cfg.GroupsClaim) {
+		// The provider left the groups out because there were too many to carry. A role
+		// rule that denies by group would then not apply, so the sign-in is refused.
+		o.fail(w, r, host, "the provider omitted the groups claim because the person has too many groups")
+		return
+	}
 	host.SignIn(w, r, server.Identity{
 		Provider: o.ID(),
 		Subject:  idt.Issuer + "#" + idt.Subject,
 		Name:     firstString(claims, "name", "preferred_username", "email"),
 		Groups:   stringList(claims[o.cfg.GroupsClaim]),
+
+		DirectoryKey: directoryKey(claims, o.cfg.DirectoryClaim),
 	}, fl.next)
+}
+
+// directoryKey reads the claim a directory knows the person by. An email counts only
+// when the provider says it has verified it: an unverified address is one the person
+// typed.
+func directoryKey(claims map[string]any, claim string) string {
+	if claim == "" {
+		return ""
+	}
+	if claim == "email" {
+		if v, _ := claims["email_verified"].(bool); !v {
+			if s, _ := claims["email_verified"].(string); s != "true" {
+				return ""
+			}
+		}
+	}
+	return firstString(claims, claim)
+}
+
+// groupsOmitted reports that the provider left the groups out of the token. Entra ID
+// does this when a person is in more groups than a token holds, and says so in
+// _claim_names or with hasgroups.
+func groupsOmitted(claims map[string]any, groupsClaim string) bool {
+	if names, ok := claims["_claim_names"].(map[string]any); ok {
+		if _, over := names[groupsClaim]; over {
+			return true
+		}
+	}
+	has, _ := claims["hasgroups"].(bool)
+	return has
 }
 
 // fail answers a refused sign-in. The reason goes to the log; the person is told

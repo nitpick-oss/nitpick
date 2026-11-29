@@ -24,7 +24,9 @@ import (
 	"github.com/nitpick-oss/nitpick/internal/database"
 	"github.com/nitpick-oss/nitpick/internal/insights"
 	"github.com/nitpick-oss/nitpick/internal/notary"
+	"github.com/nitpick-oss/nitpick/internal/scim"
 	"github.com/nitpick-oss/nitpick/internal/server"
+	"github.com/nitpick-oss/nitpick/internal/server/access"
 	"github.com/nitpick-oss/nitpick/internal/server/auth"
 )
 
@@ -86,6 +88,33 @@ func (t *insightsTokens) Set(v string) error {
 	return nil
 }
 
+type scimTokens []scim.Token
+
+func (t *scimTokens) String() string { return fmt.Sprint(len(*t)) }
+
+// Set parses name:secret, or name:sha256:<hex>. A plain secret must be long enough
+// that it cannot be guessed, since a provisioning token can create administrators.
+func (t *scimTokens) Set(v string) error {
+	name, rest, ok := strings.Cut(v, ":")
+	if !ok || name == "" || rest == "" {
+		return fmt.Errorf("token must be name:secret")
+	}
+	if h, ok := strings.CutPrefix(rest, hashPrefix); ok {
+		tok, err := scim.TokenFromHash(name, h)
+		if err != nil {
+			return err
+		}
+		*t = append(*t, tok)
+		return nil
+	}
+	tok, err := scim.NewToken(name, rest)
+	if err != nil {
+		return err
+	}
+	*t = append(*t, tok)
+	return nil
+}
+
 type oidcRules []notary.OIDCRule
 
 func (o *oidcRules) String() string { return fmt.Sprint(len(*o)) }
@@ -109,8 +138,10 @@ func main() {
 type options struct {
 	addr, databaseURL, config, oidcAudience, oidcIssuer, oidcJWKS string
 	allowClear                                                    bool
+	allowInexactTables                                            bool
 	tokens                                                        tokenFlags
 	insightsTokens                                                insightsTokens
+	scimTokens                                                    scimTokens
 	rules                                                         oidcRules
 }
 
@@ -123,8 +154,10 @@ func parseFlags(args []string, stderr io.Writer) (*options, *flag.FlagSet, error
 	fs.StringVar(&o.addr, "addr", "127.0.0.1:8484", "listen address")
 	fs.StringVar(&o.databaseURL, "database-url", os.Getenv("NITPICK_DATABASE_URL"), "the database the server keeps its state in, postgres:// or mysql:// (default $NITPICK_DATABASE_URL)")
 	fs.BoolVar(&o.allowClear, "author-clear", false, "let provisional tokens clear records")
+	fs.BoolVar(&o.allowInexactTables, "allow-inexact-tables", false, "start although MySQL tables for role bindings or SCIM compare strings without regard to case (convert them instead)")
 	fs.Var(&o.tokens, "token", "name:role:secret (repeatable); the secret is hashed on load and never stored")
 	fs.Var(&o.insightsTokens, "insights-token", "name:write|read:secret for the insights component (repeatable; also NITPICK_INSIGHTS_TOKENS)")
+	fs.Var(&o.scimTokens, "scim-token", "name:secret or name:sha256:<hex> for the SCIM component (repeatable; also NITPICK_SCIM_TOKENS); a secret is at least 32 characters")
 	fs.StringVar(&o.oidcAudience, "oidc-audience", "", "accept GitHub Actions identity tokens minted for this audience")
 	fs.StringVar(&o.oidcIssuer, "oidc-issuer", notary.GitHubIssuer, "issuer the identity tokens must name")
 	fs.StringVar(&o.oidcJWKS, "oidc-jwks-url", "", "where the issuer publishes its keys (default: issuer/.well-known/jwks)")
@@ -193,6 +226,13 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 	}
 
+	for _, entry := range strings.Fields(os.Getenv("NITPICK_SCIM_TOKENS")) {
+		if err := o.scimTokens.Set(entry); err != nil {
+			_, _ = fmt.Fprintf(stderr, "nitpick-server: NITPICK_SCIM_TOKENS: %v\n", err)
+			return 2
+		}
+	}
+
 	for _, entry := range strings.Fields(os.Getenv("NITPICK_INSIGHTS_TOKENS")) {
 		if err := o.insightsTokens.Set(entry); err != nil {
 			_, _ = fmt.Fprintf(stderr, "nitpick-server: NITPICK_INSIGHTS_TOKENS: %v\n", err)
@@ -251,42 +291,94 @@ func healthcheck(args []string, stderr io.Writer) int {
 // first request does so here, including reaching the database and migrating its
 // schema, which runs once however many servers start together.
 func build(ctx context.Context, o *options, log *slog.Logger) (http.Handler, func(), error) {
-	cfg, err := loadConfig(o.config)
+	sc, closeStore, err := assemble(ctx, o, log)
 	if err != nil {
 		return nil, nil, err
+	}
+	srv, err := newServerFrom(sc)
+	if err != nil {
+		closeStore()
+		return nil, nil, err
+	}
+	return srv, closeStore, nil
+}
+
+// newServerFrom makes the server from an assembled configuration.
+func newServerFrom(sc server.Config) (http.Handler, error) { return server.New(sc) }
+
+// assemble is everything build does short of making the server, so what it wired
+// can be looked at.
+func assemble(ctx context.Context, o *options, log *slog.Logger) (server.Config, func(), error) {
+	var zero server.Config
+	cfg, err := loadConfig(o.config)
+	if err != nil {
+		return zero, nil, err
 	}
 	providers, err := cfg.providers(ctx, log)
 	if err != nil {
-		return nil, nil, err
+		return zero, nil, err
 	}
 
 	if (o.oidcAudience == "") != (len(o.rules) == 0) {
-		return nil, nil, errors.New("-oidc-audience and -oidc-allow go together; a token no rule matches is refused")
+		return zero, nil, errors.New("-oidc-audience and -oidc-allow go together; a token no rule matches is refused")
 	}
 	db, err := database.Open(ctx, o.databaseURL)
 	if err != nil {
-		return nil, nil, err
+		return zero, nil, err
+	}
+	enabled := map[string]bool{}
+	for _, name := range cfg.components() {
+		enabled[name] = true
 	}
 	var models []any
 	models = append(models, notary.Models()...)
 	models = append(models, insights.Models()...)
 	models = append(models, server.Models()...)
+	models = append(models, access.Models()...)
+	if enabled["scim"] {
+		models = append(models, scim.Models()...)
+	}
 	if err := db.Migrate(ctx, models...); err != nil {
 		_ = db.Close()
-		return nil, nil, err
+		return zero, nil, err
 	}
 	log.Info("database ready", "engine", string(db.Dialect))
-	var components []server.Component
+	if err := checkExactTables(ctx, db, o.allowInexactTables, identityModels(enabled["scim"]), models, log); err != nil {
+		_ = db.Close()
+		return zero, nil, err
+	}
 	closeStore := func() { _ = db.Close() }
+	// Bindings and the audit trail are in the database whether or not the admin
+	// component is on: a sign-in is audited either way, and a binding made earlier keeps
+	// applying.
+	acc := access.NewStore(db)
+	acc.Retention = cfg.auditRetention()
+	acc.OnError = func(op string, err error) { log.Error("access: "+op, "error", err) }
+
+	var components []server.Component
+	var directory server.Directory
 	for _, name := range cfg.components() {
 		// knownComponents refuses any other name before this point.
 		if name == "insights" {
 			c, err := buildInsights(o, db, cfg.grantsRole(string(insights.RoleView)) && len(providers) > 0, log)
 			if err != nil {
 				closeStore()
-				return nil, nil, err
+				return zero, nil, err
 			}
 			components = append(components, c)
+			continue
+		}
+		switch name {
+		case "scim":
+			c, d, err := buildSCIM(cfg, o, db, acc, log)
+			if err != nil {
+				closeStore()
+				return zero, nil, err
+			}
+			components, directory = append(components, c), d
+			continue
+		case "access":
+			// Built after the others, once every role is known.
 			continue
 		}
 		if name != "notary" {
@@ -296,7 +388,7 @@ func build(ctx context.Context, o *options, log *slog.Logger) (http.Handler, fun
 		// notary that was meant to be started.
 		if len(o.tokens) == 0 && o.oidcAudience == "" && len(providers) == 0 {
 			closeStore()
-			return nil, nil, errors.New("give at least one -token or an -oidc-audience with -oidc-allow, or configure a sign-in")
+			return zero, nil, errors.New("give at least one -token or an -oidc-audience with -oidc-allow, or configure a sign-in")
 		}
 		store := notary.NewDBStore(db)
 		c := notary.NewComponent(store, o.tokens, o.allowClear)
@@ -306,22 +398,51 @@ func build(ctx context.Context, o *options, log *slog.Logger) (http.Handler, fun
 		components = append(components, c)
 	}
 
-	roles, err := server.NewRoleMap(cfg.roleRules())
+	roles, err := cfg.roleMap()
 	if err != nil {
 		closeStore()
-		return nil, nil, err
+		return zero, nil, err
 	}
-	srv, err := server.New(server.Config{
+	cfg.warnAboutGroupRules(log)
+	if enabled["access"] {
+		if !cfg.grantsRole(string(access.RoleAdmin)) || len(providers) == 0 {
+			closeStore()
+			return zero, nil, errors.New("access: give a role rule that grants the admin role to someone who can sign in, or no one could use it")
+		}
+		known := []server.Role{access.RoleAdmin}
+		for _, c := range components {
+			if d, ok := c.(server.RoleDeclarer); ok {
+				known = append(known, d.Roles()...)
+			}
+		}
+		var ids []string
+		for _, p := range providers {
+			ids = append(ids, p.ID())
+		}
+		components = append(components, access.NewComponent(acc, known, ids, roles))
+	}
+	return server.Config{
 		DB:         db,
 		Components: components, Providers: providers, Roles: roles,
+		Rules: acc, Audit: acc, Directory: directory,
 		Sessions: server.SessionConfig{Idle: cfg.Session.Idle, Absolute: cfg.Session.Absolute},
 		Logger:   log,
-	})
-	if err != nil {
-		closeStore()
-		return nil, nil, err
+	}, closeStore, nil
+}
+
+// buildSCIM builds the SCIM component and the directory the server asks about the
+// people it manages. It is refused with no token, since an endpoint nobody can call is
+// not one that was meant to be started.
+func buildSCIM(cfg *fileConfig, o *options, db *database.DB, audit server.Auditor, log *slog.Logger) (*scim.Component, server.Directory, error) {
+	if len(o.scimTokens) == 0 {
+		return nil, nil, errors.New("scim: give at least one -scim-token, or set NITPICK_SCIM_TOKENS")
 	}
-	return srv, closeStore, nil
+	require := true
+	if cfg.SCIM.RequireProvisioned != nil {
+		require = *cfg.SCIM.RequireProvisioned
+	}
+	store := scim.NewStore(db, scim.Config{Provider: cfg.SCIM.Provider, Match: cfg.SCIM.Match, RequireProvisioned: require, BaseURL: cfg.SCIM.BaseURL, Groups: cfg.SCIM.Groups})
+	return scim.NewComponent(store, o.scimTokens, audit, log), scim.NewDirectory(store), nil
 }
 
 // buildInsights builds the insights component over the database. It is refused
@@ -392,4 +513,41 @@ func trimLineEnd(s string) string {
 		return t
 	}
 	return strings.TrimSuffix(s, "\n")
+}
+
+// identityModels are the tables whose lookups must compare strings exactly: a role
+// binding or a SCIM user found by a different case is a different person's access.
+func identityModels(scimOn bool) []any {
+	models := access.Models()
+	if scimOn {
+		models = append(models, scim.Models()...)
+	}
+	return models
+}
+
+// checkExactTables refuses to start on MySQL tables that compare strings loosely when
+// access control reads them, and warns about the rest. A database first made by an
+// earlier release has such tables, because the migration changes only the tables it
+// creates. Starting anyway is a choice the operator makes by name, not a default.
+func checkExactTables(ctx context.Context, db *database.DB, allow bool, identity, all []any, log *slog.Logger) error {
+	strict, err := db.InexactTables(ctx, identity...)
+	if err != nil {
+		return fmt.Errorf("check the table collations: %w", err)
+	}
+	if len(strict) > 0 {
+		const fix = "ALTER TABLE <table> CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin"
+		if !allow {
+			return fmt.Errorf("these tables compare strings without regard to case, and role bindings or SCIM look people up in them: %v. Convert each (%s) or start with -allow-inexact-tables", strict, fix)
+		}
+		log.Warn("starting with tables that compare strings without regard to case", "tables", strict, "fix", fix)
+	}
+	rest, err := db.InexactTables(ctx, all...)
+	if err != nil {
+		log.Warn("could not check the table collations", "error", err)
+		return nil
+	}
+	if len(rest) > len(strict) {
+		log.Warn("some tables compare strings without regard to case", "tables", rest)
+	}
+	return nil
 }

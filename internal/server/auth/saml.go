@@ -42,6 +42,11 @@ type SAMLConfig struct {
 	GroupsAttribute string
 	Label           string
 
+	// DirectoryAttribute is the assertion attribute that holds the name a SCIM
+	// directory knows the person by. Empty means the NameID, which is what most
+	// providers send as the userName.
+	DirectoryAttribute string
+
 	// TrustForwardedFor reads a client's address from X-Forwarded-For, for the limit
 	// on how fast one address may start a sign-in. Only behind a proxy that
 	// overwrites the header.
@@ -224,11 +229,16 @@ func (s *SAML) acs(w http.ResponseWriter, r *http.Request, host server.Host) {
 		s.fail(w, r, host, "the assertion has no subject")
 		return
 	}
+	directory := assertion.Subject.NameID.Value
+	if s.cfg.DirectoryAttribute != "" {
+		directory = attribute(assertion, s.cfg.DirectoryAttribute)
+	}
 	host.SignIn(w, r, server.Identity{
-		Provider: s.ID(),
-		Subject:  assertion.Issuer.Value + "#" + assertion.Subject.NameID.Value,
-		Name:     attribute(assertion, "displayName", "name", "cn"),
-		Groups:   attributeValues(assertion, s.cfg.GroupsAttribute),
+		Provider:     s.ID(),
+		Subject:      assertion.Issuer.Value + "#" + assertion.Subject.NameID.Value,
+		Name:         attribute(assertion, "displayName", "name", "cn"),
+		Groups:       attributeValues(assertion, s.cfg.GroupsAttribute),
+		DirectoryKey: directory,
 	}, fl.next)
 }
 

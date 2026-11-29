@@ -10,6 +10,9 @@
 {{- if and .Values.oidc.allow (not .Values.oidc.audience) }}
 {{- fail "oidc.allow needs oidc.audience" }}
 {{- end }}
+{{- if and .Values.scimTokens .Values.scimExistingSecret }}
+{{- fail "set scimTokens or scimExistingSecret, not both: the Secret you name wins and the listed tokens would be silently ignored" }}
+{{- end }}
 {{- if and .Values.insightsTokens .Values.insightsExistingSecret }}
 {{- fail "set insightsTokens or insightsExistingSecret, not both: the Secret you name wins and the listed tokens would be silently ignored" }}
 {{- end }}
@@ -31,6 +34,9 @@ spec:
         {{- end }}
         {{- if and (not .Values.insightsExistingSecret) .Values.insightsTokens }}
         checksum/insights-tokens: {{ include (print $.Template.BasePath "/insights-secret.yaml") . | sha256sum }}
+        {{- end }}
+        {{- if and (not .Values.scimExistingSecret) .Values.scimTokens }}
+        checksum/scim-tokens: {{ include (print $.Template.BasePath "/scim-secret.yaml") . | sha256sum }}
         {{- end }}
         {{- if and .Values.externalDatabase.url (not .Values.externalDatabase.existingSecret) }}
         checksum/database-url: {{ include (print $.Template.BasePath "/database-url-secret.yaml") . | sha256sum }}
@@ -114,6 +120,13 @@ spec:
               valueFrom:
                 secretKeyRef:
                   name: {{ include "notary.insightsSecretName" . }}
+                  key: tokens
+            {{- end }}
+            {{- if or .Values.scimTokens .Values.scimExistingSecret }}
+            - name: NITPICK_SCIM_TOKENS
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "notary.scimSecretName" . }}
                   key: tokens
             {{- end }}
             {{- if .Values.config.existingSecret }}
