@@ -305,6 +305,29 @@ func (g *GitHub) BaseRevision(ctx context.Context, ref Ref) (string, error) {
 	return "", fmt.Errorf("github: %s: %w", ref, ErrNoBaseRevision)
 }
 
+// TreePaths lists every file of a revision, as repository-relative paths. It fails when
+// the forge truncates the listing, since a partial list would read as a smaller repository.
+func (g *GitHub) TreePaths(ctx context.Context, ref Ref) ([]string, error) {
+	commit, _, err := g.client.Git.GetCommit(ctx, ref.Owner, ref.Repo, ref.Head)
+	if err != nil {
+		return nil, fmt.Errorf("read the revision: %w", err)
+	}
+	tree, _, err := g.client.Git.GetTree(ctx, ref.Owner, ref.Repo, commit.GetTree().GetSHA(), true)
+	if err != nil {
+		return nil, fmt.Errorf("list the revision: %w", err)
+	}
+	if tree.GetTruncated() {
+		return nil, errors.New("the forge truncated the file listing")
+	}
+	out := make([]string, 0, len(tree.Entries))
+	for _, e := range tree.Entries {
+		if e.GetType() == "blob" {
+			out = append(out, e.GetPath())
+		}
+	}
+	return out, nil
+}
+
 // FileContent fetches a file at the pull request's head.
 func (g *GitHub) FileContent(ctx context.Context, ref Ref, path string) ([]byte, error) {
 	if err := validateRef(ref); err != nil {

@@ -56,6 +56,8 @@ func TestAnAutofixSectionThatCouldNotWorkIsRefusedAtLoadWithTheKeyNamed(t *testi
 		"negative lines":                  {"    max_changed_lines: -5\n", "must not be negative"},
 		"too many attempts":               {"    max_attempts: 9\n", "max_attempts"},
 		"an empty denied path":            {"    denied_paths: [\"\"]\n", "denied_paths"},
+		"agentic without the model":       {"    agentic: true\n", "use_model"},
+		"too many agent turns":            {"    use_model: true\n    agentic: true\n    agent_turns: 40\n", "agent_turns"},
 		"a key that is not one":           {"    enable: true\n", "enable"},
 		"a class nothing is published as": {"    classes: [bug]\n", "classes"},
 	} {
@@ -73,5 +75,16 @@ func TestAKnownClassIsAcceptedInAnyCase(t *testing.T) {
 	}
 	if len(a.Classes) != 2 {
 		t.Errorf("classes = %v", a.Classes)
+	}
+}
+
+func TestTheAgentIsOffByDefaultAndReadsItsTwoKeys(t *testing.T) {
+	a, err := autofixFor(t, "    use_model: true\n")
+	if err != nil || a.Agentic || a.AgentTurns != 0 {
+		t.Fatalf("default = %+v, %v, want the agent off", a, err)
+	}
+	a, err = autofixFor(t, "    use_model: true\n    agentic: true\n    agent_turns: 6\n")
+	if err != nil || !a.Agentic || a.AgentTurns != 6 {
+		t.Fatalf("read = %+v, %v", a, err)
 	}
 }

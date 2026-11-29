@@ -73,6 +73,11 @@ type Result struct {
 	// finding that produced no edit is distinguishable from one that needed
 	// none. Silence is a result that needs proving.
 	Skipped map[string]string
+
+	// Seen is every file the model was given or read, as it was. It is set by Investigate
+	// and nil for Apply, which sees only the files it was handed. An edit to a file in
+	// Seen is one the model made knowing what it replaced.
+	Seen map[string]string
 }
 
 // answer is what the model returns.

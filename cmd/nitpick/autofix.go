@@ -28,6 +28,7 @@ type autofixForge interface {
 	FixBranches(ctx context.Context, ref vcs.Ref) ([]string, error)
 	PriorReview(ctx context.Context, ref vcs.Ref) (*vcs.PriorReview, error)
 	FileContent(ctx context.Context, ref vcs.Ref, path string) ([]byte, error)
+	TreePaths(ctx context.Context, ref vcs.Ref) ([]string, error)
 	ProposeChange(ctx context.Context, ref vcs.Ref, p vcs.Proposal) (*vcs.ProposedChange, error)
 	CommentOnPullRequest(ctx context.Context, ref vcs.Ref, body string) error
 }
@@ -223,6 +224,9 @@ func autofixPass(ctx context.Context, gh autofixForge, cfg *config.Config, repo 
 			deps.Model = func(ctx context.Context, r fix.Request) (fix.Result, error) {
 				return fix.Apply(llm.WithCallRole(ctx, "fix"), client, r)
 			}
+			if ac.Agentic {
+				deps.Agent = agentFor(gh, atHead, client, ac, deps.Guards.DeniedPaths, out)
+			}
 		}
 	}
 
@@ -264,7 +268,7 @@ func autofixRefusal(pr *vcs.PullRequest) string {
 func autofixPolicy(ac config.Autofix) autofix.Policy {
 	return autofix.Policy{
 		MinSeverity: strings.ToLower(strings.TrimSpace(ac.MinSeverity)), Classes: ac.Classes, MaxFindings: ac.MaxFindings,
-		MaxAttempts: ac.MaxAttempts, UseModel: ac.UseModel, RequireChecks: ac.RequireChecks,
+		MaxAttempts: ac.MaxAttempts, UseModel: ac.UseModel, Agentic: ac.Agentic && ac.UseModel, RequireChecks: ac.RequireChecks,
 	}
 }
 
@@ -314,4 +318,26 @@ func short(rev string) string {
 		return rev[:7]
 	}
 	return rev
+}
+
+// agentFor makes the agent step, or nil when no agent can run. It says why when it cannot,
+// so a pass that was asked for an agent and ran without one is not silent.
+//
+// The agent reads the pull request's head through the forge and is barred from the paths
+// the write guards refuse, since whatever it reads goes to the model provider.
+func agentFor(gh autofixForge, atHead vcs.Ref, client *llm.Client, ac config.Autofix, denied []string, out io.Writer) func(context.Context, fix.Request) (fix.Result, error) {
+	return func(ctx context.Context, r fix.Request) (fix.Result, error) {
+		first := ""
+		for _, f := range r.Findings {
+			first = f.Path
+			break
+		}
+		repo, err := newForgeRepo(ctx, gh, atHead, first)
+		if err != nil {
+			say(out, "autofix: the agent could not run (%v)\n", err)
+			return fix.Result{}, err
+		}
+		lim := fix.AgentLimits{MaxTurns: ac.AgentTurns, Deny: func(p string) bool { return vcs.DeniedPathBy(p, denied) }}
+		return fix.Investigate(llm.WithCallRole(ctx, "fix"), client, repo, r, lim)
+	}
 }

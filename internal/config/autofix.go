@@ -34,6 +34,16 @@ type Autofix struct {
 	// checks printed after a failure. Zero means 2. At most 5.
 	MaxAttempts int `yaml:"max_attempts"`
 
+	// Agentic lets an agent that reads the repository take one attempt at a finding the
+	// fix model could not fix, or whose fix the checks rejected. It reads files, lists
+	// directories and searches, and cannot write or run anything. The cause of a defect is
+	// often in a file the finding does not name, and the fix model sees only the file it
+	// names. It costs more than the fix model, so it is off. It needs use_model.
+	Agentic bool `yaml:"agentic"`
+
+	// AgentTurns is the most model calls one investigation makes. Zero means 8. At most 20.
+	AgentTurns int `yaml:"agent_turns"`
+
 	// RequireChecks refuses to propose a change that the checks did not pass, or that no
 	// check was run for. Unset means true: an automatic fix is proposed only when
 	// execution.checks ran and passed. Set it to false to propose changes that were
@@ -72,6 +82,12 @@ func (a Autofix) validate() []error {
 	}
 	if a.MaxFindings < 0 || a.MaxFiles < 0 || a.MaxChangedLines < 0 || a.MaxPerPullRequest < 0 {
 		errs = append(errs, fmt.Errorf("review.autofix limits must not be negative"))
+	}
+	if a.Agentic && !a.UseModel {
+		errs = append(errs, fmt.Errorf("review.autofix.agentic needs review.autofix.use_model: the agent is a fix model that can read the repository"))
+	}
+	if a.AgentTurns < 0 || a.AgentTurns > 20 {
+		errs = append(errs, fmt.Errorf("review.autofix.agent_turns must be from 0 to 20, got %d", a.AgentTurns))
 	}
 	if a.MaxAttempts < 0 || a.MaxAttempts > 5 {
 		errs = append(errs, fmt.Errorf("review.autofix.max_attempts must be from 0 to 5, got %d", a.MaxAttempts))

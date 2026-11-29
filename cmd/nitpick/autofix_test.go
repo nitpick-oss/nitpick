@@ -34,6 +34,8 @@ type fakeForge struct {
 	posted     []string
 	proposeErr error
 	diff       string
+	treeErr    error
+	reads      []string
 }
 
 func (f *fakeForge) PullRequest(context.Context, vcs.Ref) (*vcs.PullRequest, error) {
@@ -41,7 +43,20 @@ func (f *fakeForge) PullRequest(context.Context, vcs.Ref) (*vcs.PullRequest, err
 	return &pr, nil
 }
 func (f *fakeForge) Diff(context.Context, vcs.Ref) ([]byte, error) { return []byte(f.diff), nil }
+func (f *fakeForge) TreePaths(context.Context, vcs.Ref) ([]string, error) {
+	if f.treeErr != nil {
+		return nil, f.treeErr
+	}
+	var out []string
+	for p := range f.files {
+		out = append(out, p)
+	}
+	return out, nil
+}
 func (f *fakeForge) FileContent(_ context.Context, ref vcs.Ref, p string) ([]byte, error) {
+	f.mu.Lock()
+	f.reads = append(f.reads, p)
+	f.mu.Unlock()
 	files := f.files
 	if ref.Head == "base01" && f.baseFiles != nil {
 		files = f.baseFiles

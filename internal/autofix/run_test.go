@@ -20,6 +20,8 @@ type world struct {
 	verifies  int
 	verdicts  []Verdict // consumed one per Verify; the last repeats
 	model     func(r fix.Request) (fix.Result, error)
+	agent     func(r fix.Request) (fix.Result, error)
+	agentRuns int
 }
 
 func (w *world) deps() Deps {
@@ -40,6 +42,15 @@ func (w *world) deps() Deps {
 				return fix.Result{}, nil
 			}
 			return w.model(r)
+		},
+		Agent: func(_ context.Context, r fix.Request) (fix.Result, error) {
+			w.mu.Lock()
+			w.agentRuns++
+			w.mu.Unlock()
+			if w.agent == nil {
+				return fix.Result{}, nil
+			}
+			return w.agent(r)
 		},
 		Verify: func(_ context.Context, _ map[string]string) (Verdict, error) {
 			w.mu.Lock()
@@ -458,4 +469,195 @@ func keys(m map[string]string) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// crossFile is a case where the finding names server.go and the cause is in parse.go.
+// The checks pass only when parse.go holds "fixed".
+func crossFile(t *testing.T, agent func(r fix.Request) (fix.Result, error), model func(r fix.Request) (fix.Result, error)) (*world, Deps) {
+	t.Helper()
+	w := &world{files: map[string]string{"server.go": "call\n", "parse.go": "broken\n"}, agent: agent, model: model}
+	d := w.deps()
+	d.Verify = func(_ context.Context, edits map[string]string) (Verdict, error) {
+		if edits["parse.go"] == "fixed\n" {
+			return Verdict{Ran: true, Passed: true}, nil
+		}
+		return Verdict{Ran: true, Passed: false, Detail: "parse test failed"}, nil
+	}
+	return w, d
+}
+
+func readParse(r fix.Request) fix.Result {
+	seen := map[string]string{}
+	for p, c := range r.Files {
+		seen[p] = c
+	}
+	seen["parse.go"] = "broken\n"
+	return fix.Result{Edits: map[string]string{"parse.go": "fixed\n"}, Seen: seen}
+}
+
+func TestAnAgentFixesWhatTheFastPassCouldNotByEditingAFileItRead(t *testing.T) {
+	// The fast pass edits only the file it was given, which the checks reject.
+	model := func(r fix.Request) (fix.Result, error) {
+		return fix.Result{Edits: map[string]string{"server.go": "patched\n"}}, nil
+	}
+	w, d := crossFile(t, func(r fix.Request) (fix.Result, error) { return readParse(r), nil }, model)
+	rep, err := Run(context.Background(), Policy{UseModel: true, Agentic: true, MaxAttempts: 2}, []Candidate{plain("server.go", 1)}, nil, d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Outcome != Proposed || rep.Edits["parse.go"] != "fixed\n" {
+		t.Fatalf("the agent's cross-file fix was not proposed: %+v", rep)
+	}
+	if _, touched := rep.Edits["server.go"]; touched {
+		t.Errorf("the rejected fast edit was kept: %v", keys(rep.Edits))
+	}
+	if rep.Before["parse.go"] != "broken\n" {
+		t.Errorf("Before does not hold the file the agent changed: %v", rep.Before)
+	}
+	if len(rep.Fixed) != 1 || rep.Fixed[0].By != "agent" || !rep.Checked {
+		t.Errorf("fixed = %+v checked = %v, want one finding fixed by the agent and checked", rep.Fixed, rep.Checked)
+	}
+	if w.agentRuns != 1 {
+		t.Errorf("the agent ran %d times, want once", w.agentRuns)
+	}
+}
+
+func TestTheAgentDoesNotRunWhenTheFastPassWorkedOrWhenItIsOff(t *testing.T) {
+	agent := func(r fix.Request) (fix.Result, error) { return readParse(r), nil }
+	patchServer := func(r fix.Request) (fix.Result, error) {
+		return fix.Result{Edits: map[string]string{"server.go": "patched\n"}}, nil
+	}
+
+	// The fast pass works: the checks pass on its edit, so there is nothing to escalate.
+	w, d := crossFile(t, agent, patchServer)
+	d.Verify = func(context.Context, map[string]string) (Verdict, error) {
+		return Verdict{Ran: true, Passed: true}, nil
+	}
+	rep, err := Run(context.Background(), Policy{UseModel: true, Agentic: true}, []Candidate{plain("server.go", 1)}, nil, d)
+	if err != nil || rep.Outcome != Proposed {
+		t.Fatalf("the fast pass did not propose: %+v %v", rep, err)
+	}
+	if w.agentRuns != 0 {
+		t.Errorf("the agent ran %d times after the fast pass had worked", w.agentRuns)
+	}
+
+	// The fast pass fails the checks, but the agent is off.
+	w2, d2 := crossFile(t, agent, patchServer)
+	rep2, err := Run(context.Background(), Policy{UseModel: true, MaxAttempts: 1}, []Candidate{plain("server.go", 1)}, nil, d2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w2.agentRuns != 0 || rep2.Outcome == Proposed {
+		t.Errorf("with Agentic off the agent ran %d times and the outcome was %s", w2.agentRuns, rep2.Outcome)
+	}
+}
+
+func TestTheAgentGetsOneAttemptWhateverItDoes(t *testing.T) {
+	w, d := crossFile(t, func(r fix.Request) (fix.Result, error) {
+		seen := map[string]string{"server.go": "call\n", "parse.go": "broken\n"}
+		return fix.Result{Edits: map[string]string{"parse.go": "still broken\n"}, Seen: seen}, nil
+	}, func(r fix.Request) (fix.Result, error) { return fix.Result{}, nil })
+	rep, err := Run(context.Background(), Policy{UseModel: true, Agentic: true, MaxAttempts: 3}, []Candidate{plain("server.go", 1)}, nil, d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w.agentRuns != 1 {
+		t.Errorf("the agent ran %d times, want once", w.agentRuns)
+	}
+	if rep.Outcome == Proposed || len(rep.Edits) != 0 {
+		t.Errorf("a change the checks rejected was proposed: %+v", rep)
+	}
+	if len(rep.Unfixed) != 1 {
+		t.Errorf("unfixed = %+v, want the finding listed with a reason", rep.Unfixed)
+	}
+}
+
+func TestAnAgentEditToAFileItDidNotReadIsDroppedAndOneToADeniedPathIsRefused(t *testing.T) {
+	// parse.go is not in Seen, so the edit is ignored and nothing changes.
+	w, d := crossFile(t, func(r fix.Request) (fix.Result, error) {
+		return fix.Result{Edits: map[string]string{"parse.go": "fixed\n"}, Seen: map[string]string{"server.go": "call\n"}}, nil
+	}, func(r fix.Request) (fix.Result, error) { return fix.Result{}, nil })
+	rep, err := Run(context.Background(), Policy{UseModel: true, Agentic: true}, []Candidate{plain("server.go", 1)}, nil, d)
+	if err != nil || rep.Outcome == Proposed {
+		t.Fatalf("an edit to an unread file was accepted: %+v %v", rep, err)
+	}
+	if w.agentRuns != 1 {
+		t.Errorf("agent runs = %d", w.agentRuns)
+	}
+
+	// A denied path the agent did read is still refused, by the same guards as any fix.
+	w2 := &world{files: map[string]string{"a.go": "x\n"}}
+	w2.agent = func(r fix.Request) (fix.Result, error) {
+		return fix.Result{
+			Edits: map[string]string{".github/workflows/ci.yml": "permissions: read\n"},
+			Seen:  map[string]string{"a.go": "x\n", ".github/workflows/ci.yml": "permissions: write-all\n"},
+		}, nil
+	}
+	d2 := w2.deps()
+	rep2, err := Run(context.Background(), Policy{UseModel: true, Agentic: true}, []Candidate{plain("a.go", 1)}, nil, d2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep2.Outcome == Proposed {
+		t.Fatalf("the agent changed a workflow: %+v", rep2.Edits)
+	}
+	if len(rep2.Unfixed) != 1 || !strings.Contains(rep2.Unfixed[0].Reason, "refused") {
+		t.Errorf("unfixed = %+v, want a refusal that names the guard", rep2.Unfixed)
+	}
+}
+
+// halfFixed is a set where a suggestion fixes a.go and server.go needs the agent. The
+// checks fail when the agent's change leaves parse.go as "still broken".
+func halfFixed(agent func(r fix.Request) (fix.Result, error)) (*world, Deps) {
+	w := &world{files: map[string]string{"a.go": "x\n", "server.go": "call\n", "parse.go": "broken\n"}, agent: agent}
+	d := w.deps()
+	d.Model = func(context.Context, fix.Request) (fix.Result, error) { return fix.Result{}, nil }
+	d.Verify = func(_ context.Context, edits map[string]string) (Verdict, error) {
+		if edits["parse.go"] == "still broken\n" {
+			return Verdict{Ran: true, Passed: false, Detail: "parse test failed"}, nil
+		}
+		return Verdict{Ran: true, Passed: true}, nil
+	}
+	return w, d
+}
+
+func TestAnAgentThatBreaksTheChecksDoesNotTakeAFixedFindingDownWithIt(t *testing.T) {
+	w, d := halfFixed(func(r fix.Request) (fix.Result, error) {
+		return fix.Result{
+			Edits: map[string]string{"parse.go": "still broken\n"},
+			Seen:  map[string]string{"server.go": "call\n", "parse.go": "broken\n"},
+		}, nil
+	})
+	rep, err := Run(context.Background(), Policy{UseModel: true, Agentic: true}, []Candidate{suggest("a.go", 1, "y"), plain("server.go", 1)}, nil, d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Outcome != Proposed || rep.Edits["a.go"] != "y\n" {
+		t.Fatalf("the suggestion's fix was lost with the agent's: %+v", rep)
+	}
+	if _, bad := rep.Edits["parse.go"]; bad {
+		t.Errorf("the agent's rejected change was kept: %v", keys(rep.Edits))
+	}
+	if len(rep.Fixed) != 1 || len(rep.Unfixed) != 1 || rep.Unfixed[0].Candidate.Finding.Path != "server.go" {
+		t.Errorf("fixed %+v unfixed %+v, want a.go fixed and server.go left with a reason", rep.Fixed, rep.Unfixed)
+	}
+	if w.agentRuns != 1 {
+		t.Errorf("agent runs = %d", w.agentRuns)
+	}
+}
+
+func TestAPartialFastFixDoesNotCallTheAgentWhenItIsOff(t *testing.T) {
+	w, d := halfFixed(func(r fix.Request) (fix.Result, error) {
+		return fix.Result{Edits: map[string]string{"parse.go": "fixed\n"}, Seen: map[string]string{"parse.go": "broken\n"}}, nil
+	})
+	rep, err := Run(context.Background(), Policy{UseModel: true}, []Candidate{suggest("a.go", 1, "y"), plain("server.go", 1)}, nil, d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w.agentRuns != 0 {
+		t.Errorf("the agent ran %d times with Agentic off", w.agentRuns)
+	}
+	if rep.Outcome != Proposed || len(rep.Unfixed) != 1 {
+		t.Errorf("outcome %s unfixed %+v, want a.go proposed and server.go left", rep.Outcome, rep.Unfixed)
+	}
 }

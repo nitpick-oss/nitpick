@@ -49,6 +49,10 @@ type Policy struct {
 	MaxAttempts int
 	// UseModel lets the fix model handle a finding that has no suggestion to apply.
 	UseModel bool
+	// Agentic lets an agent that reads the repository take one attempt at what the fix
+	// model could not fix or the checks rejected. It needs UseModel, and does nothing
+	// without Deps.Agent.
+	Agentic bool
 	// RequireChecks refuses to propose a change that the checks did not pass, or that no
 	// check was run for. Unset is true for an automatic fix.
 	RequireChecks *bool

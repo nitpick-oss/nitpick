@@ -1370,6 +1370,16 @@ Enabled turns on the residual path. review.approve.enabled must also be true; re
 string, default `info`.
 MaxSeverity is the highest published severity still eligible for the residual judge. One of: nit, info, warning.
 
+### `review.autofix.agent_turns`
+
+integer, default `0`.
+AgentTurns is the most model calls one investigation makes. Zero means 8.
+
+### `review.autofix.agentic`
+
+boolean, default `false`.
+Agentic lets an agent that reads the repository take one attempt at a finding the fix model could not fix, or whose fix the checks rejected.
+
 ### `review.autofix.classes`
 
 list of string, default `none`.
