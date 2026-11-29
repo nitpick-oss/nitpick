@@ -97,9 +97,37 @@ lower-ranked findings withheld from the top ten. It never supplies an
 incremental baseline, closes earlier threads, or approves a pull request;
 use `nitpick review` for a complete review.
 
-## Choosing between review and deep-review
+## Choosing between fast-review, review and deep-review
 
-`nitpick review` is the default, and it is what the GitHub Action runs. It reads
+| | `fast-review` | `review` | `deep-review` |
+|---|---|---|---|
+| Use it for | A quick first look while you work | Every push and pull request | A change where a missed defect is expensive |
+| What it reads | Each changed-file diff, up to four per request | The whole pull request in one request of up to 60 files or 120,000 tokens, with related context | The whole pull request, plus two agents that read the repository over up to ten turns |
+| Checks a finding before posting it | A second model call re-checks it against the diff alone | A critique grades it against the code it cites | The same critique, after agents looked up the callers |
+| Findings posted | The top ten by severity | All that pass the checks | All that pass the checks |
+| F1 against `review` | Not measured | Baseline, 0.43 | +26% (0.54) |
+| Precision against `review` | Not measured | Baseline, 0.46 | +24% (0.57) |
+| Recall against `review` | Not measured | Baseline, 0.40 | +28% (0.51) |
+| Cost a review against `review` | Not measured | Baseline, 2.4 cents | About +150% (6.2 cents) |
+| Time a review against `review` | Not measured | Baseline, 194 s | About +60% (314 s) |
+
+`review` is the default, and it is what the GitHub Action runs. `fast-review` skips related
+context, linters, validation and triage, and it never approves a pull request or closes
+an earlier thread, so do not use it to decide whether to merge.
+`deep-review` is opt in: run `nitpick deep-review`, or set `command: deep-review` on the
+Action. A reasonable split is `review` on every push and `deep-review` on changes where a
+missed defect is expensive.
+
+The percentages come from the table below, rounded to the figures shown there. Nobody
+has run `fast-review` through the benchmark, so no quality or cost figure for it is
+published here. What is known is what it leaves out: the critique against the cited code, triage, the
+related context, linters and validation, and it uses a 4096-token answer cap and disabled reasoning. Expect it to
+be the fastest and the cheapest of the three and to miss more. That expectation is a
+reading of what it skips and has no number behind it.
+
+### How review and deep-review were measured
+
+`nitpick review` reads
 each pull request whole, in one request of up to 60 files or 120,000 tokens, and
 a critique then grades each finding against the code it cites. `nitpick
 deep-review` adds two agents that read the repository over several turns before

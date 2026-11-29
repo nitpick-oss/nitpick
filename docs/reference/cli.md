@@ -21,8 +21,8 @@ from "could not run" (2). Use `-dry-run` with
 | You want to… | Start with |
 | --- | --- |
 | Review the change you are about to commit | [`review`](#review) |
-| Review a change where a missed defect is expensive, at 2.5 times the cost in the benchmark | [`deep-review`](#deep-review) |
-| Get a quick first pass on a pull request | [`fast-review`](#fast-review) |
+| Review a change where a missed defect is expensive: +26% F1 for about +150% cost and +60% time over `review`, in the benchmark | [`deep-review`](#deep-review) |
+| Get a quick first pass on a pull request. No benchmark figure for it exists, and it is not an approval path | [`fast-review`](#fast-review) |
 | Assess a whole repository or a focused directory | [`full-review`](#full-review) or [`repo-score`](#repo-score) |
 | Enforce conventions, commits, security, or prose in CI | [`repo-standards`](#repo-standards), [`commits`](#commits), [`security`](#security), or [`slop`](#slop) |
 | Move to a newer release, or check whether there is one | [`upgrade`](#upgrade) |
@@ -91,7 +91,7 @@ is `false`. None of this applies under the engineering profile, chosen with
 critique, because it packs its design tasks by those limits. `review.votes` reviews each batch several times and keeps
 what a majority reports; it is off, because three runs cost 2.5 times as much and
 no measured difference separated them from one. See [Choosing between review and
-deep-review](../usage.md#choosing-between-review-and-deep-review).
+deep-review](../usage.md#choosing-between-fast-review-review-and-deep-review).
 
 | Flag | Meaning |
 | --- | --- |

@@ -29,8 +29,8 @@ export OPENROUTER_API_KEY=sk-or-...
 
 nitpick init            # writes .nitpick.yaml for this repository
 nitpick review          # reviews your uncommitted changes
-nitpick fast-review     # changed diffs, top ten findings
-nitpick deep-review     # agents that read the repository: 2.5 times the cost, 1.6 times the time of review in the benchmark
+nitpick fast-review     # changed diffs, top ten findings; not benchmarked, not for approval
+nitpick deep-review     # agents read the repository: +26% F1 over review for about +150% cost and +60% time, in the benchmark
 ```
 
 The script puts `nitpick` in `~/.local/bin` (`INSTALL_DIR` changes that), never
