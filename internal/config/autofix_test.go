@@ -30,7 +30,7 @@ func TestAutofixIsOffByDefaultAndEveryLimitHasASafeDefault(t *testing.T) {
 func TestAnAutofixSectionIsReadWithEveryKey(t *testing.T) {
 	a, err := autofixFor(t, `    enabled: true
     min_severity: warning
-    classes: [bug, security]
+    classes: [correctness, security]
     max_findings: 7
     use_model: true
     max_attempts: 3
@@ -51,16 +51,27 @@ func TestAnAutofixSectionIsReadWithEveryKey(t *testing.T) {
 
 func TestAnAutofixSectionThatCouldNotWorkIsRefusedAtLoadWithTheKeyNamed(t *testing.T) {
 	for name, tc := range map[string]struct{ body, want string }{
-		"a severity that does not exist": {"    min_severity: severe\n", "min_severity"},
-		"negative findings":              {"    max_findings: -1\n", "must not be negative"},
-		"negative lines":                 {"    max_changed_lines: -5\n", "must not be negative"},
-		"too many attempts":              {"    max_attempts: 9\n", "max_attempts"},
-		"an empty denied path":           {"    denied_paths: [\"\"]\n", "denied_paths"},
-		"a key that is not one":          {"    enable: true\n", "enable"},
+		"a severity that does not exist":  {"    min_severity: severe\n", "min_severity"},
+		"negative findings":               {"    max_findings: -1\n", "must not be negative"},
+		"negative lines":                  {"    max_changed_lines: -5\n", "must not be negative"},
+		"too many attempts":               {"    max_attempts: 9\n", "max_attempts"},
+		"an empty denied path":            {"    denied_paths: [\"\"]\n", "denied_paths"},
+		"a key that is not one":           {"    enable: true\n", "enable"},
+		"a class nothing is published as": {"    classes: [bug]\n", "classes"},
 	} {
 		_, err := autofixFor(t, tc.body)
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: err = %v, want it to mention %q", name, err, tc.want)
 		}
+	}
+}
+
+func TestAKnownClassIsAcceptedInAnyCase(t *testing.T) {
+	a, err := autofixFor(t, "    classes: [Security, correctness]\n")
+	if err != nil {
+		t.Fatalf("known classes were refused: %v", err)
+	}
+	if len(a.Classes) != 2 {
+		t.Errorf("classes = %v", a.Classes)
 	}
 }

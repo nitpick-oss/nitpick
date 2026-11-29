@@ -362,9 +362,9 @@ func enforce(g Guards, original, work, fixedBy map[string]string, cands []Candid
 			}
 		}
 		if len(revert) == 0 && len(changed) > 0 {
-			sort.Strings(changed)
-			last := changed[len(changed)-1]
-			revert[last] = v.Error()
+			// The set is over a limit and no one file is. Candidates come most severe
+			// first, so the file of the last one still standing is the one to give up.
+			revert[leastSevereChanged(cands, changed, fixedBy)] = v.Error()
 		}
 		if len(revert) == 0 {
 			return
@@ -407,7 +407,7 @@ func modelPass(ctx context.Context, d Deps, cands []Candidate, work map[string]s
 	reasons := map[string]string{}
 	for _, c := range cands {
 		key := c.key()
-		if _, changed := res.Edits[c.Finding.Path]; changed {
+		if edit, named := res.Edits[c.Finding.Path]; named && edit != work[c.Finding.Path] {
 			by[key] = "model"
 			continue
 		}
@@ -452,4 +452,21 @@ func (r Report) Summary() string {
 		fmt.Fprintf(&b, "  not selected: %s:%d: %s\n", s.Path, s.Line, s.Reason)
 	}
 	return b.String()
+}
+
+// leastSevereChanged is the changed file to revert first: that of the last candidate, in
+// severity order, that a fix is standing for. A file no candidate names is the last by
+// name, so the choice never depends on map order.
+func leastSevereChanged(cands []Candidate, changed []string, fixedBy map[string]string) string {
+	in := map[string]bool{}
+	for _, p := range changed {
+		in[p] = true
+	}
+	for i := len(cands) - 1; i >= 0; i-- {
+		if _, standing := fixedBy[cands[i].key()]; standing && in[cands[i].Finding.Path] {
+			return cands[i].Finding.Path
+		}
+	}
+	sort.Strings(changed)
+	return changed[len(changed)-1]
 }

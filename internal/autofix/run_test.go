@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -410,4 +411,51 @@ func TestEveryOutcomeIsDistinctAndTheSummaryNamesEachFinding(t *testing.T) {
 	if len(seen) != 4 {
 		t.Error("two outcomes are the same text")
 	}
+}
+
+func TestAModelEditThatLeavesTheFileAsItWasDoesNotCountAsAFix(t *testing.T) {
+	w := &world{files: map[string]string{"a.go": "package a\n"}}
+	w.model = func(r fix.Request) (fix.Result, error) {
+		return fix.Result{Edits: map[string]string{"a.go": r.Files["a.go"]}}, nil
+	}
+	rep := run(t, w, Policy{UseModel: true}, plain("a.go", 1))
+	if rep.Outcome == Proposed || len(rep.Fixed) != 0 {
+		t.Fatalf("an unchanged file was reported as fixed: %+v", rep)
+	}
+	if len(rep.Unfixed) != 1 {
+		t.Errorf("unfixed = %+v, want the finding listed with a reason", rep.Unfixed)
+	}
+}
+
+func TestWhenTheSetIsOverALimitTheLeastSevereFindingsFileIsGivenUpFirst(t *testing.T) {
+	files := map[string]string{"a.go": "x\n", "b.go": "x\n", "z.go": "x\n"}
+	severe := suggest("z.go", 1, "y")
+	severe.Severity = "critical"
+	minor := suggest("a.go", 1, "y")
+	minor.Severity = "info"
+	mid := suggest("b.go", 1, "y")
+	w := &world{files: files}
+	d := w.deps()
+	d.Guards.MaxFiles = 2
+	// Most severe first, as Select orders them. By name z.go is last, so a name-ordered
+	// revert would drop the critical finding and keep the info one.
+	rep, err := Run(context.Background(), Policy{}, []Candidate{severe, mid, minor}, nil, d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := rep.Edits["z.go"]; !ok {
+		t.Errorf("the critical finding's file was given up: %v", keys(rep.Edits))
+	}
+	if _, ok := rep.Edits["a.go"]; ok {
+		t.Errorf("the info finding's file was kept over a more severe one: %v", keys(rep.Edits))
+	}
+}
+
+func keys(m map[string]string) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
 }

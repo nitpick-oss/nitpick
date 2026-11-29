@@ -18,7 +18,7 @@ type Autofix struct {
 	// info or nit. Empty means error.
 	MinSeverity string `yaml:"min_severity"`
 
-	// Classes limits the fix to findings of these classes, such as bug or security.
+	// Classes limits the fix to findings of these classes, such as correctness or security.
 	// Empty means every class.
 	Classes []string `yaml:"classes"`
 
@@ -65,6 +65,11 @@ func (a Autofix) validate() []error {
 	if sev := strings.ToLower(strings.TrimSpace(a.MinSeverity)); sev != "" && !autofixSeverities[sev] {
 		errs = append(errs, fmt.Errorf("review.autofix.min_severity %q must be critical, error, warning, info or nit", a.MinSeverity))
 	}
+	for _, c := range a.Classes {
+		if !knownClass(c) {
+			errs = append(errs, fmt.Errorf("review.autofix.classes %q is not a finding class (one of %s); a class that matches nothing would fix nothing", c, classList()))
+		}
+	}
 	if a.MaxFindings < 0 || a.MaxFiles < 0 || a.MaxChangedLines < 0 || a.MaxPerPullRequest < 0 {
 		errs = append(errs, fmt.Errorf("review.autofix limits must not be negative"))
 	}
@@ -85,4 +90,22 @@ func (a Autofix) PerPullRequest() int {
 		return 3
 	}
 	return a.MaxPerPullRequest
+}
+
+func knownClass(name string) bool {
+	n := strings.ToLower(strings.TrimSpace(name))
+	for _, c := range Classes() {
+		if string(c) == n {
+			return true
+		}
+	}
+	return false
+}
+
+func classList() string {
+	names := make([]string, 0, len(Classes()))
+	for _, c := range Classes() {
+		names = append(names, string(c))
+	}
+	return strings.Join(names, ", ")
 }

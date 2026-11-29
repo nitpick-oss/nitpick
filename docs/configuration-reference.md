@@ -1373,7 +1373,7 @@ MaxSeverity is the highest published severity still eligible for the residual ju
 ### `review.autofix.classes`
 
 list of string, default `none`.
-Classes limits the fix to findings of these classes, such as bug or security. Empty means every class.
+Classes limits the fix to findings of these classes, such as correctness or security. Empty means every class.
 
 ### `review.autofix.denied_paths`
 

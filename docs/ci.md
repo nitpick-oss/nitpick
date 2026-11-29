@@ -411,7 +411,7 @@ review:
   autofix:
     enabled: true
     min_severity: error        # fix errors and criticals only
-    classes: [bug, security]
+    classes: [correctness, security]
     max_findings: 5
     use_model: false           # only the replacement a finding already carries
     require_checks: true       # the default: propose only what the checks passed

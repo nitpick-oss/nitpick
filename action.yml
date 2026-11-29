@@ -497,9 +497,12 @@ runs:
           if [ -n "$NITPICK_CONFIG" ] && [ -f "$GITHUB_WORKSPACE/$NITPICK_CONFIG" ]; then
             fix+=(-config "$NITPICK_CONFIG")
           fi
-          if [ -n "$PR_NUMBER" ]; then
-            fix+=(-pr "$PR_NUMBER")
+          if [ -z "$PR_NUMBER" ]; then
+            echo "::error::nitpick: autofix needs pr-number, the pull request whose findings it fixes"
+            echo "result=error" >> "$GITHUB_OUTPUT"
+            exit 2
           fi
+          fix+=(-pr "$PR_NUMBER")
           if [ "$NITPICK_DRY_RUN" = "true" ]; then
             fix+=(-dry-run)
           fi
