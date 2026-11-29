@@ -282,6 +282,9 @@ func TestAChangeThatFailsTheChecksGoesBackWithWhatTheyPrintedAndNeverReachesTheC
 	if !strings.Contains(p.implemented[1].Feedback, "parse_test.go:9: want error") {
 		t.Errorf("the retry was not given what the checks printed: %q", p.implemented[1].Feedback)
 	}
+	if !strings.Contains(strings.Join(rep.Trail, "\n"), "round 1: the checks failed: parse_test.go:9: want error") {
+		t.Errorf("the trail does not say why the round failed: %v", rep.Trail)
+	}
 }
 
 func TestTheImplementerMayAddATestButNotWeakenOneAndAWeakenedTestIsSentBackWithoutTheCriticSeeingIt(t *testing.T) {
@@ -434,5 +437,64 @@ func TestMoreThanFourRoundsIsRefused(t *testing.T) {
 	}
 	if err := (Policy{MaxRounds: 4}).Validate(); err != nil {
 		t.Errorf("max_rounds 4 was refused: %v", err)
+	}
+}
+
+func TestAFileTheImplementerLeavesAloneIsNotADeclineOfTheFindingItPointsAt(t *testing.T) {
+	// What a strong model did: the cause was in parse.go, so it fixed that and noted that
+	// the finding's own file needed no change. The critic accepted the fix.
+	p := &play{
+		diagnosis: confirm("parse.go"),
+		impls: []func(fix.Request) (fix.Result, error){func(r fix.Request) (fix.Result, error) {
+			res, err := editing(map[string]string{"parse.go": "fixed\n"}, nil)(r)
+			res.Skipped = map[string]string{"server.go": "server.go is correct and stays unchanged"}
+			return res, err
+		}},
+		crits: []func(fix.CritiqueRequest) (fix.Critique, error){accepting},
+	}
+	_, d := pipelineWorld(t, p)
+	rep, err := Run(context.Background(), agentic, []Candidate{plain("server.go", 1)}, nil, d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Outcome != Proposed || rep.Edits["parse.go"] != "fixed\n" || len(rep.Fixed) != 1 {
+		t.Fatalf("an accepted fix was dropped because the implementer left the finding's own file alone: %+v", rep)
+	}
+}
+
+func TestAFindingTheImplementerDeclinesByNumberIsLeftWhileTheOtherIsFixed(t *testing.T) {
+	p := &play{
+		diagnosis: fix.Diagnosis{Judgements: []fix.Judgement{
+			{Index: 1, Verdict: fix.Confirmed, Reason: "first is real", Files: []string{"parse.go"}},
+			{Index: 2, Verdict: fix.Confirmed, Reason: "second is real", Files: []string{"z.go"}},
+		}},
+		impls: []func(fix.Request) (fix.Result, error){func(r fix.Request) (fix.Result, error) {
+			res, err := editing(map[string]string{"parse.go": "fixed\n"}, nil)(r)
+			res.Declined = map[int]string{2: "the caller is outside the checkout"}
+			return res, err
+		}},
+		crits: []func(fix.CritiqueRequest) (fix.Critique, error){accepting},
+	}
+	w, d := pipelineWorld(t, p)
+	w.files["z.go"] = "z\n"
+	rep, err := Run(context.Background(), agentic, []Candidate{plain("server.go", 1), plain("z.go", 1)}, nil, d)
+	if err != nil || rep.Outcome != Proposed {
+		t.Fatalf("outcome %s err %v", rep.Outcome, err)
+	}
+	if len(rep.Fixed) != 1 || rep.Fixed[0].Candidate.Finding.Path != "server.go" {
+		t.Errorf("fixed = %+v, want only the first finding", rep.Fixed)
+	}
+	if len(rep.Unfixed) != 1 || rep.Unfixed[0].Candidate.Finding.Path != "z.go" || !strings.Contains(rep.Unfixed[0].Reason, "the implementer declined: the caller is outside the checkout") {
+		t.Errorf("unfixed = %+v, want the second finding with the implementer's reason", rep.Unfixed)
+	}
+}
+
+func TestTheFailingLineOfCheckOutputIsTheOneThatNamesAFailure(t *testing.T) {
+	out := "# example.com/x\nbackoff_test.go:14:31: undefined: time\nFAIL\texample.com/x [build failed]\n"
+	if got := failingLine(out); got != "backoff_test.go:14:31: undefined: time" {
+		t.Errorf("failingLine = %q", got)
+	}
+	if got := failingLine("\n\nsomething odd\n"); got != "something odd" {
+		t.Errorf("with no failure named, failingLine = %q, want the first line", got)
 	}
 }

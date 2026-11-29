@@ -119,9 +119,11 @@ func pipeline(ctx context.Context, p Policy, d Deps, remaining []Candidate, orig
 			return leave("the implementer could not run: " + err.Error())
 		}
 		base, cand, before, edited := applyImplementation(original, work, res)
+		// A decline names a finding by its number. The file that fixes a finding is often not
+		// the one it points at, so a path would count a file left alone as a refusal.
 		declined := map[string]string{}
-		for _, c := range confirmed {
-			if why, ok := res.Skipped[c.Finding.Path]; ok {
+		for i, c := range confirmed {
+			if why, ok := res.Declined[i+1]; ok {
 				declined[c.key()] = "the implementer declined: " + strings.TrimSpace(why)
 			}
 		}
@@ -139,7 +141,7 @@ func pipeline(ctx context.Context, p Policy, d Deps, remaining []Candidate, orig
 		}
 		if v := d.Guards.CheckTestEdits(before, cand, p.AddTests); v != nil {
 			// A test it may not touch is something it can put right.
-			feedback = "A rule refused your change: " + v.Error()
+			feedback = "A rule refused your change: " + v.Error() + ". You may add lines to a test file, including to its imports. Keep every other line that is there."
 			rep.trail("round %d: refused: %s", round, v.Error())
 			continue
 		}
@@ -158,7 +160,7 @@ func pipeline(ctx context.Context, p Policy, d Deps, remaining []Candidate, orig
 		}
 		if verdict.Ran && !verdict.Passed {
 			feedback = "The checks failed on your change:\n" + verdict.Detail
-			rep.trail("round %d: the checks failed", round)
+			rep.trail("round %d: the checks failed: %s", round, failingLine(verdict.Detail))
 			continue
 		}
 		checks := "No check could be run on this change, so nothing but your reading shows that it works."
@@ -275,4 +277,23 @@ func short(s string, n int) string {
 		s = s[:n] + "..."
 	}
 	return s
+}
+
+// failingLine is the first line of check output that names a failure, or the first line at
+// all, so the trail says why a round failed.
+func failingLine(detail string) string {
+	first := ""
+	for _, line := range strings.Split(detail, "\n") {
+		t := strings.TrimSpace(line)
+		if t == "" {
+			continue
+		}
+		if first == "" {
+			first = t
+		}
+		if l := strings.ToLower(t); strings.Contains(l, "fail") || strings.Contains(l, "error") || strings.Contains(l, "undefined") || strings.Contains(l, "panic") {
+			return short(t, 160)
+		}
+	}
+	return short(first, 160)
 }

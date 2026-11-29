@@ -261,3 +261,32 @@ func TestAFileOverTheSizeLimitIsRefusedWithTheBudgetToSpare(t *testing.T) {
 		t.Error("a refused file counts as read")
 	}
 }
+
+func TestAFindingIsDeclinedByNumberAndAnOutOfRangeNumberIsDropped(t *testing.T) {
+	repo := &memRepo{files: map[string]string{}}
+	m := &scripted{steps: []func([]llms.Message) *llms.Response{
+		tools(call("1", "submit_fix", `{"files":[],"skipped":[{"finding":1,"reason":"cannot see the caller"},{"finding":7,"reason":"not a finding"},{"finding":0,"reason":"zero"}]}`)),
+	}}
+	res, err := Implement(context.Background(), clientFor(m), repo, request(), AgentLimits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Declined) != 1 || res.Declined[1] != "cannot see the caller" {
+		t.Errorf("declined = %v, want only finding 1", res.Declined)
+	}
+}
+
+func TestAFileTheImplementerNamesInSkippedIsNotTakenForADeclinedFinding(t *testing.T) {
+	// A path in skipped, which the old schema allowed, does not decline any finding.
+	repo := &memRepo{files: map[string]string{}}
+	m := &scripted{steps: []func([]llms.Message) *llms.Response{
+		tools(call("1", "submit_fix", `{"files":[],"skipped":[{"path":"server.go","reason":"unchanged"}]}`)),
+	}}
+	res, err := Implement(context.Background(), clientFor(m), repo, request(), AgentLimits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Declined) != 0 {
+		t.Errorf("a path was taken for a finding number: %v", res.Declined)
+	}
+}

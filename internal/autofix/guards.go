@@ -121,7 +121,7 @@ func (g Guards) CheckTestEdits(before, after map[string]string, additions bool) 
 			return &Violation{Guard: "tests", Path: p, Why: "the change edits a test file, which this pass may not do"}
 		}
 		if !onlyAdditions(before[p], after[p]) {
-			return &Violation{Guard: "tests", Path: p, Why: "the change alters or removes a line of a test file. It may only add to one"}
+			return &Violation{Guard: "tests", Path: p, Why: "the change alters or removes a line of a test file other than its imports. It may only add to one"}
 		}
 	}
 	return nil
@@ -148,10 +148,12 @@ func isTestPath(p string) bool {
 	return false
 }
 
-// onlyAdditions reports whether every line of old is still in new, in the same order, so
-// that the change only inserts lines.
+// onlyAdditions reports whether every significant line of old is still in new, in the same
+// order, so that the change only inserts lines. Import lines are not significant: a test
+// that needs a new import has to rewrite the import list, and every language keeps it at
+// the top of the file. What counts is that no assertion, call or test is changed or removed.
 func onlyAdditions(old, new string) bool {
-	o, n := strings.Split(strings.TrimSuffix(old, "\n"), "\n"), strings.Split(strings.TrimSuffix(new, "\n"), "\n")
+	o, n := significant(old), significant(new)
 	i := 0
 	for _, line := range n {
 		if i < len(o) && line == o[i] {
@@ -159,6 +161,31 @@ func onlyAdditions(old, new string) bool {
 		}
 	}
 	return i == len(o)
+}
+
+// isImport reports whether a trimmed line brings a name into scope from elsewhere.
+func isImport(t string) bool {
+	for _, prefix := range []string{"import ", "import(", "import\t", "from ", "use "} {
+		if strings.HasPrefix(t, prefix) {
+			return true
+		}
+	}
+	return strings.Contains(t, "require(")
+}
+
+// significant is the lines of text that a change must not touch: not blank and not an
+// import. A line keeps its indentation, since in some languages that is meaning.
+func significant(text string) []string {
+	var out []string
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimRight(line, " \t\r")
+		t := strings.TrimSpace(line)
+		if t == "" || isImport(t) {
+			continue
+		}
+		out = append(out, line)
+	}
+	return out
 }
 
 func (g Guards) checkPath(p string) *Violation {

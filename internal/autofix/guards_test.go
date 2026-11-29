@@ -191,10 +191,52 @@ func TestOnlyAnInsertionIsAnAdditionAndAChangeARemovalOrAReorderingIsNot(t *test
 		"an assertion weakened":               {strings.Replace(old, "check(2)", "check(0)", 1), false},
 		"an assertion replaced and one added": {strings.Replace(old, "\tcheck(2)\n", "\tcheck(9)\n", 1) + "\nfunc C() {}\n", false},
 		"two functions swapped":               {"func B() {\n\tcheck(2)\n}\n\nfunc A() {\n\tcheck(1)\n}\n", false},
+		"a whole test removed":                {"func A() {\n\tcheck(1)\n}\n", false},
+		"indentation changed":                 {strings.Replace(old, "\tcheck(2)", "    check(2)", 1), false},
 	} {
 		if got := onlyAdditions(old, tc.new); got != tc.want {
 			t.Errorf("%s: onlyAdditions = %v, want %v", name, got, tc.want)
 		}
+	}
+}
+
+func TestATestThatNeedsANewImportMayRewriteTheImportListWithoutWeakeningAnything(t *testing.T) {
+	goOld := "package p\n\nimport \"testing\"\n\nfunc TestA(t *testing.T) {\n\tcheck(1)\n}\n"
+	goNew := "package p\n\nimport (\n\t\"testing\"\n\t\"time\"\n)\n\nfunc TestA(t *testing.T) {\n\tcheck(1)\n}\n\nfunc TestB(t *testing.T) {\n\t_ = time.Second\n}\n"
+	pyOld := "import os\n\ndef test_a():\n    assert os.sep\n"
+	pyNew := "import os\nimport time\n\ndef test_a():\n    assert os.sep\n\ndef test_b():\n    assert time.time()\n"
+	jsOld := "const a = require('a')\ntest('x', () => {\n  expect(a).toBe(1)\n})\n"
+	jsNew := "const a = require('a')\nconst b = require('b')\ntest('x', () => {\n  expect(a).toBe(1)\n})\n\ntest('y', () => {\n  expect(b).toBe(2)\n})\n"
+	for name, tc := range map[string][2]string{"go": {goOld, goNew}, "python": {pyOld, pyNew}, "javascript": {jsOld, jsNew}} {
+		if !onlyAdditions(tc[0], tc[1]) {
+			t.Errorf("%s: adding a test that needs a new import was refused", name)
+		}
+	}
+	// An import line that is edited in place, in each language's own form.
+	body := "\nfn a() {\n    assert_eq!(1, 1);\n}\n"
+	for name, tc := range map[string][2]string{
+		"rust":       {"use std::fmt;\n" + body, "use std::{fmt, time};\n" + body + "\nfn b() {\n    let _ = time::Duration::ZERO;\n}\n"},
+		"python":     {"from os import path\n\ndef test_a():\n    assert path\n", "from os import path, sep\n\ndef test_a():\n    assert path\n\ndef test_b():\n    assert sep\n"},
+		"csharp":     {"using System;\n\nclass T {\n    void A() { Assert(1); }\n}\n", "using System;\nusing System.Linq;\n\nclass T {\n    void A() { Assert(1); }\n    void B() { Assert(2); }\n}\n"},
+		"c":          {"#include <stdio.h>\n\nvoid a() {\n    check(1);\n}\n", "#include <stdio.h>\n#include <string.h>\n\nvoid a() {\n    check(1);\n}\n\nvoid b() {\n    check(2);\n}\n"},
+		"javascript": {"import a from 'a'\ntest('x', () => {\n  expect(a).toBe(1)\n})\n", "import a, { b } from 'a'\ntest('x', () => {\n  expect(a).toBe(1)\n})\n\ntest('y', () => {\n  expect(b).toBe(2)\n})\n"},
+	} {
+		if !onlyAdditions(tc[0], tc[1]) {
+			t.Errorf("%s: editing an import line for a new test was refused", name)
+		}
+	}
+	// A Go block import that gains a line keeps every line it had.
+	block := "package p\n\nimport (\n\t\"testing\"\n)\n\nfunc TestA(t *testing.T) {\n\tcheck(1)\n}\n"
+	if !onlyAdditions(block, strings.Replace(block, "\t\"testing\"\n", "\t\"testing\"\n\t\"time\"\n", 1)+"\nfunc TestB(t *testing.T) {\n\t_ = time.Second\n}\n") {
+		t.Error("adding an import to a Go import block was refused")
+	}
+	// Rewriting the imports does not license touching what the file checks.
+	if onlyAdditions(goOld, strings.Replace(goNew, "check(1)", "check(0)", 1)) {
+		t.Error("a weakened assertion was allowed because the imports changed too")
+	}
+	// A line that only looks like an import is still a line.
+	if onlyAdditions("func A() {\n\tuse(1)\n}\n", "func A() {\n}\n") {
+		t.Error("removing a call named use was taken for removing an import")
 	}
 }
 

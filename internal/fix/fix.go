@@ -82,6 +82,11 @@ type Result struct {
 	// none. Silence is a result that needs proving.
 	Skipped map[string]string
 
+	// Declined is the findings the implementer declined, by number from 1, with why. A
+	// decline names a finding and not a file, because the file that fixes a finding is
+	// often not the one it points at. It is nil for Apply.
+	Declined map[int]string
+
 	// Seen is every file the model was given or read, as it was. It is set by Investigate
 	// and nil for Apply, which sees only the files it was handed. An edit to a file in
 	// Seen is one the model made knowing what it replaced.
