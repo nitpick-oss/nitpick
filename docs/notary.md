@@ -1,9 +1,11 @@
 # Notary
 
-A notary keeps the model answers of a review, so the same inputs replay them
-with no model call, and a review that was interrupted asks only for what is
-missing. It is a component of the [nitpick server](server.md), `nitpick-server`,
-and a client built into `nitpick review`, `fast-review` and `deep-review`.
+The notary stores the model's answers to a review. Run the same review again and
+it reads the answers back instead of calling the model. Stop a review halfway and
+the next run asks only for the answers that are missing.
+
+The notary runs inside [nitpick-server](server.md). `nitpick review`,
+`fast-review` and `deep-review` reach it with a client that is built in.
 
 ## Moving from nitpick-notary
 
