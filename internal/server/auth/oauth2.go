@@ -44,7 +44,7 @@ type OAuth2Config struct {
 	// SubjectField is the field of the user object that holds a stable id, never a name
 	// the person can change. Default "id".
 	SubjectField string
-	// NameField is what to show. Default "name", then the directory field.
+	// NameField is what to show. Default "name"; when the field is empty the login is used.
 	NameField string
 	// DirectoryField is the field of the user object that a SCIM directory knows the
 	// person by. Empty means none: the directory is asked by the provider's id, which no

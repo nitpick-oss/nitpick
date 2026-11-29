@@ -282,10 +282,12 @@ func (c *fileConfig) components() []string {
 	return c.Components
 }
 
-// grantsRole reports whether any role rule gives the role to someone.
+// grantsRole reports whether any role rule gives the role to someone. A deny rule takes
+// the role away, so it does not count: a file that only denies admin leaves no one able
+// to use the admin API.
 func (c *fileConfig) grantsRole(role string) bool {
 	for _, r := range c.Roles {
-		if r.Role == role {
+		if r.Role == role && !r.Deny {
 			return true
 		}
 	}
