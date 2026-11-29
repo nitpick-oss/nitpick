@@ -26,9 +26,9 @@ type Deps struct {
 	Read func(ctx context.Context, path string) (string, error)
 	// Model rewrites files for findings. Nil means no model is available.
 	Model func(ctx context.Context, r fix.Request) (fix.Result, error)
-	// Agent is Model with the repository to read. It is tried once, for what Model could
-	// not fix, when Policy.Agentic is set. Nil means no agent is available.
-	Agent func(ctx context.Context, r fix.Request) (fix.Result, error)
+	// Roles are the reviewer, implementer and critic. Policy.Agentic sends a finding with no
+	// suggestion through them in place of Model. Nil means no agent is available.
+	Roles *Roles
 	// Verify runs the checks against the candidate edits (path to new content). Nil means
 	// no checks are configured.
 	Verify func(ctx context.Context, edits map[string]string) (Verdict, error)
@@ -80,6 +80,9 @@ type Report struct {
 	Checked bool
 	// Why is the reason for a Rejected or NothingFixable outcome.
 	Why string
+	// Trail is what the reviewer, implementer, critic and checks each said, in order, so
+	// that a reader of the proposal can see how it was validated.
+	Trail []string
 }
 
 // Run fixes the candidates it can. It makes no write: Edits is what a proposal would
@@ -110,7 +113,11 @@ func Run(ctx context.Context, p Policy, cands []Candidate, skipped []Skip, d Dep
 	// Then the model, for what is left, with the checks and a bounded number of tries.
 	var passed *Verdict // set when the retry loop already verified the whole change
 	remaining := unfixed(pending, fixedBy)
-	if len(remaining) > 0 && p.UseModel && d.Model != nil {
+	switch {
+	case len(remaining) == 0 || !p.UseModel:
+	case p.Agentic && d.Roles.complete():
+		remaining, passed = pipeline(ctx, p, d, remaining, original, work, fixedBy, &rep)
+	case !p.Agentic && d.Model != nil:
 		var err error
 		if remaining, passed, err = tryModel(ctx, p, d, remaining, original, work, fixedBy, &rep); err != nil {
 			return rep, err
@@ -167,7 +174,9 @@ func whyLeft(p Policy, d Deps, tried string) string {
 		return tried
 	case !p.UseModel:
 		return "it carries no suggestion to apply, and the model is not enabled"
-	case d.Model == nil:
+	case p.Agentic && !d.Roles.complete():
+		return "it carries no suggestion to apply, and no reviewer, implementer and critic are configured"
+	case !p.Agentic && d.Model == nil:
 		return "it carries no suggestion to apply, and no fix model is configured"
 	}
 	return "the model produced no change for it"
@@ -241,127 +250,14 @@ func tryModel(ctx context.Context, p Policy, d Deps, remaining []Candidate, orig
 		for path, content := range cand {
 			work[path] = content
 		}
-		var passed *Verdict
-		if verdict.Ran {
-			passed = &verdict
-		}
-		left := unfixed(remaining, fixedBy)
-		if len(left) > 0 && p.Agentic && d.Agent != nil {
-			rest, v := agentPass(ctx, d, left, original, work, fixedBy, joinReasons(reasons), rep)
-			if v != nil {
-				passed = v
-			}
-			rep.Unfixed = append(rep.Unfixed, withReasons(rest, reasons, nil)...)
-			return nil, passed, nil
-		}
 		rep.Unfixed = append(rep.Unfixed, withReasons(remaining, reasons, by)...)
-		return nil, passed, nil
+		if verdict.Ran {
+			return nil, &verdict, nil
+		}
+		return nil, nil, nil
 	}
 	rep.Why = fmt.Sprintf("the checks failed after %d attempt(s)", p.maxAttempts())
-	if p.Agentic && d.Agent != nil {
-		rest, v := agentPass(ctx, d, remaining, original, work, fixedBy, feedback, rep)
-		if len(rest) == 0 {
-			rep.Why = ""
-		}
-		return rest, v, nil
-	}
 	return remaining, nil, nil
-}
-
-// joinReasons is why the model declined, as a hint for the agent that tries next.
-func joinReasons(reasons map[string]string) string {
-	var parts []string
-	for _, why := range reasons {
-		parts = append(parts, why)
-	}
-	sort.Strings(parts)
-	return strings.Join(parts, "\n")
-}
-
-// agentPass gives what the fast pass left to an agent that reads the repository. It
-// returns what is still unfixed and, when the change it made passed the checks, the
-// verdict that covers the whole change.
-//
-// An edit to a file the agent read but the candidates did not name is accepted, since a
-// defect's cause is often in another file. That file enters original and work only when
-// the change is kept. The same guards and the same checks apply as to any fix, and the
-// agent gets one attempt: a second would be a second chance to guess.
-//
-// A fix that touches other files cannot be tied to one finding, so every finding the
-// agent was given and did not decline counts as fixed by it.
-func agentPass(ctx context.Context, d Deps, left []Candidate, original, work, fixedBy map[string]string, feedback string, rep *Report) ([]Candidate, *Verdict) {
-	files := map[string]string{}
-	findings := make([]fix.Finding, 0, len(left))
-	for _, c := range left {
-		files[c.Finding.Path] = work[c.Finding.Path]
-		findings = append(findings, c.Finding)
-	}
-	rep.Attempts++
-	res, err := d.Agent(ctx, fix.Request{Findings: findings, Files: files, Feedback: feedback})
-	if err != nil {
-		rep.Why = "the investigation failed: " + err.Error()
-		return left, nil
-	}
-	base := copyFiles(original)
-	cand := copyFiles(work)
-	edited := 0
-	for p, content := range res.Edits {
-		seen, ok := res.Seen[p]
-		if !ok {
-			continue
-		}
-		if _, have := base[p]; !have {
-			base[p], cand[p] = seen, seen
-		}
-		if cand[p] != content {
-			cand[p] = content
-			edited++
-		}
-	}
-	declined := map[string]string{}
-	for _, c := range left {
-		if why, ok := res.Skipped[c.Finding.Path]; ok {
-			declined[c.key()] = "the agent declined: " + strings.TrimSpace(why)
-		}
-	}
-	if edited == 0 {
-		rep.Why = "the agent made no change"
-		return left, nil
-	}
-	if v := d.Guards.Check(base, cand); v != nil {
-		rep.Unfixed = append(rep.Unfixed, itemsFor(left, "the fix was refused: "+v.Error())...)
-		return nil, nil
-	}
-	verdict := Verdict{}
-	if d.Verify != nil {
-		if verdict, err = d.Verify(ctx, diffEdits(base, cand)); err != nil {
-			rep.Why = "the checks could not run on the agent's change: " + err.Error()
-			return left, nil
-		}
-	}
-	if verdict.Ran && !verdict.Passed {
-		rep.Why = "the checks failed on the agent's change"
-		return left, nil
-	}
-	var rest []Candidate
-	for _, c := range left {
-		if _, no := declined[c.key()]; no {
-			rest = append(rest, c)
-			continue
-		}
-		fixedBy[c.key()] = "agent"
-	}
-	for p, c := range cand {
-		if _, have := original[p]; !have {
-			original[p] = base[p]
-		}
-		work[p] = c
-	}
-	rep.Why = ""
-	if verdict.Ran {
-		return rest, &verdict
-	}
-	return rest, nil
 }
 
 // reject moves everything that was fixed to unfixed, with the reason, and empties Edits.
@@ -566,6 +462,9 @@ func (r Report) Summary() string {
 	}
 	for _, s := range r.Skipped {
 		fmt.Fprintf(&b, "  not selected: %s:%d: %s\n", s.Path, s.Line, s.Reason)
+	}
+	for _, line := range r.Trail {
+		fmt.Fprintf(&b, "  %s\n", line)
 	}
 	return b.String()
 }

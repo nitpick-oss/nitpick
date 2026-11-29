@@ -162,3 +162,100 @@ func TestContentThatIsNotTextIsRefused(t *testing.T) {
 		}
 	}
 }
+
+func TestTestFilesAreRecognisedByTheConventionsOfTheCommonLanguages(t *testing.T) {
+	for _, p := range []string{"a/b_test.go", "src/test_util.py", "web/x.test.ts", "web/x.spec.js", "spec/models/user_spec.rb",
+		"app/src/test/java/FooTest.java", "tests/helpers.py", "pkg/__tests__/a.js", "Bar/BarTests.cs"} {
+		if !isTestPath(p) {
+			t.Errorf("%q was not taken for a test file", p)
+		}
+	}
+	for _, p := range []string{"a/b.go", "src/util.py", "contest/x.go", "internal/latest.go", "docs/testing.md", "src/attestation.go"} {
+		if isTestPath(p) {
+			t.Errorf("%q was taken for a test file", p)
+		}
+	}
+}
+
+func TestOnlyAnInsertionIsAnAdditionAndAChangeARemovalOrAReorderingIsNot(t *testing.T) {
+	old := "func A() {\n\tcheck(1)\n}\n\nfunc B() {\n\tcheck(2)\n}\n"
+	for name, tc := range map[string]struct {
+		new  string
+		want bool
+	}{
+		"nothing changed":                     {old, true},
+		"a function added at the end":         {old + "\nfunc C() {\n\tcheck(3)\n}\n", true},
+		"a function added in the middle":      {"func A() {\n\tcheck(1)\n}\n\nfunc X() {\n}\n\nfunc B() {\n\tcheck(2)\n}\n", true},
+		"added without a final newline":       {strings.TrimSuffix(old, "\n") + "\nfunc C() {}", true},
+		"an assertion removed":                {strings.Replace(old, "\tcheck(2)\n", "", 1), false},
+		"an assertion weakened":               {strings.Replace(old, "check(2)", "check(0)", 1), false},
+		"an assertion replaced and one added": {strings.Replace(old, "\tcheck(2)\n", "\tcheck(9)\n", 1) + "\nfunc C() {}\n", false},
+		"two functions swapped":               {"func B() {\n\tcheck(2)\n}\n\nfunc A() {\n\tcheck(1)\n}\n", false},
+	} {
+		if got := onlyAdditions(old, tc.new); got != tc.want {
+			t.Errorf("%s: onlyAdditions = %v, want %v", name, got, tc.want)
+		}
+	}
+}
+
+func TestTheImplementerMayAddToATestFileButNotWeakenOneAndMayNotWhenTestsAreOff(t *testing.T) {
+	g := DefaultGuards()
+	before := map[string]string{"a.go": "x\n", "a_test.go": "func TestA() {\n\tcheck(1)\n}\n"}
+	added := map[string]string{"a.go": "y\n", "a_test.go": before["a_test.go"] + "\nfunc TestB() {\n\tcheck(2)\n}\n"}
+	if v := g.CheckTestEdits(before, added, true); v != nil {
+		t.Errorf("an added test was refused: %v", v)
+	}
+	if v := g.CheckTestEdits(before, added, false); v == nil || v.Guard != "tests" || v.Path != "a_test.go" {
+		t.Errorf("with tests off an edit to a test file was allowed: %v", v)
+	}
+	weakened := map[string]string{"a.go": "y\n", "a_test.go": "func TestA() {\n}\n"}
+	if v := g.CheckTestEdits(before, weakened, true); v == nil || v.Guard != "tests" {
+		t.Errorf("a weakened test was allowed: %v", v)
+	}
+	sourceOnly := map[string]string{"a.go": "y\n", "a_test.go": before["a_test.go"]}
+	if v := g.CheckTestEdits(before, sourceOnly, false); v != nil {
+		t.Errorf("a change to source alone was refused by the test rule: %v", v)
+	}
+	// What the implementer changed is the whole question: a test line a suggestion
+	// already changed is not the implementer's.
+	if v := g.CheckTestEdits(weakened, weakened, true); v != nil {
+		t.Errorf("an unchanged test file was refused: %v", v)
+	}
+}
+
+func TestALongTestNameIsNotACredentialInATestFileButARandomStringStillIs(t *testing.T) {
+	g := DefaultGuards()
+	name := "func TestWritingAKeyAgainKeepsItFromBeingEvicted(t *testing.T) {\n}\n"
+	if len(strings.Fields(name)[1]) < 40 {
+		t.Fatal("the test name is not long enough to reach the entropy rule")
+	}
+	if v := g.Check(map[string]string{"c_test.go": "package c\n"}, map[string]string{"c_test.go": "package c\n\n" + name}); v != nil {
+		t.Errorf("a long test name was refused in a test file: %v", v)
+	}
+	// The same line in a source file is still read as a credential: the rule is narrowed
+	// to test files, where the names are written to be long.
+	if v := g.Check(map[string]string{"c.go": "package c\n"}, map[string]string{"c.go": "package c\n\n" + name}); v == nil || v.Guard != "secret" {
+		t.Errorf("a long identifier in a source file was allowed: %v", v)
+	}
+	random := `	token := "kJhGfDsAqWeRtYuIoPlKjHgFdSaZxCvBnMqWeRtYuIoP"` + "\n"
+	if v := g.Check(map[string]string{"c_test.go": "package c\n"}, map[string]string{"c_test.go": "package c\n" + random}); v == nil || v.Guard != "secret" {
+		t.Errorf("a random mixed-case string in a test file was allowed: %v", v)
+	}
+	withDigits := "	k := \"TestWritingAKeyAgainKeepsItFromBeingEvicted0123456789abcdef\"\n"
+	if v := g.Check(map[string]string{"c_test.go": "package c\n"}, map[string]string{"c_test.go": "package c\n" + withDigits}); v == nil || v.Guard != "secret" {
+		t.Errorf("a token with digits in a test file was allowed: %v", v)
+	}
+}
+
+func TestCamelCasedTellsWordsRunTogetherFromRandomLetters(t *testing.T) {
+	for tok, want := range map[string]bool{
+		"TestWritingAKeyAgainKeepsItFromBeingEvicted":  true,
+		"TestAFailureLeavesNoGoroutinesBehindNow":      true,
+		"kJhGfDsAqWeRtYuIoPlKjHgFdSaZxCvBnMqWeRtYuIoP": false,
+		"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijkl":       false,
+	} {
+		if got := camelCased(tok); got != want {
+			t.Errorf("camelCased(%q) = %v, want %v", tok, got, want)
+		}
+	}
+}

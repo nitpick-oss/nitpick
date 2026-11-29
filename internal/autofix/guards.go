@@ -94,11 +94,71 @@ func (g Guards) Check(before, after map[string]string) *Violation {
 		if over || (g.MaxChangedLines > 0 && total > g.MaxChangedLines) {
 			return &Violation{Guard: "lines", Path: p, Why: fmt.Sprintf("more than %d changed lines in all", g.MaxChangedLines)}
 		}
-		if s := addedSecret(old, content); s != "" {
+		if s := addedSecret(old, content, isTestPath(p)); s != "" {
 			return &Violation{Guard: "secret", Path: p, Why: "the edit adds a line that looks like a credential"}
 		}
 	}
 	return nil
+}
+
+// CheckTestEdits is the rule for what the implementer may do to a test file: add to it,
+// and never change or remove what is there. A fix that weakens a test to make it pass has
+// fixed nothing. before is the files as they stood before the implementer, after as it
+// left them. With additions off, any change to a test file is refused.
+//
+// It looks at the implementer's change only. A finding's own suggestion may edit a test
+// line, since a person wrote it as the fix.
+func (g Guards) CheckTestEdits(before, after map[string]string, additions bool) *Violation {
+	var changed []string
+	for p, content := range after {
+		if old, ok := before[p]; ok && old != content && isTestPath(p) {
+			changed = append(changed, p)
+		}
+	}
+	sort.Strings(changed)
+	for _, p := range changed {
+		if !additions {
+			return &Violation{Guard: "tests", Path: p, Why: "the change edits a test file, which this pass may not do"}
+		}
+		if !onlyAdditions(before[p], after[p]) {
+			return &Violation{Guard: "tests", Path: p, Why: "the change alters or removes a line of a test file. It may only add to one"}
+		}
+	}
+	return nil
+}
+
+// isTestPath reports whether a path is a test file by the conventions of the common
+// languages: a name with _test, test_, .test. or .spec., or a directory named for tests.
+func isTestPath(p string) bool {
+	lp := strings.ToLower(p)
+	base := path.Base(lp)
+	switch {
+	case strings.Contains(base, "_test."), strings.HasPrefix(base, "test_"),
+		strings.Contains(base, ".test."), strings.Contains(base, ".spec."), strings.Contains(base, "_spec."),
+		strings.HasSuffix(strings.TrimSuffix(base, path.Ext(base)), "test") && strings.HasSuffix(base, ".java"),
+		strings.HasSuffix(strings.TrimSuffix(base, path.Ext(base)), "tests") && strings.HasSuffix(base, ".cs"):
+		return true
+	}
+	for _, part := range strings.Split(path.Dir(lp), "/") {
+		switch part {
+		case "test", "tests", "__tests__", "spec", "specs":
+			return true
+		}
+	}
+	return false
+}
+
+// onlyAdditions reports whether every line of old is still in new, in the same order, so
+// that the change only inserts lines.
+func onlyAdditions(old, new string) bool {
+	o, n := strings.Split(strings.TrimSuffix(old, "\n"), "\n"), strings.Split(strings.TrimSuffix(new, "\n"), "\n")
+	i := 0
+	for _, line := range n {
+		if i < len(o) && line == o[i] {
+			i++
+		}
+	}
+	return i == len(o)
 }
 
 func (g Guards) checkPath(p string) *Violation {
@@ -156,8 +216,38 @@ func changedLines(old, new string, budget int) (int, bool) {
 
 var pemHeader = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----`)
 
+// longIdentifier is a run of 32 or more letters, which the redactor reads as a credential
+// whenever it has both cases.
+var longIdentifier = regexp.MustCompile(`\b[A-Za-z]{32,}\b`)
+
+// camelCased reports whether a letters-only token reads as words run together: at most 30%
+// of its letters are capitals. A random mixed-case string has about half. Test names that
+// say what they pin, as this repository asks, are this long and this shaped.
+func camelCased(tok string) bool {
+	upper := 0
+	for _, r := range tok {
+		if r >= 'A' && r <= 'Z' {
+			upper++
+		}
+	}
+	return upper*10 <= len(tok)*3
+}
+
+// withoutIdentifiers hides the long CamelCase identifiers of a line from the credential
+// check.
+func withoutIdentifiers(line string) string {
+	return longIdentifier.ReplaceAllStringFunc(line, func(t string) string {
+		if camelCased(t) {
+			return "x"
+		}
+		return t
+	})
+}
+
 // addedSecret returns a line that is in new, looks like a credential, and is not in old.
-func addedSecret(old, new string) string {
+// In a test file a long CamelCase identifier is a test name and not a credential, and a
+// regression test is exactly what an implementer is asked to add.
+func addedSecret(old, new string, testFile bool) string {
 	had := map[string]int{}
 	for _, l := range splitKeep(old) {
 		had[l]++
@@ -167,7 +257,11 @@ func addedSecret(old, new string) string {
 			had[l]--
 			continue
 		}
-		if redact.Secrets(l) != l || pemHeader.MatchString(l) {
+		probe := l
+		if testFile {
+			probe = withoutIdentifiers(l)
+		}
+		if redact.Secrets(probe) != probe || pemHeader.MatchString(l) {
 			return l
 		}
 	}

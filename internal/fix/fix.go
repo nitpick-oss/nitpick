@@ -54,6 +54,14 @@ type Request struct {
 	// the revision the proposal will be parented on.
 	Files map[string]string
 
+	// Diagnosis is the reviewer's account of the findings: which are real, where the cause
+	// is and what a correct fix must satisfy. It is model text derived from untrusted
+	// files, so it goes inside the same markers and is a lead and not a fact.
+	Diagnosis string
+
+	// AddTests lets the implementer add one regression test to an existing test file.
+	AddTests bool
+
 	// Feedback is what the checks printed when an earlier attempt failed them. A build
 	// of the pull request's own code wrote it, so it is as untrusted as the files and
 	// goes inside the same markers. It is empty on a first attempt.
@@ -320,11 +328,18 @@ func userMessage(r Request, marker string) string {
 	var b strings.Builder
 
 	fmt.Fprintf(&b, "The findings to apply:\n%s\n", marker)
-	for _, f := range r.Findings {
-		fmt.Fprintf(&b, "%s:%d\n%s\n\n",
-			bundle.PromptSafe(f.Path), f.Line, strings.TrimSpace(f.Body))
+	for i, f := range r.Findings {
+		fmt.Fprintf(&b, "Finding %d: %s:%d\n%s\n\n",
+			i+1, bundle.PromptSafe(f.Path), f.Line, strings.TrimSpace(f.Body))
 	}
 	fmt.Fprintf(&b, "%s\n\n", marker)
+
+	if r.Diagnosis != "" {
+		fmt.Fprintf(&b, "The reviewer's diagnosis. It is a lead to check against the code, not a fact.\n%s\n%s\n%s\n\n", marker, strings.TrimSpace(r.Diagnosis), marker)
+	}
+	if r.AddTests {
+		b.WriteString("You may add one regression test to an existing test file, after the tests already there.\n\n")
+	}
 
 	if r.Feedback != "" {
 		fmt.Fprintf(&b, "An earlier attempt at these findings was run through the checks and failed them. This is what they printed. Correct what it names, and change nothing else.\n%s\n%s\n%s\n\n", marker, feedbackText(r.Feedback), marker)

@@ -54,21 +54,30 @@ func agentForge() *fakeForge {
 	return f
 }
 
-func TestTheAgentReadsThePullRequestsHeadThroughTheForgeAndFixesAFileTheFindingDoesNotName(t *testing.T) {
+func oneClient(m llms.LLM) roleClients {
+	c := llm.NewClientForTest(m, config.ModelSpec{Provider: "openrouter", Model: "steps"})
+	return roleClients{Review: c, Implement: c, Critic: c}
+}
+
+var headRef = vcs.Ref{Owner: "o", Repo: "r", Number: 7, Head: "head01"}
+
+func serverFinding() fix.Request {
+	return fix.Request{
+		Findings: []fix.Finding{{Path: "server/server.go", Line: 1, Body: "never rejects", Fingerprint: "fp"}},
+		Files:    map[string]string{"server/server.go": "package server\n"},
+	}
+}
+
+func TestTheImplementerReadsThePullRequestsHeadThroughTheForgeAndFixesAFileTheFindingDoesNotName(t *testing.T) {
 	f := agentForge()
 	model := &steps{reply: []*llms.Response{
 		toolCall("1", "read_file", `{"path":"parse/parse.go"}`),
 		toolCall("2", "submit_fix", `{"files":[{"path":"parse/parse.go","content":"package parse\n// fixed\n"}],"skipped":[]}`),
 	}}
-	client := llm.NewClientForTest(model, config.ModelSpec{Provider: "openrouter", Model: "steps"})
-	var out bytes.Buffer
-	agent := agentFor(f, vcs.Ref{Owner: "o", Repo: "r", Number: 7, Head: "head01"}, client, config.Autofix{}, nil, &out)
-	res, err := agent(context.Background(), fix.Request{
-		Findings: []fix.Finding{{Path: "server/server.go", Line: 1, Body: "never rejects", Fingerprint: "fp"}},
-		Files:    map[string]string{"server/server.go": "package server\n"},
-	})
+	roles := rolesFor(f, headRef, oneClient(model), config.Autofix{}, nil, &bytes.Buffer{})
+	res, err := roles.Implement(context.Background(), serverFinding())
 	if err != nil {
-		t.Fatalf("%v\n%s", err, out.String())
+		t.Fatal(err)
 	}
 	if res.Edits["parse/parse.go"] != "package parse\n// fixed\n" || res.Seen["parse/parse.go"] != "package parse\n// broken\n" {
 		t.Errorf("edits %v seen %v", res.Edits, res.Seen)
@@ -78,18 +87,14 @@ func TestTheAgentReadsThePullRequestsHeadThroughTheForgeAndFixesAFileTheFindingD
 	}
 }
 
-func TestTheAgentCannotReadASecretFileAndNeverAsksTheForgeForIt(t *testing.T) {
+func TestNoRoleCanReadASecretFileAndTheForgeIsNeverAskedForIt(t *testing.T) {
 	f := agentForge()
 	model := &steps{reply: []*llms.Response{
 		toolCall("1", "read_file", `{"path":".env"}`),
 		toolCall("2", "submit_fix", `{"files":[{"path":".env","content":"x"}],"skipped":[]}`),
 	}}
-	client := llm.NewClientForTest(model, config.ModelSpec{Provider: "openrouter", Model: "steps"})
-	agent := agentFor(f, vcs.Ref{Owner: "o", Repo: "r", Number: 7, Head: "head01"}, client, config.Autofix{}, nil, &bytes.Buffer{})
-	res, err := agent(context.Background(), fix.Request{
-		Findings: []fix.Finding{{Path: "server/server.go", Line: 1, Body: "x", Fingerprint: "fp"}},
-		Files:    map[string]string{"server/server.go": "package server\n"},
-	})
+	roles := rolesFor(f, headRef, oneClient(model), config.Autofix{}, nil, &bytes.Buffer{})
+	res, err := roles.Implement(context.Background(), serverFinding())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,19 +106,49 @@ func TestTheAgentCannotReadASecretFileAndNeverAsksTheForgeForIt(t *testing.T) {
 	}
 }
 
-func TestAnAgentThatCannotListTheTreeSaysSoAndReturnsAnErrorNotAFix(t *testing.T) {
+func TestRolesThatCannotListTheHeadSayWhyAndReturnAnErrorForEachRole(t *testing.T) {
 	f := agentForge()
 	f.treeErr = errors.New("the forge truncated the file listing")
-	client := llm.NewClientForTest(&steps{reply: []*llms.Response{toolCall("1", "submit_fix", `{"files":[],"skipped":[]}`)}},
-		config.ModelSpec{Provider: "openrouter", Model: "steps"})
 	var out bytes.Buffer
-	agent := agentFor(f, vcs.Ref{Owner: "o", Repo: "r", Number: 7, Head: "head01"}, client, config.Autofix{}, nil, &out)
-	_, err := agent(context.Background(), fix.Request{
-		Findings: []fix.Finding{{Path: "server/server.go", Line: 1, Body: "x", Fingerprint: "fp"}},
-		Files:    map[string]string{"server/server.go": "package server\n"},
-	})
-	if err == nil || !strings.Contains(out.String(), "the agent could not run") || !strings.Contains(out.String(), "truncated") {
-		t.Errorf("err %v, out %q: want a stated reason", err, out.String())
+	roles := rolesFor(f, headRef, oneClient(&steps{reply: []*llms.Response{toolCall("1", "submit_fix", `{"files":[],"skipped":[]}`)}}), config.Autofix{}, nil, &out)
+	if _, err := roles.Review(context.Background(), serverFinding()); err == nil {
+		t.Error("the reviewer ran with no listing of the head")
+	}
+	if _, err := roles.Implement(context.Background(), serverFinding()); err == nil {
+		t.Error("the implementer ran with no listing of the head")
+	}
+	if _, err := roles.Critic(context.Background(), fix.CritiqueRequest{Request: serverFinding(), Diff: "x"}); err == nil {
+		t.Error("the critic ran with no listing of the head")
+	}
+	if !strings.Contains(out.String(), "could not run") || !strings.Contains(out.String(), "truncated") {
+		t.Errorf("out %q: want a stated reason", out.String())
+	}
+}
+
+func TestEachRoleRunsOnItsOwnModelAndTheThreeShareOneListingOfTheHead(t *testing.T) {
+	f := agentForge()
+	review := &steps{reply: []*llms.Response{toolCall("1", "submit_diagnosis", `{"findings":[{"index":1,"verdict":"confirmed","reason":"r","files":["parse/parse.go"]}]}`)}}
+	impl := &steps{reply: []*llms.Response{toolCall("1", "submit_fix", `{"files":[],"skipped":[]}`)}}
+	critic := &steps{reply: []*llms.Response{toolCall("1", "submit_verdict", `{"verdict":"accept","reason":"ok"}`)}}
+	mk := func(m llms.LLM) *llm.Client {
+		return llm.NewClientForTest(m, config.ModelSpec{Provider: "openrouter", Model: "steps"})
+	}
+	roles := rolesFor(f, headRef, roleClients{Review: mk(review), Implement: mk(impl), Critic: mk(critic)}, config.Autofix{}, nil, &bytes.Buffer{})
+	ctx := context.Background()
+	if d, err := roles.Review(ctx, serverFinding()); err != nil || d.For(1).Verdict != fix.Confirmed {
+		t.Fatalf("review: %+v %v", d, err)
+	}
+	if _, err := roles.Implement(ctx, serverFinding()); err != nil {
+		t.Fatal(err)
+	}
+	if c, err := roles.Critic(ctx, fix.CritiqueRequest{Request: serverFinding(), Diff: "d"}); err != nil || !c.Accepted() {
+		t.Fatalf("critic: %+v %v", c, err)
+	}
+	if review.n != 1 || impl.n != 1 || critic.n != 1 {
+		t.Errorf("model calls: reviewer %d implementer %d critic %d, want one each, each on its own model", review.n, impl.n, critic.n)
+	}
+	if f.treeCalls != 1 {
+		t.Errorf("the head was listed %d times, want once for all three roles", f.treeCalls)
 	}
 }
 

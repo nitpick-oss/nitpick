@@ -34,15 +34,28 @@ type Autofix struct {
 	// checks printed after a failure. Zero means 2. At most 5.
 	MaxAttempts int `yaml:"max_attempts"`
 
-	// Agentic lets an agent that reads the repository take one attempt at a finding the
-	// fix model could not fix, or whose fix the checks rejected. It reads files, lists
-	// directories and searches, and cannot write or run anything. The cause of a defect is
-	// often in a file the finding does not name, and the fix model sees only the file it
-	// names. It costs more than the fix model, so it is off. It needs use_model.
+	// Agentic sends a finding that carries no suggestion through three roles that do not
+	// share a conversation, in place of the fix model alone. A reviewer reads the
+	// repository and judges whether the finding is real and what a correct fix must
+	// satisfy. An implementer writes the change. A critic, which has not seen how it was
+	// made, must accept it against that contract before it is proposed. Each can read files,
+	// list directories and search, and none can write or run anything. A finding the
+	// reviewer refutes is left alone. It costs several model calls for a finding, so it is
+	// off. It needs use_model, and models.fix_review and models.fix_critic may name other
+	// models than models.fix.
 	Agentic bool `yaml:"agentic"`
 
-	// AgentTurns is the most model calls one investigation makes. Zero means 8. At most 20.
+	// AgentTurns is the most model calls one role makes in one round. Zero means 8. At most 20.
 	AgentTurns int `yaml:"agent_turns"`
+
+	// AgentRounds is how many times the implementer and critic go round before the finding
+	// is left unfixed. Zero means 2. At most 4.
+	AgentRounds int `yaml:"agent_rounds"`
+
+	// AddTests lets the implementer add one regression test to an existing test file. It
+	// may add and never change a line that is there. Unset means true. A test that pins the
+	// contract is the part of a fix a maintainer can check at a glance.
+	AddTests *bool `yaml:"add_tests"`
 
 	// RequireChecks refuses to propose a change that the checks did not pass, or that no
 	// check was run for. Unset means true: an automatic fix is proposed only when
@@ -86,6 +99,9 @@ func (a Autofix) validate() []error {
 	if a.Agentic && !a.UseModel {
 		errs = append(errs, fmt.Errorf("review.autofix.agentic needs review.autofix.use_model: the agent is a fix model that can read the repository"))
 	}
+	if a.AgentRounds < 0 || a.AgentRounds > 4 {
+		errs = append(errs, fmt.Errorf("review.autofix.agent_rounds must be from 0 to 4, got %d", a.AgentRounds))
+	}
 	if a.AgentTurns < 0 || a.AgentTurns > 20 {
 		errs = append(errs, fmt.Errorf("review.autofix.agent_turns must be from 0 to 20, got %d", a.AgentTurns))
 	}
@@ -99,6 +115,9 @@ func (a Autofix) validate() []error {
 	}
 	return errs
 }
+
+// AddsTests is whether the implementer may add a regression test. It is on unless set off.
+func (a Autofix) AddsTests() bool { return a.AddTests == nil || *a.AddTests }
 
 // PerPullRequest resolves the default cap on fix pull requests for one pull request.
 func (a Autofix) PerPullRequest() int {

@@ -307,6 +307,13 @@ type Models struct {
 	// ship an unmeasured capability under a measured model's name.
 	Fix *ModelSpec `yaml:"fix"`
 
+	// FixReview and FixCritic are the models for the reviewer and the critic of an agentic
+	// fix, where review.autofix.agentic is set. Both fall back to Fix, the implementer's
+	// model. An independent check is worth more when it is not the same weights re-reading
+	// their own work, so naming a different model here is the better configuration.
+	FixReview *ModelSpec `yaml:"fix_review"`
+	FixCritic *ModelSpec `yaml:"fix_critic"`
+
 	// Security is the model the nitpick security / security_scan model pass
 	// uses. Optional: when unset, ResolveSecurity falls back to the review
 	// model (unlike Fix/Embed), because a security pass is still a review and
@@ -466,6 +473,25 @@ func (m Models) ResolveFix() (ModelSpec, bool) {
 		return ModelSpec{}, false
 	}
 	return m.Default.overlay(*m.Fix), true
+}
+
+// ResolveFixReview returns the reviewer's model for an agentic fix, and false when no fix
+// model is named at all. It is models.fix_review overlaid on the default, or the fix model.
+func (m Models) ResolveFixReview() (ModelSpec, bool) { return m.resolveFixRole(m.FixReview) }
+
+// ResolveFixCritic returns the critic's model for an agentic fix, and false when no fix
+// model is named at all. It is models.fix_critic overlaid on the default, or the fix model.
+func (m Models) ResolveFixCritic() (ModelSpec, bool) { return m.resolveFixRole(m.FixCritic) }
+
+func (m Models) resolveFixRole(role *ModelSpec) (ModelSpec, bool) {
+	fixSpec, ok := m.ResolveFix()
+	if !ok {
+		return ModelSpec{}, false
+	}
+	if role == nil {
+		return fixSpec, true
+	}
+	return m.Default.overlay(*role), true
 }
 
 // ResolveSecurity returns the model for the security command's model pass.

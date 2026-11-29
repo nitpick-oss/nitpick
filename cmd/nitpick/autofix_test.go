@@ -35,6 +35,7 @@ type fakeForge struct {
 	proposeErr error
 	diff       string
 	treeErr    error
+	treeCalls  int
 	reads      []string
 }
 
@@ -44,6 +45,9 @@ func (f *fakeForge) PullRequest(context.Context, vcs.Ref) (*vcs.PullRequest, err
 }
 func (f *fakeForge) Diff(context.Context, vcs.Ref) ([]byte, error) { return []byte(f.diff), nil }
 func (f *fakeForge) TreePaths(context.Context, vcs.Ref) ([]string, error) {
+	f.mu.Lock()
+	f.treeCalls++
+	f.mu.Unlock()
 	if f.treeErr != nil {
 		return nil, f.treeErr
 	}

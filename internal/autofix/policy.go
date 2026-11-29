@@ -49,10 +49,18 @@ type Policy struct {
 	MaxAttempts int
 	// UseModel lets the fix model handle a finding that has no suggestion to apply.
 	UseModel bool
-	// Agentic lets an agent that reads the repository take one attempt at what the fix
-	// model could not fix or the checks rejected. It needs UseModel, and does nothing
-	// without Deps.Agent.
+	// Agentic sends a finding that has no suggestion through a reviewer, an implementer and
+	// a critic in place of the fix model: the reviewer judges whether the finding is real
+	// and what a fix must satisfy, the implementer writes the change, and the critic, which
+	// has not seen how it was made, must accept it before it is proposed. It needs UseModel
+	// and does nothing without Deps.Roles.
 	Agentic bool
+	// MaxRounds is how many times the implementer and critic go round before the findings
+	// are left unfixed. Zero means 2. At most 4.
+	MaxRounds int
+	// AddTests lets the implementer add one regression test to an existing test file. It
+	// may add and never change a line that is there.
+	AddTests bool
 	// RequireChecks refuses to propose a change that the checks did not pass, or that no
 	// check was run for. Unset is true for an automatic fix.
 	RequireChecks *bool
@@ -77,6 +85,13 @@ func (p Policy) maxAttempts() int {
 		return 2
 	}
 	return p.MaxAttempts
+}
+
+func (p Policy) rounds() int {
+	if p.MaxRounds <= 0 {
+		return 2
+	}
+	return p.MaxRounds
 }
 
 // ChecksRequired is whether an unverified change may not be proposed.
@@ -107,6 +122,9 @@ func (p Policy) Validate() error {
 	}
 	if p.MaxFindings < 0 || p.MaxAttempts < 0 || p.MaxAttempts > 5 {
 		return fmt.Errorf("max_findings must not be negative and max_attempts must be from 0 to 5")
+	}
+	if p.MaxRounds < 0 || p.MaxRounds > 4 {
+		return fmt.Errorf("max_rounds must be from 0 to 4")
 	}
 	return nil
 }

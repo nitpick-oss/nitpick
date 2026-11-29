@@ -454,6 +454,54 @@ change that was never run, which its pull request says plainly.
 
 `nitpick autofix -dry-run` works out the same fix and writes nothing.
 
+### A reviewer, an implementer and a critic
+
+`models.fix` sees only the file a finding names, and the cause of a defect is often
+somewhere else. With `use_model: true` and `agentic: true`, a finding that carries no
+suggestion goes through three roles that do not share a conversation. This is the split
+deep review uses for its own findings.
+
+```yaml
+models:
+  fix: {provider: openrouter, model: vendor/implementer}
+  fix_review: {provider: openrouter, model: vendor/reviewer}   # optional, defaults to models.fix
+  fix_critic: {provider: openrouter, model: vendor/critic}     # optional, defaults to models.fix
+review:
+  autofix:
+    use_model: true
+    agentic: true
+    agent_rounds: 2      # implementer and critic, at most 4
+    agent_turns: 8       # model calls one role makes in one round, at most 20
+    add_tests: true      # the default
+```
+
+1. The reviewer reads the repository and judges each finding as `confirmed`, `refuted` or
+   `uncertain`. It also names the cause, the files that must change, and a contract: what
+   a correct fix has to satisfy, taken from doc comments, tests and callers. A finding it
+   refutes, or cannot confirm, is left alone with its reason, and no code is written for
+   it. It writes no code.
+2. The implementer writes the change, given the diagnosis and the contract. It may add one
+   regression test to an existing test file, after the tests already there. It may not
+   change or remove a line of a test file.
+3. The guards and `execution.checks` run on the change. A failure goes back to the
+   implementer with what the checks printed.
+4. The critic has not seen how the change was made. It reads the diff against the contract
+   and reads the changed files, and it accepts, sends the change back or rejects it. The
+   change is proposed only if the critic accepts. A critic that cannot run, or says
+   `accept` beside a statement it marked unmet, has not accepted.
+
+All three can read files, list directories and search, and none can write or run anything.
+They are barred from the paths the write guards refuse, because what they read goes to the
+model provider. The pull request lists what each role said under "How it was validated".
+
+An independent check is worth more than the same model reading its own work, so name a
+different model for `fix_critic` if you can. Each pass costs several model calls for each
+finding, which is why it is off.
+
+!!! warning "What this does not show"
+    Passing checks show that the tests that exist pass, and not that the fix is complete.
+    The critic is a model and can be wrong. The diff is the thing to read.
+
 ## Any other CI
 
 ```bash

@@ -554,6 +554,186 @@ Temperature is passed through unchanged. Unset leaves the role's default, which 
 duration, default `10m0s`.
 Timeout bounds one call, retries excluded.
 
+### `models.fix_critic.allow_private_endpoint`
+
+boolean, default `false`.
+AllowPrivateEndpoint permits base_url to use plain HTTP or resolve to a loopback or private address.
+
+### `models.fix_critic.api_key_env`
+
+string, default `none`.
+APIKeyEnv names the environment variable holding the credential.
+
+### `models.fix_critic.api_key_keyring`
+
+string, default `none`.
+APIKeyKeyring names a secret in the operating system's keystore as "service/account", for example "open-nitpick/synthetic". Empty still consults the keystore under a default name; see internal/llm/credential.go.
+
+### `models.fix_critic.base_url`
+
+string, default `none`.
+BaseURL points at an alternate endpoint.
+
+### `models.fix_critic.credential_command`
+
+list of string, default `none`.
+CredentialCommand is a command whose standard output is the credential, for a secret manager the keystore cannot reach: 1Password, AWS Secrets Manager, Vault.
+
+### `models.fix_critic.extra`
+
+map of string, default `none`.
+Extra carries provider-specific construction parameters (for example runpod's endpoint_id) straight through to the SDK.
+
+### `models.fix_critic.fallback`
+
+same keys as models.fix_critic, default `none`.
+Fallback is the model a role escalates to when this one cannot answer: a request cut at the output cap because the model looped, or structured output that never parsed.
+
+### `models.fix_critic.max_retries`
+
+integer, default `none`.
+MaxRetries bounds two loops, not one, and they multiply.
+
+### `models.fix_critic.max_tokens`
+
+integer, default `0`.
+MaxTokens caps the response. Zero lets the provider decide, with one exception: an OpenRouter request that leaves reasoning on is capped at 16384 tokens, because a reasoning model with no cap can think past the call timeout (docs/findings.md).
+
+### `models.fix_critic.model`
+
+string, default `none`.
+Model is the model id as that provider spells it, which is not a name this project validates: an id the vendor does not serve fails at the call, not at load.
+
+### `models.fix_critic.provider`
+
+string, default `none`.
+Provider names the vendor or gateway the call goes to. "nitpick providers" prints the list.
+
+### `models.fix_critic.providers`
+
+list of string, default `none`.
+Providers pins a router to these upstream providers, tried in order, with no fallback beyond them.
+
+### `models.fix_critic.reasoning`
+
+string, default `none`.
+Reasoning bounds how much a reasoning model thinks before it answers: "minimal", "low", "medium", "high", "xhigh", "max", or "off" to ask for none. Unset leaves the model's own default, which is the shipped behaviour and the only setting any measurement here was taken under.
+
+### `models.fix_critic.retry_max_tokens`
+
+integer, default `0`.
+RetryMaxTokens is the most a retry may raise max_tokens to when a model cannot turn reasoning off and spent its whole cap thinking.
+
+### `models.fix_critic.service_tier`
+
+string, default `none`.
+ServiceTier routes an OpenRouter request to a capacity grade: "default" for the standard tier, "flex" for discounted capacity that trades latency and availability for price, "priority" (alias "fast") for premium capacity at a higher rate. Empty is the provider's own default and sends no field.
+
+### `models.fix_critic.structured_output`
+
+string, default `auto`.
+StructuredOutput selects how findings are constrained to the schema: "auto" (default) prefers a JSON-Schema response format and falls back to JSON mode and then to prompt-carried text, "schema" forces the schema path, "json" forces JSON mode, "text" forces the text path, where the schema rides in the prompt and the reply is parsed leniently.
+
+### `models.fix_critic.temperature`
+
+number, default `0`.
+Temperature is passed through unchanged. Unset leaves the role's default, which is 0 for every role here: a review that varies between runs on the same diff is one nobody can hold to a measurement.
+
+### `models.fix_critic.timeout`
+
+duration, default `10m0s`.
+Timeout bounds one call, retries excluded.
+
+### `models.fix_review.allow_private_endpoint`
+
+boolean, default `false`.
+AllowPrivateEndpoint permits base_url to use plain HTTP or resolve to a loopback or private address.
+
+### `models.fix_review.api_key_env`
+
+string, default `none`.
+APIKeyEnv names the environment variable holding the credential.
+
+### `models.fix_review.api_key_keyring`
+
+string, default `none`.
+APIKeyKeyring names a secret in the operating system's keystore as "service/account", for example "open-nitpick/synthetic". Empty still consults the keystore under a default name; see internal/llm/credential.go.
+
+### `models.fix_review.base_url`
+
+string, default `none`.
+BaseURL points at an alternate endpoint.
+
+### `models.fix_review.credential_command`
+
+list of string, default `none`.
+CredentialCommand is a command whose standard output is the credential, for a secret manager the keystore cannot reach: 1Password, AWS Secrets Manager, Vault.
+
+### `models.fix_review.extra`
+
+map of string, default `none`.
+Extra carries provider-specific construction parameters (for example runpod's endpoint_id) straight through to the SDK.
+
+### `models.fix_review.fallback`
+
+same keys as models.fix_review, default `none`.
+Fallback is the model a role escalates to when this one cannot answer: a request cut at the output cap because the model looped, or structured output that never parsed.
+
+### `models.fix_review.max_retries`
+
+integer, default `none`.
+MaxRetries bounds two loops, not one, and they multiply.
+
+### `models.fix_review.max_tokens`
+
+integer, default `0`.
+MaxTokens caps the response. Zero lets the provider decide, with one exception: an OpenRouter request that leaves reasoning on is capped at 16384 tokens, because a reasoning model with no cap can think past the call timeout (docs/findings.md).
+
+### `models.fix_review.model`
+
+string, default `none`.
+Model is the model id as that provider spells it, which is not a name this project validates: an id the vendor does not serve fails at the call, not at load.
+
+### `models.fix_review.provider`
+
+string, default `none`.
+Provider names the vendor or gateway the call goes to. "nitpick providers" prints the list.
+
+### `models.fix_review.providers`
+
+list of string, default `none`.
+Providers pins a router to these upstream providers, tried in order, with no fallback beyond them.
+
+### `models.fix_review.reasoning`
+
+string, default `none`.
+Reasoning bounds how much a reasoning model thinks before it answers: "minimal", "low", "medium", "high", "xhigh", "max", or "off" to ask for none. Unset leaves the model's own default, which is the shipped behaviour and the only setting any measurement here was taken under.
+
+### `models.fix_review.retry_max_tokens`
+
+integer, default `0`.
+RetryMaxTokens is the most a retry may raise max_tokens to when a model cannot turn reasoning off and spent its whole cap thinking.
+
+### `models.fix_review.service_tier`
+
+string, default `none`.
+ServiceTier routes an OpenRouter request to a capacity grade: "default" for the standard tier, "flex" for discounted capacity that trades latency and availability for price, "priority" (alias "fast") for premium capacity at a higher rate. Empty is the provider's own default and sends no field.
+
+### `models.fix_review.structured_output`
+
+string, default `auto`.
+StructuredOutput selects how findings are constrained to the schema: "auto" (default) prefers a JSON-Schema response format and falls back to JSON mode and then to prompt-carried text, "schema" forces the schema path, "json" forces JSON mode, "text" forces the text path, where the schema rides in the prompt and the reply is parsed leniently.
+
+### `models.fix_review.temperature`
+
+number, default `0`.
+Temperature is passed through unchanged. Unset leaves the role's default, which is 0 for every role here: a review that varies between runs on the same diff is one nobody can hold to a measurement.
+
+### `models.fix_review.timeout`
+
+duration, default `10m0s`.
+Timeout bounds one call, retries excluded.
+
 ### `models.review.allow_private_endpoint`
 
 boolean, default `false`.
@@ -1370,15 +1550,25 @@ Enabled turns on the residual path. review.approve.enabled must also be true; re
 string, default `info`.
 MaxSeverity is the highest published severity still eligible for the residual judge. One of: nit, info, warning.
 
+### `review.autofix.add_tests`
+
+boolean, default `none`.
+AddTests lets the implementer add one regression test to an existing test file.
+
+### `review.autofix.agent_rounds`
+
+integer, default `0`.
+AgentRounds is how many times the implementer and critic go round before the finding is left unfixed. Zero means 2.
+
 ### `review.autofix.agent_turns`
 
 integer, default `0`.
-AgentTurns is the most model calls one investigation makes. Zero means 8.
+AgentTurns is the most model calls one role makes in one round. Zero means 8.
 
 ### `review.autofix.agentic`
 
 boolean, default `false`.
-Agentic lets an agent that reads the repository take one attempt at a finding the fix model could not fix, or whose fix the checks rejected.
+Agentic sends a finding that carries no suggestion through three roles that do not share a conversation, in place of the fix model alone.
 
 ### `review.autofix.classes`
 

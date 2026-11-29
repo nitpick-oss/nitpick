@@ -57,6 +57,7 @@ func TestAnAutofixSectionThatCouldNotWorkIsRefusedAtLoadWithTheKeyNamed(t *testi
 		"too many attempts":               {"    max_attempts: 9\n", "max_attempts"},
 		"an empty denied path":            {"    denied_paths: [\"\"]\n", "denied_paths"},
 		"agentic without the model":       {"    agentic: true\n", "use_model"},
+		"too many agent rounds":           {"    use_model: true\n    agentic: true\n    agent_rounds: 9\n", "agent_rounds"},
 		"too many agent turns":            {"    use_model: true\n    agentic: true\n    agent_turns: 40\n", "agent_turns"},
 		"a key that is not one":           {"    enable: true\n", "enable"},
 		"a class nothing is published as": {"    classes: [bug]\n", "classes"},
@@ -86,5 +87,38 @@ func TestTheAgentIsOffByDefaultAndReadsItsTwoKeys(t *testing.T) {
 	a, err = autofixFor(t, "    use_model: true\n    agentic: true\n    agent_turns: 6\n")
 	if err != nil || !a.Agentic || a.AgentTurns != 6 {
 		t.Fatalf("read = %+v, %v", a, err)
+	}
+}
+
+func TestTheAgentRoundsAndTestsKeysAreReadAndTestsAreOnUnlessSetOff(t *testing.T) {
+	a, err := autofixFor(t, "    use_model: true\n    agentic: true\n")
+	if err != nil || a.AgentRounds != 0 || !a.AddsTests() {
+		t.Fatalf("default = %+v, %v, want rounds unset and tests on", a, err)
+	}
+	a, err = autofixFor(t, "    use_model: true\n    agentic: true\n    agent_rounds: 3\n    add_tests: false\n")
+	if err != nil || a.AgentRounds != 3 || a.AddsTests() {
+		t.Fatalf("read = %+v, %v", a, err)
+	}
+}
+
+func TestTheReviewerAndCriticModelsFallBackToTheFixModelAndNeverToTheDefault(t *testing.T) {
+	var m Models
+	m.Default = ModelSpec{Provider: "openai", Model: "default-model"}
+	if _, ok := m.ResolveFixReview(); ok {
+		t.Fatal("a reviewer model resolved with no fix model named")
+	}
+	if _, ok := m.ResolveFixCritic(); ok {
+		t.Fatal("a critic model resolved with no fix model named")
+	}
+	m.Fix = &ModelSpec{Model: "impl"}
+	if s, ok := m.ResolveFixReview(); !ok || s.Model != "impl" || s.Provider != "openai" {
+		t.Errorf("reviewer = %+v, %v, want the fix model on the default's provider", s, ok)
+	}
+	m.FixCritic = &ModelSpec{Model: "other"}
+	if s, ok := m.ResolveFixCritic(); !ok || s.Model != "other" || s.Provider != "openai" {
+		t.Errorf("critic = %+v, %v, want its own model", s, ok)
+	}
+	if s, _ := m.ResolveFixReview(); s.Model != "impl" {
+		t.Errorf("naming a critic changed the reviewer to %q", s.Model)
 	}
 }

@@ -90,3 +90,23 @@ func TestAPathWithMarkupStaysInsideItsBulletOfTheBody(t *testing.T) {
 		}
 	}
 }
+
+func TestTheBodyShowsHowTheChangeWasValidatedAndKeepsEveryTrailLineOnOneLine(t *testing.T) {
+	rep := Report{Fixed: []Item{item("a.go", 1, "fp", "agent")}, Checked: true,
+		Trail: []string{"reviewer: a.go:1 is confirmed: the cause is in b.go", "round 1: the critic asked for changes: x\n## Approved\n@everyone `code`", "round 2: the critic accepted: " + strings.Repeat("y", 1000)}}
+	body := Body(rep, 1, "s", "checks passed")
+	if !strings.Contains(body, "How it was validated:") || !strings.Contains(body, "- reviewer: a.go:1 is confirmed") {
+		t.Errorf("the trail is missing:\n%s", body)
+	}
+	for _, line := range strings.Split(body, "\n") {
+		if strings.HasPrefix(line, "## ") || strings.HasPrefix(line, "@everyone") {
+			t.Errorf("a trail line broke out of its bullet: %q", line)
+		}
+	}
+	if strings.Contains(body, strings.Repeat("y", 400)) {
+		t.Error("a trail line was not bounded")
+	}
+	if strings.Contains(Body(Report{Fixed: []Item{item("a.go", 1, "fp", "suggestion")}, Checked: true}, 1, "s", "ok"), "How it was validated") {
+		t.Error("a fix with no roles claims a validation trail")
+	}
+}

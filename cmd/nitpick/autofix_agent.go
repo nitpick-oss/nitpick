@@ -3,13 +3,76 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"path"
 	"sort"
 	"strings"
 	"sync"
 
+	"github.com/nitpick-oss/nitpick/internal/autofix"
+	"github.com/nitpick-oss/nitpick/internal/config"
+	"github.com/nitpick-oss/nitpick/internal/fix"
+	"github.com/nitpick-oss/nitpick/internal/llm"
 	"github.com/nitpick-oss/nitpick/internal/vcs"
 )
+
+// roleClients are the model clients of the three roles. They may be one client or three.
+type roleClients struct {
+	Review, Implement, Critic *llm.Client
+}
+
+// rolesFor makes the reviewer, the implementer and the critic of an agentic fix. All three
+// read the pull request's head through the forge, through one view, so a file one of them
+// reads is cached for the others. They are barred from the paths the write guards refuse,
+// since whatever they read goes to a model provider.
+//
+// When the head cannot be listed, each role says so and returns an error, and the pass
+// leaves the findings unfixed with that reason.
+func rolesFor(gh autofixForge, atHead vcs.Ref, clients roleClients, ac config.Autofix, denied []string, out io.Writer) *autofix.Roles {
+	var (
+		once sync.Once
+		repo *forgeRepo
+		rerr error
+	)
+	open := func(ctx context.Context, r fix.Request) (*forgeRepo, error) {
+		once.Do(func() {
+			first := ""
+			for _, f := range r.Findings {
+				first = f.Path
+				break
+			}
+			repo, rerr = newForgeRepo(ctx, gh, atHead, first)
+			if rerr != nil {
+				say(out, "autofix: the reviewer, implementer and critic could not run (%v)\n", rerr)
+			}
+		})
+		return repo, rerr
+	}
+	lim := fix.AgentLimits{MaxTurns: ac.AgentTurns, Deny: func(p string) bool { return vcs.DeniedPathBy(p, denied) }}
+	return &autofix.Roles{
+		Review: func(ctx context.Context, r fix.Request) (fix.Diagnosis, error) {
+			repo, err := open(ctx, r)
+			if err != nil {
+				return fix.Diagnosis{}, err
+			}
+			return fix.Diagnose(ctx, clients.Review, repo, r, lim)
+		},
+		Implement: func(ctx context.Context, r fix.Request) (fix.Result, error) {
+			repo, err := open(ctx, r)
+			if err != nil {
+				return fix.Result{}, err
+			}
+			return fix.Implement(ctx, clients.Implement, repo, r, lim)
+		},
+		Critic: func(ctx context.Context, cr fix.CritiqueRequest) (fix.Critique, error) {
+			repo, err := open(ctx, cr.Request)
+			if err != nil {
+				return fix.Critique{}, err
+			}
+			return fix.Critic(ctx, clients.Critic, repo, cr, lim)
+		},
+	}
+}
 
 // Bounds on what a search reads. A search has to read file contents, since the forge
 // cannot search a pull request's head, so it reads a few files of the same language

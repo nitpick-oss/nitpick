@@ -51,6 +51,13 @@ func Body(rep Report, number int, base, checks string) string {
 		}
 		b.WriteString("\n")
 	}
+	if len(rep.Trail) > 0 {
+		b.WriteString("How it was validated:\n")
+		for _, line := range rep.Trail {
+			fmt.Fprintf(&b, "- %s\n", oneLine(line))
+		}
+		b.WriteString("\nThe reviewer, the implementer and the critic did not share a conversation. A model wrote each line above, and a model can be wrong. The diff is the thing to read.\n\n")
+	}
 	if len(rep.Skipped) > 0 {
 		fmt.Fprintf(&b, "%d finding(s) were not selected by the policy.\n", len(rep.Skipped))
 	}
