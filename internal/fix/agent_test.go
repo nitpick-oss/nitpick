@@ -290,3 +290,72 @@ func TestAFileTheImplementerNamesInSkippedIsNotTakenForADeclinedFinding(t *testi
 		t.Errorf("a path was taken for a finding number: %v", res.Declined)
 	}
 }
+
+func TestAListSentAsAStringOfJSONIsReadAsTheList(t *testing.T) {
+	// What a cheap model did in a benchmark: files came as text that is itself JSON.
+	repo := &memRepo{files: map[string]string{"c.go": "package c\n"}}
+	req := request()
+	req.Files = map[string]string{"c.go": "package c\n"}
+	args := `{"files":"[{\"path\":\"c.go\",\"content\":\"package c // fixed\\n\"}]","skipped":"[{\"finding\":1,\"reason\":\"none\"}]"}`
+	m := &scripted{steps: []func([]llms.Message) *llms.Response{tools(call("1", "submit_fix", args))}}
+	res, err := Implement(context.Background(), clientFor(m), repo, req, AgentLimits{})
+	if err != nil {
+		t.Fatalf("a string-encoded list stopped the implementer: %v", err)
+	}
+	if res.Edits["c.go"] != "package c // fixed\n" || res.Declined[1] != "none" {
+		t.Errorf("edits %v declined %v", res.Edits, res.Declined)
+	}
+}
+
+func TestAnAnswerThatDoesNotFitTheFormatIsSentBackAndTheModelAnswersAgain(t *testing.T) {
+	repo := &memRepo{files: map[string]string{}}
+	var told string
+	m := &scripted{steps: []func([]llms.Message) *llms.Response{
+		tools(call("1", "submit_fix", `{"files":7,"skipped":[]}`)),
+		func(msgs []llms.Message) *llms.Response {
+			for _, msg := range msgs {
+				if msg.Role == llms.RoleTool && strings.Contains(msg.Content, "did not fit the format") {
+					told = msg.Content
+				}
+			}
+			return &llms.Response{ToolCalls: []llms.ToolCall{call("2", "submit_fix", `{"files":[],"skipped":[]}`)}}
+		},
+	}}
+	if _, err := Implement(context.Background(), clientFor(m), repo, request(), AgentLimits{}); err != nil {
+		t.Fatalf("one malformed answer ended the implementer: %v", err)
+	}
+	if m.calls != 2 || !strings.Contains(told, "Call submit_fix again") {
+		t.Errorf("model calls %d, told %q: want a second answer after being told what was wrong", m.calls, told)
+	}
+	// An answer that never fits ends at the turn limit with an error, not with a guess.
+	bad := &scripted{steps: []func([]llms.Message) *llms.Response{tools(call("1", "submit_fix", `{"files":7}`))}}
+	if _, err := Implement(context.Background(), clientFor(bad), repo, request(), AgentLimits{MaxTurns: 3}); err == nil {
+		t.Error("an answer that never fit the format was accepted")
+	}
+}
+
+func TestTheReviewerAndTheCriticAlsoReadStringEncodedListsAndAreAskedAgain(t *testing.T) {
+	m := &scripted{steps: []func([]llms.Message) *llms.Response{
+		tools(call("1", "submit_diagnosis", `{"findings":"[{\"index\":1,\"verdict\":\"confirmed\",\"reason\":\"r\",\"files\":\"[\\\"a.go\\\"]\",\"contract\":\"[\\\"c1\\\"]\"},{\"index\":2,\"verdict\":\"refuted\",\"reason\":\"r2\"}]"}`)),
+	}}
+	d, err := Diagnose(context.Background(), clientFor(m), &memRepo{}, twoFindings(), AgentLimits{})
+	if err != nil || d.For(1).Verdict != Confirmed || len(d.For(1).Files) != 1 || len(d.For(1).Contract) != 1 {
+		t.Fatalf("diagnosis %+v err %v", d, err)
+	}
+	c := &scripted{steps: []func([]llms.Message) *llms.Response{
+		tools(call("1", "submit_verdict", `{"verdict":"revise","reason":"r","issues":"[{\"problem\":\"p\"}]","contract":"[{\"statement\":\"s\",\"met\":false}]"}`)),
+	}}
+	cr, err := Critic(context.Background(), clientFor(c), &memRepo{}, CritiqueRequest{Request: twoFindings(), Diff: "d"}, AgentLimits{})
+	if err != nil || len(cr.Issues) != 1 || len(cr.Contract) != 1 || cr.Accepted() {
+		t.Fatalf("critique %+v err %v", cr, err)
+	}
+	// A verdict that does not fit is sent back too.
+	re := &scripted{steps: []func([]llms.Message) *llms.Response{
+		tools(call("1", "submit_verdict", `{"verdict":"accept","reason":"r","contract":3}`)),
+		tools(call("2", "submit_verdict", `{"verdict":"revise","reason":"r"}`)),
+	}}
+	got, err := Critic(context.Background(), clientFor(re), &memRepo{}, CritiqueRequest{Request: twoFindings(), Diff: "d"}, AgentLimits{})
+	if err != nil || got.Verdict != "revise" || re.calls != 2 {
+		t.Errorf("a malformed verdict: %+v err %v calls %d, want it asked again", got, err, re.calls)
+	}
+}

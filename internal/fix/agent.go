@@ -104,14 +104,18 @@ const submitSchema = `{
 
 // implementation is what the implementer submits.
 type implementation struct {
-	Files []struct {
-		Path    string `json:"path"`
-		Content string `json:"content"`
-	} `json:"files"`
-	Skipped []struct {
-		Finding int    `json:"finding"`
-		Reason  string `json:"reason"`
-	} `json:"skipped"`
+	Files   list[editedFile] `json:"files"`
+	Skipped list[declined]   `json:"skipped"`
+}
+
+type editedFile struct {
+	Path    string `json:"path"`
+	Content string `json:"content"`
+}
+
+type declined struct {
+	Finding int    `json:"finding"`
+	Reason  string `json:"reason"`
 }
 
 func toolDef(name, desc, params string) llms.Tool {
@@ -154,8 +158,9 @@ func newSession(client *llm.Client, repo Repo, lim AgentLimits, given map[string
 
 // converse runs one role. It offers the lookups and the one tool that ends the role's
 // turn, answers the lookups, and returns the arguments of the call that ended it. The
-// last turn can only end the conversation, so a model that kept reading still answers.
-func (s *session) converse(ctx context.Context, role, system, user string, end llms.Tool) (string, error) {
+// last turn can only end the conversation, so a model that kept reading still answers. fits
+// checks an answer against the role's format.
+func (s *session) converse(ctx context.Context, role, system, user string, end llms.Tool, fits func(raw string) error) (string, error) {
 	endName := end.Function.Name
 	msgs := []llms.Message{
 		{Role: llms.RoleSystem, Content: system + "\n\nThe markers are " + s.marker + " and nothing else.\n"},
@@ -188,9 +193,11 @@ func (s *session) converse(ctx context.Context, role, system, user string, end l
 				name, raw = call.Function.Name, call.Function.Arguments
 			}
 			if name == endName {
-				if !json.Valid([]byte(raw)) {
+				// An answer that does not fit the format is sent back, and the model answers
+				// again with what it learned from reading, not from nothing.
+				if err := fits(raw); err != nil {
 					msgs = append(msgs, llms.Message{Role: llms.RoleTool, ToolCallID: call.ID,
-						Content: "That did not parse as JSON. Call " + endName + " again."})
+						Content: "That did not fit the format (" + err.Error() + "). Call " + endName + " again with the right format."})
 					continue
 				}
 				return raw, nil
@@ -224,11 +231,13 @@ func Implement(ctx context.Context, client *llm.Client, repo Repo, r Request, li
 		return Result{}, err
 	}
 	end := toolDef(toolSubmit, "Finish. Submit the new content of every file you changed, and any finding you decline.", submitSchema)
-	raw, err := s.converse(ctx, "fix_implementer", implementerSystem, userMessage(r, s.marker), end)
+	var a implementation
+	raw, err := s.converse(ctx, "fix_implementer", implementerSystem, userMessage(r, s.marker), end, func(raw string) error {
+		return json.Unmarshal([]byte(raw), &a)
+	})
 	if err != nil {
 		return Result{}, err
 	}
-	var a implementation
 	if err := json.Unmarshal([]byte(raw), &a); err != nil {
 		return Result{}, fmt.Errorf("fix: the implementer's answer did not parse: %w", err)
 	}

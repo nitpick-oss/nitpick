@@ -46,22 +46,57 @@ func TestTheReviewerJudgesEachFindingAndTheDiagnosisTextCarriesOnlyTheConfirmedO
 	}
 }
 
-func TestAFindingTheReviewerSaidNothingAboutOrJudgedOddlyIsUncertainAndNeverConfirmed(t *testing.T) {
+func TestAnAnswerThatLeavesAFindingUnjudgedIsSentBackAndNeverReadAsAgreement(t *testing.T) {
+	var told string
 	m := &scripted{steps: []func([]llms.Message) *llms.Response{
+		// Finding 2 is missing, and finding 1 has a verdict that is not one of the three.
 		tools(call("1", "submit_diagnosis", `{"findings":[{"index":1,"verdict":"definitely-yes","reason":"r"}]}`)),
+		func(msgs []llms.Message) *llms.Response {
+			for _, msg := range msgs {
+				if msg.Role == llms.RoleTool && strings.Contains(msg.Content, "did not fit the format") {
+					told = msg.Content
+				}
+			}
+			return &llms.Response{ToolCalls: []llms.ToolCall{call("2", "submit_diagnosis", `{"findings":[{"index":1,"verdict":"confirmed","reason":"r1"},{"index":2,"verdict":"refuted","reason":"r2"}]}`)}}
+		},
 	}}
 	d, err := Diagnose(context.Background(), clientFor(m), &memRepo{}, twoFindings(), AgentLimits{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v := d.For(1).Verdict; v != Uncertain {
-		t.Errorf("an unknown verdict became %q", v)
+	if m.calls != 2 || !strings.Contains(told, "finding 1 has no verdict") {
+		t.Errorf("calls %d, told %q: want the reviewer sent back and told which finding", m.calls, told)
 	}
-	if j := d.For(2); j.Verdict != Uncertain || j.Reason == "" {
-		t.Errorf("a finding with no entry = %+v, want uncertain with a reason", j)
+	if d.For(1).Verdict != Confirmed || d.For(2).Verdict != Refuted {
+		t.Errorf("verdicts %q %q", d.For(1).Verdict, d.For(2).Verdict)
 	}
-	if d.Text(2) != "" || len(d.Files(2)) != 0 {
-		t.Error("an uncertain finding was handed to the implementer")
+
+	// A reviewer that never judges every finding ends in an error, which the pipeline
+	// leaves unfixed, and not in a guess.
+	never := &scripted{steps: []func([]llms.Message) *llms.Response{tools(call("1", "submit_diagnosis", `{"findings":[]}`))}}
+	if _, err := Diagnose(context.Background(), clientFor(never), &memRepo{}, twoFindings(), AgentLimits{MaxTurns: 3}); err == nil {
+		t.Error("an empty diagnosis was accepted")
+	}
+}
+
+func TestAFindingWithNoEntryIsStillUncertainWhenAskedAboutDirectly(t *testing.T) {
+	var d Diagnosis
+	if j := d.For(1); j.Verdict != Uncertain || j.Reason == "" {
+		t.Errorf("For on an empty diagnosis = %+v, want uncertain with a reason", j)
+	}
+	if v := (Diagnosis{Judgements: []Judgement{{Index: 1, Verdict: "definitely-yes"}}}).For(1).Verdict; v != Uncertain {
+		t.Errorf("an unknown verdict read as %q", v)
+	}
+}
+
+func TestAVerdictThatIsNotAcceptReviseOrRejectIsSentBack(t *testing.T) {
+	m := &scripted{steps: []func([]llms.Message) *llms.Response{
+		tools(call("1", "submit_verdict", `{"verdict":"looks good","reason":"r"}`)),
+		tools(call("2", "submit_verdict", `{"verdict":"revise","reason":"r"}`)),
+	}}
+	c, err := Critic(context.Background(), clientFor(m), &memRepo{}, CritiqueRequest{Request: twoFindings(), Diff: "d"}, AgentLimits{})
+	if err != nil || m.calls != 2 || c.Verdict != "revise" {
+		t.Errorf("critique %+v err %v calls %d: want the odd verdict sent back", c, err, m.calls)
 	}
 }
 

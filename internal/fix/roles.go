@@ -37,17 +37,36 @@ type Judgement struct {
 	// Cause is where the defect is. The finding often points elsewhere.
 	Cause string `json:"cause"`
 	// Files are the files a fix has to change, including callers that change with it.
-	Files []string `json:"files"`
+	Files list[string] `json:"files"`
 	// Contract is what a correct fix must satisfy, each statement with its source: a doc
 	// comment, a test or a caller. The critic holds the change to it.
-	Contract []string `json:"contract"`
+	Contract list[string] `json:"contract"`
 	// Plan is the change in a sentence or two.
 	Plan string `json:"plan"`
 }
 
 // Diagnosis is the reviewer's judgement of every finding in a request.
 type Diagnosis struct {
-	Judgements []Judgement `json:"findings"`
+	Judgements list[Judgement] `json:"findings"`
+}
+
+// judgesEvery reports an error unless each of the n findings has an entry, numbered from 1,
+// with one of the three verdicts. An answer that leaves one out is sent back to the
+// reviewer and not read as agreement or as doubt.
+func (d Diagnosis) judgesEvery(n int) error {
+	have := map[int]bool{}
+	for _, j := range d.Judgements {
+		switch strings.ToLower(strings.TrimSpace(j.Verdict)) {
+		case Confirmed, Refuted, Uncertain:
+			have[j.Index] = true
+		}
+	}
+	for i := 1; i <= n; i++ {
+		if !have[i] {
+			return fmt.Errorf("finding %d has no verdict of confirmed, refuted or uncertain. Findings are numbered from 1", i)
+		}
+	}
+	return nil
 }
 
 // For returns the judgement of finding i, numbered from 1. A finding the reviewer gave no
@@ -191,11 +210,17 @@ func Diagnose(ctx context.Context, client *llm.Client, repo Repo, r Request, lim
 		return Diagnosis{}, err
 	}
 	end := toolDef("submit_diagnosis", "Finish. Submit a verdict for every finding.", diagnosisSchema)
-	raw, err := s.converse(ctx, "fix_reviewer", reviewerSystem, userMessage(Request{Findings: r.Findings, Files: r.Files}, s.marker), end)
+	var d Diagnosis
+	raw, err := s.converse(ctx, "fix_reviewer", reviewerSystem, userMessage(Request{Findings: r.Findings, Files: r.Files}, s.marker), end, func(raw string) error {
+		d = Diagnosis{}
+		if err := json.Unmarshal([]byte(raw), &d); err != nil {
+			return err
+		}
+		return d.judgesEvery(len(r.Findings))
+	})
 	if err != nil {
 		return Diagnosis{}, err
 	}
-	var d Diagnosis
 	if err := json.Unmarshal([]byte(raw), &d); err != nil {
 		return Diagnosis{}, fmt.Errorf("fix: the reviewer's answer did not parse: %w", err)
 	}
@@ -226,10 +251,10 @@ type Issue struct {
 // Critique is the critic's verdict on a change.
 type Critique struct {
 	// Verdict is Accept, Revise or Reject.
-	Verdict  string          `json:"verdict"`
-	Reason   string          `json:"reason"`
-	Contract []ContractCheck `json:"contract"`
-	Issues   []Issue         `json:"issues"`
+	Verdict  string              `json:"verdict"`
+	Reason   string              `json:"reason"`
+	Contract list[ContractCheck] `json:"contract"`
+	Issues   list[Issue]         `json:"issues"`
 }
 
 // Accepted is true only when the critic accepted and contradicted itself nowhere. An
@@ -310,7 +335,7 @@ Work through these, and answer in the contract list and the issues list:
 6. Passing checks show that the tests that exist pass. They do not show the fix is complete.
 
 Verdicts. accept: every statement is met, and you looked for a remaining defect and found none. revise: something has to change, and you say what and where. reject: the change should not be made at all, because the finding is wrong or the change does not address it.
-Do not accept to be agreeable. Do not ask for more than the findings and the contract need.
+Do not accept to be agreeable. Send a change back only for a defect the findings or the contract name, or one you can show. Do not send it back for style, for an improvement beyond the contract, or for code that looks like the defect but cannot be changed the same way.
 
 Submit with submit_verdict.
 
@@ -346,11 +371,21 @@ func Critic(ctx context.Context, client *llm.Client, repo Repo, cr CritiqueReque
 		return Critique{}, err
 	}
 	end := toolDef("submit_verdict", "Finish. Give the verdict on the change.", verdictSchema)
-	raw, err := s.converse(ctx, "fix_critic", criticSystem, criticMessage(cr, s.marker), end)
+	var c Critique
+	raw, err := s.converse(ctx, "fix_critic", criticSystem, criticMessage(cr, s.marker), end, func(raw string) error {
+		c = Critique{}
+		if err := json.Unmarshal([]byte(raw), &c); err != nil {
+			return err
+		}
+		switch strings.ToLower(strings.TrimSpace(c.Verdict)) {
+		case Accept, Revise, Reject:
+			return nil
+		}
+		return fmt.Errorf("the verdict %q is not accept, revise or reject", c.Verdict)
+	})
 	if err != nil {
 		return Critique{}, err
 	}
-	var c Critique
 	if err := json.Unmarshal([]byte(raw), &c); err != nil {
 		return Critique{}, fmt.Errorf("fix: the critic's answer did not parse: %w", err)
 	}
