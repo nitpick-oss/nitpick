@@ -23,12 +23,11 @@ nitpick-server -config nitpick-server.yaml -database-url "$NITPICK_DATABASE_URL"
   -insights-token agent:read:$AGENT_SECRET
 ```
 
-Reviews are kept in the server's database, Postgres or MySQL (see
-[the notary](notary.md#where-records-are-kept) for the URL), in the table
-`insights_reviews`. Any number of servers may share it: a review is kept under an
-id taken from what it says, so a CI job that retries, or reaches another server,
-is kept once. Reviews an earlier, file-backed server kept are copied in with
-`nitpick-server import`, which counts what it copied.
+The server keeps reviews in its database (see [the notary](notary.md#where-records-are-kept)
+for the URL), in the table `insights_reviews`. Any number of servers may share it.
+Each review gets an id from its content, so a CI job that retries, or reaches a
+different server, stores the review once. To bring in reviews from an earlier
+file-backed server, run `nitpick-server import`. It prints how many it copied.
 
 | Token role | May |
 |---|---|
@@ -134,15 +133,16 @@ not posted keeps its page in `np_page` and `np_page_size`, since `page` is the f
 
 ## Size and retention
 
-There is no retention yet: every review stays in the table. A request reads the
-window it asks for, and the one before it for the change against the period, and
-no more (`days` is at most 365), so the cost of a page follows the window and not
-the history. A review with the maximum 500 findings is about 1 to 2 MB, and a
-typical one is a few kilobytes. If the database cannot be read, a page is a 500
-and says so; it is never an empty dashboard, and a stored review that cannot be
-decoded fails the read for the same reason. To trim, delete rows from
-`insights_reviews` older than you want to keep, and then the findings that belonged to
-them:
+There is no retention yet. Every review stays in the table. A request reads the
+window it asks for and the window before it (for the change against the period).
+`days` is at most 365. The cost of a page depends on the window, not on the whole
+history.
+
+A review with the maximum 500 findings is about 1 to 2 MB. A typical one is a few
+kilobytes. If the database cannot be read, the page returns a 500 and says so. It
+does not show an empty dashboard. A stored review that cannot be decoded fails the
+read in the same way. To trim, delete the rows in `insights_reviews` that are older
+than you want to keep. Then delete the findings that belonged to them:
 
 ```sql
 DELETE FROM insights_withheld WHERE review_id NOT IN (SELECT id FROM insights_reviews);

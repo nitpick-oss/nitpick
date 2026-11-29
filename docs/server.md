@@ -21,12 +21,14 @@ nitpick-server -addr 127.0.0.1:8484 -database-url "$NITPICK_DATABASE_URL" \
 
 ## The database
 
-The server keeps all of its state in a SQL database, Postgres or MySQL, and does not
-start without one: give it `-database-url`, or set `NITPICK_DATABASE_URL`, to a
-`postgres://` or `mysql://` URL. Nothing is written to disk. It creates and updates
-its own tables at start-up, under a lock, so any number of servers may start together
-against one database, and a server that has to wait for the lock waits up to two
-minutes. Both engines are tested in CI against real servers, not stand-ins.
+The server keeps all of its state in a Postgres or MySQL database. It does not start
+without one. Give it a `postgres://` or `mysql://` URL with `-database-url` or
+`NITPICK_DATABASE_URL`. It writes nothing to disk.
+
+At start-up the server creates and updates its own tables. It takes a lock first,
+so several servers can start together against one database. A server that has to
+wait for the lock waits up to two minutes. CI runs the tests against real Postgres
+and MySQL servers.
 
 What is in it:
 
@@ -39,14 +41,15 @@ What is in it:
 | `server_settings` | settings kept in the database | [settings](#settings-in-the-database) |
 | `server_state` | sessions, sign-in in progress, the SAML replay guard, the sign-in limits, the CSRF key | the server |
 
-Because none of it is in a process, a person who signed in through one server is
-signed in on every other, a sign-in started on one may finish on another, an
-assertion replayed against a second server is refused, and the sign-in limits count
-across all of them. A server that cannot reach the database fails closed: it refuses
-the sign-in or the request and logs why, and does not let one through.
+No server keeps any of this in memory, so the servers agree with each other. A
+person who signs in on one server is signed in on all of them. A sign-in can start
+on one server and finish on another. A SAML assertion that is replayed against a
+second server is refused. The sign-in limits count attempts across all servers.
 
-Each server holds a pool of up to 20 connections, so the database's connection
-limit must be above 20 times the number of servers.
+If a server cannot reach the database, it refuses the request and logs the error.
+
+Each server opens up to 20 connections. Set the database's connection limit above
+20 times the number of servers.
 
 MySQL must be 8.0 or newer. MariaDB is not supported, and the server refuses to
 start against it or against MySQL 5.7. A deployment that ran on either must move to

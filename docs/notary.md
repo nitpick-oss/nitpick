@@ -74,10 +74,10 @@ postgres://user:password@host:5432/nitpick?sslmode=require
 mysql://user:password@host:3306/nitpick?tls=true
 ```
 
-The server creates and updates its own tables when it starts. Several servers may
-start at once and share one database: the migration runs under a lock, and every
-rule below is kept by the database and not by the process, so it holds whichever
-server a request reaches. A server with no database URL does not start.
+The server creates and updates its own tables when it starts. It takes a lock for
+this, so several servers can start at once against one database. The database
+enforces every rule below, so each rule holds whichever server a request reaches.
+A server with no database URL does not start.
 
 ### Moving records from a data directory
 
@@ -97,10 +97,10 @@ notary records copied: 412, history copied: 9, already in the database: 0, skipp
 insights reviews copied: 1830, already in the database: 0, skipped: 0
 ```
 
-A record the database already holds is left as it is, so running it again, or
-after the new server has taken records, never puts an older copy over a newer one.
-A file that is not a record is skipped and named. The directory is only read, and
-an import of a directory that a server still has open is refused.
+The import leaves a record the database already holds as it is. You can run it
+again, or run it after the new server has taken records, and it will not replace a
+newer record with an older one. It skips any file that is not a record and names it.
+It only reads the directory. It refuses a directory that a server still has open.
 
 ## Running one
 
@@ -175,10 +175,10 @@ volume.
 helm install nitpick oci://ghcr.io/nitpick-oss/charts/nitpick-server
 ```
 
-With no values the chart starts the server and a Postgres of its own (the official
-`postgres` image, one pod in a StatefulSet), with a database password it generates
-and keeps in the Secret `<release>-nitpick-server-db`, and a notary token it
-generates and prints how to read. Values choose the rest:
+With no values, the chart starts the server and its own Postgres (the official
+`postgres` image, one pod in a StatefulSet). It generates a database password and
+keeps it in the Secret `<release>-nitpick-server-db`. It also generates a notary
+token and prints the command to read it. You can change the rest with values:
 
 | To | Set |
 | --- | --- |
@@ -187,25 +187,30 @@ generates and prints how to read. Values choose the rest:
 | use a database you run | `database.bundled: none` and `externalDatabase.url`, or `externalDatabase.existingSecret` holding the URL |
 | use your own tokens | `tokens`, or `existingSecret`; `oidc.*` for GitHub Actions identity tokens |
 
-The servers hold nothing a restart loses, so a rolling update or a larger
-`replicaCount` never moves a record. The chart refuses a hash that is not 64
-lowercase hex characters (a secret put there by mistake), an unknown role, an
-unknown `database.bundled`, an external database beside a bundled one, a
-`database.bundled: none` with no URL, and a `replicaCount` the database's
-`maxConnections` cannot serve (each server holds up to 20 connections).
+The servers keep nothing that a restart loses. A rolling update or a larger
+`replicaCount` does not move any record.
 
-The database password and its volume claim are kept when the release is deleted,
-and installing again under the same release name picks both up with the records.
-The image and chart are published to `ghcr.io` when a release tag is pushed by the
-`Server image` workflow.
+The chart refuses these settings:
+
+- a token hash that is not 64 lowercase hex characters (a secret put there by mistake)
+- an unknown role
+- an unknown `database.bundled`
+- an external database together with a bundled one
+- `database.bundled: none` with no URL
+- a `replicaCount` that the database's `maxConnections` cannot serve (each server
+  opens up to 20 connections)
+
+Deleting the release keeps the database password and the volume claim. If you
+install again under the same release name, the new install uses both and finds the
+records. The `Server image` workflow publishes the image and chart to `ghcr.io` when
+a release tag is pushed.
 
 ## Limits
 
-Any number of servers may share a database. A write locks the record's row, so a
-partial record never replaces a complete one and a clear keeps its history, however
-many servers write at once (a test runs concurrent writers against both engines and
-fails if the lock is removed). The server closes
-a connection that is idle for 60 seconds or that takes two minutes to send a
+Any number of servers may share a database. A write locks the record's row. This
+keeps a partial record from replacing a complete one, and keeps the history of a
+clear, however many servers write at once. A test runs concurrent writers against
+both engines and fails if the lock is removed. The server closes a connection that is idle for 60 seconds or that takes two minutes to send a
 request, which bounds an outage from connections held open and does not stop a
 client that reconnects: put a proxy in front of it, or limit connections per
 address.
