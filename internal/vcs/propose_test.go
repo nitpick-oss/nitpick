@@ -29,6 +29,9 @@ type proposeFake struct {
 	truncated   bool
 	treeEntries []map[string]any
 
+	fixBranches []string
+	matching    string
+
 	failSecondRead bool
 	failCreatePR   bool
 	forbidWrites   bool
@@ -125,6 +128,14 @@ func (f *proposeFake) handler(t *testing.T) http.HandlerFunc {
 			}
 			_ = json.NewDecoder(r.Body).Decode(&f.prBody)
 			_ = json.NewEncoder(w).Encode(map[string]any{"number": 99, "html_url": "https://example/99"})
+
+		case r.Method == http.MethodGet && strings.Contains(p, "/git/matching-refs/"):
+			f.matching = r.URL.Path
+			var refs []map[string]any
+			for _, name := range f.fixBranches {
+				refs = append(refs, map[string]any{"ref": "refs/heads/" + name})
+			}
+			_ = json.NewEncoder(w).Encode(refs)
 
 		default:
 			// Repositories.GetCommit for the head message, and anything else.
@@ -480,5 +491,43 @@ func TestProposeChangeDoesNotCallEveryFailureAPermission(t *testing.T) {
 	f := &proposeFake{head: "head01", headRepo: "o/r", baseRepo: "o/r", failCreatePR: true}
 	if _, err := propose(t, f, goodProposal()); errors.Is(err, ErrNoWriteAccess) {
 		t.Fatalf("a 422 was reported as ErrNoWriteAccess: %v", err)
+	}
+}
+
+func TestFixBranchesListsWhatEarlierProposalsMadeForThisPullRequestOnly(t *testing.T) {
+	f := &proposeFake{fixBranches: []string{"nitpick/fix/7-aaaa1111", "nitpick/fix/7-bbbb2222"}}
+	gh := newFakeGitHub(t, f.handler(t))
+	got, err := gh.FixBranches(context.Background(), testRef())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0] != "nitpick/fix/7-aaaa1111" {
+		t.Errorf("branches = %v", got)
+	}
+	// The forge is asked about this pull request's prefix and no other: #7 must not count
+	// the branches of #70.
+	if !strings.HasSuffix(f.matching, "/git/matching-refs/heads/nitpick/fix/7-") {
+		t.Errorf("asked for %q, want the prefix for pull request 7 with its trailing dash", f.matching)
+	}
+}
+
+func TestDeniedPathCoversWorkflowsHooksSecretsAndLockfilesInAnyCase(t *testing.T) {
+	for _, p := range []string{
+		".github/workflows/ci.yml", ".GITHUB/workflows/ci.yml", "sub/.husky/pre-commit", ".githooks/x",
+		"Makefile", "scripts/release.sh", ".nitpick.yaml", "deploy/.env", ".env.production",
+		"keys/server.PEM", "infra/prod.tfvars", "home/.ssh/id_rsa.pub", ".npmrc", "go.sum", "web/package-lock.json",
+		"CODEOWNERS", "AGENTS.md", "action.yml",
+	} {
+		if !DeniedPath(p) {
+			t.Errorf("%q is not denied", p)
+		}
+	}
+	for _, p := range []string{"main.go", "internal/server/auth.go", "docs/readme.md", "src/environment.go"} {
+		if DeniedPath(p) {
+			t.Errorf("%q is denied", p)
+		}
+	}
+	if !DeniedPathBy("cfg/secrets/extra.txt", []string{"cfg/secrets/"}) || DeniedPathBy("cfg/other/extra.txt", []string{"cfg/secrets/"}) {
+		t.Error("an extra denied directory is not honoured exactly")
 	}
 }

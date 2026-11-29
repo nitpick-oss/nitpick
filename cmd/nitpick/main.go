@@ -75,6 +75,8 @@ func run() int {
 		err = runSecurity(ctx, os.Args[2:])
 	case "respond":
 		err = runRespond(ctx, os.Args[2:])
+	case "autofix":
+		err = runAutofix(ctx, os.Args[2:])
 	case "mcp":
 		err = runMCP(ctx, os.Args[2:])
 	case "auth":
@@ -166,6 +168,7 @@ Usage:
   nitpick repo-standards [flags]   Measure repository conventions and enforce them with linters
   nitpick commits [flags]          Validate commit subjects against accepted policy
   nitpick improve [flags]          The wider pass: the classes a normal review filters out
+  nitpick autofix [flags]        fix published findings without being asked, when review.autofix is on
   nitpick slop [flags] [path...]   AI slop only: the tells without a model, the model's slop rules, a score, and fixes
   nitpick security [flags] [path...]
                                    Security scan: required scanners (osv, gitleaks, …), optional model, roster proves completeness

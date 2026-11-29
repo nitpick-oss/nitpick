@@ -1370,6 +1370,61 @@ Enabled turns on the residual path. review.approve.enabled must also be true; re
 string, default `info`.
 MaxSeverity is the highest published severity still eligible for the residual judge. One of: nit, info, warning.
 
+### `review.autofix.classes`
+
+list of string, default `none`.
+Classes limits the fix to findings of these classes, such as bug or security. Empty means every class.
+
+### `review.autofix.denied_paths`
+
+list of string, default `none`.
+DeniedPaths are globs that no automatic fix may change, added to the built-in list that covers workflows, the reviewer's own configuration, lock files, keys and credentials.
+
+### `review.autofix.enabled`
+
+boolean, default `false`.
+Enabled lets `nitpick autofix` run.
+
+### `review.autofix.max_attempts`
+
+integer, default `0`.
+MaxAttempts is how many times the model tries one set of findings, given what the checks printed after a failure. Zero means 2.
+
+### `review.autofix.max_changed_lines`
+
+integer, default `0`.
+MaxChangedLines bounds the lines added and removed across a whole proposal. Zero means 400.
+
+### `review.autofix.max_files`
+
+integer, default `0`.
+MaxFiles bounds how many files one proposal changes. Zero means 10.
+
+### `review.autofix.max_findings`
+
+integer, default `0`.
+MaxFindings caps how many findings one pass fixes, most severe first. Zero means 5.
+
+### `review.autofix.max_per_pull_request`
+
+integer, default `0`.
+MaxPerPullRequest bounds how many fix pull requests the reviewer opens for one pull request, counting the branches it already made. Zero means 3.
+
+### `review.autofix.min_severity`
+
+string, default `none`.
+MinSeverity is the least severe finding that is fixed: critical, error, warning, info or nit. Empty means error.
+
+### `review.autofix.require_checks`
+
+boolean, default `none`.
+RequireChecks refuses to propose a change that the checks did not pass, or that no check was run for. Unset means true: an automatic fix is proposed only when execution.checks ran and passed.
+
+### `review.autofix.use_model`
+
+boolean, default `false`.
+UseModel lets the models.fix model handle a finding that carries no suggestion to apply.
+
 ### `review.budget.completion_ratio`
 
 number, default `0.25`.

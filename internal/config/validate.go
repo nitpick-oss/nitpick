@@ -268,6 +268,7 @@ func (r Review) validate() []error {
 	errs = append(errs, r.Budget.validate()...)
 	errs = append(errs, r.Respond.Fix.validate()...)
 	errs = append(errs, r.Respond.validate()...)
+	errs = append(errs, r.Autofix.validate()...)
 	errs = append(errs, r.validateSummaryStyle()...)
 
 	if r.MaxFiles <= 0 {

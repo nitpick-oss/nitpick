@@ -315,6 +315,29 @@ only the optional model pass.
 | `-no-model` | Use deterministic scanners only. |
 | `-v` | Print verbose logs. |
 
+## `autofix`
+
+```sh
+nitpick autofix -pr 42
+```
+
+Fixes the findings a review published on a pull request, without anyone asking. It does
+nothing unless `review.autofix.enabled` is set in the base configuration. It applies the
+exact replacement a finding carries, asks the `models.fix` model for the rest when
+`review.autofix.use_model` is set, runs the configured checks, and opens a draft pull
+request only if the change passes them. A pass that fixes nothing prints why and exits 0.
+See [Fixing findings automatically](../ci.md#fixing-findings-automatically).
+
+| Flag | Meaning |
+| --- | --- |
+| `-config` | Configuration file. |
+| `-dry-run` | Work out the fix and say what would be proposed, and write nothing. |
+| `-event` | Event payload; the default comes from GitHub Actions. A `pull_request` event, or a `workflow_run` event for one pull request, names the pull request. |
+| `-owner`, `-repo`, `-repo-name` | GitHub and checkout coordinates. |
+| `-pr` | The pull request. The default is the one the event names. |
+| `-log-format` | Log format: `text` (default) or `json`. |
+| `-v` | Print verbose logs. |
+
 ## `respond`
 
 ```sh

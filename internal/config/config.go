@@ -806,6 +806,9 @@ type Review struct {
 
 	// Budget bounds what one review may spend. Off by default; see budget.go.
 	Budget Budget `yaml:"budget"`
+
+	// Autofix lets findings be fixed without anyone asking. Off by default; see autofix.go.
+	Autofix Autofix `yaml:"autofix"`
 }
 
 // Approve decides whether a review that found nothing is submitted as an

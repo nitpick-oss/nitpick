@@ -133,7 +133,11 @@ inputs:
       over many turns (it needs the repository checked out, and costs about 2.5
       times as much as "review" on the benchmark model), or "respond"
       answers a comment that mentioned the reviewer, for a workflow on
-      issue_comment and pull_request_review_comment events.
+      issue_comment and pull_request_review_comment events, or "autofix"
+      fixes the findings a review published, without being asked, when
+      review.autofix.enabled is set in the base configuration. It writes a
+      branch, so it needs contents: write and belongs in a workflow of its
+      own.
     required: false
     default: review
   args:
@@ -486,9 +490,34 @@ runs:
           echo "result=clean" >> "$GITHUB_OUTPUT"
           exit 0
         fi
+        if [ "$NITPICK_COMMAND" = "autofix" ]; then
+          # A pull request, named by pr-number. The command reads everything else from
+          # the base configuration and the forge.
+          fix=(-repo "$GITHUB_WORKSPACE")
+          if [ -n "$NITPICK_CONFIG" ] && [ -f "$GITHUB_WORKSPACE/$NITPICK_CONFIG" ]; then
+            fix+=(-config "$NITPICK_CONFIG")
+          fi
+          if [ -n "$PR_NUMBER" ]; then
+            fix+=(-pr "$PR_NUMBER")
+          fi
+          if [ "$NITPICK_DRY_RUN" = "true" ]; then
+            fix+=(-dry-run)
+          fi
+          set +e
+          nitpick autofix "${fix[@]}"
+          status=$?
+          set -e
+          if [ "$status" -ne 0 ]; then
+            echo "::error::nitpick: autofix failed (exit $status)"
+            echo "result=error" >> "$GITHUB_OUTPUT"
+            exit 2
+          fi
+          echo "result=clean" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
         case "$NITPICK_COMMAND" in
           review|fast-review|deep-review) ;;
-          *) message="command must be review, fast-review, deep-review, or respond"
+          *) message="command must be review, fast-review, deep-review, respond, or autofix"
              echo "::error::nitpick: $message"
              echo "result=error" >> "$GITHUB_OUTPUT"
              exit 2 ;;

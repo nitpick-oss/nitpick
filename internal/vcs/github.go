@@ -228,6 +228,7 @@ func (g *GitHub) PullRequest(ctx context.Context, ref Ref) (*PullRequest, error)
 		HeadRepo: pr.GetHead().GetRepo().GetFullName(),
 		BaseRepo: pr.GetBase().GetRepo().GetFullName(),
 		Draft:    pr.GetDraft(),
+		Closed:   pr.GetState() == "closed",
 	}
 	if repositoryURL := pr.GetHead().GetRepo().GetHTMLURL(); repositoryURL != "" && out.HeadSHA != "" {
 		out.SourceBaseURL = strings.TrimSuffix(repositoryURL, "/") + "/blob/" + url.PathEscape(out.HeadSHA)
@@ -696,6 +697,7 @@ func (g *GitHub) PriorReview(ctx context.Context, ref Ref) (*PriorReview, error)
 				ID:          c.GetID(),
 				Path:        c.GetPath(),
 				Line:        c.GetLine(),
+				StartLine:   c.GetStartLine(),
 				Fingerprint: fp,
 				Class:       class,
 				Severity:    parseSeverity(body),

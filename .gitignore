@@ -29,3 +29,4 @@ __pycache__/
 # tool that no longer exists here. It must never be committed.
 internal/modelid/
 /nitpick-server
+/nitpick

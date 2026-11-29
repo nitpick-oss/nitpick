@@ -1,0 +1,75 @@
+# nitpick fixing the findings it published, without being asked.
+#
+# A separate file from the review workflow for the reason nitpick-fix.yml is: this
+# carries contents: write, and a typo in a condition here costs write access.
+#
+# It is off. Set the repository variable NITPICK_AUTOFIX to "true" to turn the
+# workflow on, and review.autofix.enabled in the base configuration to say what it
+# may do. Both are needed, and a pull request can supply neither: the variable is
+# not in the repository, and the command reads review.autofix from the base branch.
+name: Autofix
+
+on:
+  workflow_run:
+    workflows: [Review]
+    types: [completed]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: nitpick-autofix-${{ github.event.workflow_run.pull_requests[0].number || github.event.workflow_run.id }}
+  # A cancelled run can stop between creating the branch and opening the pull request.
+  # Runs for one pull request queue instead. The cap counts the branches on the forge,
+  # so it holds whatever happens to a run, and a repeat finds its branch and stops.
+  cancel-in-progress: false
+
+jobs:
+  autofix:
+    runs-on: ubuntu-latest
+    # Every condition is about the run that finished and none is about the contents
+    # of the pull request. The review must have succeeded, on a pull_request event,
+    # from a branch of this repository (a fork's run has no pull request listed
+    # either), and not on a branch this tool wrote. The command checks the fork and
+    # the branch again, since a gate cannot be the only guard on a write.
+    if: >-
+      vars.NITPICK_AUTOFIX == 'true' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      !startsWith(github.event.workflow_run.head_branch, 'nitpick/fix/') &&
+      github.event.workflow_run.pull_requests[0].number != null
+    env:
+      NITPICK_APP_ID: ${{ secrets.NITPICK_APP_ID }}
+
+    steps:
+      # A workflow_run workflow runs on the default branch, so this checks out the
+      # trusted configuration and not the pull request's.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      # The App token and no fallback to github.token: a pull request opened with the
+      # default token raises no workflow, so the fix would arrive with no checks while
+      # its body says the checks are the verification.
+      - name: Token for the review app
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ env.NITPICK_APP_ID }}
+          private-key: ${{ secrets.NITPICK_APP_PRIVATE_KEY }}
+
+      - uses: ./
+        env:
+          NITPICK_APP_INSTALLATION_ID: ${{ steps.app.outputs.installation-id }}
+          NITPICK_APP_PRIVATE_KEY: ${{ secrets.NITPICK_APP_PRIVATE_KEY }}
+        with:
+          command: autofix
+          pr-number: ${{ github.event.workflow_run.pull_requests[0].number }}
+          bot-login: ${{ steps.app.outputs.app-slug && format('{0}[bot]', steps.app.outputs.app-slug) || 'github-actions[bot]' }}
+          github-token: ${{ steps.app.outputs.token }}
+          provider: openrouter
+          model: z-ai/glm-5.3-flash
+          api-key: ${{ secrets.OPENROUTER_API_KEY || secrets.LLM_API_KEY }}

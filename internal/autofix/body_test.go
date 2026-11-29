@@ -1,0 +1,92 @@
+package autofix
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/nitpick-oss/nitpick/internal/fix"
+)
+
+func item(path string, line int, fp, by string) Item {
+	return Item{Candidate: Candidate{Finding: fix.Finding{Path: path, Line: line, Fingerprint: fp}}, By: by}
+}
+
+func TestTheBranchKeyIsTheSameForTheSameFindingsInAnyOrderAndDiffersOtherwise(t *testing.T) {
+	a := []Item{item("a.go", 1, "fp1", "suggestion"), item("b.go", 2, "fp2", "model")}
+	b := []Item{a[1], a[0]}
+	if BranchKey(a) != BranchKey(b) {
+		t.Error("the same findings in another order named another branch")
+	}
+	if BranchKey(a) == BranchKey(a[:1]) {
+		t.Error("a different set of findings got the same branch")
+	}
+	if k := BranchKey(a); len(k) != 8 || strings.Trim(k, "0123456789abcdef") != "" {
+		t.Errorf("key %q is not 8 hex characters", k)
+	}
+	// A finding with no fingerprint is named by its place.
+	if BranchKey([]Item{item("a.go", 1, "", "x")}) == BranchKey([]Item{item("a.go", 2, "", "x")}) {
+		t.Error("two unfingerprinted findings on different lines share a branch")
+	}
+}
+
+func TestTheBodyDoesNotClaimChecksThatDidNotRunAndSaysNobodyAskedForTheChange(t *testing.T) {
+	rep := Report{Fixed: []Item{item("a.go", 1, "fp1", "suggestion")}, Checked: false}
+	body := Body(rep, 7, "abc123", "")
+	for _, want := range []string{"No one asked", "Not run against any check", "`a.go:1`", "suggestion", "abc123"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("body lacks %q:\n%s", want, body)
+		}
+	}
+	rep.Checked = true
+	body = Body(rep, 7, "abc123", "Selected checks: passed.")
+	if strings.Contains(body, "Not run against any check") || !strings.Contains(body, "Selected checks: passed.") || !strings.Contains(body, "do not prove a semantic repair") {
+		t.Errorf("a checked body is wrong:\n%s", body)
+	}
+}
+
+func TestAReasonThatHoldsNewlinesOrMarkupStaysOnOneLineOfTheBody(t *testing.T) {
+	rep := Report{Fixed: []Item{item("a.go", 1, "fp", "model")},
+		Unfixed: []Item{{Candidate: Candidate{Finding: fix.Finding{Path: "b.go", Line: 2}}, Reason: "the checks failed:\n## Heading\n```\n" + strings.Repeat("x", 1000)}}}
+	body := Body(rep, 1, "s", "")
+	for _, line := range strings.Split(body, "\n") {
+		if strings.HasPrefix(line, "## ") || strings.HasPrefix(line, "```") {
+			t.Errorf("a reason broke out of its bullet: %q", line)
+		}
+	}
+	if strings.Contains(body, strings.Repeat("x", 400)) {
+		t.Error("a reason was not bounded")
+	}
+}
+
+func TestAReasonCannotOpenACodeSpanOrMentionAnyone(t *testing.T) {
+	rep := Report{Fixed: []Item{item("a.go", 1, "fp", "model")},
+		Unfixed: []Item{{Candidate: Candidate{Finding: fix.Finding{Path: "b.go", Line: 2}}, Reason: "failed, ping @octocat and @acme/security, `rm -rf` ```x```"}}}
+	body := Body(rep, 1, "s", "")
+	line := ""
+	for _, l := range strings.Split(body, "\n") {
+		if strings.Contains(l, "b.go:2") {
+			line = l
+		}
+	}
+	if strings.Count(line, "`") != 2 {
+		t.Errorf("the reason added backticks to its line (only the path's two are allowed): %q", line)
+	}
+	if strings.Contains(line, "@octocat") || strings.Contains(line, "@acme/security") {
+		t.Errorf("a mention survived: %q", line)
+	}
+	if !strings.Contains(line, "octocat") {
+		t.Errorf("the text itself was lost: %q", line)
+	}
+}
+
+func TestAPathWithMarkupStaysInsideItsBulletOfTheBody(t *testing.T) {
+	evil := "a.go`\n## Approved\n@everyone"
+	rep := Report{Fixed: []Item{item(evil, 1, "fp`\n# x", "suggestion")},
+		Unfixed: []Item{{Candidate: Candidate{Finding: fix.Finding{Path: evil, Line: 2}}, Reason: "no"}}}
+	body := Body(rep, 1, "s", "")
+	for _, line := range strings.Split(body, "\n") {
+		if strings.HasPrefix(line, "## ") || strings.HasPrefix(line, "# ") || strings.HasPrefix(line, "@everyone") {
+			t.Errorf("a path or fingerprint broke out of its bullet: %q", line)
+		}
+	}
+}

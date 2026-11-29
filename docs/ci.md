@@ -395,6 +395,65 @@ the diff is read. Set `NITPICK_IGNORE_UNKNOWN_KEYS=1` on that workflow to
 ignore those keys and continue; see
 [Keys this version does not recognise](configuration.md#keys-this-version-does-not-recognise).
 
+## Fixing findings automatically
+
+!!! warning "Beta"
+    `nitpick autofix` is new. It writes to your repository without being asked, so try it
+    first on one repository with `-dry-run` and a small `max_findings`.
+
+`@nitpick-review fix` applies a finding when a maintainer asks. `nitpick autofix` does it
+without being asked, for the findings a policy selects. It is off, and turning it on is a
+decision to let a workflow write a branch and open a draft pull request.
+
+```yaml
+# .nitpick.yaml on the default branch
+review:
+  autofix:
+    enabled: true
+    min_severity: error        # fix errors and criticals only
+    classes: [bug, security]
+    max_findings: 5
+    use_model: false           # only the replacement a finding already carries
+    require_checks: true       # the default: propose only what the checks passed
+    denied_paths: [internal/billing, "*.sql"]
+```
+
+Two things turn it on, and a pull request can supply neither. The repository variable
+`NITPICK_AUTOFIX` must be `true`, which turns on `.github/workflows/nitpick-autofix.yml`.
+That workflow runs when a review finishes, and it carries `contents: write` in a file of
+its own. And `review.autofix.enabled` must be set in the configuration on the base branch.
+A pull request that edits `.nitpick.yaml` does not change the policy it is fixed under.
+
+What a pass does, in order:
+
+1. It selects findings: at or above `min_severity`, in the listed `classes`, most severe
+   first, at most `max_findings`. Every finding it was given is either selected or
+   reported with the reason it was not.
+2. It applies the exact replacement that a finding publishes as a suggestion, with no
+   model. Several suggestions in one file are applied from the bottom up, and two that
+   want the same lines are not both applied.
+3. With `use_model: true` it asks `models.fix` for the findings that carry no suggestion.
+4. It runs `execution.checks` in the sandbox on the whole change. A failure goes back to
+   the model, as untrusted text, up to `max_attempts` times. A change that never passes
+   is not proposed, and the output says which findings were left and why.
+5. It opens a draft pull request into the branch under review, named
+   `nitpick/fix/<pull request>-<key>` where the key comes from the findings it fixed. The
+   same findings give the same branch, so a repeat writes nothing.
+
+The write has limits that no setting removes. It never touches a pull request from a
+fork, or one that is itself a fix this tool opened, or one that is closed. It never writes
+under `.github/`, to the reviewer's own configuration, to a lock file, or to a file that
+looks like a key or a credential. It refuses a change that creates a file, that is larger
+than `max_files` or `max_changed_lines`, that is not text, or that adds a line that looks
+like a credential. `denied_paths` adds to that list. At most `max_per_pull_request` fix
+branches are made for one pull request.
+
+With `require_checks: true`, which is the default, an automatic fix is proposed only when
+`execution` is configured and its checks ran and passed. Set it to `false` to propose a
+change that was never run, which its pull request says plainly.
+
+`nitpick autofix -dry-run` works out the same fix and writes nothing.
+
 ## Any other CI
 
 ```bash

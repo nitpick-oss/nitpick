@@ -69,6 +69,31 @@ the whole-file bodies `review.include_full_files` sends. Neither is specific
 to `openrouter`; naming a router as the default is what makes the reachable
 set a whole catalogue rather than one vendor's. Review `.nitpick.yaml` changes
 on their own merits, exactly as you would a change to a CI workflow.
+## Automatic fixes write without a person asking
+
+`nitpick autofix` is the one path that writes to a repository with no one's request behind
+it, so it holds to a narrower rule than the ones that write on request.
+
+The inputs are untrusted in the order they arrive. A finding's comment can be edited by a
+maintainer, so its suggestion is a claim and is checked: the replacement must fit the file,
+must not overlap another, and the result must pass the write guards and the checks. A
+model's answer is the same, and so is what a failed check printed, which a contributor
+controls. That text goes back to the model inside the same unguessable marker as the files,
+and into a pull request body with backticks and `@` mentions neutralised.
+
+The policy is not the pull request's. `review.autofix` is read from the base branch, as the
+other commands read theirs, so a change cannot turn auto-fix on, empty the denied paths or
+switch the checks off for itself. The workflow is off until a repository variable is set,
+which a pull request cannot set.
+
+The guards live in `internal/autofix`, and `vcs.ProposeChange` checks its own again at the
+write: no fork, no workflow or credential path, no new file, no change over the limits, no
+line that looks like a credential, and a branch name nothing model-written can reach. The
+App token, not the default one, opens the pull request, so its own checks run.
+
+What this does not do is verify that the change is right. The checks cover what is
+selected, and the pull request is a draft for a person to read.
+
 ## Who may make the reviewer spend
 
 A stranger's comment must not be able to spend your model credit. A

@@ -131,6 +131,9 @@ type PullRequest struct {
 	HeadMessage string
 
 	Draft bool
+
+	// Closed is true for a pull request that was closed or merged.
+	Closed bool
 }
 
 // Comment is one inline review comment.
@@ -273,6 +276,10 @@ type PriorComment struct {
 	// the pull request is pushed to; zero when the forge no longer places it
 	// on the diff.
 	Line int
+
+	// StartLine is the first line of a comment that spans several, which is how a
+	// suggestion replacing more than one line is delivered. Zero means Line alone.
+	StartLine int
 
 	// Fingerprint and Class are read back from the marker the comment was
 	// published with. See Comment.Fingerprint.
