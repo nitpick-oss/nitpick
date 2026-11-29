@@ -41,6 +41,7 @@ type Violation struct {
 	Why   string
 }
 
+// Error names the guard, the path if one is involved, and why the change was refused.
 func (v *Violation) Error() string {
 	if v.Path != "" {
 		return fmt.Sprintf("%s: %s: %s", v.Guard, v.Path, v.Why)
