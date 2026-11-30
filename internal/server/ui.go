@@ -30,13 +30,13 @@ type providerEntry struct {
 
 // pageData is what the login and shell templates are executed with.
 type pageData struct {
-	CSS, JS, Theme string // the built files, by their hashed names
-	Session        string // the shell's session JSON
-	Message        string
-	Providers      []providerEntry
-	CSRF           string
-	Next           string
-	NextQuery      string
+	CSS, JS, Theme, Logo string // the built files, by their hashed names
+	Session              string // the shell's session JSON
+	Message              string
+	Providers            []providerEntry
+	CSRF                 string
+	Next                 string
+	NextQuery            string
 }
 
 // SessionInfo is what the web app is told about whoever is signed in. It is the
@@ -167,7 +167,7 @@ func (s *Server) componentNames() []string {
 
 // page is the data every page starts from: the built files it loads.
 func (s *Server) page() pageData {
-	return pageData{CSS: s.assets.css, JS: s.assets.js, Theme: s.assets.theme}
+	return pageData{CSS: s.assets.css, JS: s.assets.js, Theme: s.assets.theme, Logo: s.assets.logo}
 }
 
 // write executes a template into a buffer first, so a template error is a 500 and

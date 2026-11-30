@@ -93,3 +93,49 @@ func TestAssetsAreServedOnlyByTheNamesTheManifestLists(t *testing.T) {
 		t.Error("the page has inline script or style, which the policy would refuse")
 	}
 }
+
+// The logo is the tab icon on every page and the mark on the sign-in page. Both
+// name the hashed file, and the server serves it as an image.
+func TestThePagesLinkTheLogoAndTheServerServesItAsAnImage(t *testing.T) {
+	e := standard(t)
+	const link = `<link rel="icon" type="image/svg+xml" href="/ui/assets/asset.logo.0123456789ab.svg">`
+	_, login := e.do("GET", "/auth/login", nil, nil)
+	if !strings.Contains(login, link) || !strings.Contains(login, `<img src="/ui/assets/asset.logo.0123456789ab.svg"`) {
+		t.Errorf("the sign-in page does not carry the logo:\n%s", login)
+	}
+	e.signIn("alice")
+	_, shell := e.do("GET", "/ui/", nil, nil)
+	if !strings.Contains(shell, link) {
+		t.Errorf("the shell page has no tab icon:\n%s", shell)
+	}
+	resp, body := e.do("GET", "/ui/assets/asset.logo.0123456789ab.svg", nil, nil)
+	if resp.StatusCode != 200 || !strings.Contains(body, "<svg") {
+		t.Fatalf("the logo = %d %q", resp.StatusCode, body)
+	}
+	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "image/svg+xml") {
+		t.Errorf("the logo is served as %q, which a browser will not draw as an icon", ct)
+	}
+}
+
+// A build from before the logo has none in its manifest. The pages must then carry
+// no icon link and no broken image, rather than name an empty file.
+func TestAManifestWithoutALogoLeavesNoIconLinkAndNoBrokenImage(t *testing.T) {
+	e := newEnv(t, Config{
+		Components: []Component{&stubComponent{name: "stub"}},
+		Providers:  []Provider{fakeProvider{id: "fake"}},
+		Assets: fstest.MapFS{
+			"manifest.json":        {Data: []byte(`{"app.css":"app.0123456789ab.css","app.js":"app.0123456789ab.js"}`)},
+			"app.0123456789ab.css": {Data: []byte("body{}")},
+			"app.0123456789ab.js":  {Data: []byte("//")},
+		},
+	})
+	_, login := e.do("GET", "/auth/login", nil, nil)
+	if !strings.Contains(login, "Sign in") {
+		t.Fatalf("the sign-in page did not render:\n%s", login)
+	}
+	for _, bad := range []string{`rel="icon"`, "<img", `/ui/assets/"`} {
+		if strings.Contains(login, bad) {
+			t.Errorf("the sign-in page holds %q with no logo to name:\n%s", bad, login)
+		}
+	}
+}

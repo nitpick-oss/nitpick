@@ -29,9 +29,12 @@ func TestTheBuiltUIGoesThroughUIBuildAndIsServedByTheServer(t *testing.T) {
 	})
 	e.signIn("alice")
 	_, page := e.do("GET", "/ui/", nil, nil)
-	css := between(t, page, `href="/ui/assets/`, `"`)
+	css := between(t, page, `rel="stylesheet" href="/ui/assets/`, `"`)
 	js := between(t, page, `type="module" src="/ui/assets/`, `"`)
-	for name, want := range map[string]string{css: "text/css", js: "javascript"} {
+	// The tab icon is a built file the page names too, so a build that renamed or
+	// dropped it is caught here and not by a browser showing the default icon.
+	logo := between(t, page, `rel="icon" type="image/svg+xml" href="/ui/assets/`, `"`)
+	for name, want := range map[string]string{css: "text/css", js: "javascript", logo: "image/svg+xml"} {
 		resp, body := e.do("GET", "/ui/assets/"+name, nil, nil)
 		if resp.StatusCode != 200 || len(body) < 50 {
 			t.Errorf("%s = %d (%d bytes)", name, resp.StatusCode, len(body))
