@@ -41,6 +41,9 @@ var entries = []struct {
 	{"app.js", regexp.MustCompile(`^app\.[A-Za-z0-9_-]+\.js$`), false},
 	{"app.css", regexp.MustCompile(`^app\.[A-Za-z0-9_-]+\.css$`), false},
 	{"theme.js", regexp.MustCompile(`^theme\.[A-Za-z0-9_-]+\.js$`), true},
+	// Required: the pages link it as the tab icon and the sign-in logo, so a build
+	// that stopped emitting it would leave both blank with no error anywhere.
+	{"logo.svg", regexp.MustCompile(`^asset\.logo\.[A-Za-z0-9_-]+\.svg$`), false},
 }
 
 // safeName is a name the server may serve from one flat directory: no path, no

@@ -1,4 +1,5 @@
-import { BookMarkedIcon, DatabaseIcon, FlameIcon, FolderGitIcon, GitPullRequestArrowIcon, LayoutDashboardIcon, ListChecksIcon } from 'lucide-react'
+import { DatabaseIcon, FlameIcon, FolderGitIcon, GitPullRequestArrowIcon, LayoutDashboardIcon, ListChecksIcon } from 'lucide-react'
+import logo from '@/assets/logo.svg'
 import { matchPath, NavLink, useLocation } from 'react-router'
 import {
   Sidebar,
@@ -48,9 +49,7 @@ export function AppSidebar() {
         <SidebarMenu>
           <SidebarMenuItem>
             <SidebarMenuButton size="lg" render={<NavLink to="/" />} tooltip="nitpick">
-              <span className="bg-brand text-brand-foreground grid size-8 shrink-0 place-items-center rounded-lg">
-                <BookMarkedIcon className="size-4" />
-              </span>
+              <img src={logo} alt="" className="size-8 shrink-0 rounded-lg" />
               <span className="grid flex-1 text-left leading-tight">
                 <span className="truncate text-sm font-semibold tracking-tight">nitpick</span>
                 <span className="text-muted-foreground truncate text-xs">Review hub</span>

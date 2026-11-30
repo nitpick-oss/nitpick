@@ -21,6 +21,7 @@ import (
 
 	"github.com/nitpick-oss/nitpick/internal/server"
 	"github.com/nitpick-oss/nitpick/internal/server/auth"
+	"github.com/nitpick-oss/nitpick/internal/server/settings"
 )
 
 // fileConfig is the server's configuration file. It holds how people sign in and
@@ -41,22 +42,15 @@ type fileConfig struct {
 	Auth struct {
 		// TrustForwardedFor reads a client's address from X-Forwarded-For, for the
 		// password limiter. Only behind a proxy that overwrites the header.
-		TrustForwardedFor bool `yaml:"trust_forwarded_for"`
+		// A pointer, so a file that says false is told apart from one that says
+		// nothing: only the first overrides a database value that says true.
+		TrustForwardedFor *bool `yaml:"trust_forwarded_for"`
 
 		Password *struct {
 			UsersFile string `yaml:"users_file"`
 		} `yaml:"password"`
 
-		OIDC *struct {
-			Issuer           string   `yaml:"issuer"`
-			ClientID         string   `yaml:"client_id"`
-			ClientSecretFile string   `yaml:"client_secret_file"`
-			RedirectURL      string   `yaml:"redirect_url"`
-			Scopes           []string `yaml:"scopes"`
-			GroupsClaim      string   `yaml:"groups_claim"`
-			DirectoryClaim   string   `yaml:"directory_claim"`
-			Label            string   `yaml:"label"`
-		} `yaml:"oidc"`
+		OIDC *fileOIDC `yaml:"oidc"`
 
 		OAuth2 *struct {
 			Preset           string   `yaml:"preset"`
@@ -126,6 +120,19 @@ type fileConfig struct {
 	} `yaml:"scim"`
 }
 
+// fileOIDC is the file's oidc section. Its keys are settings of the same names in
+// the database: see fileSettings.
+type fileOIDC struct {
+	Issuer           string   `yaml:"issuer"`
+	ClientID         string   `yaml:"client_id"`
+	ClientSecretFile string   `yaml:"client_secret_file"`
+	RedirectURL      string   `yaml:"redirect_url"`
+	Scopes           []string `yaml:"scopes"`
+	GroupsClaim      string   `yaml:"groups_claim"`
+	DirectoryClaim   string   `yaml:"directory_claim"`
+	Label            string   `yaml:"label"`
+}
+
 // loadConfig reads and checks a configuration file. An empty path is no file: no
 // sign-in, so no UI, which is how the notary alone has always run.
 func loadConfig(path string) (*fileConfig, error) {
@@ -165,15 +172,33 @@ func (c *fileConfig) check() error {
 	if c.Session.Idle < 0 || c.Session.Absolute < 0 {
 		return errors.New("session: timeouts must not be negative")
 	}
-	for i, r := range c.Roles {
-		if r.Provider != "" && !c.hasProvider(r.Provider) {
-			return fmt.Errorf("roles[%d]: provider %q is not configured under auth", i, r.Provider)
-		}
-	}
 	if d := c.Audit.Retention; d != nil && *d < 0 {
 		return errors.New("audit: retention must not be negative")
 	}
 	return c.checkSCIM(seen)
+}
+
+// configuredProviders are the sign-in providers something sets up: the file, or for
+// OpenID Connect the database too. A provider that is set up and could not be built
+// is still configured, so a role rule for it is not an error.
+func (c *fileConfig) configuredProviders(r settings.Resolved) map[string]bool {
+	return map[string]bool{
+		"password": c.Auth.Password != nil,
+		"oidc":     c.Auth.OIDC != nil || r.AnySet("auth.oidc."),
+		"saml":     c.Auth.SAML != nil,
+		"oauth2":   c.Auth.OAuth2 != nil,
+	}
+}
+
+// checkRoleProviders refuses a role rule for a provider nothing sets up. It runs
+// once the database's settings are known, since they may set one up.
+func (c *fileConfig) checkRoleProviders(configured map[string]bool) error {
+	for i, r := range c.Roles {
+		if r.Provider != "" && !configured[r.Provider] {
+			return fmt.Errorf("roles[%d]: provider %q is not configured under auth", i, r.Provider)
+		}
+	}
+	return nil
 }
 
 // checkSCIM refuses a SCIM section that could not work, or a component with no
@@ -189,7 +214,7 @@ func (c *fileConfig) checkSCIM(components map[string]bool) error {
 		return nil
 	}
 	if c.SCIM.Provider == "" || c.SCIM.Provider == "password" || !c.hasProvider(c.SCIM.Provider) {
-		return fmt.Errorf("scim: provider %q must be a configured oidc, saml or oauth2 provider; a password account is not one a feed provisions", c.SCIM.Provider)
+		return fmt.Errorf("scim: provider %q must be a configured oidc, saml or oauth2 provider; a password account is not one a feed provisions, and the provider must be set up in the configuration file, not only in the database", c.SCIM.Provider)
 	}
 	if m := c.SCIM.Match; m != "" && m != "userName" && m != "externalId" {
 		return fmt.Errorf("scim: match %q must be userName or externalId", m)
@@ -260,6 +285,11 @@ func (c *fileConfig) checkDirectoryKey() error {
 	return nil
 }
 
+// hasProvider reports whether the file sets a provider up. SCIM is checked against
+// the file alone: its directory key must be one that is known to stay the same for
+// a person, and the file's value of a key always wins over the database's, so the
+// file is where that can be checked. A provider only the database sets up cannot be
+// the one a feed governs.
 func (c *fileConfig) hasProvider(id string) bool {
 	switch id {
 	case "password":
@@ -334,11 +364,18 @@ func (c *fileConfig) auditRetention() time.Duration {
 	return *c.Audit.Retention
 }
 
-// providers builds every configured sign-in provider. Each is built here, at
-// start-up, so one that cannot work stops the process and is not found by the
-// first person to try it.
-func (c *fileConfig) providers(ctx context.Context, log *slog.Logger) ([]server.Provider, error) {
+// providers builds every configured sign-in provider from the file and the
+// settings. Each is built here, at start-up, so one that cannot work stops the
+// process and is not found by the first person to try it.
+//
+// The exception is OpenID Connect set up only in the database. Whoever changed it
+// is not at the keyboard now, and a server that refused to start over a mistyped
+// issuer, or an issuer that is briefly down, could not be fixed from the UI that
+// would fix it, and would take the notary down with it. That provider is skipped
+// and the error logged. One the file names stays strict, as it always was.
+func (c *fileConfig) providers(ctx context.Context, r settings.Resolved, log *slog.Logger) ([]server.Provider, error) {
 	var out []server.Provider
+	trust := trustForwardedFor(r)
 
 	if p := c.Auth.Password; p != nil {
 		if p.UsersFile == "" {
@@ -357,28 +394,21 @@ func (c *fileConfig) providers(ctx context.Context, log *slog.Logger) ([]server.
 			return nil, fmt.Errorf("auth.password: %w", err)
 		}
 		pw := auth.NewPassword(users, log)
-		pw.TrustForwardedFor = c.Auth.TrustForwardedFor
+		pw.TrustForwardedFor = trust
 		out = append(out, pw)
 	}
 
-	if o := c.Auth.OIDC; o != nil {
-		secret := ""
-		if o.ClientSecretFile != "" {
-			b, err := os.ReadFile(o.ClientSecretFile)
-			if err != nil {
-				return nil, fmt.Errorf("auth.oidc: %w", err)
-			}
-			secret = strings.TrimSpace(string(b))
-		}
-		p, err := auth.NewOIDC(ctx, auth.OIDCConfig{
-			Issuer: o.Issuer, ClientID: o.ClientID, ClientSecret: secret, RedirectURL: o.RedirectURL,
-			Scopes: o.Scopes, GroupsClaim: o.GroupsClaim, DirectoryClaim: o.DirectoryClaim, Label: o.Label,
-			TrustForwardedFor: c.Auth.TrustForwardedFor,
-		}, log)
-		if err != nil {
+	if c.configuredProviders(r)["oidc"] {
+		p, err := buildOIDC(ctx, r, log)
+		switch {
+		case err == nil:
+			out = append(out, p)
+		case c.Auth.OIDC != nil:
 			return nil, fmt.Errorf("auth.oidc: %w", err)
+		default:
+			log.Error("auth.oidc is set up in the database and could not be built, so the server runs without it",
+				"error", err.Error())
 		}
-		out = append(out, p)
 	}
 
 	if o := c.Auth.OAuth2; o != nil {
@@ -394,7 +424,7 @@ func (c *fileConfig) providers(ctx context.Context, log *slog.Logger) ([]server.
 			Preset: o.Preset, BaseURL: o.BaseURL, ClientID: o.ClientID, ClientSecret: secret, RedirectURL: o.RedirectURL,
 			AuthURL: o.AuthURL, TokenURL: o.TokenURL, UserURL: o.UserURL, GroupsURL: o.GroupsURL, Scopes: o.Scopes,
 			SubjectField: o.SubjectField, NameField: o.NameField, DirectoryField: o.DirectoryField, GroupField: o.GroupField,
-			Label: o.Label, TrustForwardedFor: c.Auth.TrustForwardedFor,
+			Label: o.Label, TrustForwardedFor: trust,
 		}, log)
 		if err != nil {
 			return nil, fmt.Errorf("auth.oauth2: %w", err)
@@ -403,7 +433,7 @@ func (c *fileConfig) providers(ctx context.Context, log *slog.Logger) ([]server.
 	}
 
 	if s := c.Auth.SAML; s != nil {
-		p, err := buildSAML(s.IDPMetadataFile, s.EntityID, s.ACSURL, s.KeyFile, s.CertFile, s.GroupsAttribute, s.DirectoryAttribute, s.Label, c.Auth.TrustForwardedFor, log)
+		p, err := buildSAML(s.IDPMetadataFile, s.EntityID, s.ACSURL, s.KeyFile, s.CertFile, s.GroupsAttribute, s.DirectoryAttribute, s.Label, trust, log)
 		if err != nil {
 			return nil, fmt.Errorf("auth.saml: %w", err)
 		}

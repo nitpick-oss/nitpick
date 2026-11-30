@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48" role="img" aria-label="Incomplete review: circle with a dash indicating some files could not be read" font-family="system-ui, sans-serif">
+  <title>Incomplete review: could not read every file</title>
+  <desc>A circular amber status icon with a centered white horizontal dash.</desc>
+  <defs>
+    <linearGradient id="badgeGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#f59e0b"/>
+      <stop offset="100%" stop-color="#d97706"/>
+    </linearGradient>
+  </defs>
+  <circle cx="24" cy="24" r="20" fill="url(#badgeGrad)" stroke="#b45309" stroke-width="2"/>
+  <circle cx="24" cy="24" r="18" fill="none" stroke="#fef3c7" stroke-opacity="0.4" stroke-width="1"/>
+  <rect x="14" y="22.5" width="20" height="5" rx="2.5" fill="#78350f" fill-opacity="0.3"/>
+  <rect x="14" y="21.5" width="20" height="5" rx="2.5" fill="#ffffff"/>
+</svg>

@@ -18,6 +18,7 @@ func viteOutput(t *testing.T, extra map[string]string) string {
 		"app.DeF456-y.css":      "body{color:red}",
 		"theme.GhI789.js":       "document.documentElement.className='dark'",
 		"asset.geist.Zz1.woff2": "font",
+		"asset.logo.JkL012.svg": "<svg/>",
 		"index.html":            "<html></html>",
 	}
 	for k, v := range extra {
@@ -54,7 +55,7 @@ func TestABuildCopiesTheOutputAndNamesTheEntriesInTheManifest(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := readManifest(t, dst)
-	for logical, want := range map[string]string{"app.js": "app.AbC123_x.js", "app.css": "app.DeF456-y.css", "theme.js": "theme.GhI789.js"} {
+	for logical, want := range map[string]string{"app.js": "app.AbC123_x.js", "app.css": "app.DeF456-y.css", "theme.js": "theme.GhI789.js", "logo.svg": "asset.logo.JkL012.svg"} {
 		if m[logical] != want {
 			t.Errorf("manifest[%s] = %q, want %q", logical, m[logical], want)
 		}
@@ -80,6 +81,8 @@ func TestABuildNeedsExactlyOneOfEachEntry(t *testing.T) {
 		"no app stylesheet": {"app.DeF456-y.css": ""},
 		"two app scripts":   {"app.Other99.js": "x"},
 		"two stylesheets":   {"app.Other99.css": "x"},
+		"no logo":           {"asset.logo.JkL012.svg": ""},
+		"two logos":         {"asset.logo.Other99.svg": "x"},
 	} {
 		dst := t.TempDir()
 		if err := build(viteOutput(t, extra), dst); err == nil {

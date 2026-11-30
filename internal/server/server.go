@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nitpick-oss/nitpick/internal/database"
+	"github.com/nitpick-oss/nitpick/internal/server/settings"
 	"github.com/nitpick-oss/nitpick/internal/server/state"
 )
 
@@ -55,7 +56,7 @@ type Config struct {
 }
 
 // Models are the tables the server keeps, for the migration.
-func Models() []any { return state.Models() }
+func Models() []any { return append(state.Models(), settings.Models()...) }
 
 // Server is the composed handler.
 type Server struct {

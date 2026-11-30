@@ -147,17 +147,30 @@ spec:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
             capabilities: {drop: [ALL]}
-          {{- if .Values.config.existingSecret }}
+          {{- if or .Values.config.existingSecret .Values.secretsExistingSecret }}
           volumeMounts:
+            {{- if .Values.config.existingSecret }}
             - {name: config, mountPath: /etc/nitpick, readOnly: true}
+            {{- end }}
+            {{- if .Values.secretsExistingSecret }}
+            - {name: secrets, mountPath: /etc/nitpick-secrets, readOnly: true}
+            {{- end }}
           {{- end }}
-      {{- if .Values.config.existingSecret }}
+      {{- if or .Values.config.existingSecret .Values.secretsExistingSecret }}
       volumes:
+        {{- if .Values.config.existingSecret }}
         - name: config
           secret:
             secretName: {{ .Values.config.existingSecret }}
             # Readable by the pod's group only: it holds a client secret and keys.
             defaultMode: 0440
+        {{- end }}
+        {{- if .Values.secretsExistingSecret }}
+        - name: secrets
+          secret:
+            secretName: {{ .Values.secretsExistingSecret }}
+            defaultMode: 0440
+        {{- end }}
       {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector: {{- toYaml . | nindent 8 }}

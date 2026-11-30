@@ -269,6 +269,8 @@ func (r Review) validate() []error {
 	errs = append(errs, r.Respond.Fix.validate()...)
 	errs = append(errs, r.Respond.validate()...)
 	errs = append(errs, r.validateSummaryStyle()...)
+	errs = append(errs, r.validateThread()...)
+	errs = append(errs, r.validateImages()...)
 
 	if r.MaxFiles <= 0 {
 		errs = append(errs, fmt.Errorf("review.max_files must be positive, got %d", r.MaxFiles))

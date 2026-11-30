@@ -28,6 +28,7 @@ import (
 	"github.com/nitpick-oss/nitpick/internal/server"
 	"github.com/nitpick-oss/nitpick/internal/server/access"
 	"github.com/nitpick-oss/nitpick/internal/server/auth"
+	"github.com/nitpick-oss/nitpick/internal/server/settings"
 )
 
 type tokenFlags []notary.Token
@@ -136,13 +137,13 @@ func main() {
 // options are the flags. They are a struct so a test can build a server from them
 // without a process.
 type options struct {
-	addr, databaseURL, config, oidcAudience, oidcIssuer, oidcJWKS string
-	allowClear                                                    bool
-	allowInexactTables                                            bool
-	tokens                                                        tokenFlags
-	insightsTokens                                                insightsTokens
-	scimTokens                                                    scimTokens
-	rules                                                         oidcRules
+	addr, databaseURL, config, oidcAudience, oidcIssuer, oidcJWKS, secretsDir string
+	allowClear                                                                bool
+	allowInexactTables                                                        bool
+	tokens                                                                    tokenFlags
+	insightsTokens                                                            insightsTokens
+	scimTokens                                                                scimTokens
+	rules                                                                     oidcRules
 }
 
 // parseFlags reads the command line. The notary's flags are the ones its old command
@@ -153,6 +154,7 @@ func parseFlags(args []string, stderr io.Writer) (*options, *flag.FlagSet, error
 	fs.SetOutput(stderr)
 	fs.StringVar(&o.addr, "addr", "127.0.0.1:8484", "listen address")
 	fs.StringVar(&o.databaseURL, "database-url", os.Getenv("NITPICK_DATABASE_URL"), "the database the server keeps its state in, postgres:// or mysql:// (default $NITPICK_DATABASE_URL)")
+	fs.StringVar(&o.secretsDir, "secrets-dir", settings.DefaultPolicy().SecretDir, "the directory a secret reference stored in the database may point inside (a variable with the prefix "+settings.DefaultPolicy().SecretEnvPrefix+" is also allowed); references in the configuration file are not bounded")
 	fs.BoolVar(&o.allowClear, "author-clear", false, "let provisional tokens clear records")
 	fs.BoolVar(&o.allowInexactTables, "allow-inexact-tables", false, "start although MySQL tables for role bindings or SCIM compare strings without regard to case (convert them instead)")
 	fs.Var(&o.tokens, "token", "name:role:secret (repeatable); the secret is hashed on load and never stored")
@@ -314,11 +316,6 @@ func assemble(ctx context.Context, o *options, log *slog.Logger) (server.Config,
 	if err != nil {
 		return zero, nil, err
 	}
-	providers, err := cfg.providers(ctx, log)
-	if err != nil {
-		return zero, nil, err
-	}
-
 	if (o.oidcAudience == "") != (len(o.rules) == 0) {
 		return zero, nil, errors.New("-oidc-audience and -oidc-allow go together; a token no rule matches is refused")
 	}
@@ -348,6 +345,26 @@ func assemble(ctx context.Context, o *options, log *slog.Logger) (server.Config,
 		return zero, nil, err
 	}
 	closeStore := func() { _ = db.Close() }
+
+	// The settings are known before any provider is built, since the database may
+	// set up a provider and the file may override what the database says.
+	pol := settings.DefaultPolicy()
+	pol.SecretDir = o.secretsDir
+	resolved, err := resolveSettings(ctx, db, cfg, pol, log)
+	if err != nil {
+		closeStore()
+		return zero, nil, err
+	}
+	if err := cfg.checkRoleProviders(cfg.configuredProviders(resolved)); err != nil {
+		closeStore()
+		return zero, nil, err
+	}
+	providers, err := cfg.providers(ctx, resolved, log)
+	if err != nil {
+		closeStore()
+		return zero, nil, err
+	}
+
 	// Bindings and the audit trail are in the database whether or not the admin
 	// component is on: a sign-in is audited either way, and a binding made earlier keeps
 	// applying.
@@ -425,7 +442,7 @@ func assemble(ctx context.Context, o *options, log *slog.Logger) (server.Config,
 		DB:         db,
 		Components: components, Providers: providers, Roles: roles,
 		Rules: acc, Audit: acc, Directory: directory,
-		Sessions: server.SessionConfig{Idle: cfg.Session.Idle, Absolute: cfg.Session.Absolute},
+		Sessions: sessionConfig(resolved),
 		Logger:   log,
 	}, closeStore, nil
 }
