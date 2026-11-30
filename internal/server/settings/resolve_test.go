@@ -19,7 +19,7 @@ var testSpecs = []Spec{
 
 func resolve(t *testing.T, file map[string]json.RawMessage, stored map[string]Stored) Resolved {
 	t.Helper()
-	got, err := Resolve(testSpecs, file, stored)
+	got, err := Resolve(testSpecs, testPolicy, file, stored)
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
@@ -85,7 +85,7 @@ func TestAKeyNoLayerSetsHasNoValueAndNoSource(t *testing.T) {
 // The file is read strictly, as it is today: a typo in a security setting that
 // was ignored would be the setting off.
 func TestAFileKeyNoSpecKnowsIsRefusedAndNamed(t *testing.T) {
-	_, err := Resolve(testSpecs, map[string]json.RawMessage{"auth.trust_forwared_for": raw(`true`)}, nil)
+	_, err := Resolve(testSpecs, testPolicy, map[string]json.RawMessage{"auth.trust_forwared_for": raw(`true`)}, nil)
 	if err == nil || !strings.Contains(err.Error(), "auth.trust_forwared_for") {
 		t.Errorf("a misspelled key: error = %v, want a refusal that names it", err)
 	}
@@ -112,7 +112,7 @@ func TestAnInvalidValueInEitherLayerRefusesAndNamesItsKey(t *testing.T) {
 		"file":     {file: map[string]json.RawMessage{"session.idle": raw(`"soon"`)}},
 		"database": {stored: map[string]Stored{"session.idle": {Raw: raw(`"soon"`)}}},
 	} {
-		_, err := Resolve(testSpecs, tc.file, tc.stored)
+		_, err := Resolve(testSpecs, testPolicy, tc.file, tc.stored)
 		if err == nil || !strings.Contains(err.Error(), "session.idle") {
 			t.Errorf("an invalid value in the %s: error = %v, want a refusal naming the key", name, err)
 		}
@@ -122,7 +122,7 @@ func TestAnInvalidValueInEitherLayerRefusesAndNamesItsKey(t *testing.T) {
 // A database value that fails its spec must refuse even when a file value hides
 // it: the file may be taken away later and the bad value would then be in force.
 func TestAnInvalidDatabaseValueRefusesEvenWhenTheFileHidesIt(t *testing.T) {
-	_, err := Resolve(testSpecs,
+	_, err := Resolve(testSpecs, testPolicy,
 		map[string]json.RawMessage{"session.idle": raw(`"5m"`)},
 		map[string]Stored{"session.idle": {Raw: raw(`"soon"`)}})
 	if err == nil {

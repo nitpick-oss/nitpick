@@ -126,20 +126,37 @@ func strictUnmarshal(raw json.RawMessage, into any) error {
 	return nil
 }
 
+// The keys of the settings the server has today. A caller names a setting by one
+// of these, so a misspelled key is a compile error and not a setting that reads as
+// not set.
+const (
+	KeySessionIdle       = "session.idle"
+	KeySessionAbsolute   = "session.absolute"
+	KeyTrustForwardedFor = "auth.trust_forwarded_for"
+
+	KeyOIDCIssuer       = "auth.oidc.issuer"
+	KeyOIDCClientID     = "auth.oidc.client_id"
+	KeyOIDCClientSecret = "auth.oidc.client_secret"
+	KeyOIDCRedirectURL  = "auth.oidc.redirect_url"
+	KeyOIDCScopes       = "auth.oidc.scopes"
+	KeyOIDCGroupsClaim  = "auth.oidc.groups_claim"
+	KeyOIDCLabel        = "auth.oidc.label"
+)
+
 // Specs are the settings the server has today: the session limits, the proxy
 // header switch, and the OpenID Connect provider. Later changes add the rest, each
 // with the code that reads it.
 func Specs() []Spec {
 	return []Spec{
-		{Key: "session.idle", Kind: KindDuration, Default: json.RawMessage(`"30m"`)},
-		{Key: "session.absolute", Kind: KindDuration, Default: json.RawMessage(`"12h"`)},
-		{Key: "auth.trust_forwarded_for", Kind: KindBool, Default: json.RawMessage(`false`)},
-		{Key: "auth.oidc.issuer", Kind: KindURL},
-		{Key: "auth.oidc.client_id", Kind: KindString},
-		{Key: "auth.oidc.client_secret", Kind: KindSecretRef},
-		{Key: "auth.oidc.redirect_url", Kind: KindURL},
-		{Key: "auth.oidc.scopes", Kind: KindStringList},
-		{Key: "auth.oidc.groups_claim", Kind: KindString, Default: json.RawMessage(`"groups"`)},
-		{Key: "auth.oidc.label", Kind: KindString},
+		{Key: KeySessionIdle, Kind: KindDuration, Default: json.RawMessage(`"30m"`)},
+		{Key: KeySessionAbsolute, Kind: KindDuration, Default: json.RawMessage(`"12h"`)},
+		{Key: KeyTrustForwardedFor, Kind: KindBool, Default: json.RawMessage(`false`)},
+		{Key: KeyOIDCIssuer, Kind: KindURL},
+		{Key: KeyOIDCClientID, Kind: KindString},
+		{Key: KeyOIDCClientSecret, Kind: KindSecretRef},
+		{Key: KeyOIDCRedirectURL, Kind: KindURL},
+		{Key: KeyOIDCScopes, Kind: KindStringList},
+		{Key: KeyOIDCGroupsClaim, Kind: KindString, Default: json.RawMessage(`"groups"`)},
+		{Key: KeyOIDCLabel, Kind: KindString},
 	}
 }

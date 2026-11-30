@@ -39,22 +39,23 @@ type Stored struct {
 type Store struct {
 	db    *database.DB
 	specs map[string]Spec
+	pol   Policy
 	now   func() time.Time
 }
 
 // New returns a store over db for the settings the specs describe. The table must
 // have been migrated with Models.
-func New(db *database.DB, specs []Spec) *Store {
+func New(db *database.DB, specs []Spec, pol Policy) *Store {
 	by := make(map[string]Spec, len(specs))
 	for _, s := range specs {
 		by[s.Key] = s
 	}
-	return &Store{db: db, specs: by, now: func() time.Time { return time.Now().UTC() }}
+	return &Store{db: db, specs: by, pol: pol, now: func() time.Time { return time.Now().UTC() }}
 }
 
 // WithClock returns a store that reads the time from now, for a test.
 func (s *Store) WithClock(now func() time.Time) *Store {
-	return &Store{db: s.db, specs: s.specs, now: now}
+	return &Store{db: s.db, specs: s.specs, pol: s.pol, now: now}
 }
 
 // Set writes a setting, replacing any value under the key. The key must have a
@@ -65,7 +66,7 @@ func (s *Store) Set(ctx context.Context, key string, value json.RawMessage, by s
 	if !known {
 		return fmt.Errorf("setting %q is not one the server knows", key)
 	}
-	if err := spec.Check(value); err != nil {
+	if err := s.pol.checkStored(spec, value); err != nil {
 		return err
 	}
 	if strings.TrimSpace(by) == "" {

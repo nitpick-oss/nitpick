@@ -198,6 +198,60 @@ A response is accepted only if all of this holds, and each refusal has its own t
   is `SameSite=None`, because the answer is a cross-site POST that a `Lax` cookie
   would not accompany, and it holds only a random value.
 
+## Settings in the database
+
+A setting can come from the configuration file, from the database, or be a default.
+The file wins, key by key: a key the file names cannot be changed from the database,
+and a key it leaves out is the database's to set. A deployment that must hold a
+setting fixed puts it in the file. One that wants to change settings while it runs
+leaves them out. A file that says `trust_forwarded_for: false` holds it off over a
+database that says `true`; a file that does not mention it does not.
+
+At start-up the server reads every setting from the database, settles each against the
+file, and logs by name, never by value, each setting the file hides and each setting
+in the database that this version does not know (a newer server may have written it).
+It reads them once: a change takes effect when a server starts.
+
+These settings are stored today. The file's own keys of the same names set them.
+
+| Setting | Kind | File key | Default |
+|---|---|---|---|
+| `session.idle`, `session.absolute` | duration | `session.idle`, `session.absolute` | `30m`, `12h` |
+| `auth.trust_forwarded_for` | bool | `auth.trust_forwarded_for` | `false` |
+| `auth.oidc.issuer`, `redirect_url` | URL | same, under `auth.oidc` | none |
+| `auth.oidc.client_id`, `groups_claim`, `label` | text | same | none, `groups`, none |
+| `auth.oidc.scopes` | list | `auth.oidc.scopes` | `openid`, `profile`, `email` |
+| `auth.oidc.client_secret` | secret reference | `auth.oidc.client_secret_file` | none |
+
+A value that fails its kind is refused when it is written and again when it is read,
+whichever layer holds it, even a database value the file hides, since the file may
+later be changed. A server with such a row does not start, and names the setting.
+
+### Secrets
+
+The database never holds a secret. A setting that needs one holds a reference to
+where it is: `file:/absolute/path` or `env:NAME`. A secret pasted into the field is
+refused, and the refusal does not repeat it. The reference is followed each time it
+is needed, so rotating the file takes effect without a change to the database. An
+empty or missing secret is an error and not an empty secret.
+
+Where a reference may point depends on who wrote it. One in the configuration file is
+the operator's and is not bounded. One in the database is chosen by whoever can write
+settings, and the server sends what it reads to an issuer that same person names, so
+it is bounded: a file inside `-secrets-dir` (default `/etc/nitpick-secrets`), or a
+variable starting `NITPICK_SECRET_`. A database reference to the users file, the SAML
+key, a service account token or `NITPICK_DATABASE_URL` is refused. With no secrets
+directory configured, the database can name no file.
+
+### A sign-in method set up in the database
+
+OpenID Connect may be set up wholly in the database. If the file names an `oidc`
+section, the provider is strict as always: one that cannot be built stops the server.
+If only the database sets it up, a provider that cannot be built (a mistyped issuer,
+an issuer that is down) is skipped and logged as an error, because a server that
+refused to start could not be fixed from the UI that would fix it, and would take the
+notary down with it. A role rule may name a provider only the database sets up.
+
 ## Roles
 
 A sign-in grants nothing by itself. Roles come from rules, and a person holds the
@@ -292,7 +346,10 @@ helm install nitpick oci://ghcr.io/nitpick-oss/charts/nitpick-server \
 ```
 
 The Secret is mounted read-only under `/etc/nitpick/`, so the configuration refers to
-`/etc/nitpick/users`, `/etc/nitpick/oidc-secret` and so on. With Docker Compose,
+`/etc/nitpick/users`, `/etc/nitpick/oidc-secret` and so on. To let settings stored in
+the database point at secrets, put those in a second Secret, one key per file, and set
+`secretsExistingSecret`; it is mounted at `/etc/nitpick-secrets/`, which is where the
+database's references may point (see [Secrets](#secrets)). With Docker Compose,
 uncomment the two lines under `volumes` in `deploy/docker-compose.yml` and set
 `NITPICK_SERVER_CONFIG`.
 

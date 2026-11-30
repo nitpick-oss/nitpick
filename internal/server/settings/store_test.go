@@ -15,7 +15,7 @@ var t0 = time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
 // at is a store whose clock reads t0 plus d, over db, so a test can say when a
 // setting was changed and another server, over the same database, can read it.
 func at(db *database.DB, d time.Duration) *Store {
-	return New(db, testSpecs).WithClock(func() time.Time { return t0.Add(d) })
+	return New(db, testSpecs, testPolicy).WithClock(func() time.Time { return t0.Add(d) })
 }
 
 func TestASettingWrittenByOneServerIsReadByAnother(t *testing.T) {

@@ -54,6 +54,15 @@ config:
   # under /etc/nitpick/.
   file: server.yaml
 
+# Secrets that settings stored in the database may point at, as files under
+# /etc/nitpick-secrets/, such as `file:/etc/nitpick-secrets/oidc` for an OpenID
+# Connect client secret. The name of a Secret you manage, one key per file. It is
+# not mounted under /etc/nitpick, which holds the configuration read-only: a
+# mount point cannot be made inside a read-only Secret volume. The server refuses a
+# database reference to anywhere else, so a setting cannot make it read its users
+# file or its keys. A reference in the configuration file is not bounded.
+secretsExistingSecret: ""
+
 # The database. By default the chart runs one of its own, from the official image of
 # the engine, with a password it generates once and keeps in a Secret.
 database:

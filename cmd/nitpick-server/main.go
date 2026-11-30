@@ -26,6 +26,7 @@ import (
 	"github.com/nitpick-oss/nitpick/internal/notary"
 	"github.com/nitpick-oss/nitpick/internal/server"
 	"github.com/nitpick-oss/nitpick/internal/server/auth"
+	"github.com/nitpick-oss/nitpick/internal/server/settings"
 )
 
 type tokenFlags []notary.Token
@@ -107,11 +108,11 @@ func main() {
 // options are the flags. They are a struct so a test can build a server from them
 // without a process.
 type options struct {
-	addr, databaseURL, config, oidcAudience, oidcIssuer, oidcJWKS string
-	allowClear                                                    bool
-	tokens                                                        tokenFlags
-	insightsTokens                                                insightsTokens
-	rules                                                         oidcRules
+	addr, databaseURL, config, oidcAudience, oidcIssuer, oidcJWKS, secretsDir string
+	allowClear                                                                bool
+	tokens                                                                    tokenFlags
+	insightsTokens                                                            insightsTokens
+	rules                                                                     oidcRules
 }
 
 // parseFlags reads the command line. The notary's flags are the ones its old command
@@ -122,6 +123,7 @@ func parseFlags(args []string, stderr io.Writer) (*options, *flag.FlagSet, error
 	fs.SetOutput(stderr)
 	fs.StringVar(&o.addr, "addr", "127.0.0.1:8484", "listen address")
 	fs.StringVar(&o.databaseURL, "database-url", os.Getenv("NITPICK_DATABASE_URL"), "the database the server keeps its state in, postgres:// or mysql:// (default $NITPICK_DATABASE_URL)")
+	fs.StringVar(&o.secretsDir, "secrets-dir", settings.DefaultPolicy().SecretDir, "the directory a secret reference stored in the database may point inside (a variable with the prefix "+settings.DefaultPolicy().SecretEnvPrefix+" is also allowed); references in the configuration file are not bounded")
 	fs.BoolVar(&o.allowClear, "author-clear", false, "let provisional tokens clear records")
 	fs.Var(&o.tokens, "token", "name:role:secret (repeatable); the secret is hashed on load and never stored")
 	fs.Var(&o.insightsTokens, "insights-token", "name:write|read:secret for the insights component (repeatable; also NITPICK_INSIGHTS_TOKENS)")
@@ -255,11 +257,6 @@ func build(ctx context.Context, o *options, log *slog.Logger) (http.Handler, fun
 	if err != nil {
 		return nil, nil, err
 	}
-	providers, err := cfg.providers(ctx, log)
-	if err != nil {
-		return nil, nil, err
-	}
-
 	if (o.oidcAudience == "") != (len(o.rules) == 0) {
 		return nil, nil, errors.New("-oidc-audience and -oidc-allow go together; a token no rule matches is refused")
 	}
@@ -276,8 +273,27 @@ func build(ctx context.Context, o *options, log *slog.Logger) (http.Handler, fun
 		return nil, nil, err
 	}
 	log.Info("database ready", "engine", string(db.Dialect))
-	var components []server.Component
 	closeStore := func() { _ = db.Close() }
+
+	// The settings are known before any provider is built, since the database may
+	// set up a provider and the file may override what the database says.
+	pol := settings.DefaultPolicy()
+	pol.SecretDir = o.secretsDir
+	resolved, err := resolveSettings(ctx, db, cfg, pol, log)
+	if err != nil {
+		closeStore()
+		return nil, nil, err
+	}
+	if err := cfg.checkRoleProviders(cfg.configuredProviders(resolved)); err != nil {
+		closeStore()
+		return nil, nil, err
+	}
+	providers, err := cfg.providers(ctx, resolved, log)
+	if err != nil {
+		closeStore()
+		return nil, nil, err
+	}
+	var components []server.Component
 	for _, name := range cfg.components() {
 		// knownComponents refuses any other name before this point.
 		if name == "insights" {
@@ -314,7 +330,7 @@ func build(ctx context.Context, o *options, log *slog.Logger) (http.Handler, fun
 	srv, err := server.New(server.Config{
 		DB:         db,
 		Components: components, Providers: providers, Roles: roles,
-		Sessions: server.SessionConfig{Idle: cfg.Session.Idle, Absolute: cfg.Session.Absolute},
+		Sessions: sessionConfig(resolved),
 		Logger:   log,
 	})
 	if err != nil {

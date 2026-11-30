@@ -46,14 +46,17 @@ type Resolved struct {
 	// UnknownStored are database keys no spec knows, sorted. A newer server may
 	// have written one, so they are reported and not used, and not refused.
 	UnknownStored []string
+
+	kinds map[string]Kind
 }
 
 // Resolve picks each setting's value: the file's if it names the key, else the
 // database's, else the default. A file key no spec knows is an error, as is a
-// value in either layer that fails its spec, and the database's is checked even
+// value in either layer that fails its spec, and the database's is checked, with
+// the policy for where its secret references may point, even
 // when the file hides it, since the file may later be changed and the value would
 // then take effect.
-func Resolve(specs []Spec, file map[string]json.RawMessage, stored map[string]Stored) (Resolved, error) {
+func Resolve(specs []Spec, pol Policy, file map[string]json.RawMessage, stored map[string]Stored) (Resolved, error) {
 	bySpec := make(map[string]Spec, len(specs))
 	for _, s := range specs {
 		bySpec[s.Key] = s
@@ -64,7 +67,7 @@ func Resolve(specs []Spec, file map[string]json.RawMessage, stored map[string]St
 		}
 	}
 
-	out := Resolved{Values: make(map[string]Effective, len(specs))}
+	out := Resolved{Values: make(map[string]Effective, len(specs)), kinds: make(map[string]Kind, len(specs))}
 	for _, spec := range specs {
 		fileRaw, inFile := file[spec.Key]
 		st, inDB := stored[spec.Key]
@@ -75,7 +78,7 @@ func Resolve(specs []Spec, file map[string]json.RawMessage, stored map[string]St
 			}
 		}
 		if inDB {
-			if err := spec.Check(st.Raw); err != nil {
+			if err := pol.checkStored(spec, st.Raw); err != nil {
 				return Resolved{}, fmt.Errorf("the database: %w", err)
 			}
 		}
@@ -93,6 +96,7 @@ func Resolve(specs []Spec, file map[string]json.RawMessage, stored map[string]St
 			e = Effective{Raw: spec.Default, Source: SourceDefault}
 		}
 		out.Values[spec.Key] = e
+		out.kinds[spec.Key] = spec.Kind
 	}
 	for _, key := range sortedKeys(stored) {
 		if _, known := bySpec[key]; !known {
