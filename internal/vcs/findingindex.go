@@ -109,5 +109,9 @@ func indexTitle(s string) string {
 		s = string(r[:maxIndexTitleRunes-1]) + "…"
 	}
 	s = html.EscapeString(s)
-	return strings.NewReplacer("[", `\[`, "]", `\]`, "`", "'", "|", `\|`).Replace(s)
+	// The backslash is escaped too. Left alone, a title ending in one cancels
+	// the escape on the character after it: `a\](https://x)` closes the link
+	// text at the "]" and makes the rest a link of the title author's choosing.
+	// One pass, so the backslashes this adds are not themselves rescanned.
+	return strings.NewReplacer(`\`, `\\`, "[", `\[`, "]", `\]`, "`", "'", "|", `\|`).Replace(s)
 }

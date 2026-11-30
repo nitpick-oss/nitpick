@@ -243,3 +243,54 @@ func TestTheFindingsTableIsInsideACenteredDivWithBlankLines(t *testing.T) {
 		}
 	}
 }
+
+// unescaped counts the occurrences of c in s that no backslash escapes. A
+// backslash escapes the next character only when an odd number of them run
+// together, which is the rule a Markdown renderer applies.
+func unescaped(s string, c byte) int {
+	n := 0
+	for i := 0; i < len(s); i++ {
+		if s[i] != c {
+			continue
+		}
+		slashes := 0
+		for j := i - 1; j >= 0 && s[j] == '\\'; j-- {
+			slashes++
+		}
+		if slashes%2 == 0 {
+			n++
+		}
+	}
+	return n
+}
+
+// A backslash in a title cancels the escape on the bracket after it, which
+// closes the link text early and lets the rest of the title choose its own link
+// target. The title is text from a diff the pull request's author controls.
+func TestABackslashInATitleCannotCloseTheLinkTextEarly(t *testing.T) {
+	for _, title := range []string{
+		`a\](https://evil.example/x) click`,
+		`ends with a slash\`,
+		`two\\](https://evil.example/y)`,
+		`pipe then slash\|](https://evil.example/z)`,
+	} {
+		got, _ := publishCapturing(t, Review{Summary: "s", Comments: []Comment{{Path: "a.go", Line: 1, Title: title, Body: "b"}}})
+
+		var row string
+		for _, line := range strings.Split(got.Body, "\n") {
+			if strings.HasPrefix(line, "| ") && strings.Contains(line, "](") && !strings.Contains(line, "Severity") {
+				row = line
+			}
+		}
+		if row == "" {
+			t.Fatalf("%q: no table row in\n%s", title, got.Body)
+		}
+		// One link: its text closes once, and the row has its four cell pipes.
+		if n := unescaped(row, ']'); n != 1 {
+			t.Errorf("%q: the link text closes %d times, want 1:\n%s", title, n, row)
+		}
+		if n := unescaped(row, '|'); n != 4 {
+			t.Errorf("%q: the row has %d cell pipes, want 4:\n%s", title, n, row)
+		}
+	}
+}
