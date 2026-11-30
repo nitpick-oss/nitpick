@@ -111,7 +111,7 @@ func TestTheReviewerIsNeverShownADiagnosisAndIsForcedToAnswerOnItsLastTurn(t *te
 		}
 	}
 	// The lookup turn is not forced; the nudge after it is, and then it is over.
-	if len(m.forced) != 2 || m.forced[0] != "" || m.forced[1] != "submit_diagnosis" {
+	if len(m.forced) != 3 || m.forced[0] != "" || m.forced[1] != "submit_diagnosis" || m.forced[2] != "submit_diagnosis" {
 		t.Errorf("forced tool per turn = %v, want the lookup free and the nudge forced", m.forced)
 	}
 }

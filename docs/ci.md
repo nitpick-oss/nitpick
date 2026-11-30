@@ -496,6 +496,12 @@ review:
    change is proposed only if the critic accepts. A critic that cannot run, or says
    `accept` beside a statement it marked unmet, has not accepted.
 
+A role ends by calling one tool, which the last turn forces. A provider that refuses a forced
+tool is asked in the next weaker way (any tool, then the model's own choice), and the way that
+worked is kept. A last turn that comes back with no call, with a cut-off answer, or with one
+that does not fit the format gets one more try with reasoning off and room to finish, and
+then the role ends with an error and the findings are left unfixed.
+
 All three can read files, list directories and search, and none can write or run anything.
 They are barred from the paths the write guards refuse, because what they read goes to the
 model provider. The pull request lists what each role said under "How it was validated".

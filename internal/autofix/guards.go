@@ -243,28 +243,34 @@ func changedLines(old, new string, budget int) (int, bool) {
 
 var pemHeader = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----`)
 
-// longIdentifier is a run of 32 or more letters, which the redactor reads as a credential
-// whenever it has both cases.
-var longIdentifier = regexp.MustCompile(`\b[A-Za-z]{32,}\b`)
+// longIdentifier is a run of 32 or more letters, digits and underscores that starts with a
+// letter or an underscore: how a language writes a name.
+var longIdentifier = regexp.MustCompile(`\b[A-Za-z_][A-Za-z0-9_]{31,}\b`)
 
-// camelCased reports whether a letters-only token reads as words run together: at most 30%
-// of its letters are capitals. A random mixed-case string has about half. Test names that
-// say what they pin, as this repository asks, are this long and this shaped.
-func camelCased(tok string) bool {
-	upper := 0
+// nameLike reports whether a long token reads as words run together and not as a random
+// string: at most 30% of its letters are capitals (a random mixed-case string has about half)
+// and at most 10% of it is digits. Test names that say what they pin, as this repository asks,
+// are this long and this shaped, with underscores between the parts as often as not.
+func nameLike(tok string) bool {
+	upper, letters, digits := 0, 0, 0
 	for _, r := range tok {
-		if r >= 'A' && r <= 'Z' {
+		switch {
+		case r >= 'A' && r <= 'Z':
 			upper++
+			letters++
+		case r >= 'a' && r <= 'z':
+			letters++
+		case r >= '0' && r <= '9':
+			digits++
 		}
 	}
-	return upper*10 <= len(tok)*3
+	return letters > 0 && upper*10 <= letters*3 && digits*10 <= len(tok)
 }
 
-// withoutIdentifiers hides the long CamelCase identifiers of a line from the credential
-// check.
+// withoutIdentifiers hides the long names of a line from the credential check.
 func withoutIdentifiers(line string) string {
 	return longIdentifier.ReplaceAllStringFunc(line, func(t string) string {
-		if camelCased(t) {
+		if nameLike(t) {
 			return "x"
 		}
 		return t

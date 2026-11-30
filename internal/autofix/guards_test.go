@@ -296,8 +296,31 @@ func TestCamelCasedTellsWordsRunTogetherFromRandomLetters(t *testing.T) {
 		"kJhGfDsAqWeRtYuIoPlKjHgFdSaZxCvBnMqWeRtYuIoP": false,
 		"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijkl":       false,
 	} {
-		if got := camelCased(tok); got != want {
-			t.Errorf("camelCased(%q) = %v, want %v", tok, got, want)
+		if got := nameLike(tok); got != want {
+			t.Errorf("nameLike(%q) = %v, want %v", tok, got, want)
 		}
+	}
+}
+
+func TestATestNameWithUnderscoresIsNotACredentialButARandomStringWithThemStillIs(t *testing.T) {
+	g := DefaultGuards()
+	before := map[string]string{"cron/parse_test.go": "package cron\n"}
+	// The name a model wrote for a regression test in a benchmark run, refused as a credential.
+	name := "func TestParseWeekdayField_MixedCaseName(t *testing.T) {\n}\n"
+	if v := g.Check(before, map[string]string{"cron/parse_test.go": "package cron\n\n" + name}); v != nil {
+		t.Errorf("a test name with an underscore was refused: %v", v)
+	}
+	for label, line := range map[string]string{
+		"a random mixed-case token": "\ttoken := \"kJhGf_DsAqWeRtYuIoP_lKjHgFdSaZxCvBnMqWe\"\n",
+		"a name with many digits":   "\tid := \"Test_Writing_A_Key_Again_0123456789_0123456789\"\n",
+		"a long hex digest":         "\tsum := \"3f786850e387550fdab836ed7e6dc881de23001b\"\n",
+	} {
+		if v := g.Check(before, map[string]string{"cron/parse_test.go": "package cron\n" + line}); v == nil || v.Guard != "secret" {
+			t.Errorf("%s in a test file was allowed: %v", label, v)
+		}
+	}
+	// The same name in a source file is not given the test-file allowance.
+	if v := g.Check(map[string]string{"cron/parse.go": "package cron\n"}, map[string]string{"cron/parse.go": "package cron\n\n" + name}); v == nil || v.Guard != "secret" {
+		t.Errorf("a long name in a source file was allowed: %v", v)
 	}
 }

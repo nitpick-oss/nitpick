@@ -22,6 +22,12 @@ type scripted struct {
 	sent  [][]llms.Message
 	// forced records, per call, the tool the model was told it must call, or "".
 	forced []string
+	// modes and budgets record, per call, the tool-choice mode and the output limit sent.
+	modes   []llms.ToolChoiceMode
+	budgets []int
+	// reject makes a call with one of these modes fail the way OpenRouter fails a provider
+	// that cannot honour the choice.
+	reject map[llms.ToolChoiceMode]bool
 }
 
 func (s *scripted) Provider() llms.Provider { return llms.Provider("openrouter") }
@@ -38,6 +44,19 @@ func (s *scripted) GenerateContent(_ context.Context, msgs []llms.Message, opts 
 		name = applied.ToolChoice.Tool
 	}
 	s.forced = append(s.forced, name)
+	mode := llms.ToolChoiceMode("")
+	if applied.ToolChoice != nil {
+		mode = applied.ToolChoice.Mode
+	}
+	budget := 0
+	if applied.MaxTokens != nil {
+		budget = *applied.MaxTokens
+	}
+	s.modes = append(s.modes, mode)
+	s.budgets = append(s.budgets, budget)
+	if s.reject[mode] {
+		return nil, errors.New("API error (status 404, code 404): No endpoints found that support the provided 'tool_choice' value")
+	}
 	s.sent = append(s.sent, append([]llms.Message(nil), msgs...))
 	i := s.calls
 	s.calls++
@@ -165,8 +184,9 @@ func TestTheConversationEndsAtTheTurnLimitEvenIfTheModelNeverSubmits(t *testing.
 	if err == nil {
 		t.Fatal("an investigation with no submission returned no error")
 	}
-	if m.calls != 3 {
-		t.Errorf("%d model calls, want the configured turn limit 3", m.calls)
+	// Three turns, and the one lean retry that a forced turn without an answer gets.
+	if m.calls != 4 {
+		t.Errorf("%d model calls, want the turn limit 3 and one retry", m.calls)
 	}
 }
 
@@ -230,7 +250,7 @@ func TestOnlyTheLastTurnIsForcedToSubmit(t *testing.T) {
 	repo := &memRepo{files: map[string]string{"parse.go": "x"}}
 	m := &scripted{steps: []func([]llms.Message) *llms.Response{tools(call("1", "list_files", `{"path":""}`))}}
 	_, _ = Implement(context.Background(), clientFor(m), repo, request(), AgentLimits{MaxTurns: 3})
-	want := []string{"", "", "submit_fix"}
+	want := []string{"", "", "submit_fix", "submit_fix"}
 	if fmt.Sprint(m.forced) != fmt.Sprint(want) {
 		t.Errorf("forced tool per turn = %v, want %v", m.forced, want)
 	}
@@ -367,8 +387,8 @@ func TestAMalformedAnswerOnTheForcedLastTurnStopsWithoutAnExtraCall(t *testing.T
 		tools(call("2", "submit_fix", `{"files":7,"skipped":[]}`)),
 	}}
 	_, err := Implement(context.Background(), clientFor(m), repo, request(), AgentLimits{MaxTurns: 2})
-	if err == nil || m.calls != 2 {
-		t.Errorf("err %v calls %d, want format error and exactly 2 calls", err, m.calls)
+	if err == nil || m.calls != 3 {
+		t.Errorf("err %v calls %d, want a format error after 2 turns and one retry", err, m.calls)
 	}
 }
 
@@ -379,7 +399,111 @@ func TestAForcedLastTurnThatKeepsReadingDoesNotGetAnotherTurn(t *testing.T) {
 		tools(call("2", "read_file", `{"path":"a.go"}`)),
 	}}
 	_, err := Implement(context.Background(), clientFor(m), repo, request(), AgentLimits{MaxTurns: 2})
-	if err == nil || m.calls != 2 {
-		t.Errorf("err %v calls %d, want no submission error and exactly 2 calls", err, m.calls)
+	if err == nil || m.calls != 3 {
+		t.Errorf("err %v calls %d, want no submission error after 2 turns and one retry", err, m.calls)
+	}
+}
+
+func TestAProviderThatRefusesAForcedToolIsAskedTheNextWeakerWayAndTheWayThatWorkedIsKept(t *testing.T) {
+	repo := &memRepo{files: map[string]string{"a.go": "a"}}
+	m := &scripted{
+		reject: map[llms.ToolChoiceMode]bool{llms.ToolChoiceTool: true, llms.ToolChoiceRequired: true},
+		steps: []func([]llms.Message) *llms.Response{
+			tools(call("1", "read_file", `{"path":"a.go"}`)),
+			tools(call("2", "read_file", `{"path":"a.go"}`)),
+			tools(call("3", "submit_fix", `{"files":[],"skipped":[]}`)),
+		},
+	}
+	res, err := Implement(context.Background(), clientFor(m), repo, request(), AgentLimits{MaxTurns: 3})
+	if err != nil {
+		t.Fatalf("a provider that refuses a forced tool ended the role: %v", err)
+	}
+	_ = res
+	// Turns 1 and 2 are free. Turn 3 is forced: tool is refused, required is refused, auto answers.
+	want := []llms.ToolChoiceMode{llms.ToolChoiceAuto, llms.ToolChoiceAuto, llms.ToolChoiceTool, llms.ToolChoiceRequired, llms.ToolChoiceAuto}
+	if fmt.Sprint(m.modes) != fmt.Sprint(want) {
+		t.Errorf("tool choice per call = %v, want %v", m.modes, want)
+	}
+}
+
+func TestTheWeakerWayThatWorkedIsNotTriedDownFromTheTopAgain(t *testing.T) {
+	repo := &memRepo{files: map[string]string{"a.go": "a"}}
+	m := &scripted{
+		reject: map[llms.ToolChoiceMode]bool{llms.ToolChoiceTool: true},
+		steps: []func([]llms.Message) *llms.Response{
+			tools(call("1", "read_file", `{"path":"a.go"}`)),
+			// The forced turn answers with prose, so the role nudges and forces once more.
+			func([]llms.Message) *llms.Response { return &llms.Response{Content: "thinking"} },
+			tools(call("3", "submit_fix", `{"files":[],"skipped":[]}`)),
+		},
+	}
+	if _, err := Implement(context.Background(), clientFor(m), repo, request(), AgentLimits{MaxTurns: 2}); err != nil {
+		t.Fatal(err)
+	}
+	refused := 0
+	for _, md := range m.modes {
+		if md == llms.ToolChoiceTool {
+			refused++
+		}
+	}
+	if refused != 1 {
+		t.Errorf("the refused way was tried %d times, want once: %v", refused, m.modes)
+	}
+}
+
+func TestAnErrorThatIsNotAboutToolChoiceIsNotMistakenForOneAndEndsTheRole(t *testing.T) {
+	repo := &memRepo{files: map[string]string{}}
+	m := &scripted{reject: map[llms.ToolChoiceMode]bool{llms.ToolChoiceAuto: true}}
+	m.steps = []func([]llms.Message) *llms.Response{tools(call("1", "submit_fix", `{"files":[],"skipped":[]}`))}
+	// Every mode is refused with a tool_choice message, so the ladder runs out on the last turn.
+	m.reject = map[llms.ToolChoiceMode]bool{llms.ToolChoiceTool: true, llms.ToolChoiceRequired: true, llms.ToolChoiceAuto: true}
+	_, err := Implement(context.Background(), clientFor(m), repo, request(), AgentLimits{MaxTurns: 1})
+	if err == nil || !strings.Contains(err.Error(), "tool_choice") {
+		t.Fatalf("err = %v, want the provider's refusal reported when no way works", err)
+	}
+	if len(m.modes) != 3 {
+		t.Errorf("%d calls, want one for each of the three ways: %v", len(m.modes), m.modes)
+	}
+}
+
+func TestAForcedTurnWithNoCallGetsOneRetryWithRoomToFinishAndThenEnds(t *testing.T) {
+	repo := &memRepo{files: map[string]string{}}
+	m := &scripted{steps: []func([]llms.Message) *llms.Response{
+		func([]llms.Message) *llms.Response { return &llms.Response{Content: "I think the fix is easy"} },
+		func([]llms.Message) *llms.Response {
+			return &llms.Response{ToolCalls: []llms.ToolCall{call("2", "submit_fix", `{"files":[],"skipped":[]}`)}}
+		},
+	}}
+	if _, err := Implement(context.Background(), clientFor(m), repo, request(), AgentLimits{MaxTurns: 1}); err != nil {
+		t.Fatalf("a role that answered on its retry ended: %v", err)
+	}
+	if len(m.budgets) != 2 || m.budgets[0] == leanMaxTokens || m.budgets[1] != leanMaxTokens {
+		t.Errorf("output budgets = %v, want the retry (and only the retry) sent with %d", m.budgets, leanMaxTokens)
+	}
+
+	never := &scripted{steps: []func([]llms.Message) *llms.Response{func([]llms.Message) *llms.Response { return &llms.Response{Content: "no"} }}}
+	if _, err := Implement(context.Background(), clientFor(never), repo, request(), AgentLimits{MaxTurns: 1}); err == nil {
+		t.Error("a role that never answered was accepted")
+	}
+	if never.calls != 2 {
+		t.Errorf("%d calls, want the turn and one retry and no more", never.calls)
+	}
+}
+
+func TestAnAnswerThatWasCutOffIsAskedForAgainEvenWhenItParses(t *testing.T) {
+	repo := &memRepo{files: map[string]string{}}
+	m := &scripted{steps: []func([]llms.Message) *llms.Response{
+		func([]llms.Message) *llms.Response {
+			return &llms.Response{FinishReason: llms.FinishReasonLength, ToolCalls: []llms.ToolCall{call("1", "submit_fix", `{"files":[],"skipped":[]}`)}}
+		},
+		func([]llms.Message) *llms.Response {
+			return &llms.Response{ToolCalls: []llms.ToolCall{call("2", "submit_fix", `{"files":[{"path":"a.go","content":"x"}],"skipped":[]}`)}}
+		},
+	}}
+	req := request()
+	req.Files = map[string]string{"a.go": "a"}
+	res, err := Implement(context.Background(), clientFor(m), repo, req, AgentLimits{MaxTurns: 2})
+	if err != nil || m.calls != 2 || res.Edits["a.go"] != "x" {
+		t.Errorf("err %v calls %d edits %v, want the cut-off answer replaced by the retry's", err, m.calls, res.Edits)
 	}
 }

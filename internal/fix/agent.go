@@ -3,11 +3,14 @@ package fix
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
 
 	llms "github.com/nocturnium/llm-go-sdk/v6"
+
+	"github.com/nitpick-oss/nitpick/internal/config"
 
 	"github.com/nitpick-oss/nitpick/internal/bundle"
 	"github.com/nitpick-oss/nitpick/internal/fence"
@@ -156,13 +159,24 @@ func newSession(client *llm.Client, repo Repo, lim AgentLimits, given map[string
 	return &session{client: client, repo: repo, lim: lim, marker: marker, seen: seen}, nil
 }
 
+// leanMaxTokens is the output budget of a retry after a role's answer was cut off or never
+// came: room to finish, with reasoning off so it is not spent thinking.
+const leanMaxTokens = 65536
+
+// The ways to make a model call the tool that ends a role, in the order they are tried. A
+// provider that cannot honour one refuses the request with a tool_choice error, and the next
+// is tried: naming the tool, then requiring some tool, then leaving the choice to the model
+// and relying on the instruction that tells it to call.
+const forceTool, forceRequired, forceAuto = 0, 1, 2
+
 // converse runs one role. It offers the lookups and the one tool that ends the role's
 // turn, answers the lookups, and returns the arguments of the call that ended it.
 //
-// The last turn forces that call, and so does a nudge when a reply holds no call at all: a
-// provider that will not confirm a tool the model may already be calling gets the call
-// named anyway, and one that refuses a forced tool answers with an error rather than
-// silence. Inside the limit the model may answer with no tool when it has nothing to say.
+// The last turn forces that call, and so does a nudge when a reply holds no call at all.
+// A provider that refuses a forced tool is asked in the next weaker way, and the way that
+// worked is kept for the rest of the conversation. A forced turn whose answer never came,
+// was cut off or did not fit the format gets one more try, with reasoning off and room to
+// finish, and then the role ends with an error.
 func (s *session) converse(ctx context.Context, role, system, user string, end llms.Tool, fits func(raw string) error) (string, error) {
 	endName := end.Function.Name
 	msgs := []llms.Message{
@@ -170,27 +184,59 @@ func (s *session) converse(ctx context.Context, role, system, user string, end l
 		{Role: llms.RoleUser, Content: user},
 	}
 	tools := append(readTools(), end)
-	opts := append(s.client.CallOptions(), llms.WithTools(tools), llms.WithToolChoiceAuto())
-	forced := append(s.client.CallOptions(), llms.WithTools(tools), llms.WithToolChoiceTool(endName))
+	free := append(s.client.CallOptions(), llms.WithTools(tools), llms.WithToolChoiceAuto())
 	ctx = llm.WithCallRole(ctx, role)
-	// The allowed turns, then a forced turn; a turn that answered with prose and no call
-	// adds one more forced turn after it. A forced turn that does not answer the role's
-	// call is the end, so a model that keeps reading cannot run away.
+
+	level := forceTool
+	send := func(force, lean bool) (*llms.Response, error) {
+		if !force {
+			return s.client.ToolChat(ctx, msgs, free...)
+		}
+		for {
+			choice := []llms.CallOption{llms.WithToolChoiceTool(endName), llms.WithToolChoiceRequired(), llms.WithToolChoiceAuto()}[level]
+			var opts []llms.CallOption
+			if lean {
+				opts = append(s.client.CallOptionsWith(nil, config.ReasoningOff), llms.WithTools(tools), choice, llms.WithMaxTokens(leanMaxTokens))
+			} else {
+				opts = append(s.client.CallOptions(), llms.WithTools(tools), choice)
+			}
+			resp, err := s.client.ToolChat(ctx, msgs, opts...)
+			if err != nil && level < forceAuto && strings.Contains(err.Error(), "tool_choice") {
+				level++
+				continue
+			}
+			return resp, err
+		}
+	}
+
+	// The allowed turns, then a forced turn. A reply with prose and no call, or an answer that
+	// does not fit, adds a forced turn after it. The lean retry adds one more, once.
 	turns := s.lim.turns()
-	forceNext := false
+	forceNext, lean, retried := false, false, false
+	failed := func() bool {
+		if retried {
+			return false
+		}
+		retried, lean = true, true
+		turns++
+		return true
+	}
 	for turn := 1; turn <= turns; turn++ {
 		force := turn == turns || forceNext
 		forceNext = false
-		callOpts := opts
-		if force {
-			callOpts = forced
-		}
-		resp, err := s.client.ToolChat(ctx, msgs, callOpts...)
+		resp, err := send(force, lean)
 		if err != nil {
 			return "", fmt.Errorf("fix: %s: %w", role, err)
 		}
+		cut := resp.FinishReason == llms.FinishReasonLength
 		if len(resp.ToolCalls) == 0 {
 			if force {
+				if failed() {
+					msgs = append(msgs, llms.Message{Role: llms.RoleAssistant, Content: resp.Content},
+						llms.Message{Role: llms.RoleUser, Content: "Call " + endName + " now, with your answer."})
+					forceNext = true
+					continue
+				}
 				return "", fmt.Errorf("fix: the %s answered no call on its last turn", role)
 			}
 			forceNext = true
@@ -207,10 +253,14 @@ func (s *session) converse(ctx context.Context, role, system, user string, end l
 			}
 			if name == endName {
 				answered = true
-				// An answer that does not fit the format is sent back, and the model answers
-				// again with what it learned from reading, not from nothing.
-				if err := fits(raw); err != nil {
-					if force {
+				// An answer that was cut off, or does not fit the format, is sent back, and the
+				// model answers again with what it learned from reading, not from nothing.
+				err := fits(raw)
+				if err == nil && cut {
+					err = errors.New("the answer was cut off")
+				}
+				if err != nil {
+					if force && !failed() {
 						return "", fmt.Errorf("fix: the %s's answer did not fit the format: %w", role, err)
 					}
 					forceNext = true
@@ -224,6 +274,10 @@ func (s *session) converse(ctx context.Context, role, system, user string, end l
 			msgs = append(msgs, llms.Message{Role: llms.RoleTool, ToolCallID: call.ID, Content: out})
 		}
 		if force && !answered {
+			if failed() {
+				forceNext = true
+				continue
+			}
 			return "", fmt.Errorf("fix: the %s read files on its last turn but did not answer", role)
 		}
 	}
