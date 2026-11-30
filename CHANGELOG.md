@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.2.0](https://github.com/nitpick-oss/nitpick/compare/v3.1.0...v3.2.0) (2026-11-30)
+
+
+### Features
+
+* **server:** run from the file plus the settings in the database ([#299](https://github.com/nitpick-oss/nitpick/issues/299)) ([9dce141](https://github.com/nitpick-oss/nitpick/commit/9dce141ff58e64c40388200ac32893e24fc1fdac))
+
 ## [3.1.0](https://github.com/nitpick-oss/nitpick/compare/v3.0.0...v3.1.0) (2026-11-30)
 
 
