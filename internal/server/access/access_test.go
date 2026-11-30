@@ -12,6 +12,7 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -474,5 +475,53 @@ func TestDeletingABindingThatDoesNotCostTheCallerTheirRoleIsAllowed(t *testing.T
 	_ = json.Unmarshal([]byte(body), &made)
 	if code, _ := s.send("DELETE", "/v1/admin/bindings/"+itoa(made.Bindings[0].ID), nil); code != http.StatusNoContent {
 		t.Fatalf("an unrelated delete = %d, want 204", code)
+	}
+}
+
+// The admin page offers a binding's provider and roles as choices, so a typo in a
+// security rule cannot be typed. The choices are the ones the create route accepts,
+// and are for administrators only.
+func TestTheOptionsNameTheProvidersAndRolesABindingMayUseAndNeedTheAdminRole(t *testing.T) {
+	s := newSite(t)
+	// A second person has a client of her own: the test server's shared one holds one
+	// session.
+	jar, _ := cookiejar.New(nil)
+	staff := &site{t: t, ts: s.ts, store: s.store, c: &http.Client{Transport: s.ts.Client().Transport, Jar: jar, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	staff.signIn("ana", "staff")
+	if code, _ := staff.get("/v1/admin/options"); code != http.StatusForbidden {
+		t.Errorf("a person without the admin role got %d, want 403", code)
+	}
+	s.signIn("root", "root")
+	code, body := s.get("/v1/admin/options")
+	if code != http.StatusOK {
+		t.Fatalf("options = %d %s", code, body)
+	}
+	var got struct {
+		Providers []string `json:"providers"`
+		Roles     []string `json:"roles"`
+	}
+	if err := json.Unmarshal([]byte(body), &got); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got.Providers, []string{"fake"}) || !reflect.DeepEqual(got.Roles, []string{"admin", "read", "write"}) {
+		t.Errorf("options = %+v, want the configured provider and the declared roles", got)
+	}
+	// Every choice offered is one the create route accepts, so a form built from the
+	// options never offers what the server then refuses.
+	for _, role := range got.Roles {
+		if code, body := s.send("POST", "/v1/admin/bindings", map[string]any{"provider": got.Providers[0], "kind": "user", "selector": "u-" + role, "roles": []string{role}}); code != http.StatusCreated {
+			t.Errorf("the offered role %q was refused: %d %s", role, code, body)
+		}
+	}
+}
+
+// With no provider configured the list is empty and says so: an empty array, not
+// null, since a form maps over it.
+func TestTheOptionsAreEmptyListsAndNotNullWhenNothingIsConfigured(t *testing.T) {
+	c := NewComponent(nil, nil, nil, nil)
+	rec := httptest.NewRecorder()
+	c.options(rec, httptest.NewRequest(http.MethodGet, "/v1/admin/options", nil))
+	if got := strings.TrimSpace(rec.Body.String()); got != `{"providers":[],"roles":[]}` {
+		t.Errorf("options with nothing configured = %s", got)
 	}
 }

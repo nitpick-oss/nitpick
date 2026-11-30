@@ -2,11 +2,12 @@ import { Link } from 'react-router'
 import { EmptyState } from '@/components/state'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
-import { hasComponent, hasRole } from '@/lib/session'
+import { canAdminister, hasComponent, hasRole } from '@/lib/session'
 
 export function home(): string | null {
   if (hasComponent('insights') && hasRole('insights')) return '/insights'
   if (hasComponent('notary') && hasRole('authoritative')) return '/notary'
+  if (canAdminister()) return '/admin/access'
   return null
 }
 

@@ -61,6 +61,7 @@ func (c *Component) Routes() []server.Route {
 		{Pattern: "DELETE /v1/admin/bindings/{id}", Need: RoleAdmin, Handler: h(c.remove)},
 		{Pattern: "GET /v1/admin/audit", Need: RoleAdmin, Handler: h(c.audit)},
 		{Pattern: "GET /v1/admin/effective", Need: RoleAdmin, Handler: h(c.effective)},
+		{Pattern: "GET /v1/admin/options", Need: RoleAdmin, Handler: h(c.options)},
 	}
 }
 
@@ -260,6 +261,19 @@ func (c *Component) audit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"events": events, "next": next})
+}
+
+// options lists what a binding may name: the providers that are configured and the
+// roles some component declares. The admin page offers these as choices, so a typo in
+// a security rule cannot be typed. Both are lists, never null, since a form maps over
+// them.
+func (c *Component) options(w http.ResponseWriter, _ *http.Request) {
+	providers := append([]string{}, c.providers...)
+	roles := make([]string, 0, len(c.known))
+	for _, role := range c.known {
+		roles = append(roles, string(role))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"providers": providers, "roles": roles})
 }
 
 // effective says what roles an identity would hold now, from the rules and the

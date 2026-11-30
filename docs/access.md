@@ -97,6 +97,7 @@ CSRF token, as any change from the web app does.
 | `POST /v1/admin/bindings` | Adds one. The body is `{"provider": "oidc", "kind": "group", "selector": "eng-*", "roles": ["read"], "deny": false}`. |
 | `DELETE /v1/admin/bindings/{id}` | Removes one. |
 | `GET /v1/admin/effective?provider=oidc&subject=x&group=eng-api` | Shows the roles an identity would hold now. It does not read the directory. |
+| `GET /v1/admin/options` | Lists the providers that are configured and the roles a component declares, which is what a binding may name. The admin pages build their choices from it. |
 | `GET /v1/admin/audit` | Reads the audit trail. See below. |
 
 The server refuses a binding that names a role no component declares, a
@@ -264,6 +265,28 @@ never heard of sign in on the provider's word alone. A person the feed lists
 always follows the feed, and a person it removed stays refused.
 
 SCIM governs one provider. Other providers are not checked against it.
+
+### The admin pages
+
+The web app has an Administration group for anyone who holds the `admin` role on a
+server that runs the `access` component. It has two pages, and each does only what
+the routes above do.
+
+**Access** lists the bindings and adds or removes them. The provider and the roles
+are chosen from what the server offers, so a provider that is not configured, or a
+role no component declares, cannot be typed. A group name may use `*` inside it, as
+in `eng-*`. A person is matched exactly. The switch makes the binding a deny. When
+the server refuses a change, the page shows its reason as it is, such as a deny for
+the admin role, or a delete that would take away your own. A removal asks first.
+Below the list, "Check someone's access" shows the roles a person would hold now. It
+does not read the directory, so give it the person's groups.
+
+**Audit log** reads the trail, newest first. Who and Action match exactly, so the
+page asks only when you press Filter. "Load older events" reads the next page.
+
+An account without the role does not see the group, and the pages are not routed for
+it. The server decides again on every request, so hiding a page is a courtesy and
+not the control.
 
 ## The audit trail
 

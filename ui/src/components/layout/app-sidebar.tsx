@@ -1,4 +1,4 @@
-import { DatabaseIcon, FlameIcon, FolderGitIcon, GitPullRequestArrowIcon, LayoutDashboardIcon, ListChecksIcon } from 'lucide-react'
+import { DatabaseIcon, FlameIcon, ScrollTextIcon, ShieldCheckIcon, FolderGitIcon, GitPullRequestArrowIcon, LayoutDashboardIcon, ListChecksIcon } from 'lucide-react'
 import logo from '@/assets/logo.svg'
 import { matchPath, NavLink, useLocation } from 'react-router'
 import {
@@ -14,7 +14,7 @@ import {
   SidebarMenuItem,
   SidebarRail,
 } from '@/components/ui/sidebar'
-import { hasComponent, hasRole } from '@/lib/session'
+import { canAdminister, hasComponent, hasRole } from '@/lib/session'
 import { UserMenu } from './user-menu'
 
 type Item = { to: string; label: string; icon: typeof FlameIcon; end?: boolean }
@@ -27,6 +27,10 @@ const insights: Item[] = [
   { to: '/insights/repos', label: 'Repositories', icon: FolderGitIcon },
 ]
 const notary: Item[] = [{ to: '/notary', label: 'Records', icon: DatabaseIcon, end: false }]
+const admin: Item[] = [
+  { to: '/admin/access', label: 'Access', icon: ShieldCheckIcon },
+  { to: '/admin/audit', label: 'Audit log', icon: ScrollTextIcon },
+]
 
 // The period and repository the reader chose follow them from page to page.
 const KEEP = ['days', 'repo']
@@ -41,6 +45,7 @@ export function AppSidebar() {
   const groups = [
     hasComponent('insights') && hasRole('insights') ? { label: 'Insights', items: insights, carry: true } : null,
     hasComponent('notary') && hasRole('authoritative') ? { label: 'Notary', items: notary, carry: false } : null,
+    canAdminister() ? { label: 'Administration', items: admin, carry: false } : null,
   ].filter((g) => g !== null)
 
   return (

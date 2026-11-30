@@ -23,6 +23,9 @@ export const session: Session = read()
 export const hasComponent = (name: string) => session.components.includes(name)
 export const hasRole = (role: string) => session.roles.includes(role)
 
+/** The admin pages need the access component, which serves them, and the admin role it checks. */
+export const canAdminister = () => hasComponent('access') && hasRole('admin')
+
 /** Signs out through the server's form endpoint, then goes to the sign-in page. */
 export async function signOut() {
   await fetch('/auth/logout', {
