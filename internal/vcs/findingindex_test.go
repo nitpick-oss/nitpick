@@ -1,0 +1,144 @@
+package vcs
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+	"testing"
+)
+
+// publishCapturing publishes through a fake server and returns what it was sent
+// and the web base the provider derived, which is the fake's own address.
+func publishCapturing(t *testing.T, review Review) (capturedReview, string) {
+	t.Helper()
+	var captured capturedReview
+	gh := newFakeGitHub(t, func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&captured)
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": 1})
+	})
+	if err := gh.PublishReview(context.Background(), testRef(), review); err != nil {
+		t.Fatalf("PublishReview: %v", err)
+	}
+	return captured, gh.webBase()
+}
+
+// github.com serves its API from api.github.com and its pages from github.com.
+// An Enterprise server serves both from one host, which the other tests cover
+// through the fake.
+func TestTheWebBaseOfGitHubDotComIsNotTheAPIHost(t *testing.T) {
+	gh, err := NewGitHub(GitHubOptions{Token: "t"})
+	if err != nil {
+		t.Fatalf("NewGitHub: %v", err)
+	}
+	if got := gh.webBase(); got != "https://github.com" {
+		t.Errorf("webBase() = %q, want https://github.com", got)
+	}
+}
+
+// The link has to land on the line of the file the comment is on. Anything
+// else sends a reader to the top of a different diff.
+func TestTheSummaryLinksEachFindingToItsLineInTheDiff(t *testing.T) {
+	got, base := publishCapturing(t, Review{
+		Summary: "Walkthrough.",
+		Comments: []Comment{
+			{Path: "pkg/a.go", Line: 12, Side: SideRight, Severity: "error", Title: "Nil map write", Body: "x"},
+			{Path: "pkg/b.go", Line: 3, Side: SideLeft, Severity: "nit", Title: "Old name", Body: "y"},
+		},
+	})
+
+	sum := func(p string) string { h := sha256.Sum256([]byte(p)); return hex.EncodeToString(h[:]) }
+	for _, want := range []string{
+		"[Nil map write](" + base + "/o/r/pull/7/files#diff-" + sum("pkg/a.go") + "R12)",
+		"[Old name](" + base + "/o/r/pull/7/files#diff-" + sum("pkg/b.go") + "L3)",
+		"Error: ", "Nit: ", "2 inline finding(s)",
+	} {
+		if !strings.Contains(got.Body, want) {
+			t.Errorf("summary lacks %q:\n%s", want, got.Body)
+		}
+	}
+}
+
+// Only what was posted is listed. An index entry for a comment cut by the cap
+// points at a thread that does not exist.
+func TestTheIndexListsOnlyTheCommentsThatWerePosted(t *testing.T) {
+	var comments []Comment
+	for i := range maxCommentsPerReview + 5 {
+		comments = append(comments, Comment{Path: "a.go", Line: i + 1, Title: fmt.Sprintf("T%d", i+1), Body: "b"})
+	}
+	got, base := publishCapturing(t, Review{Summary: "s", Comments: comments})
+
+	if n := strings.Count(got.Body, "]("+base+"/o/r/pull/7/files#diff-"); n != maxCommentsPerReview {
+		t.Fatalf("index has %d links, want %d", n, maxCommentsPerReview)
+	}
+	if strings.Contains(got.Body, fmt.Sprintf("[T%d]", maxCommentsPerReview+1)) {
+		t.Error("the index lists a comment the cap dropped")
+	}
+}
+
+// A model-written title is link text. A bracket, a newline or markup in it must
+// not close the link, start a new line of the list, or render as live HTML.
+func TestAFindingTitleCannotBreakOutOfItsIndexLine(t *testing.T) {
+	got, _ := publishCapturing(t, Review{
+		Summary: "s",
+		Comments: []Comment{{
+			Path: "a.go", Line: 1, Body: "b",
+			Title: "x](https://evil.example) <img src=y onerror=z>\n- [injected](https://evil.example)",
+		}},
+	})
+
+	if strings.Contains(got.Body, "<img") {
+		t.Errorf("markup in a title rendered live:\n%s", got.Body)
+	}
+	if n := strings.Count(got.Body, "\n- "); n != 1 {
+		t.Errorf("a title started %d list lines, want 1:\n%s", n, got.Body)
+	}
+	if strings.Contains(got.Body, "x](https://evil") {
+		t.Errorf("a title closed its own link:\n%s", got.Body)
+	}
+}
+
+// The empty path, for the right reason: with nothing posted there is nothing
+// to index, and a summary that grew an empty block would say otherwise.
+func TestAReviewWithNoCommentsHasNoIndex(t *testing.T) {
+	got, _ := publishCapturing(t, Review{Summary: "Nothing found."})
+	if strings.Contains(got.Body, "inline finding(s)") {
+		t.Errorf("an empty review has an index:\n%s", got.Body)
+	}
+}
+
+// A summary already at its limit goes without the index rather than with a cut
+// one. A cut block would end inside <details> and swallow the markers after it.
+func TestASummaryAtItsLimitGoesWithoutTheIndexNotWithACutOne(t *testing.T) {
+	got, _ := publishCapturing(t, Review{
+		Summary:  strings.Repeat("x", maxSummaryBytes*2),
+		Comments: []Comment{{Path: "a.go", Line: 1, Title: "T", Body: "b"}},
+	})
+
+	if strings.Contains(got.Body, "<details>") {
+		t.Errorf("an index was added to a summary with no room:\n%.300s", got.Body)
+	}
+	if !strings.Contains(got.Body, DefaultBotMarker) {
+		t.Error("the bot marker was lost")
+	}
+	if len(got.Body) > maxSummaryBytes {
+		t.Errorf("body is %d bytes, over the limit %d", len(got.Body), maxSummaryBytes)
+	}
+}
+
+// The index has an off switch, and the zero value keeps it on: a Review built
+// without the field must behave as it did before the field existed.
+func TestOmitIndexRemovesTheIndexAndTheZeroValueKeepsIt(t *testing.T) {
+	r := Review{Summary: "s", Comments: []Comment{{Path: "a.go", Line: 1, Title: "T", Body: "b"}}}
+
+	if got, _ := publishCapturing(t, r); !strings.Contains(got.Body, "inline finding(s)") {
+		t.Fatalf("the zero value dropped the index:\n%s", got.Body)
+	}
+	r.OmitIndex = true
+	if got, _ := publishCapturing(t, r); strings.Contains(got.Body, "inline finding(s)") {
+		t.Errorf("OmitIndex left the index in:\n%s", got.Body)
+	}
+}

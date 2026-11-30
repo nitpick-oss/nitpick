@@ -30,10 +30,14 @@ func Render(report *Report, files diff.Files, cfg *config.Config) vcs.Review {
 	emoji := true
 	agent := false
 	invite := true
+	imagesBase := ""
 	if cfg != nil {
 		emoji = cfg.Persona.EmojiEnabled()
 		agent = cfg.Review.AgentPrompt
 		invite = cfg.Review.Respond.RepliesEnabled()
+		if cfg.Review.Images {
+			imagesBase = cfg.Review.EffectiveImagesURL()
+		}
 	}
 
 	var agentPrompt map[string][]string
@@ -77,14 +81,19 @@ func Render(report *Report, files diff.Files, cfg *config.Config) vcs.Review {
 			continue
 		}
 
+		body := composeComment(f, emoji, agentPrompt, invite)
+		if imagesBase != "" {
+			body = withBadge(body, f.Sev(), emoji, imagesBase)
+		}
 		c := vcs.Comment{
 			Path:        f.Path,
 			Line:        f.Line,
 			Side:        side,
-			Body:        composeComment(f, emoji, agentPrompt, invite),
+			Body:        body,
 			Fingerprint: Fingerprint(f),
 			Class:       f.Class,
 			Severity:    f.Sev().String(),
+			Title:       inline(strings.TrimSpace(f.Title)),
 		}
 		if f.FixValidated {
 			// A committable multi-line suggestion is a comment on the range
@@ -95,6 +104,8 @@ func Render(report *Report, files diff.Files, cfg *config.Config) vcs.Review {
 	}
 
 	review.Summary = renderSummary(report, cfg)
+	review.Sticky = cfg != nil && cfg.Review.EffectiveThread() == config.ThreadSticky
+	review.OmitIndex = cfg != nil && !cfg.Review.FindingIndexEnabled()
 	return review
 }
 

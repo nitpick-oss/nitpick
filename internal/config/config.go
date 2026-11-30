@@ -791,6 +791,26 @@ type Review struct {
 	// the prose is written by triage and deep review has none.
 	SummaryStyle SummaryStyle `yaml:"summary_style"`
 
+	// Thread chooses where the summary lives: as the body of the review
+	// ("review", the default) or as one pull request comment edited in place
+	// each round ("sticky").
+	Thread ThreadStyle `yaml:"thread"`
+
+	// Images shows each inline comment's severity as a badge image instead of
+	// an emoji. Off by default: the images are served from a web address, and
+	// a GitHub Enterprise server that cannot reach it would show a broken
+	// picture where a word used to be.
+	Images bool `yaml:"images"`
+
+	// FindingIndex lists the posted inline findings, linked to their lines, at
+	// the end of the summary. On unless set to false.
+	FindingIndex *bool `yaml:"finding_index"`
+
+	// ImagesURL is the directory the badge images are served from, with no
+	// trailing slash. Empty uses the published set. Set it to host the files
+	// yourself, which is how a server without outbound access gets them.
+	ImagesURL string `yaml:"images_url"`
+
 	// TriageNoNewClaims restores the reviewer's own words over anything triage
 	// rewrote, so triage may select, drop, group and re-anchor findings but may
 	// not author them. See internal/review/noclaims.go.

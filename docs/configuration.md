@@ -707,6 +707,10 @@ present in a run whose code the contributor controls.
 ```yaml
 review:
   summary_style: receipt   # receipt | prose
+  thread: review           # review | sticky
+  finding_index: true      # list the inline findings in the summary
+  images: false            # severity badges as images
+  images_url: ""           # where the images are served from
 ```
 
 **`receipt`**, the default, is counted from the run. It states how many changed
@@ -742,6 +746,43 @@ style is set.
 
 [`nitpick deep-review`](reference/cli.md#deep-review) prints the receipt under
 either style. It has no triage pass, and triage is what writes the prose.
+
+### Where the summary lives: `review.thread`
+
+**`review`**, the default, posts the summary as the body of the review that
+carries the inline comments. One review is one notification and resolves as a
+unit.
+
+**`sticky`** keeps the summary in one pull request comment that each round
+edits in place, and leaves the review body as a link to it plus the markers a
+later run reads back. The inline comments are still one review. Choose it when a
+long-lived pull request collects many rounds and you want the current status at
+one address.
+
+The comment is found by the bot's own account and a marker, not the marker
+alone, so a comment someone else pastes the marker into is never edited. If the
+comment cannot be written, the summary goes in the review body as under
+`review`: the setting costs a reader the convenience, never the summary.
+
+### Severity badges: `review.images`
+
+Off by default. On, each inline comment opens with its severity as an image in
+place of the emoji, with the severity's name as the alt text so a client that
+blocks images, or a screen reader, still gets the word. Findings quoted inside
+the summary stay text.
+
+The images are the set under `website/assets/review/v1`, served from this
+project's Pages site. They are drawn once, validated against a closed list of
+SVG elements and attributes, and never overwritten: a changed drawing goes in a
+new version directory, so a comment posted today keeps showing what it showed.
+Leave the option off on a GitHub Enterprise server that cannot reach the public
+internet, or copy the directory to a host you control and point
+`review.images_url` at it (`https://` only).
+
+Under either setting, and unless `review.finding_index` is `false`, the summary ends with a collapsed list of the inline
+findings that were posted, each linked to its line in the diff. The list names
+only comments that were posted, so findings cut by the per-review cap are not
+in it, and it is left out when the summary already fills GitHub's size limit.
 
 ## What triage may and may not do
 

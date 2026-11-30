@@ -468,6 +468,18 @@ func (g *GitHub) PublishReview(ctx context.Context, ref Ref, review Review) erro
 	if truncated > 0 {
 		body += fmt.Sprintf("\n\n_%d further finding(s) were omitted to keep this review readable._", truncated)
 	}
+	// After the bound, and only whole: a cut index would end inside its
+	// <details> block and swallow the markers that follow. A summary already at
+	// its limit goes without the index, which is a convenience and not a record.
+	if index := g.findingIndex(ref, comments); !review.OmitIndex && index != "" && len(body)+len(index) <= maxSummaryBytes-reservedMarkerBytes {
+		body += index
+	}
+	// Last of the summary's own parts, so a sticky comment carries the index and
+	// the omitted-findings note and the review keeps only the pointer. The
+	// comment is written before the review is sent, because the review body
+	// links to it; a review that then fails leaves the comment edited, which
+	// costs nothing, since the next round edits it again.
+	body = g.moveSummaryToSticky(ctx, ref, review, body, len(comments))
 	// A review with no summary still carries markers, and a review without the
 	// bot marker is invisible to PriorReview: its head, its round and its spend
 	// would never be read back. So the markers get a body to ride on.

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="88" height="24" viewBox="0 0 88 24" aria-label="ERROR severity badge">
+  <title>ERROR severity badge</title>
+  <rect x="0.5" y="0.5" width="87" height="23" rx="5.5" fill="#EA580C" stroke="#C2410C" stroke-width="1"/>
+  <circle cx="18" cy="12" r="6" fill="#FFFFFF"/>
+  <rect x="17" y="8" width="2" height="5" rx="1" fill="#EA580C"/>
+  <circle cx="18" cy="15.2" r="1.1" fill="#EA580C"/>
+  <text x="53" y="16.2" fill="#FFFFFF" font-family="system-ui, sans-serif" font-size="12" font-weight="700" text-anchor="middle">ERROR</text>
+</svg>

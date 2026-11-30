@@ -1480,6 +1480,11 @@ TokenBudgetPerRequest replaces review.token_budget_per_request.
 string, default `none`.
 FailOn is the lowest severity that makes the run exit non-zero. "none" disables this finding threshold, not required stages or practice policy. One of: none, nit, info, warning, error, critical.
 
+### `review.finding_index`
+
+boolean, default `none`.
+FindingIndex lists the posted inline findings, linked to their lines, at the end of the summary.
+
 ### `review.flow`
 
 boolean, default `false`.
@@ -1494,6 +1499,16 @@ GenerationLookups permits one bounded repository lookup round in ordinary review
 
 list of string, default `[**/vendor/** **/node_modules/** **/testdata/** **/dist/** **/build/** **/*.pb.go **/*.gen.go **/*_generated.go **/*.min.js **/*.map **/go.sum **/package-lock.json **/pnpm-lock.yaml **/yarn.lock **/Cargo.lock **/poetry.lock **/*.snap **/*.svg **/*.png **/*.jpg **/*.gif **/*.ico **/*.pdf]`.
 Ignore lists doublestar globs excluded from review.
+
+### `review.images`
+
+boolean, default `false`.
+Images shows each inline comment's severity as a badge image instead of an emoji.
+
+### `review.images_url`
+
+string, default `https://nitpick-oss.github.io/nitpick/assets/review/v1`.
+ImagesURL is the directory the badge images are served from, with no trailing slash. Empty uses the published set.
 
 ### `review.include_full_files`
 
@@ -1694,6 +1709,11 @@ Summary emits a walkthrough summary alongside inline comments.
 
 string, default `receipt`.
 SummaryStyle chooses how the walkthrough at the top of a review is produced. One of: receipt, prose.
+
+### `review.thread`
+
+string, default `review`.
+Thread chooses where the summary lives: as the body of the review ("review", the default) or as one pull request comment edited in place each round ("sticky").
 
 ### `review.token_budget_per_request`
 

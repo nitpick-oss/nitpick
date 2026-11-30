@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="88" height="24" viewBox="0 0 88 24" aria-label="Warning severity badge">
+  <title>Warning severity badge</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#d97706"/>
+      <stop offset="100%" stop-color="#b45309"/>
+    </linearGradient>
+  </defs>
+  <rect x="0.5" y="0.5" width="87" height="23" rx="5" fill="url(#bg)" stroke="#92400e" stroke-width="1"/>
+  <path d="M14.1 6.6 Q15 5.1 15.9 6.6 L20.9 15.8 Q21.7 17.3 20 17.3 L10 17.3 Q8.3 17.3 9.1 15.8 Z" fill="#ffffff"/>
+  <rect x="14.2" y="9.4" width="1.6" height="4.1" rx="0.8" fill="#b45309"/>
+  <circle cx="15" cy="15.3" r="0.9" fill="#b45309"/>
+  <text x="53.5" y="15.8" fill="#ffffff" font-family="system-ui, sans-serif" font-size="11" font-weight="700" text-anchor="middle">WARNING</text>
+</svg>

@@ -152,7 +152,7 @@ func completionMarker(sha string) string {
 // removing one nested inside another leaves the outer one whole.
 func stripMarkers(body string) string {
 	patterns := []*regexp.Regexp{headPattern, spendPattern, fingerprintPattern, severityPattern,
-		roundPattern, completionPattern, progressPattern}
+		roundPattern, completionPattern, progressPattern, stickyPattern}
 	for {
 		before := body
 		for _, pattern := range patterns {
@@ -163,6 +163,11 @@ func stripMarkers(body string) string {
 		}
 	}
 }
+
+// stickyPattern is the marker of the one comment a sticky thread edits. Model
+// prose must not be able to supply it, or a quoted copy could make a different
+// comment look like the one to overwrite.
+var stickyPattern = regexp.MustCompile(regexp.QuoteMeta(stickyMarker))
 
 var completionPattern = regexp.MustCompile(`<!-- open-nitpick complete:([0-9a-fA-F]+) -->`)
 

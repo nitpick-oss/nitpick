@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 88 24" width="88" height="24" aria-label="Severity: INFO">
+  <title>Severity: INFO</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1f6feb"/>
+      <stop offset="100%" stop-color="#0969da"/>
+    </linearGradient>
+  </defs>
+  <rect x="0.5" y="0.5" width="87" height="23" rx="6.5" fill="#54aeff"/>
+  <rect x="1.5" y="1.5" width="85" height="21" rx="5.5" fill="url(#bg)"/>
+  <circle cx="25.5" cy="12" r="6.5" fill="#ffffff"/>
+  <circle cx="25.5" cy="9.1" r="1" fill="#0969da"/>
+  <rect x="24.6" y="11.1" width="1.8" height="4.4" rx="0.9" fill="#0969da"/>
+  <text x="54" y="16" fill="#ffffff" font-family="system-ui, sans-serif" font-size="11" font-weight="700" text-anchor="middle">INFO</text>
+</svg>
