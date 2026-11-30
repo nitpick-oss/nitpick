@@ -294,3 +294,20 @@ func TestABackslashInATitleCannotCloseTheLinkTextEarly(t *testing.T) {
 		}
 	}
 }
+
+// A path is shown in a code span inside a table cell. The span does not process
+// escapes, so cell must not double a backslash the way indexTitle does: the
+// reader would see a path that is not the file's. A pipe is still escaped, and
+// GitHub's table parser keeps that escape whatever precedes it.
+func TestACellEscapesPipesButNeverDoublesBackslashes(t *testing.T) {
+	for in, want := range map[string]string{
+		`a\|b.go`:      `a\\|b.go`,
+		`a|b.go`:       `a\|b.go`,
+		`dir\sub\f.go`: `dir\sub\f.go`,
+		"a\n b.go":     `a b.go`,
+	} {
+		if got := cell(in); got != want {
+			t.Errorf("cell(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

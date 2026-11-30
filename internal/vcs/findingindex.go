@@ -95,6 +95,15 @@ func (g *GitHub) findingIndex(ref Ref, comments []Comment) string {
 
 // cell keeps text inside one table cell: a pipe would end it and a newline
 // would end the row.
+//
+// It escapes the pipe and leaves backslashes alone, which is the opposite of
+// indexTitle, and on purpose. A cell is read for its pipes first: GitHub's
+// table parser keeps `\|` as an escaped pipe whatever backslashes precede it,
+// so the row cannot split. What is left is shown inside a code span, which
+// does not process escapes, so a doubled backslash would be printed doubled.
+// Checked against GitHub's renderer: `a\|b.go` shows as `a\|b.go` here and as
+// `a\\|b.go` if the backslash is doubled. A link's text is different, because
+// there a backslash does cancel the escape after it. See indexTitle.
 func cell(s string) string {
 	s = strings.Join(strings.Fields(s), " ")
 	return strings.ReplaceAll(s, "|", `\|`)
