@@ -1,5 +1,26 @@
 # Changelog
 
+## [3.2.0](https://github.com/nitpick-oss/nitpick/compare/v3.1.0...v3.2.0) (2026-11-30)
+
+
+### Features
+
+* **server:** run from the file plus the settings in the database ([#299](https://github.com/nitpick-oss/nitpick/issues/299)) ([9dce141](https://github.com/nitpick-oss/nitpick/commit/9dce141ff58e64c40388200ac32893e24fc1fdac))
+
+## [3.1.0](https://github.com/nitpick-oss/nitpick/compare/v3.0.0...v3.1.0) (2026-11-30)
+
+
+### Features
+
+* **server:** store settings in the database, the file overriding ([#298](https://github.com/nitpick-oss/nitpick/issues/298)) ([c1572e3](https://github.com/nitpick-oss/nitpick/commit/c1572e35428f933769960eda2e292ec42ceee95f))
+* **ui:** use the nitpick logo for the tab icon, sidebar and sign-in ([#296](https://github.com/nitpick-oss/nitpick/issues/296)) ([3b990ea](https://github.com/nitpick-oss/nitpick/commit/3b990ead72680608c3770b8ee12daed2f6ae6c6c))
+
+
+### Fixes
+
+* **release:** keep the checkout credentials from overriding the App token ([#281](https://github.com/nitpick-oss/nitpick/issues/281)) ([cf81fa4](https://github.com/nitpick-oss/nitpick/commit/cf81fa43b34b82e580c7c73ff4ef7a2a41440d3a))
+* **release:** move the major tag with the App token ([#279](https://github.com/nitpick-oss/nitpick/issues/279)) ([20bf399](https://github.com/nitpick-oss/nitpick/commit/20bf399d5466fa734cc67f104f3025721563f7a8))
+
 ## [3.0.0](https://github.com/nitpick-oss/nitpick/compare/v2.10.0...v3.0.0) (2026-11-28)
 
 

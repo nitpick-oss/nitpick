@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 88 24" width="88" height="24" aria-label="Severity: NIT">
+  <title>Severity: NIT</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#6e7781"/>
+      <stop offset="1" stop-color="#57606a"/>
+    </linearGradient>
+  </defs>
+  <rect x="1" y="1" width="86" height="22" rx="5" fill="url(#bg)" stroke="#8c959f" stroke-width="1"/>
+  <circle cx="26" cy="12" r="3" fill="#d0d7de"/>
+  <text x="50" y="16" text-anchor="middle" font-family="system-ui, sans-serif" font-size="12" font-weight="bold" fill="#ffffff">NIT</text>
+</svg>

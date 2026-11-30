@@ -16,6 +16,7 @@ import (
 	"github.com/nitpick-oss/nitpick/internal/database/databasetest"
 	"github.com/nitpick-oss/nitpick/internal/notary"
 	"github.com/nitpick-oss/nitpick/internal/server/auth"
+	"github.com/nitpick-oss/nitpick/internal/server/settings"
 	"github.com/nitpick-oss/nitpick/internal/wire"
 )
 
@@ -38,6 +39,16 @@ func opts(t *testing.T) *options {
 		t.Fatal(err)
 	}
 	return o
+}
+
+// noSettings is what a server with an empty database and no file settings sees.
+func noSettings(t *testing.T) settings.Resolved {
+	t.Helper()
+	r, err := settings.Resolve(settings.Specs(), settings.Policy{}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
 }
 
 // A user's hash, cheap, so a test does not pay for the production cost.
@@ -312,7 +323,7 @@ func TestAWorldReadableUsersFileIsWarnedAbout(t *testing.T) {
 	cfg.Auth.Password = &struct {
 		UsersFile string `yaml:"users_file"`
 	}{UsersFile: users}
-	if _, err := cfg.providers(context.Background(), slog.New(slog.NewTextHandler(&buf, nil))); err != nil {
+	if _, err := cfg.providers(context.Background(), noSettings(t), slog.New(slog.NewTextHandler(&buf, nil))); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(buf.String(), "readable by every account") {
@@ -321,7 +332,7 @@ func TestAWorldReadableUsersFileIsWarnedAbout(t *testing.T) {
 	private := writeFile(t, dir, "private", quickUser, 0o600)
 	buf.Reset()
 	cfg.Auth.Password.UsersFile = private
-	if _, err := cfg.providers(context.Background(), slog.New(slog.NewTextHandler(&buf, nil))); err != nil || strings.Contains(buf.String(), "readable") {
+	if _, err := cfg.providers(context.Background(), noSettings(t), slog.New(slog.NewTextHandler(&buf, nil))); err != nil || strings.Contains(buf.String(), "readable") {
 		t.Errorf("a 0600 file warned or failed: %v %s", err, buf.String())
 	}
 }
@@ -373,7 +384,12 @@ func TestTrustForwardedForReachesThePasswordProviderAndDefaultsOff(t *testing.T)
 		if err != nil {
 			t.Fatal(err)
 		}
-		providers, err := loaded.providers(context.Background(), quiet)
+		fromFile, _ := loaded.fileSettings()
+		resolved, err := settings.Resolve(settings.Specs(), settings.Policy{}, fromFile, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		providers, err := loaded.providers(context.Background(), resolved, quiet)
 		if err != nil || len(providers) != 1 {
 			t.Fatalf("providers = %v, %v", providers, err)
 		}

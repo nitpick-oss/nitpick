@@ -168,7 +168,19 @@ type Comment struct {
 	// Severity is the finding's severity, carried so a later run can judge a
 	// thread it did not re-read. Empty omits it from the marker.
 	Severity string
+
+	// Title is the finding's one-line title, used to list the comment in the
+	// review summary. Empty is listed as untitled.
+	Title string
+
+	// Mark is how the finding's severity is shown in the summary's list:
+	// an emoji chip, or an image. Empty falls back to the severity's name.
+	Mark string
 }
+
+// SummaryFooter ends a review summary. The list of inline findings is added by
+// the provider after the summary is written, and goes above this line.
+const SummaryFooter = `<div align="center"><sub>Reviewed by nitpick.</sub></div>`
 
 // Diff sides for a review comment, matching GitHub's LEFT/right parameter.
 const (
@@ -209,6 +221,15 @@ type Review struct {
 	// means nothing was priced, which is the case whenever no ceiling is
 	// configured.
 	Spend float64
+
+	// Sticky asks that the summary live in one pull request comment edited in
+	// place, with the review body reduced to a pointer and its markers. A
+	// provider that cannot do that posts the summary in the review as usual.
+	Sticky bool
+
+	// OmitIndex leaves the list of inline findings out of the summary. The zero
+	// value keeps it, so a review built without this field behaves as before.
+	OmitIndex bool
 }
 
 // DirLister is implemented by providers that can name the entries of a

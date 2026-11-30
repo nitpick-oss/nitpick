@@ -23,10 +23,11 @@ import (
 // builtAssets is a UI that was built: a manifest and the two files it names.
 func builtAssets() fstest.MapFS {
 	return fstest.MapFS{
-		"manifest.json":         {Data: []byte(`{"app.css":"app.0123456789ab.css","app.js":"app.0123456789ab.js","theme.js":"theme.0123456789ab.js"}`)},
-		"app.0123456789ab.css":  {Data: []byte("body{}")},
-		"app.0123456789ab.js":   {Data: []byte("//")},
-		"theme.0123456789ab.js": {Data: []byte("//")},
+		"manifest.json":               {Data: []byte(`{"app.css":"app.0123456789ab.css","app.js":"app.0123456789ab.js","theme.js":"theme.0123456789ab.js","logo.svg":"asset.logo.0123456789ab.svg"}`)},
+		"app.0123456789ab.css":        {Data: []byte("body{}")},
+		"app.0123456789ab.js":         {Data: []byte("//")},
+		"theme.0123456789ab.js":       {Data: []byte("//")},
+		"asset.logo.0123456789ab.svg": {Data: []byte("<svg xmlns=\"http://www.w3.org/2000/svg\"/>")},
 	}
 }
 

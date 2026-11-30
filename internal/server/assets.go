@@ -24,6 +24,7 @@ type assets struct {
 	css   string // the hashed file name, or ""
 	js    string
 	theme string          // the script that sets dark mode before the page paints; optional
+	logo  string          // the mark, for the tab icon and the sign-in page; optional so an older build still serves
 	files map[string]bool // every name the manifest lists, and only those are served
 }
 
@@ -62,6 +63,8 @@ func loadAssets(override fs.FS) *assets {
 			a.js = hashed
 		case "theme.js":
 			a.theme = hashed
+		case "logo.svg":
+			a.logo = hashed
 		}
 	}
 	a.built = a.css != "" && a.js != ""
