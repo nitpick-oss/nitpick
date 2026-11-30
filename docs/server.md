@@ -223,9 +223,12 @@ These settings are stored today. The file's own keys of the same names set them.
 | `auth.oidc.scopes` | list | `auth.oidc.scopes` | `openid`, `profile`, `email` |
 | `auth.oidc.client_secret` | secret reference | `auth.oidc.client_secret_file` | none |
 
-A value that fails its kind is refused when it is written and again when it is read,
-whichever layer holds it, even a database value the file hides, since the file may
-later be changed. A server with such a row does not start, and names the setting.
+A value that fails its kind (a URL that is not a URL, a duration that does not parse,
+a pasted secret) is refused when it is written and again when it is read, whichever
+layer holds it, even a database value the file hides, since the file may later be
+changed. A server with such a row does not start, and names the setting. That is
+separate from a value that is well formed and does not work, which is the next
+section.
 
 ### Secrets
 
@@ -247,10 +250,11 @@ directory configured, the database can name no file.
 
 OpenID Connect may be set up wholly in the database. If the file names an `oidc`
 section, the provider is strict as always: one that cannot be built stops the server.
-If only the database sets it up, a provider that cannot be built (a mistyped issuer,
-an issuer that is down) is skipped and logged as an error, because a server that
-refused to start could not be fixed from the UI that would fix it, and would take the
-notary down with it. A role rule may name a provider only the database sets up.
+If only the database sets it up, a provider that is well formed and cannot be built (an
+issuer that is wrong or down, a missing secret file) is skipped and logged as an
+error, because a server that refused to start could not be fixed from the UI that
+would fix it, and would take the notary down with it. A malformed value still stops
+the server, as above. A role rule may name a provider only the database sets up.
 
 ## Roles
 
