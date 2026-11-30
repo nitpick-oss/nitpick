@@ -166,7 +166,7 @@ func TestTheConversationEndsAtTheTurnLimitEvenIfTheModelNeverSubmits(t *testing.
 		t.Fatal("an investigation with no submission returned no error")
 	}
 	if m.calls != 3 {
-		t.Errorf("%d model calls, want exactly the limit of 3", m.calls)
+		t.Errorf("%d model calls, want the configured turn limit 3", m.calls)
 	}
 }
 
@@ -357,5 +357,29 @@ func TestTheReviewerAndTheCriticAlsoReadStringEncodedListsAndAreAskedAgain(t *te
 	got, err := Critic(context.Background(), clientFor(re), &memRepo{}, CritiqueRequest{Request: twoFindings(), Diff: "d"}, AgentLimits{})
 	if err != nil || got.Verdict != "revise" || re.calls != 2 {
 		t.Errorf("a malformed verdict: %+v err %v calls %d, want it asked again", got, err, re.calls)
+	}
+}
+
+func TestAMalformedAnswerOnTheForcedLastTurnStopsWithoutAnExtraCall(t *testing.T) {
+	repo := &memRepo{files: map[string]string{"a.go": "a"}}
+	m := &scripted{steps: []func([]llms.Message) *llms.Response{
+		tools(call("1", "read_file", `{"path":"a.go"}`)),
+		tools(call("2", "submit_fix", `{"files":7,"skipped":[]}`)),
+	}}
+	_, err := Implement(context.Background(), clientFor(m), repo, request(), AgentLimits{MaxTurns: 2})
+	if err == nil || m.calls != 2 {
+		t.Errorf("err %v calls %d, want format error and exactly 2 calls", err, m.calls)
+	}
+}
+
+func TestAForcedLastTurnThatKeepsReadingDoesNotGetAnotherTurn(t *testing.T) {
+	repo := &memRepo{files: map[string]string{"a.go": "a"}}
+	m := &scripted{steps: []func([]llms.Message) *llms.Response{
+		tools(call("1", "read_file", `{"path":"a.go"}`)),
+		tools(call("2", "read_file", `{"path":"a.go"}`)),
+	}}
+	_, err := Implement(context.Background(), clientFor(m), repo, request(), AgentLimits{MaxTurns: 2})
+	if err == nil || m.calls != 2 {
+		t.Errorf("err %v calls %d, want no submission error and exactly 2 calls", err, m.calls)
 	}
 }

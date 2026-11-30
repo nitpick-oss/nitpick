@@ -29,6 +29,7 @@ type autofixForge interface {
 	PriorReview(ctx context.Context, ref vcs.Ref) (*vcs.PriorReview, error)
 	FileContent(ctx context.Context, ref vcs.Ref, path string) ([]byte, error)
 	TreePaths(ctx context.Context, ref vcs.Ref) ([]string, error)
+	OwnComments(ctx context.Context, ref vcs.Ref, text string) ([]string, error)
 	ProposeChange(ctx context.Context, ref vcs.Ref, p vcs.Proposal) (*vcs.ProposedChange, error)
 	CommentOnPullRequest(ctx context.Context, ref vcs.Ref, body string) error
 }
@@ -195,6 +196,26 @@ func autofixPass(ctx context.Context, gh autofixForge, cfg *config.Config, repo 
 	pol := autofixPolicy(ac)
 	cands, skipped := pol.Select(comments)
 
+	// A finding whose fix was already proposed is left alone, whether or not its branch still
+	// exists, and before any model is asked. A listing that fails ends the pass: carrying on
+	// could propose a fix a second time.
+	records, err := gh.OwnComments(ctx, ref, autofix.RecordPrefix)
+	if err != nil {
+		return err
+	}
+	if done := autofix.AlreadyProposed(records); len(done) > 0 {
+		kept := cands[:0:0]
+		for _, c := range cands {
+			if done[autofix.RecordFingerprint(c.Finding.Fingerprint)] {
+				skipped = append(skipped, autofix.Skip{Path: c.Finding.Path, Line: c.Finding.Line, Fingerprint: c.Finding.Fingerprint,
+					Reason: "a fix for it was already proposed on this pull request"})
+				continue
+			}
+			kept = append(kept, c)
+		}
+		cands = kept
+	}
+
 	var checksText strings.Builder
 	atHead := ref.At(pr.HeadSHA)
 	deps := autofix.Deps{
@@ -318,7 +339,12 @@ func autofixPropose(ctx context.Context, gh autofixForge, ref vcs.Ref, pr *vcs.P
 		return nil
 	}
 	say(out, "autofix: opened %s\n", change.URL)
-	return gh.CommentOnPullRequest(ctx, ref, fmt.Sprintf("I opened %s as a draft with fixes for %d finding(s). No one asked for it: auto-fix is on for this repository.", change.URL, len(rep.Fixed)))
+	fps := make([]string, 0, len(rep.Fixed))
+	for _, it := range rep.Fixed {
+		fps = append(fps, it.Candidate.Finding.Fingerprint)
+	}
+	return gh.CommentOnPullRequest(ctx, ref, fmt.Sprintf("I opened %s as a draft with fixes for %d finding(s). No one asked for it: auto-fix is on for this repository.\n\n%s",
+		change.URL, len(rep.Fixed), autofix.Record(autofix.BranchKey(rep.Fixed), fps)))
 }
 
 // say writes a line of the pass's output. A closed output is not a failed pass, so the

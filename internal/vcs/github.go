@@ -1254,6 +1254,36 @@ func (g *GitHub) CountAnswers(ctx context.Context, ref Ref) (int, error) {
 	}
 }
 
+// OwnComments returns the bodies of the conversation comments this reviewer posted on a pull
+// request that contain text. A comment counts only when it is authenticated as the reviewer
+// and carries its marker, so nobody else can write a record that is read back as ours.
+func (g *GitHub) OwnComments(ctx context.Context, ref Ref, text string) ([]string, error) {
+	if err := validateRef(ref); err != nil {
+		return nil, err
+	}
+	actor, err := g.postingActor(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	opts := &github.IssueListCommentsOptions{ListOptions: github.ListOptions{PerPage: 100}}
+	for {
+		comments, resp, err := g.client.Issues.ListComments(ctx, ref.Owner, ref.Repo, ref.Number, opts)
+		if err != nil {
+			return nil, fmt.Errorf("github: list comments on %s: %w", ref, err)
+		}
+		for _, c := range comments {
+			if c.GetUser().GetID() == actor && strings.Contains(c.GetBody(), g.Bot) && strings.Contains(c.GetBody(), text) {
+				out = append(out, c.GetBody())
+			}
+		}
+		if resp == nil || resp.NextPage == 0 {
+			return out, nil
+		}
+		opts.Page = resp.NextPage
+	}
+}
+
 // React acknowledges a comment with a reaction (eyes while working, +1 when
 // done), on an inline comment or a conversation comment.
 func (g *GitHub) React(ctx context.Context, ref Ref, commentID int64, inline bool, content string) error {

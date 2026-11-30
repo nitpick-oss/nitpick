@@ -157,9 +157,12 @@ func newSession(client *llm.Client, repo Repo, lim AgentLimits, given map[string
 }
 
 // converse runs one role. It offers the lookups and the one tool that ends the role's
-// turn, answers the lookups, and returns the arguments of the call that ended it. The
-// last turn can only end the conversation, so a model that kept reading still answers. fits
-// checks an answer against the role's format.
+// turn, answers the lookups, and returns the arguments of the call that ended it.
+//
+// The last turn forces that call, and so does a nudge when a reply holds no call at all: a
+// provider that will not confirm a tool the model may already be calling gets the call
+// named anyway, and one that refuses a forced tool answers with an error rather than
+// silence. Inside the limit the model may answer with no tool when it has nothing to say.
 func (s *session) converse(ctx context.Context, role, system, user string, end llms.Tool, fits func(raw string) error) (string, error) {
 	endName := end.Function.Name
 	msgs := []llms.Message{
@@ -170,10 +173,16 @@ func (s *session) converse(ctx context.Context, role, system, user string, end l
 	opts := append(s.client.CallOptions(), llms.WithTools(tools), llms.WithToolChoiceAuto())
 	forced := append(s.client.CallOptions(), llms.WithTools(tools), llms.WithToolChoiceTool(endName))
 	ctx = llm.WithCallRole(ctx, role)
-
-	for turn := 1; turn <= s.lim.turns(); turn++ {
+	// The allowed turns, then a forced turn; a turn that answered with prose and no call
+	// adds one more forced turn after it. A forced turn that does not answer the role's
+	// call is the end, so a model that keeps reading cannot run away.
+	turns := s.lim.turns()
+	forceNext := false
+	for turn := 1; turn <= turns; turn++ {
+		force := turn == turns || forceNext
+		forceNext = false
 		callOpts := opts
-		if turn == s.lim.turns() {
+		if force {
 			callOpts = forced
 		}
 		resp, err := s.client.ToolChat(ctx, msgs, callOpts...)
@@ -181,21 +190,30 @@ func (s *session) converse(ctx context.Context, role, system, user string, end l
 			return "", fmt.Errorf("fix: %s: %w", role, err)
 		}
 		if len(resp.ToolCalls) == 0 {
-			// Prose and no call. Ask for the answer rather than lose the work.
-			msgs = append(msgs, llms.Message{Role: llms.RoleAssistant, Content: resp.Content},
+			if force {
+				return "", fmt.Errorf("fix: the %s answered no call on its last turn", role)
+			}
+			forceNext = true
+			msgs = append(msgs, llms.Message{Role: llms.RoleAssistant, Content: resp.Content, Reasoning: resp.Reasoning},
 				llms.Message{Role: llms.RoleUser, Content: "Call " + endName + " with your answer."})
 			continue
 		}
 		msgs = append(msgs, llms.Message{Role: llms.RoleAssistant, Content: resp.Content, ToolCalls: resp.ToolCalls, Reasoning: resp.Reasoning})
+		answered := false
 		for _, call := range resp.ToolCalls {
 			name, raw := "", ""
 			if call.Function != nil {
 				name, raw = call.Function.Name, call.Function.Arguments
 			}
 			if name == endName {
+				answered = true
 				// An answer that does not fit the format is sent back, and the model answers
 				// again with what it learned from reading, not from nothing.
 				if err := fits(raw); err != nil {
+					if force {
+						return "", fmt.Errorf("fix: the %s's answer did not fit the format: %w", role, err)
+					}
+					forceNext = true
 					msgs = append(msgs, llms.Message{Role: llms.RoleTool, ToolCallID: call.ID,
 						Content: "That did not fit the format (" + err.Error() + "). Call " + endName + " again with the right format."})
 					continue
@@ -204,6 +222,9 @@ func (s *session) converse(ctx context.Context, role, system, user string, end l
 			}
 			out := lookup(ctx, s.repo, name, raw, s.seen, &s.used, s.lim, s.marker)
 			msgs = append(msgs, llms.Message{Role: llms.RoleTool, ToolCallID: call.ID, Content: out})
+		}
+		if force && !answered {
+			return "", fmt.Errorf("fix: the %s read files on its last turn but did not answer", role)
 		}
 	}
 	return "", fmt.Errorf("fix: the %s ended without an answer", role)

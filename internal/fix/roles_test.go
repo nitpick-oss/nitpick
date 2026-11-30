@@ -110,8 +110,9 @@ func TestTheReviewerIsNeverShownADiagnosisAndIsForcedToAnswerOnItsLastTurn(t *te
 			t.Error("the reviewer was shown a diagnosis, so it could not be independent of it")
 		}
 	}
+	// The lookup turn is not forced; the nudge after it is, and then it is over.
 	if len(m.forced) != 2 || m.forced[0] != "" || m.forced[1] != "submit_diagnosis" {
-		t.Errorf("forced tool per turn = %v, want only the last turn forced to submit_diagnosis", m.forced)
+		t.Errorf("forced tool per turn = %v, want the lookup free and the nudge forced", m.forced)
 	}
 }
 

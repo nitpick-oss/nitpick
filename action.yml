@@ -491,14 +491,15 @@ runs:
           exit 0
         fi
         if [ "$NITPICK_COMMAND" = "autofix" ]; then
-          # A pull request, named by pr-number. The command reads everything else from
-          # the base configuration and the forge.
+          # A pull request, named by pr-number. The command reads everything
+          # else from the base configuration and the forge.
           fix=(-repo "$GITHUB_WORKSPACE")
-          if [ -n "$NITPICK_CONFIG" ] && [ -f "$GITHUB_WORKSPACE/$NITPICK_CONFIG" ]; then
+          conf="$GITHUB_WORKSPACE/$NITPICK_CONFIG"
+          if [ -n "$NITPICK_CONFIG" ] && [ -f "$conf" ]; then
             fix+=(-config "$NITPICK_CONFIG")
           fi
           if [ -z "$PR_NUMBER" ]; then
-            echo "::error::nitpick: autofix needs pr-number, the pull request whose findings it fixes"
+            echo "::error::nitpick: autofix needs pr-number"
             echo "result=error" >> "$GITHUB_OUTPUT"
             exit 2
           fi
@@ -520,7 +521,8 @@ runs:
         fi
         case "$NITPICK_COMMAND" in
           review|fast-review|deep-review) ;;
-          *) message="command must be review, fast-review, deep-review, respond, or autofix"
+          *) message="command must be review, fast-review, deep-review,"
+             message+=" respond, or autofix"
              echo "::error::nitpick: $message"
              echo "result=error" >> "$GITHUB_OUTPUT"
              exit 2 ;;

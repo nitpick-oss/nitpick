@@ -448,6 +448,12 @@ than `max_files` or `max_changed_lines`, that is not text, or that adds a line t
 like a credential. `denied_paths` adds to that list. At most `max_per_pull_request` fix
 branches are made for one pull request.
 
+Each fix it proposes leaves a record in the comment it posts on the pull request: the
+fingerprints of the findings it fixed, in a hidden marker. The next pass reads only the
+comments the reviewer itself wrote, and leaves a finding that has a record alone before any
+model is asked, so deleting a fix branch does not make the same fix come back. If the
+comments cannot be read, the pass stops and writes nothing.
+
 With `require_checks: true`, which is the default, an automatic fix is proposed only when
 `execution` is configured and its checks ran and passed. Set it to `false` to propose a
 change that was never run, which its pull request says plainly.

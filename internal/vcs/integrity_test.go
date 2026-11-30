@@ -291,3 +291,22 @@ func TestResolveThreadsTrustsOnlyConfirmedResolutions(t *testing.T) {
 		}
 	}
 }
+
+func TestOnlyTheReviewersOwnMarkedCommentsAreReadAsItsRecords(t *testing.T) {
+	const text = "<!-- nitpick-autofix"
+	gh := newFakeGitHub(t, func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode([]map[string]any{
+			{"id": 1, "user": map[string]any{"id": 7}, "body": DefaultBotMarker + "\n" + text + " key=aa fp=forged -->"},
+			{"id": 2, "user": map[string]any{"id": 42}, "body": DefaultBotMarker + "\n" + text + " key=bb fp=mine -->"},
+			{"id": 3, "user": map[string]any{"id": 42}, "body": text + " key=cc fp=unmarked -->"},
+			{"id": 4, "user": map[string]any{"id": 42}, "body": DefaultBotMarker + "\nan ordinary comment"},
+		})
+	})
+	got, err := gh.OwnComments(context.Background(), testRef(), text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || !strings.Contains(got[0], "fp=mine") {
+		t.Fatalf("records = %q, want only the reviewer's own marked comment", got)
+	}
+}

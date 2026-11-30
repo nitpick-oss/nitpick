@@ -13,6 +13,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/nitpick-oss/nitpick/internal/autofix"
 	"github.com/nitpick-oss/nitpick/internal/config"
 	"github.com/nitpick-oss/nitpick/internal/vcs"
 )
@@ -35,6 +36,8 @@ type fakeForge struct {
 	proposeErr error
 	diff       string
 	treeErr    error
+	records    []string
+	recordsErr error
 	treeCalls  int
 	reads      []string
 }
@@ -44,6 +47,18 @@ func (f *fakeForge) PullRequest(context.Context, vcs.Ref) (*vcs.PullRequest, err
 	return &pr, nil
 }
 func (f *fakeForge) Diff(context.Context, vcs.Ref) ([]byte, error) { return []byte(f.diff), nil }
+func (f *fakeForge) OwnComments(_ context.Context, _ vcs.Ref, text string) ([]string, error) {
+	if f.recordsErr != nil {
+		return nil, f.recordsErr
+	}
+	var out []string
+	for _, r := range f.records {
+		if strings.Contains(r, text) {
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
 func (f *fakeForge) TreePaths(context.Context, vcs.Ref) ([]string, error) {
 	f.mu.Lock()
 	f.treeCalls++
@@ -383,5 +398,58 @@ func TestAReviewOfAnOlderHeadIsNotFixedAgainstTheNewerOne(t *testing.T) {
 	}
 	if len(f.proposals) != 0 || !strings.Contains(out, "not run") || !strings.Contains(out, "old0001") {
 		t.Errorf("proposals %d, out %q: want nothing written and the stale head named", len(f.proposals), out)
+	}
+}
+
+func TestAFindingWhoseFixWasAlreadyProposedIsLeftAloneAndNoModelIsAsked(t *testing.T) {
+	f := newForge()
+	f.comments = []vcs.PriorComment{suggestionComment("a.go", 3, "fp1", "error", "var x = 2"), suggestionComment("b.go", 1, "fp2", "error", "var y = 2")}
+	f.files["b.go"] = "var y = 1\n"
+	f.records = []string{"I opened a draft.\n\n" + autofix.Record("ab12", []string{"fp1"})}
+	out, err := passOver(t, f, optedIn, false)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if len(f.proposals) != 1 {
+		t.Fatalf("%d proposals, want only the finding without a record\n%s", len(f.proposals), out)
+	}
+	for _, e := range f.proposals[0].Edits {
+		if e.Path == "a.go" {
+			t.Errorf("a finding with a record was fixed again")
+		}
+	}
+	if !strings.Contains(out, "a fix for it was already proposed on this pull request") {
+		t.Errorf("the pass did not say why fp1 was left: %q", out)
+	}
+}
+
+func TestAProposedFixLeavesARecordOfItsFindingsInTheCommentItPosts(t *testing.T) {
+	f := newForge()
+	f.comments = []vcs.PriorComment{suggestionComment("a.go", 3, "fp-one", "error", "var x = 2")}
+	if _, err := passOver(t, f, optedIn, false); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.posted) != 1 || !strings.Contains(f.posted[0], "<!-- nitpick-autofix key=") || !strings.Contains(f.posted[0], "fp=fp-one -->") {
+		t.Fatalf("the comment carries no record: %q", f.posted)
+	}
+	// The record the pass wrote is the record the next pass reads: the same finding is left alone.
+	f2 := newForge()
+	f2.comments = f.comments
+	f2.records = f.posted
+	out, err := passOver(t, f2, optedIn, false)
+	if err != nil || len(f2.proposals) != 0 || !strings.Contains(out, "already proposed") {
+		t.Errorf("the record was not honoured: proposals %d err %v\n%s", len(f2.proposals), err, out)
+	}
+}
+
+func TestAPassThatCannotReadItsRecordsWritesNothing(t *testing.T) {
+	f := newForge()
+	f.comments = []vcs.PriorComment{suggestionComment("a.go", 3, "fp1", "error", "var x = 2")}
+	f.recordsErr = errors.New("the forge is down")
+	if _, err := passOver(t, f, optedIn, false); err == nil {
+		t.Fatal("a pass that could not read its records went on")
+	}
+	if len(f.proposals) != 0 || len(f.posted) != 0 {
+		t.Error("something was written although the records could not be read")
 	}
 }
