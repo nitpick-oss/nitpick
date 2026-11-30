@@ -94,6 +94,7 @@ func Render(report *Report, files diff.Files, cfg *config.Config) vcs.Review {
 			Class:       f.Class,
 			Severity:    f.Sev().String(),
 			Title:       inline(strings.TrimSpace(f.Title)),
+			Mark:        severityMark(f.Sev(), emoji, imagesBase),
 		}
 		if f.FixValidated {
 			// A committable multi-line suggestion is a comment on the range
@@ -502,7 +503,7 @@ func renderSummary(report *Report, cfg *config.Config) string {
 	if out == "" {
 		return ""
 	}
-	return out + "\n\n<sub>Reviewed by nitpick.</sub>"
+	return header(report, cfg) + out + "\n\n" + vcs.SummaryFooter
 }
 
 // fastReviewNotice states the deliberate limits of the bounded command.
@@ -961,13 +962,17 @@ func walkthrough(report *Report, cfg *config.Config) string {
 	// review.summary_style picks between the receipt, counted from the report,
 	// and prose a model wrote; the receipt is the default.
 	if cfg != nil && cfg.Review.EffectiveSummaryStyle() == config.SummaryReceipt {
-		b.WriteString(receipt(report))
+		if r := strings.TrimSpace(receipt(report)); r != "" {
+			b.WriteString("<div align=\"center\">\n\n" + r + "\n\n</div>\n")
+		}
 	} else if s := strings.TrimSpace(report.Summary); s != "" {
 		b.WriteString(s)
 		b.WriteString("\n")
 	}
 
-	if len(report.Findings) > 0 {
+	// The receipt already states the counts. Printing them again under it said
+	// the same thing twice, so only the prose style, which has none, adds them.
+	if len(report.Findings) > 0 && (cfg == nil || cfg.Review.EffectiveSummaryStyle() != config.SummaryReceipt) {
 		fmt.Fprintf(&b, "\n**Findings:** %s\n", report.Counts)
 	}
 

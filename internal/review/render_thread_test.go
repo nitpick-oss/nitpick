@@ -64,3 +64,69 @@ func TestTheFindingIndexSettingReachesTheReviewItPublishes(t *testing.T) {
 		t.Error("review.finding_index: false did not reach the review")
 	}
 }
+
+// The receipt already says how many findings of which severity. Printing the
+// counts again under it said the same thing twice.
+func TestTheReceiptStyleDoesNotRepeatTheCountsUnderIt(t *testing.T) {
+	report, files, cfg := threadFixture(t)
+	report.Files, report.Counts = files, counts(report.Findings)
+
+	if n := strings.Count(Render(report, files, &cfg).Summary, "1 warning"); n != 1 {
+		t.Errorf("the counts appear %d times, want 1:\n%s", n, Render(report, files, &cfg).Summary)
+	}
+	cfg.Review.SummaryStyle = config.SummaryProse
+	if !strings.Contains(Render(report, files, &cfg).Summary, "**Findings:** 1 warning") {
+		t.Error("the prose style lost its counts, which nothing else supplies")
+	}
+}
+
+func TestASummaryOpensWithAHeadingOrTheBannerAndAnEmptyOneStaysEmpty(t *testing.T) {
+	report, files, cfg := threadFixture(t)
+	report.Files = files
+
+	if got := Render(report, files, &cfg).Summary; !strings.HasPrefix(got, `<h3 align="center">nitpick</h3>`+"\n\n") {
+		t.Errorf("no heading:\n%s", got)
+	}
+	cfg.Review.Images = true
+	cfg.Review.ImagesURL = testBase
+	if got := Render(report, files, &cfg).Summary; !strings.HasPrefix(got, `<div align="center"><img src="`+testBase+`/banner.svg" alt="nitpick"`) {
+		t.Errorf("no banner:\n%s", got)
+	}
+
+	empty := Render(&Report{}, files, config.Defaults())
+	if empty.Summary != "" {
+		t.Errorf("a review with nothing to say got a summary:\n%s", empty.Summary)
+	}
+}
+
+func TestEachCommentCarriesTheMarkTheTableShows(t *testing.T) {
+	report, files, cfg := threadFixture(t)
+
+	if got := Render(report, files, &cfg).Comments[0].Mark; got != "🟡 Warning" {
+		t.Errorf("Mark = %q, want the emoji chip", got)
+	}
+	cfg.Review.Images = true
+	cfg.Review.ImagesURL = testBase
+	if got := Render(report, files, &cfg).Comments[0].Mark; !strings.HasPrefix(got, "<img ") {
+		t.Errorf("Mark = %q, want the badge image", got)
+	}
+}
+
+// The receipt sentence is centered with the header above it and the table
+// below. The wrapper needs blank lines inside it, and must not be written for a
+// receipt with nothing in it.
+func TestTheReceiptLineIsCenteredAndAnEmptyOneWritesNoWrapper(t *testing.T) {
+	report, files, cfg := threadFixture(t)
+	report.Files, report.Counts = files, counts(report.Findings)
+
+	got := Render(report, files, &cfg).Summary
+	if !strings.Contains(got, "<div align=\"center\">\n\nRead ") || !strings.Contains(got, "\n\n</div>") {
+		t.Errorf("the receipt line is not centered:\n%s", got)
+	}
+
+	// Nothing to say is no summary at all. An empty wrapper would make it a
+	// summary of a heading and an empty box.
+	if empty := Render(&Report{}, files, &cfg).Summary; empty != "" {
+		t.Errorf("an empty report produced a summary:\n%s", empty)
+	}
+}

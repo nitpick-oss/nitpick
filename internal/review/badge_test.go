@@ -31,7 +31,7 @@ func TestAnInlineCommentOpensWithTheSeverityImageWhenAskedFor(t *testing.T) {
 	cfg.Review.ImagesURL = testBase + "/"
 
 	body := Render(report, files, &cfg).Comments[0].Body
-	want := `<img src="https://img.example/v1/severity-warning.svg" alt="Warning" height="20">`
+	want := `<img src="https://img.example/v1/severity-warning.svg" alt="Warning" height="20" align="absmiddle">`
 	if !strings.HasPrefix(body, want) {
 		t.Errorf("body does not open with the badge:\n%s", body)
 	}
@@ -68,9 +68,9 @@ func TestAnythingThatIsNotTheChipItReplacesIsLeftAlone(t *testing.T) {
 // not be able to close the attribute and add markup of its own.
 func TestTheImageAddressCannotBreakOutOfItsAttribute(t *testing.T) {
 	got := badge(config.SeverityError, `https://x.example/"><script>alert(1)</script>`)
-	// Three attributes, two quotes each. A sixth-plus quote is the address
-	// closing its own attribute, and a second "<" is markup it added.
-	if strings.Count(got, `"`) != 6 || strings.Count(got, "<") != 1 {
+	// Four attributes, two quotes each. A ninth quote is the address closing
+	// its own attribute, and a second "<" is markup it added.
+	if strings.Count(got, `"`) != 8 || strings.Count(got, "<") != 1 {
 		t.Errorf("the address escaped the attribute: %s", got)
 	}
 }
@@ -95,5 +95,31 @@ func TestEveryBadgeNamesAnImageInTheSet(t *testing.T) {
 		if _, err := os.Stat(path); err != nil {
 			t.Errorf("severity %q: %v", sev, err)
 		}
+	}
+}
+
+// The badge has a line to itself and the category rides on the title line. Left
+// beside the image the category sits at the pill's foot with a dot between.
+func TestTheBadgeHasItsOwnLineAndTheCategoryMovesToTheTitle(t *testing.T) {
+	f := Finding{Severity: "warning", Category: "correctness", Title: "Sub can overflow", Rationale: "It wraps."}
+	body := withBadge(composeComment(f, true, nil, false), config.SeverityWarning, true, testBase)
+
+	lines := strings.Split(body, "\n")
+	if !strings.HasPrefix(lines[0], "<img ") || strings.Contains(lines[0], "correctness") || strings.Contains(lines[0], "&nbsp;") {
+		t.Errorf("the first line is not the badge alone: %q", lines[0])
+	}
+	if lines[1] != "" || lines[2] != "**Sub can overflow** `correctness`" {
+		t.Errorf("the category is not on the title line: %q", lines[1:3])
+	}
+	if !strings.Contains(body, "It wraps.") {
+		t.Errorf("the rationale was lost:\n%s", body)
+	}
+}
+
+func TestAFindingWithNoCategoryGetsNoEmptyChip(t *testing.T) {
+	f := Finding{Severity: "nit", Title: "Plain", Rationale: "r"}
+	body := withBadge(composeComment(f, true, nil, false), config.SeverityNit, true, testBase)
+	if strings.Contains(body, "``") || strings.Contains(body, "&nbsp;") {
+		t.Errorf("an empty category left a mark:\n%s", body)
 	}
 }

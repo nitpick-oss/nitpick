@@ -54,7 +54,7 @@ func TestTheSummaryLinksEachFindingToItsLineInTheDiff(t *testing.T) {
 	for _, want := range []string{
 		"[Nil map write](" + base + "/o/r/pull/7/files#diff-" + sum("pkg/a.go") + "R12)",
 		"[Old name](" + base + "/o/r/pull/7/files#diff-" + sum("pkg/b.go") + "L3)",
-		"Error: ", "Nit: ", "2 inline finding(s)",
+		"| Error |", "| Nit |", "Findings (2)",
 	} {
 		if !strings.Contains(got.Body, want) {
 			t.Errorf("summary lacks %q:\n%s", want, got.Body)
@@ -93,8 +93,8 @@ func TestAFindingTitleCannotBreakOutOfItsIndexLine(t *testing.T) {
 	if strings.Contains(got.Body, "<img") {
 		t.Errorf("markup in a title rendered live:\n%s", got.Body)
 	}
-	if n := strings.Count(got.Body, "\n- "); n != 1 {
-		t.Errorf("a title started %d list lines, want 1:\n%s", n, got.Body)
+	if n := strings.Count(got.Body, "\n| "); n != 2 {
+		t.Errorf("a title made %d table rows with its header, want 2:\n%s", n, got.Body)
 	}
 	if strings.Contains(got.Body, "x](https://evil") {
 		t.Errorf("a title closed its own link:\n%s", got.Body)
@@ -105,7 +105,7 @@ func TestAFindingTitleCannotBreakOutOfItsIndexLine(t *testing.T) {
 // to index, and a summary that grew an empty block would say otherwise.
 func TestAReviewWithNoCommentsHasNoIndex(t *testing.T) {
 	got, _ := publishCapturing(t, Review{Summary: "Nothing found."})
-	if strings.Contains(got.Body, "inline finding(s)") {
+	if strings.Contains(got.Body, "Findings (") {
 		t.Errorf("an empty review has an index:\n%s", got.Body)
 	}
 }
@@ -134,11 +134,112 @@ func TestASummaryAtItsLimitGoesWithoutTheIndexNotWithACutOne(t *testing.T) {
 func TestOmitIndexRemovesTheIndexAndTheZeroValueKeepsIt(t *testing.T) {
 	r := Review{Summary: "s", Comments: []Comment{{Path: "a.go", Line: 1, Title: "T", Body: "b"}}}
 
-	if got, _ := publishCapturing(t, r); !strings.Contains(got.Body, "inline finding(s)") {
+	if got, _ := publishCapturing(t, r); !strings.Contains(got.Body, "Findings (") {
 		t.Fatalf("the zero value dropped the index:\n%s", got.Body)
 	}
 	r.OmitIndex = true
-	if got, _ := publishCapturing(t, r); strings.Contains(got.Body, "inline finding(s)") {
+	if got, _ := publishCapturing(t, r); strings.Contains(got.Body, "Findings (") {
 		t.Errorf("OmitIndex left the index in:\n%s", got.Body)
+	}
+}
+
+// The list is part of the review and the footer is its signature, so the list
+// goes above it. Appended after, the signature ended up in the middle.
+func TestTheIndexSitsAboveTheSummaryFooter(t *testing.T) {
+	got, _ := publishCapturing(t, Review{
+		Summary:  "Read 1 changed file.\n\n" + SummaryFooter,
+		Comments: []Comment{{Path: "a.go", Line: 1, Title: "T", Body: "b"}},
+	})
+	list, foot := strings.Index(got.Body, "Findings (1)"), strings.Index(got.Body, SummaryFooter)
+	if list < 0 || foot < 0 || list > foot {
+		t.Errorf("the list is not above the footer (list %d, footer %d):\n%s", list, foot, got.Body)
+	}
+	if strings.Count(got.Body, SummaryFooter) != 1 {
+		t.Errorf("the footer was duplicated or lost:\n%s", got.Body)
+	}
+}
+
+// A pipe in a title or a path would end its cell and shift every cell after it.
+func TestAPipeInATitleOrPathCannotSplitATableRow(t *testing.T) {
+	got, _ := publishCapturing(t, Review{
+		Summary:  "s",
+		Comments: []Comment{{Path: "a|b.go", Line: 1, Title: "x | y", Mark: "Er|ror", Body: "b"}},
+	})
+	for _, line := range strings.Split(got.Body, "\n") {
+		if strings.Contains(line, "x \\| y") {
+			if n := strings.Count(strings.ReplaceAll(line, `\|`, ""), "|"); n != 4 {
+				t.Errorf("the row has %d unescaped pipes, want 4: %s", n, line)
+			}
+			return
+		}
+	}
+	t.Errorf("no row for the finding:\n%s", got.Body)
+}
+
+// Up to the limit the table is open, because it is the part a reader came for.
+// Past it the table collapses so the rest of the summary stays on screen.
+func TestALongListCollapsesAndAShortOneDoesNot(t *testing.T) {
+	make := func(n int) Review {
+		var c []Comment
+		for i := range n {
+			c = append(c, Comment{Path: "a.go", Line: i + 1, Title: fmt.Sprintf("T%d", i), Body: "b"})
+		}
+		return Review{Summary: "s", Comments: c}
+	}
+	short, _ := publishCapturing(t, make(maxTableRows))
+	long, _ := publishCapturing(t, make(maxTableRows+1))
+
+	if strings.Contains(short.Body, "<summary><b>Findings") {
+		t.Errorf("%d findings were collapsed:\n%s", maxTableRows, short.Body)
+	}
+	if !strings.Contains(long.Body, "<summary><b>Findings ("+fmt.Sprint(maxTableRows+1)+")</b></summary>") ||
+		!strings.Contains(long.Body, "</details>") {
+		t.Errorf("%d findings were not collapsed:\n%s", maxTableRows+1, long.Body)
+	}
+}
+
+// The mark the renderer chose is what the table shows, so a badge image or an
+// emoji chip appears in the Severity column, and the name is the fallback.
+func TestTheTableShowsTheMarkTheRendererChose(t *testing.T) {
+	got, _ := publishCapturing(t, Review{
+		Summary:  "s",
+		Comments: []Comment{{Path: "a.go", Line: 1, Title: "T", Severity: "error", Mark: "🟠 Error", Body: "b"}},
+	})
+	if !strings.Contains(got.Body, "| 🟠 Error | [T](") {
+		t.Errorf("the mark is not in the Severity column:\n%s", got.Body)
+	}
+}
+
+// The Severity and Where columns are centered and the finding is left-aligned,
+// which is what makes a badge image and a short location read as a column. The
+// footer is centered with the header above it.
+func TestTheTableCentersItsSeverityAndWhereColumns(t *testing.T) {
+	got, _ := publishCapturing(t, Review{
+		Summary:  "s\n\n" + SummaryFooter,
+		Comments: []Comment{{Path: "a.go", Line: 1, Title: "T", Body: "b"}},
+	})
+	if !strings.Contains(got.Body, "\n|:-:|:--|:-:|\n") {
+		t.Errorf("the table is not centered on Severity and Where:\n%s", got.Body)
+	}
+	if !strings.Contains(SummaryFooter, `align="center"`) {
+		t.Errorf("the footer is not centered: %s", SummaryFooter)
+	}
+}
+
+// A bare Markdown table is shrink-wrapped and left-aligned. Inside a centered
+// div it is centered, but only if blank lines separate the tags from the table,
+// or GitHub stops reading the table as Markdown and prints its pipes.
+func TestTheFindingsTableIsInsideACenteredDivWithBlankLines(t *testing.T) {
+	for name, n := range map[string]int{"open": 2, "collapsed": maxTableRows + 1} {
+		var c []Comment
+		for i := range n {
+			c = append(c, Comment{Path: "a.go", Line: i + 1, Title: "T", Body: "b"})
+		}
+		got, _ := publishCapturing(t, Review{Summary: "s", Comments: c})
+
+		open, table, end := strings.Index(got.Body, "<div align=\"center\">\n\n"), strings.Index(got.Body, "| Severity |"), strings.Index(got.Body, "\n\n</div>")
+		if open < 0 || table < open || end < table {
+			t.Errorf("%s: the table is not inside a centered div with blank lines (open %d, table %d, end %d):\n%s", name, open, table, end, got.Body)
+		}
 	}
 }

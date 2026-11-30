@@ -38,13 +38,16 @@ func diffAnchor(path, side string, line int) string {
 	return fmt.Sprintf("diff-%s%s%d", hex.EncodeToString(sum[:]), s, line)
 }
 
-// findingIndex lists the inline comments being published, each linked to its
-// line, as a collapsed block for the review summary. Empty when there is
-// nothing to list.
+// maxTableRows is how many findings the list shows open. More than this
+// collapses, so a long review does not push everything else off the screen.
+const maxTableRows = 12
+
+// findingIndex lists the inline comments being published as a table, each
+// linked to its line. Empty when there is nothing to list.
 //
 // Titles are flattened and escaped here as well as upstream: this is the place
-// they enter a markdown link, and a title is model-authored text taken from a
-// diff the change's author controls.
+// they enter a markdown link and a table cell, and a title is model-authored
+// text taken from a diff the change's author controls.
 func (g *GitHub) findingIndex(ref Ref, comments []Comment) string {
 	if len(comments) == 0 {
 		return ""
@@ -54,22 +57,47 @@ func (g *GitHub) findingIndex(ref Ref, comments []Comment) string {
 		url.PathEscape(ref.Owner), url.PathEscape(ref.Repo), ref.Number)
 
 	var b strings.Builder
-	fmt.Fprintf(&b, "\n<details><summary>%d inline finding(s)</summary>\n\n", len(comments))
+	// The blank lines inside the div are what make GitHub read the table as
+	// Markdown. Browsers centre a block table inside align="center", which a
+	// bare Markdown table never is.
+	b.WriteString("\n\n<div align=\"center\">\n\n")
+	label := fmt.Sprintf("Findings (%d)", len(comments))
+	collapse := len(comments) > maxTableRows
+	if collapse {
+		fmt.Fprintf(&b, "<details><summary><b>%s</b></summary>\n\n", label)
+	} else {
+		fmt.Fprintf(&b, "**%s**\n\n", label)
+	}
+
+	b.WriteString("| Severity | Finding | Where |\n|:-:|:--|:-:|\n")
 	for _, c := range comments {
 		title := indexTitle(c.Title)
 		if title == "" {
 			title = "(untitled)"
 		}
-		sev := strings.TrimSpace(c.Severity)
-		if sev != "" {
-			sev = strings.ToUpper(sev[:1]) + sev[1:] + ": "
+		mark := c.Mark
+		if mark == "" {
+			mark = strings.TrimSpace(c.Severity)
+			if mark != "" {
+				mark = strings.ToUpper(mark[:1]) + mark[1:]
+			}
 		}
-		fmt.Fprintf(&b, "- %s[%s](%s#%s) `%s:%d`\n",
-			html.EscapeString(sev), title, base, diffAnchor(c.Path, c.Side, c.Line),
-			strings.ReplaceAll(c.Path, "`", ""), c.Line)
+		fmt.Fprintf(&b, "| %s | [%s](%s#%s) | `%s:%d` |\n",
+			cell(mark), title, base, diffAnchor(c.Path, c.Side, c.Line),
+			cell(strings.ReplaceAll(c.Path, "`", "")), c.Line)
 	}
-	b.WriteString("\n</details>\n")
+	if collapse {
+		b.WriteString("\n</details>\n")
+	}
+	b.WriteString("\n</div>\n")
 	return b.String()
+}
+
+// cell keeps text inside one table cell: a pipe would end it and a newline
+// would end the row.
+func cell(s string) string {
+	s = strings.Join(strings.Fields(s), " ")
+	return strings.ReplaceAll(s, "|", `\|`)
 }
 
 // indexTitle makes a finding title safe to be the text of a markdown link on
@@ -81,5 +109,5 @@ func indexTitle(s string) string {
 		s = string(r[:maxIndexTitleRunes-1]) + "…"
 	}
 	s = html.EscapeString(s)
-	return strings.NewReplacer("[", `\[`, "]", `\]`, "`", "'").Replace(s)
+	return strings.NewReplacer("[", `\[`, "]", `\]`, "`", "'", "|", `\|`).Replace(s)
 }

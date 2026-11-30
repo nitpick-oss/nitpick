@@ -172,7 +172,15 @@ type Comment struct {
 	// Title is the finding's one-line title, used to list the comment in the
 	// review summary. Empty is listed as untitled.
 	Title string
+
+	// Mark is how the finding's severity is shown in the summary's list:
+	// an emoji chip, or an image. Empty falls back to the severity's name.
+	Mark string
 }
+
+// SummaryFooter ends a review summary. The list of inline findings is added by
+// the provider after the summary is written, and goes above this line.
+const SummaryFooter = `<div align="center"><sub>Reviewed by nitpick.</sub></div>`
 
 // Diff sides for a review comment, matching GitHub's LEFT/right parameter.
 const (

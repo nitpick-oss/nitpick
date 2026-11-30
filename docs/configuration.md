@@ -779,10 +779,13 @@ Leave the option off on a GitHub Enterprise server that cannot reach the public
 internet, or copy the directory to a host you control and point
 `review.images_url` at it (`https://` only).
 
-Under either setting, and unless `review.finding_index` is `false`, the summary ends with a collapsed list of the inline
-findings that were posted, each linked to its line in the diff. The list names
-only comments that were posted, so findings cut by the per-review cap are not
-in it, and it is left out when the summary already fills GitHub's size limit.
+Under either setting, and unless `review.finding_index` is `false`, the summary
+carries a table of the inline findings that were posted: severity, the finding
+linked to its line in the diff, and its location. Up to 12 rows are shown open;
+more collapse. The summary's heading, receipt line, table and footer are
+centered. The table names only comments that were posted, so findings cut by the
+per-review cap are not in it, and it is left out when the summary already fills
+GitHub's size limit.
 
 ## What triage may and may not do
 

@@ -472,7 +472,13 @@ func (g *GitHub) PublishReview(ctx context.Context, ref Ref, review Review) erro
 	// <details> block and swallow the markers that follow. A summary already at
 	// its limit goes without the index, which is a convenience and not a record.
 	if index := g.findingIndex(ref, comments); !review.OmitIndex && index != "" && len(body)+len(index) <= maxSummaryBytes-reservedMarkerBytes {
-		body += index
+		// Above the footer, which the summary ends with: the list is part of the
+		// review, and the footer is its signature.
+		if i := strings.LastIndex(body, SummaryFooter); i >= 0 {
+			body = body[:i] + strings.TrimLeft(index, "\n") + "\n\n" + body[i:]
+		} else {
+			body += index
+		}
 	}
 	// Last of the summary's own parts, so a sticky comment carries the index and
 	// the omitted-findings note and the review keeps only the pointer. The

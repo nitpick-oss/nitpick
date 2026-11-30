@@ -91,7 +91,7 @@ func TestAStickyReviewPutsTheSummaryInTheCommentAndMarkersInTheReview(t *testing
 		t.Fatalf("sticky comments = %d, want 1", len(api.comments))
 	}
 	sticky := api.comments[0]["body"].(string)
-	for _, want := range []string{"Read 3 changed files", "inline finding(s)", stickyMarker, DefaultBotMarker} {
+	for _, want := range []string{"Read 3 changed files", "Findings (", stickyMarker, DefaultBotMarker} {
 		if !strings.Contains(sticky, want) {
 			t.Errorf("sticky comment lacks %q:\n%s", want, sticky)
 		}
