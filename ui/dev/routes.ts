@@ -66,6 +66,17 @@ export function parseBody(text: string): { body: unknown } | undefined {
   }
 }
 
+/**
+ * The tag the server renders the session into, for the app to read from the page. The
+ * value is escaped for a double-quoted attribute, so a name with an apostrophe, a quote
+ * or an ampersand reaches the app whole, and does not end the attribute and leave a page
+ * with no session that hides its own menu.
+ */
+export function sessionMeta(session: unknown): string {
+  const value = JSON.stringify(session).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  return `<meta name="nitpick-session" content="${value}">`
+}
+
 export function createMock(now = Date.now()) {
   const f = build(now)
   const bindings = [...f.bindings]

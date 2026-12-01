@@ -9,7 +9,7 @@ import path from 'node:path'
 import { defineConfig, mergeConfig, type Plugin } from 'vite'
 import base from '../vite.config.ts'
 import { session } from './fixtures.ts'
-import { createMock, parseBody } from './routes.ts'
+import { createMock, parseBody, sessionMeta } from './routes.ts'
 
 function mockHub(): Plugin {
   const mock = createMock()
@@ -59,9 +59,8 @@ function mockHub(): Plugin {
         // A page of the app: the shell the server would send, with the session in its head.
         if (url.pathname.startsWith('/ui/') && !url.pathname.startsWith('/ui/assets/') && (req.headers.accept ?? '').includes('text/html')) {
           const html = readFileSync(path.resolve(import.meta.dirname, '../index.html'), 'utf8')
-          const meta = `<meta name="nitpick-session" content='${JSON.stringify(session)}'>`
           res.setHeader('Content-Type', 'text/html')
-          res.end(await server.transformIndexHtml(url.pathname, html.replace('<head>', `<head>${meta}`)))
+          res.end(await server.transformIndexHtml(url.pathname, html.replace('<head>', `<head>${sessionMeta(session)}`)))
           return
         }
         next()

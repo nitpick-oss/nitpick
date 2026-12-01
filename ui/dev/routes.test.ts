@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 import type { Paged } from '../src/lib/api.ts'
 import type { AuditEvent, Binding, FindingRow, MachineToken, RecordSummary, ReviewRow } from '../src/lib/types.ts'
 import { session } from './fixtures.ts'
-import { createMock, parseBody } from './routes.ts'
+import { createMock, parseBody, sessionMeta } from './routes.ts'
 
 const NOW = Date.UTC(2026, 11, 1)
 const get = (mock: ReturnType<typeof createMock>, target: string) => {
@@ -273,5 +273,22 @@ describe('a request body', () => {
   // Rule 10: a body that is not JSON is a refusal, and not an empty request that happens to succeed.
   it('is refused when it is not JSON, so a broken request does not look like a working one', () => {
     for (const bad of ['{"roles":', 'roles=read', '{', 'undefined']) expect(parseBody(bad)).toBeUndefined()
+  })
+})
+
+describe('the session in the page', () => {
+  /** Reads the tag the way the app does: from the parsed page, not from the text. */
+  const readBack = (tag: string) => JSON.parse(new DOMParser().parseFromString(`<head>${tag}</head>`, 'text/html').head.querySelector<HTMLMetaElement>('meta[name="nitpick-session"]')!.content)
+
+  it('reaches the app whole, including the characters that end an attribute', () => {
+    const awkward = { name: `D'Arcy "Q" <b>&amp;</b>`, provider: 'github', roles: ['admin'], components: ['access'], csrf: "it's" }
+    expect(readBack(sessionMeta(awkward))).toEqual(awkward)
+    expect(readBack(sessionMeta(session))).toEqual(session)
+  })
+
+  it('is a single tag, whatever the session holds', () => {
+    const tag = sessionMeta({ name: `x'"><script>alert(1)</script>` })
+    expect(new DOMParser().parseFromString(`<head>${tag}</head>`, 'text/html').head.children).toHaveLength(1)
+    expect(tag).not.toContain('<script>')
   })
 })
