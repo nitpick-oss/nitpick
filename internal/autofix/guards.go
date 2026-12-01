@@ -97,6 +97,11 @@ func (g Guards) Check(before, after map[string]string) *Violation {
 		if s := addedSecret(old, content, isTestPath(p)); s != "" {
 			return &Violation{Guard: "secret", Path: p, Why: "the edit adds a line that looks like a credential"}
 		}
+		if existed && strings.HasSuffix(p, ".go") {
+			if why, bad := unformattedGo(old, content); bad {
+				return &Violation{Guard: "format", Path: p, Why: why}
+			}
+		}
 	}
 	return nil
 }

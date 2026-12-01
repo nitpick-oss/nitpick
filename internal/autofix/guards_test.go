@@ -333,7 +333,7 @@ func TestALabelAssignedACallInATestFileIsNotACredentialButALiteralStillIs(t *tes
 		"a path built by a call":   "\tsecret := filepath.Join(root, \"secret\", \"stmt\")\n",
 		"a value read by a method": "\tpassword = cfg.Lookup(\"db\")\n",
 	} {
-		if v := g.Check(before, map[string]string{"billing/store_test.go": "package billing\n" + line}); v != nil {
+		if v := g.Check(before, map[string]string{"billing/store_test.go": "package billing\n\nfunc f() {\n" + line + "}\n"}); v != nil {
 			t.Errorf("%s in a test file was refused: %v", label, v)
 		}
 	}
@@ -343,12 +343,12 @@ func TestALabelAssignedACallInATestFileIsNotACredentialButALiteralStillIs(t *tes
 		// Split so a push scanner does not take the fixture for a real key.
 		"a live key inside a call": "\tsecret := strings.TrimSpace(\"sk_" + "live_51HfAKExQ9vR2LmZp7TnB4wYcD8sKeJ\")\n",
 	} {
-		if v := g.Check(before, map[string]string{"billing/store_test.go": "package billing\n" + line}); v == nil || v.Guard != "secret" {
+		if v := g.Check(before, map[string]string{"billing/store_test.go": "package billing\n\nfunc f() {\n" + line + "}\n"}); v == nil || v.Guard != "secret" {
 			t.Errorf("%s in a test file was allowed: %v", label, v)
 		}
 	}
 	// A source file does not get the test-file allowance.
-	src := map[string]string{"billing/store.go": "package billing\n\tsecret := filepath.Join(root, \"secret\", \"stmt\")\n"}
+	src := map[string]string{"billing/store.go": "package billing\n\nfunc f() {\n\tsecret := filepath.Join(root, \"secret\", \"stmt\")\n}\n"}
 	if v := g.Check(map[string]string{"billing/store.go": "package billing\n"}, src); v == nil || v.Guard != "secret" {
 		t.Errorf("a labelled call in a source file was allowed: %v", v)
 	}

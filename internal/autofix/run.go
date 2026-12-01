@@ -339,7 +339,7 @@ func applySuggestions(cands []Candidate, work, fixedBy map[string]string, rep *R
 				rep.Unfixed = append(rep.Unfixed, Item{Candidate: c, Reason: ErrOverlap.Error() + ": another suggestion in this pass replaces the same lines"})
 				continue
 			}
-			next, err := Splice(work[path], start, end, text)
+			next, err := Splice(work[path], start, end, keepIndent(work[path], start, end, text))
 			if err != nil {
 				rep.Unfixed = append(rep.Unfixed, Item{Candidate: c, Reason: "the suggestion does not fit the file: " + err.Error()})
 				continue

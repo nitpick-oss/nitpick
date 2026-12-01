@@ -444,8 +444,11 @@ The write has limits that no setting removes. It never touches a pull request fr
 fork, or one that is itself a fix this tool opened, or one that is closed. It never writes
 under `.github/`, to the reviewer's own configuration, to a lock file, or to a file that
 looks like a key or a credential. It refuses a change that creates a file, that is larger
-than `max_files` or `max_changed_lines`, that is not text, or that adds a line that looks
-like a credential. `denied_paths` adds to that list. At most `max_per_pull_request` fix
+than `max_files` or `max_changed_lines`, that is not text, that adds a line that looks
+like a credential, or that leaves a Go file that was `gofmt`-formatted unformatted or
+unparseable. A suggestion that dropped the indentation of the lines it replaces gets it
+back first, since a model often answers with the line trimmed. `denied_paths` adds to that
+list. At most `max_per_pull_request` fix
 branches are made for one pull request.
 
 Each fix it proposes leaves a record in the comment it posts on the pull request: the
