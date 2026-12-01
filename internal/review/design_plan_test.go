@@ -190,8 +190,8 @@ func TestMergedDesignClaimsKeepBothContextsUnderExpertLimit(t *testing.T) {
 	}
 	validator.PromptTokenLimit = 1
 	kept, _, failures := validator.validateWithCoverage(t.Context(), []Finding{first}, nil)
-	if len(kept) != 1 || len(failures) != 1 || model.callCount() != 0 || !strings.Contains(kept[0].Unresolved, "token limit") {
-		t.Fatalf("oversized expert evidence lost its claim or ran anyway: kept=%+v failures=%v", kept, failures)
+	if len(kept) != 1 || len(failures) != 0 || model.callCount() != 0 || !strings.Contains(kept[0].Unresolved, "token limit") {
+		t.Fatalf("oversized expert evidence lost its claim, ran anyway, or failed the stage: kept=%+v failures=%v", kept, failures)
 	}
 	validator.PromptTokenLimit = 60000
 	_, _, failures = validator.validateWithCoverage(t.Context(), []Finding{first}, nil)

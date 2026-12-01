@@ -382,3 +382,24 @@ func TestResidualEligibleRequiresNonEmptyFindingsWithinFloor(t *testing.T) {
 		t.Error("residualEligible must still require cleared standing threads")
 	}
 }
+
+// A finding no expert checked, because its evidence did not fit the prompt, must not be
+// approved over. The review is complete now, and what used to stop the approval was the
+// failed stage.
+func TestResidualApproveRefusesAFindingNoExpertChecked(t *testing.T) {
+	unchecked := Finding{Path: "a.go", Line: 1, Severity: "info", Title: "doc",
+		Unresolved: unvalidatedPrefix + ": complete design evidence exceeds expert prompt token limit", UnresolvedBy: "validation"}
+	r := &Report{Findings: []Finding{unchecked}, ResidualApprove: true}
+	if got := reviewEvent(r, residualApproving(config.SeverityInfo)); got != vcs.EventComment {
+		t.Errorf("event = %q, want comment: an expert never looked at the finding", got)
+	}
+	if residualJudgeEligible(r, residualApproving(config.SeverityInfo)) {
+		t.Error("the judge was asked to approve a review with a finding no expert checked")
+	}
+	checked := unchecked
+	checked.Unresolved, checked.UnresolvedBy = "", ""
+	r.Findings = []Finding{checked}
+	if got := reviewEvent(r, residualApproving(config.SeverityInfo)); got != vcs.EventApprove {
+		t.Errorf("event = %q, want approve once the finding is checked", got)
+	}
+}

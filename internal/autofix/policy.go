@@ -17,6 +17,9 @@ type Comment struct {
 	Class       string
 	Severity    string
 	Body        string
+	// Unsettled is set when a check could not decide about the finding or did not run, as
+	// its comment says. No one has confirmed it, so it is not fixed without being asked.
+	Unsettled bool
 }
 
 // Candidate is a finding the policy chose to fix.
@@ -153,6 +156,8 @@ func (p Policy) Select(comments []Comment) ([]Candidate, []Skip) {
 			skip(c, "the forge no longer places it on the diff")
 		case seen[key]:
 			skip(c, "a duplicate of a finding already considered")
+		case c.Unsettled:
+			skip(c, "a check could not decide about it, so it is not settled")
 		case rank(c.Severity) < 0:
 			skip(c, "its severity is unknown")
 		case rank(c.Severity) < floor:

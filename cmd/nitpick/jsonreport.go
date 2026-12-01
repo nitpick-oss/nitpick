@@ -47,6 +47,13 @@ type jsonFinding struct {
 	Confidence *float64 `json:"confidence,omitempty"`
 	Citation   string   `json:"citation,omitempty"`
 	Source     string   `json:"source,omitempty"`
+	// Unresolved is why a check could not decide about the finding or did not run. A
+	// report that is complete can still hold a finding no expert looked at, and this is
+	// what tells the two apart.
+	Unresolved string `json:"unresolved,omitempty"`
+	// Unchecked is set when no expert was asked, because the evidence did not fit its
+	// prompt. A finding an expert looked at and could not settle has Unresolved and not this.
+	Unchecked bool `json:"unchecked,omitempty"`
 }
 
 // jsonWithheld is a finding the reviewer reported and a later stage held back,
@@ -73,6 +80,7 @@ func toJSONFinding(f review.Finding) jsonFinding {
 		Severity: f.Sev().String(), Class: f.Class, Category: f.Category,
 		Title: f.Title, Rationale: f.Rationale, Suggestion: f.Suggestion,
 		Confidence: f.Confidence, Citation: f.Citation, Source: f.Source,
+		Unresolved: f.Unresolved, Unchecked: f.Unchecked(),
 	}
 }
 

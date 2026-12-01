@@ -75,6 +75,14 @@ func approveCompletenessGates(report *Report, cfg *config.Config) bool {
 	if !report.Complete() || !report.PipelineComplete() {
 		return false
 	}
+	// A finding no expert checked leaves the review complete, since its evidence not
+	// fitting is a limit of the input and not a fault. Approving over it would still
+	// approve a change on a finding nobody confirmed or refuted.
+	for _, f := range report.Findings {
+		if f.Unchecked() {
+			return false
+		}
+	}
 	if cfg.Review.Approve.RequireAnalyzers && !analyzersCovered(report, cfg) {
 		return false
 	}

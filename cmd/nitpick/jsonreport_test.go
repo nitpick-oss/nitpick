@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nitpick-oss/nitpick/internal/bundle"
 	"github.com/nitpick-oss/nitpick/internal/config"
 	"github.com/nitpick-oss/nitpick/internal/execution"
 	"github.com/nitpick-oss/nitpick/internal/review"
@@ -128,5 +129,49 @@ func TestAnUnknownOutputFormatIsRefused(t *testing.T) {
 	err := runReview(context.Background(), []string{"-repo", t.TempDir(), "-format", "xml"})
 	if err == nil || !strings.Contains(err.Error(), "invalid -format") {
 		t.Errorf("err = %v, want -format xml refused", err)
+	}
+}
+
+func uncheckedAndUndecided() []review.Finding {
+	return []review.Finding{
+		{Path: "a.go", Line: 1, Severity: "error", Class: "correctness", Title: "no expert ran",
+			Unresolved: "expert validation did not run: complete design evidence exceeds expert prompt token limit", UnresolvedBy: "validation"},
+		{Path: "b.go", Line: 2, Severity: "error", Class: "correctness", Title: "expert undecided",
+			Unresolved: "the expert could not tell from the code shown", UnresolvedBy: "validation"},
+		{Path: "c.go", Line: 3, Severity: "error", Class: "correctness", Title: "checked"},
+	}
+}
+
+func TestTheJSONReportSaysWhichFindingsNoExpertCheckedSoCompleteIsNotReadAsChecked(t *testing.T) {
+	var buf bytes.Buffer
+	if err := writeJSONReport(&buf, resultFindings, &review.Report{Findings: uncheckedAndUndecided()}); err != nil {
+		t.Fatal(err)
+	}
+	var got jsonReport
+	if err := json.Unmarshal(buf.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if !got.Complete || len(got.Findings) != 3 {
+		t.Fatalf("report = complete %v, %d findings: %s", got.Complete, len(got.Findings), buf.String())
+	}
+	f := got.Findings
+	if !f[0].Unchecked || !strings.Contains(f[0].Unresolved, "did not run") {
+		t.Errorf("the finding no expert ran on is not marked: %+v", f[0])
+	}
+	if f[1].Unchecked || f[1].Unresolved == "" {
+		t.Errorf("an expert that looked and could not decide is not an unchecked finding, but it is unresolved: %+v", f[1])
+	}
+	if f[2].Unchecked || f[2].Unresolved != "" {
+		t.Errorf("a checked finding carries doubt: %+v", f[2])
+	}
+}
+
+func TestTheReviewToolSaysWhichFindingsNoExpertChecked(t *testing.T) {
+	out := reviewOut(&review.Report{Findings: uncheckedAndUndecided(), Plan: &bundle.Plan{}}, config.SeverityError)
+	if len(out.Findings) != 3 || !out.Findings[0].Unchecked || out.Findings[1].Unchecked || out.Findings[2].Unchecked {
+		t.Errorf("findings = %+v, want only the first unchecked", out.Findings)
+	}
+	if !strings.Contains(out.Findings[0].Unresolved, "did not run") || out.Findings[1].Unresolved == "" {
+		t.Errorf("the reasons were lost: %+v", out.Findings)
 	}
 }

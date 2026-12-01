@@ -15,6 +15,7 @@ import (
 
 	"github.com/nitpick-oss/nitpick/internal/autofix"
 	"github.com/nitpick-oss/nitpick/internal/config"
+	"github.com/nitpick-oss/nitpick/internal/review"
 	"github.com/nitpick-oss/nitpick/internal/vcs"
 )
 
@@ -451,5 +452,22 @@ func TestAPassThatCannotReadItsRecordsWritesNothing(t *testing.T) {
 	}
 	if len(f.proposals) != 0 || len(f.posted) != 0 {
 		t.Error("something was written although the records could not be read")
+	}
+}
+
+func TestAFindingWhoseExpertCheckDidNotRunIsNotFixedEvenWhenItCarriesASuggestion(t *testing.T) {
+	f := newForge()
+	unchecked := suggestionComment("a.go", 3, "fp1", "error", "var x = 2")
+	unchecked.Body += "\n> [!NOTE]\n> " + review.NotSettled + " The validation check could not decide: expert validation did not run: complete design evidence exceeds expert prompt token limit\n"
+	f.comments = []vcs.PriorComment{unchecked}
+	out, err := passOver(t, f, optedIn, false)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if len(f.proposals) != 0 {
+		t.Errorf("a finding no expert settled was fixed: %+v", f.proposals)
+	}
+	if !strings.Contains(out, "not settled") {
+		t.Errorf("the pass did not say why it left the finding: %s", out)
 	}
 }

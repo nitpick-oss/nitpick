@@ -128,6 +128,8 @@ type Finding struct {
 	Rationale  string `json:"rationale"`
 	Suggestion string `json:"suggestion,omitempty" jsonschema:"replacement code for the anchored lines, when the model gave one"`
 	Source     string `json:"source,omitempty" jsonschema:"the analyzer rule that reported it, when an analyzer did"`
+	Unresolved string `json:"unresolved,omitempty" jsonschema:"why a check could not decide about this finding or did not run"`
+	Unchecked  bool   `json:"unchecked,omitempty" jsonschema:"no expert checked this finding, because its evidence did not fit the expert's prompt"`
 }
 
 // Analyzer is one line of the analyzer roster.
@@ -420,6 +422,7 @@ func reviewOut(report *review.Report, failOn config.Severity) ReviewOut {
 		out.Findings = append(out.Findings, Finding{
 			Path: f.Path, Line: f.Line, Severity: f.Severity, Class: f.Class, Category: f.Category,
 			Title: f.Title, Rationale: f.Rationale, Suggestion: f.Suggestion, Source: analyzerSource(f),
+			Unresolved: f.Unresolved, Unchecked: f.Unchecked(),
 		})
 	}
 	out.Counts = countsOf(out.Findings)

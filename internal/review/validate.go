@@ -194,6 +194,10 @@ func applyOutcomes(outcomes []outcome) (kept []Finding, overruled []Overruled) {
 			f := o.finding
 			f.Unresolved, f.UnresolvedBy = "expert validation did not complete: "+o.failure, "validation"
 			kept = append(kept, f)
+		case o.abstained != "":
+			f := o.finding
+			f.Unresolved, f.UnresolvedBy = unvalidatedPrefix+": "+o.abstained, "validation"
+			kept = append(kept, f)
 		case o.refuted:
 			overruled = append(overruled, Overruled{
 				Finding: o.finding, Expert: o.expert, Reason: o.reason, Cited: o.cited,
@@ -270,6 +274,21 @@ type outcome struct {
 	// ran and came back undecided.
 	unresolved string
 	failure    string
+	// abstained is why no expert was asked. It is a limit of the input and not a fault:
+	// the finding stands, says it was not checked, and the stage is still complete. A
+	// fault that would recur on a rerun is failure, and fails the stage.
+	abstained string
+}
+
+// unvalidatedPrefix opens the Unresolved text of a finding no expert was asked about.
+// Approval reads it, so the writer and that reader share one definition.
+const unvalidatedPrefix = "expert validation did not run"
+
+// Unchecked reports whether no expert looked at the finding, because its evidence did
+// not fit the expert's prompt. That is different from an expert that looked and could
+// not decide.
+func (f Finding) Unchecked() bool {
+	return f.UnresolvedBy == "validation" && strings.HasPrefix(f.Unresolved, unvalidatedPrefix)
 }
 
 // check validates one finding.
@@ -322,7 +341,14 @@ func (v *Validator) check(ctx context.Context, f Finding, code string) outcome {
 		estimator := llms.DefaultTokenEstimator()
 		tokens := estimator.EstimateTokens(msgs[0].Content) + estimator.EstimateTokens(msgs[1].Content) + estimator.EstimateTokens(string(schemaJSON)) + 128
 		if tokens > v.PromptTokenLimit {
-			keep.failure = "complete design evidence exceeds expert prompt token limit"
+			// A task with many callers has more evidence than any expert prompt holds, and
+			// asking about a part of it could refute a finding on what was left out. The
+			// finding stands, unchecked and saying so. Failing the stage over it would
+			// leave the review without a completion marker, which keeps every finding on
+			// a widely called function out of autofix, and a rerun would not change it.
+			v.log().Warn("design evidence exceeds the expert prompt limit; publishing the finding unvalidated",
+				"path", f.Path, "title", f.Title, "tokens", tokens, "limit", v.PromptTokenLimit)
+			keep.abstained = "complete design evidence exceeds expert prompt token limit"
 			return keep
 		}
 	}

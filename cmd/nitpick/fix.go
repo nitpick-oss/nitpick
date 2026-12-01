@@ -13,6 +13,7 @@ import (
 	"github.com/nitpick-oss/nitpick/internal/converse"
 	"github.com/nitpick-oss/nitpick/internal/fix"
 	"github.com/nitpick-oss/nitpick/internal/llm"
+	"github.com/nitpick-oss/nitpick/internal/review"
 	"github.com/nitpick-oss/nitpick/internal/vcs"
 )
 
@@ -66,13 +67,14 @@ func runFix(ctx context.Context, gh *vcs.GitHub, cfg *config.Config, ref vcs.Ref
 			"@%s I do not apply findings on a pull request from a fork.", ev.Author))
 	}
 
-	findings, err := gatherFindings(ctx, gh, ref, ev, all)
+	findings, leftOut, err := gatherFindings(ctx, gh, ref, ev, all)
 	if err != nil {
 		return err
 	}
+	note := unsettledNote(findings, leftOut)
 	if len(findings) == 0 {
 		return reply(ctx, gh, ref, ev, fmt.Sprintf(
-			"@%s I could not find a published finding to apply here.", ev.Author))
+			"@%s I could not find a published finding to apply here.%s", ev.Author, note))
 	}
 
 	// Every file is read at the revision the proposal will be parented on, so
@@ -188,38 +190,33 @@ func runFix(ctx context.Context, gh *vcs.GitHub, cfg *config.Config, ref vcs.Ref
 
 	log.Info("proposed a fix", "branch", change.Branch, "pull_request", change.Number)
 	if cfg.Execution.Enabled {
-		return reply(ctx, gh, ref, ev, fmt.Sprintf("@%s I opened %s as a draft with selected check results in its description.", ev.Author, change.URL))
+		return reply(ctx, gh, ref, ev, fmt.Sprintf("@%s I opened %s as a draft with selected check results in its description.%s", ev.Author, change.URL, note))
 	}
 	return reply(ctx, gh, ref, ev, fmt.Sprintf(
-		"@%s I opened %s as a draft. It was never compiled or tested: its own checks are the verification.",
-		ev.Author, change.URL))
+		"@%s I opened %s as a draft. It was never compiled or tested: its own checks are the verification.%s",
+		ev.Author, change.URL, note))
 }
 
 // gatherFindings reads the findings to apply off the pull request.
-func gatherFindings(ctx context.Context, gh *vcs.GitHub, ref vcs.Ref, ev *converse.Event, all bool) ([]fix.Finding, error) {
+//
+// leftOut counts the findings a bulk request did not apply because no check settled
+// them. A person asking for one finding by name gets it, with a note.
+func gatherFindings(ctx context.Context, gh *vcs.GitHub, ref vcs.Ref, ev *converse.Event, all bool) (findings []fix.Finding, leftOut int, err error) {
 	if all {
 		prior, err := gh.PriorReview(ctx, ref)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
-		out := make([]fix.Finding, 0, len(prior.Comments))
-		for _, c := range prior.Comments {
-			if c.Path == "" || c.Line == 0 {
-				// The forge no longer places it on the diff, so there is no
-				// anchor to apply it at.
-				continue
-			}
-			out = append(out, fix.Finding{Path: c.Path, Line: c.Line, Body: c.Body, Fingerprint: c.Fingerprint})
-		}
-		return out, nil
+		findings, leftOut = findingsToApply(prior.Comments)
+		return findings, leftOut, nil
 	}
 
 	if !ev.Inline {
-		return nil, nil
+		return nil, 0, nil
 	}
 	thread, err := gh.ThreadComments(ctx, ref, ev.RootID)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	for _, c := range thread {
 		if !c.Own || !strings.Contains(c.Body, gh.Bot) {
@@ -232,9 +229,44 @@ func gatherFindings(ctx context.Context, gh *vcs.GitHub, ref vcs.Ref, ev *conver
 		return []fix.Finding{{
 			Path: ev.Path, Line: ev.Line, Body: c.Body,
 			Fingerprint: vcs.FingerprintOf(c.Body),
-		}}, nil
+		}}, 0, nil
 	}
-	return nil, nil
+	return nil, 0, nil
+}
+
+// findingsToApply is the findings a request for all of them applies. A comment the forge
+// no longer places on the diff has no anchor. One that says no check settled it is left
+// out and counted: nobody confirmed it, and a bulk write over every comment should not
+// include what the reviewer itself could not stand behind.
+func findingsToApply(comments []vcs.PriorComment) (out []fix.Finding, leftOut int) {
+	for _, c := range comments {
+		if c.Path == "" || c.Line == 0 {
+			continue
+		}
+		if strings.Contains(c.Body, review.NotSettled) {
+			leftOut++
+			continue
+		}
+		out = append(out, fix.Finding{Path: c.Path, Line: c.Line, Body: c.Body, Fingerprint: c.Fingerprint})
+	}
+	return out, leftOut
+}
+
+// unsettledNote is what a reply adds when findings were left out of a bulk request, or
+// the one finding asked for was not settled by any check. It is empty otherwise.
+func unsettledNote(findings []fix.Finding, leftOut int) string {
+	switch {
+	case leftOut == 1:
+		return " I left out 1 finding that no check settled. Ask on its own thread to apply it anyway."
+	case leftOut > 1:
+		return fmt.Sprintf(" I left out %d findings that no check settled. Ask on a finding's own thread to apply it anyway.", leftOut)
+	}
+	for _, f := range findings {
+		if strings.Contains(f.Body, review.NotSettled) {
+			return " Note that no check settled this finding."
+		}
+	}
+	return ""
 }
 
 // fingerprintFor names the branch: one finding by its own fingerprint, a whole

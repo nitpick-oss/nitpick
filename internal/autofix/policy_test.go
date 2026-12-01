@@ -104,3 +104,15 @@ func TestChecksAreRequiredForAnAutomaticFixUnlessTheOperatorSaysOtherwise(t *tes
 		t.Error("require_checks: false still requires them")
 	}
 }
+
+func TestAFindingNoExpertSettledIsNotSelectedAndSaysWhy(t *testing.T) {
+	settled := Comment{Path: "a.go", Line: 3, Fingerprint: "ok", Severity: "error", Class: "correctness"}
+	unsettled := Comment{Path: "b.go", Line: 4, Fingerprint: "doubt", Severity: "error", Class: "correctness", Unsettled: true}
+	chosen, skipped := (Policy{}).Select([]Comment{unsettled, settled})
+	if len(chosen) != 1 || chosen[0].Finding.Path != "a.go" {
+		t.Fatalf("chosen = %+v, want only the settled finding", chosen)
+	}
+	if len(skipped) != 1 || skipped[0].Path != "b.go" || !strings.Contains(skipped[0].Reason, "not settled") {
+		t.Errorf("skipped = %+v, want the unsettled one with its reason", skipped)
+	}
+}

@@ -16,6 +16,7 @@ import (
 	"github.com/nitpick-oss/nitpick/internal/config"
 	"github.com/nitpick-oss/nitpick/internal/fix"
 	"github.com/nitpick-oss/nitpick/internal/llm"
+	"github.com/nitpick-oss/nitpick/internal/review"
 	"github.com/nitpick-oss/nitpick/internal/vcs"
 )
 
@@ -190,7 +191,7 @@ func autofixPass(ctx context.Context, gh autofixForge, cfg *config.Config, repo 
 	for _, c := range prior.Comments {
 		comments = append(comments, autofix.Comment{
 			Path: c.Path, Line: c.Line, StartLine: c.StartLine, Fingerprint: c.Fingerprint,
-			Class: c.Class, Severity: c.Severity, Body: c.Body,
+			Class: c.Class, Severity: c.Severity, Body: c.Body, Unsettled: strings.Contains(c.Body, review.NotSettled),
 		})
 	}
 	pol := autofixPolicy(ac)

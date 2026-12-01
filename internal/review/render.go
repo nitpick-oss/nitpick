@@ -25,6 +25,11 @@ var severityMarks = map[config.Severity]string{
 	config.SeverityNit:      "⚪",
 }
 
+// NotSettled opens the note a comment carries when a check could not decide about its
+// finding, or did not run. What reads the published comment, such as autofix, finds the
+// note by this text, so the render and the reader share one definition.
+const NotSettled = "Not settled."
+
 // Render turns a report into a publishable review.
 func Render(report *Report, files diff.Files, cfg *config.Config) vcs.Review {
 	emoji := true
@@ -236,9 +241,9 @@ func composeComment(f Finding, emoji bool, read map[string][]string, invite bool
 		// one, so an empty one is a caller that built the finding by hand. It
 		// still must not render "resolved by : ".
 		if by := inline(strings.TrimSpace(f.UnresolvedBy)); by != "" {
-			fmt.Fprintf(&b, "\n> [!NOTE]\n> Not settled. The %s check could not decide: %s\n", by, u)
+			fmt.Fprintf(&b, "\n> [!NOTE]\n> %s The %s check could not decide: %s\n", NotSettled, by, u)
 		} else {
-			fmt.Fprintf(&b, "\n> [!NOTE]\n> Not settled. A check could not decide: %s\n", u)
+			fmt.Fprintf(&b, "\n> [!NOTE]\n> %s A check could not decide: %s\n", NotSettled, u)
 		}
 	}
 
