@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 import type { Paged } from '../src/lib/api.ts'
 import type { AuditEvent, Binding, FindingRow, MachineToken, RecordSummary, ReviewRow } from '../src/lib/types.ts'
 import { session } from './fixtures.ts'
-import { createMock } from './routes.ts'
+import { createMock, parseBody } from './routes.ts'
 
 const NOW = Date.UTC(2026, 11, 1)
 const get = (mock: ReturnType<typeof createMock>, target: string) => {
@@ -260,5 +260,18 @@ describe('the tokens page', () => {
     expect(tokens.some((t) => t.expires_at !== null && Date.parse(t.expires_at) > NOW)).toBe(true)
     expect(tokens.some((t) => t.last_used_at === null)).toBe(true)
     expect(tokens.some((t) => t.last_used_at !== null)).toBe(true)
+  })
+})
+
+describe('a request body', () => {
+  it('is read as JSON, and an empty one is null', () => {
+    expect(parseBody('{"roles":["read"],"deny":true}')).toEqual({ body: { roles: ['read'], deny: true } })
+    expect(parseBody('')).toEqual({ body: null })
+    expect(parseBody('  \n')).toEqual({ body: null })
+  })
+
+  // Rule 10: a body that is not JSON is a refusal, and not an empty request that happens to succeed.
+  it('is refused when it is not JSON, so a broken request does not look like a working one', () => {
+    for (const bad of ['{"roles":', 'roles=read', '{', 'undefined']) expect(parseBody(bad)).toBeUndefined()
   })
 })

@@ -53,6 +53,19 @@ const atLeast = <T>(rows: T[], q: URLSearchParams, of: (r: T) => string) => {
   return floor ? rows.filter((r) => weight(of(r)) >= weight(floor)) : rows
 }
 
+/**
+ * Reads a request body as JSON. An empty body is null, as it is for a DELETE, and a body
+ * that is not JSON is undefined, so the caller can refuse it as the real server would and
+ * not hand a route an empty object that makes a broken request look like a valid one.
+ */
+export function parseBody(text: string): { body: unknown } | undefined {
+  try {
+    return { body: JSON.parse(text.trim() || 'null') }
+  } catch {
+    return undefined
+  }
+}
+
 export function createMock(now = Date.now()) {
   const f = build(now)
   const bindings = [...f.bindings]

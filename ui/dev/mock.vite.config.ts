@@ -9,7 +9,7 @@ import path from 'node:path'
 import { defineConfig, mergeConfig, type Plugin } from 'vite'
 import base from '../vite.config.ts'
 import { session } from './fixtures.ts'
-import { createMock } from './routes.ts'
+import { createMock, parseBody } from './routes.ts'
 
 function mockHub(): Plugin {
   const mock = createMock()
@@ -30,11 +30,15 @@ function mockHub(): Plugin {
           if (req.method !== 'GET') {
             const chunks: Buffer[] = []
             for await (const c of req) chunks.push(c as Buffer)
-            try {
-              body = JSON.parse(Buffer.concat(chunks).toString() || 'null')
-            } catch {
-              body = undefined
+            const read = parseBody(Buffer.concat(chunks).toString())
+            if (!read) {
+              server.config.logger.warn(`mock: ${req.method} ${url.pathname} sent a body that is not JSON`)
+              res.statusCode = 400
+              res.setHeader('Content-Type', 'application/json')
+              res.end(JSON.stringify({ error: `the request body for ${req.method} ${url.pathname} is not JSON` }))
+              return
             }
+            body = read.body
           }
           const reply = mock.answer(req.method ?? 'GET', url, body)
           if (!reply) {
