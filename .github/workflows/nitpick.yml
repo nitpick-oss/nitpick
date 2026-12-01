@@ -86,4 +86,13 @@ jobs:
           NITPICK_TRIAGE_MODEL: qwen/qwen3.8-27b
           OPENROUTER_API_KEY: >-
             ${{ secrets.OPENROUTER_API_KEY || secrets.LLM_API_KEY }}
-        run: go run ./cmd/nitpick review -skip-draft -fail-on none
+          # A write token for np.dziat.com, made on the hub's Tokens page. With
+          # no secret the review runs and reports nowhere: -insights with an
+          # empty credential is an error, so the flag is passed only when set.
+          NITPICK_INSIGHTS_TOKEN: ${{ secrets.NITPICK_INSIGHTS_TOKEN }}
+        run: |
+          args=(-skip-draft -fail-on none)
+          if [ -n "$NITPICK_INSIGHTS_TOKEN" ]; then
+            args+=(-insights https://np.dziat.com)
+          fi
+          go run ./cmd/nitpick review "${args[@]}"

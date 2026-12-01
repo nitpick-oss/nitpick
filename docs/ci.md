@@ -465,6 +465,13 @@ pass ends `checks are required for an automatic fix and none could be run`. A ch
 sandbox could not start is reported that way too, and never sent to the implementer as a
 failure of its change.
 
+The sandbox reads at most 1,024 entries of a repository, counting each file and each
+directory. A repository with more cannot run a check at all, so with `require_checks` on
+every pass ends `checks are required for an automatic fix and none could be run`. For one
+that large, set `require_checks: false` and rely on the draft pull request's own CI: it is
+opened with the App token, so it runs the repository's workflows as any pull request does.
+nitpick's own repository is one of these.
+
 `nitpick autofix -dry-run` works out the same fix and writes nothing.
 
 ### A reviewer, an implementer and a critic

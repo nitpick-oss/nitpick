@@ -26,16 +26,35 @@ models:
     temperature: 0
     reasoning: "off"
 
-  # Editing quality has not been measured; fixes still require review and CI.
+  # On 117 cases written for this (RESULTS-holdout2.md in the private
+  # autofix-benchmark repository), the reviewer, implementer and critic on this
+  # model fixed 92% of the fix cases (87 to 96) and changed correct code on 0 of
+  # 90 case-passes with no defect. The previous glm-5.3-flash was not measured.
+  # Fixes still need review and CI.
   fix:
     provider: openrouter
-    model: z-ai/glm-5.3-flash
+    model: deepseek/deepseek-v4.1-flash
     temperature: 0
 
 review:
   # Advisory: this project reviews itself, and a false positive should not
   # block its own PRs.
   fail_on: none
+  # Fix the findings a review published, as a draft pull request into the branch
+  # under review, never merged by the tool. It also needs the NITPICK_AUTOFIX
+  # repository variable. require_checks is off because the execution sandbox
+  # reads at most 1,024 entries and this repository has more, so no check could
+  # run; the draft pull request is opened with the App token and so runs this
+  # repository's whole CI, which is the check that counts here.
+  autofix:
+    enabled: true
+    min_severity: error
+    classes: [correctness]
+    max_findings: 3
+    max_per_pull_request: 2
+    use_model: true
+    agentic: true
+    require_checks: false
   min_severity: info
   # The default of 24 is hit by nearly every code change here: a 2-file change
   # yields 67 design tasks and an 8-file one 220, and the lowest ranked are
