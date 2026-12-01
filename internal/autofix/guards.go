@@ -277,6 +277,13 @@ func withoutIdentifiers(line string) string {
 	})
 }
 
+// assignedCall matches a name given the result of a call, such as
+// `secret := filepath.Join(root, ...)`, and captures the name. The credential check reads
+// `secret` and the text after it as a label and a value, but the text is code: a path
+// traversal test names its fixture this way. Only the name is hidden, so a key written inside
+// the call is still matched by its own shape.
+var assignedCall = regexp.MustCompile(`^(\s*)[A-Za-z_][A-Za-z0-9_]*(\s*:?=\s*[A-Za-z_][A-Za-z0-9_.]*\()`)
+
 // addedSecret returns a line that is in new, looks like a credential, and is not in old.
 // In a test file a long CamelCase identifier is a test name and not a credential, and a
 // regression test is exactly what an implementer is asked to add.
@@ -292,7 +299,7 @@ func addedSecret(old, new string, testFile bool) string {
 		}
 		probe := l
 		if testFile {
-			probe = withoutIdentifiers(l)
+			probe = assignedCall.ReplaceAllString(withoutIdentifiers(l), "${1}x$2")
 		}
 		if redact.Secrets(probe) != probe || pemHeader.MatchString(l) {
 			return l

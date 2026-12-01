@@ -324,3 +324,32 @@ func TestATestNameWithUnderscoresIsNotACredentialButARandomStringWithThemStillIs
 		t.Errorf("a long name in a source file was allowed: %v", v)
 	}
 }
+
+func TestALabelAssignedACallInATestFileIsNotACredentialButALiteralStillIs(t *testing.T) {
+	g := DefaultGuards()
+	before := map[string]string{"billing/store_test.go": "package billing\n"}
+	// The line a model wrote for a path traversal test in a benchmark run, refused as a credential.
+	for label, line := range map[string]string{
+		"a path built by a call":   "\tsecret := filepath.Join(root, \"secret\", \"stmt\")\n",
+		"a value read by a method": "\tpassword = cfg.Lookup(\"db\")\n",
+	} {
+		if v := g.Check(before, map[string]string{"billing/store_test.go": "package billing\n" + line}); v != nil {
+			t.Errorf("%s in a test file was refused: %v", label, v)
+		}
+	}
+	for label, line := range map[string]string{
+		"a quoted secret":          "\tsecret := \"s3cr3t-value-here\"\n",
+		"an api key in a constant": "\tconst apiKey = \"not-a-real-key\"\n",
+		// Split so a push scanner does not take the fixture for a real key.
+		"a live key inside a call": "\tsecret := strings.TrimSpace(\"sk_" + "live_51HfAKExQ9vR2LmZp7TnB4wYcD8sKeJ\")\n",
+	} {
+		if v := g.Check(before, map[string]string{"billing/store_test.go": "package billing\n" + line}); v == nil || v.Guard != "secret" {
+			t.Errorf("%s in a test file was allowed: %v", label, v)
+		}
+	}
+	// A source file does not get the test-file allowance.
+	src := map[string]string{"billing/store.go": "package billing\n\tsecret := filepath.Join(root, \"secret\", \"stmt\")\n"}
+	if v := g.Check(map[string]string{"billing/store.go": "package billing\n"}, src); v == nil || v.Guard != "secret" {
+		t.Errorf("a labelled call in a source file was allowed: %v", v)
+	}
+}
