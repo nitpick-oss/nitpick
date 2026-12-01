@@ -77,7 +77,7 @@ func common(lines []string) string {
 		for n < len(shared) && n < len(lead) && shared[n] == lead[n] {
 			n++
 		}
-		shared = shared[:n+1]
+		shared = shared[:n]
 	}
 	return shared
 }
