@@ -54,6 +54,9 @@ type jsonFinding struct {
 	// Unchecked is set when no expert was asked, because the evidence did not fit its
 	// prompt. A finding an expert looked at and could not settle has Unresolved and not this.
 	Unchecked bool `json:"unchecked,omitempty"`
+	// PartialView is set when an expert confirmed the finding on part of the task's evidence,
+	// because all of it did not fit the expert's prompt. Such a finding is not fixed automatically.
+	PartialView string `json:"partial_view,omitempty"`
 }
 
 // jsonWithheld is a finding the reviewer reported and a later stage held back,
@@ -80,7 +83,7 @@ func toJSONFinding(f review.Finding) jsonFinding {
 		Severity: f.Sev().String(), Class: f.Class, Category: f.Category,
 		Title: f.Title, Rationale: f.Rationale, Suggestion: f.Suggestion,
 		Confidence: f.Confidence, Citation: f.Citation, Source: f.Source,
-		Unresolved: f.Unresolved, Unchecked: f.Unchecked(),
+		Unresolved: f.Unresolved, Unchecked: f.Unchecked(), PartialView: f.PartialView,
 	}
 }
 

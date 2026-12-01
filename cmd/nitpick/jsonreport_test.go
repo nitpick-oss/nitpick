@@ -175,3 +175,23 @@ func TestTheReviewToolSaysWhichFindingsNoExpertChecked(t *testing.T) {
 		t.Errorf("the reasons were lost: %+v", out.Findings)
 	}
 }
+
+func TestTheReportsSayWhichFindingsAnExpertConfirmedOnPartOfTheEvidence(t *testing.T) {
+	partial := review.Finding{Path: "a.go", Line: 1, Severity: "error", Class: "correctness", Title: "partial", PartialView: "2 file(s) left out for length"}
+	whole := review.Finding{Path: "b.go", Line: 2, Severity: "error", Class: "correctness", Title: "whole"}
+	var buf bytes.Buffer
+	if err := writeJSONReport(&buf, resultFindings, &review.Report{Findings: []review.Finding{partial, whole}}); err != nil {
+		t.Fatal(err)
+	}
+	var got jsonReport
+	if err := json.Unmarshal(buf.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Findings) != 2 || !strings.Contains(got.Findings[0].PartialView, "2 file") || got.Findings[1].PartialView != "" {
+		t.Errorf("the JSON report does not say which finding rests on part of the evidence: %s", buf.String())
+	}
+	out := reviewOut(&review.Report{Findings: []review.Finding{partial, whole}, Plan: &bundle.Plan{}}, config.SeverityError)
+	if len(out.Findings) != 2 || !strings.Contains(out.Findings[0].PartialView, "2 file") || out.Findings[1].PartialView != "" {
+		t.Errorf("the review tool does not say which finding rests on part of the evidence: %+v", out.Findings)
+	}
+}

@@ -129,6 +129,11 @@ func absorb(survivor *Finding, merged Finding) {
 		} else if survivor.TaskContext.ID != merged.TaskContext.ID || survivor.TaskContext.Text != merged.TaskContext.Text {
 			combined := &TaskContext{ID: survivor.TaskContext.ID + "+" + merged.TaskContext.ID, Text: survivor.TaskContext.Text + "\n\n" + merged.TaskContext.Text, Lines: map[string]int{}, Spans: map[string][]bundle.SourceSpan{}}
 			for _, scope := range []*TaskContext{survivor.TaskContext, merged.TaskContext} {
+				for _, section := range scope.Sections {
+					if !slices.Contains(combined.Sections, section) {
+						combined.Sections = append(combined.Sections, section)
+					}
+				}
 				for name, spans := range scope.Spans {
 					combined.Spans[name] = append(combined.Spans[name], spans...)
 				}

@@ -18,6 +18,15 @@ type TaskContext struct {
 	Lines map[string]int
 	// Spans records partial files; Lines contains only whole-file evidence.
 	Spans map[string][]bundle.SourceSpan
+	// Sections is Text one file at a time, in order, so an expert asked about a task whose
+	// evidence is over its prompt limit can be shown a part of it that is made of whole files.
+	Sections []TaskSection
+}
+
+// TaskSection is the rendering of one file of a design task.
+type TaskSection struct {
+	Path string
+	Text string
 }
 
 // Finding is one issue reported about the change.
@@ -201,6 +210,9 @@ type Finding struct {
 	// Evidence nothing has to restore it.
 	Unresolved   string `json:"-"`
 	UnresolvedBy string `json:"-"`
+	// PartialView says how much of the evidence an expert's confirmation rested on, when
+	// the task's evidence did not fit the expert's prompt and it was shown part of it.
+	PartialView string `json:"-"`
 
 	// FromAnalyzer records that a deterministic analyzer reported this finding
 	// rather than a model. Source already names WHICH one, but Source is free

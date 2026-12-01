@@ -2266,6 +2266,7 @@ func (e *Engine) analyzeBatchWith(ctx context.Context, client *llm.Client, base,
 	if b.DesignTask != "" {
 		taskContext = &TaskContext{ID: strings.Join(b.DesignTaskIDs(), "+"), Text: rendered, Lines: map[string]int{}, Spans: map[string][]bundle.SourceSpan{}}
 		for _, entry := range b.Entries {
+			taskContext.Sections = append(taskContext.Sections, TaskSection{Path: entry.File.Path, Text: bundle.Render(entry)})
 			if len(entry.SourceSpans) > 0 {
 				taskContext.Spans[entry.File.Path] = slices.Clone(entry.SourceSpans)
 				continue

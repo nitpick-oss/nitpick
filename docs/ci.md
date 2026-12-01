@@ -430,9 +430,15 @@ What a pass does, in order:
    first, at most `max_findings`. Every finding it was given is either selected or
    reported with the reason it was not. A finding whose comment says `Not settled` is
    never selected: a check could not decide about it, or did not run, so no one has
-   confirmed it. That includes a finding on a function with so many callers that the
-   evidence did not fit the expert's prompt. The review still completes, since a limit
-   of the input is not a fault, and the comment says the check did not run. Such a
+   confirmed it. A finding on a function with so many callers that the evidence does not
+   fit the expert's prompt is checked on part of it: the finding's own file and whatever
+   else fits whole, with the expert told how many files were left out (not their names).
+   That view can corroborate the finding and cannot delete or lower it, and it is never
+   enough to fix it: a refutation or a re-rating is kept as doubt on the comment, a
+   confirmation is kept with a note that it rests on part of the evidence, and either way
+   the finding is not selected, since a fix would change the callers the expert did not see. When not even the finding's own
+   file fits, no expert is asked, the comment says the check did not run, and the review
+   still completes, since a limit of the input is not a fault. Such a
    finding also never earns a residual approval. `@nitpick-review fix all` leaves it out
    and says how many, and asking for it on its own thread applies it with a note.
 2. It applies the exact replacement that a finding publishes as a suggestion, with no

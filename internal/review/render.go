@@ -236,6 +236,11 @@ func composeComment(f Finding, emoji bool, read map[string][]string, invite bool
 	// the change's author controls. A newline would put what follows outside
 	// the alert, and markup would render live in a comment posted under this
 	// tool's name.
+	if p := inline(strings.TrimSpace(f.PartialView)); p != "" {
+		// Checked, but on part of the evidence. It carries the note autofix reads, so a
+		// finding whose unseen callers a fix would change is not fixed without being asked.
+		fmt.Fprintf(&b, "\n> [!NOTE]\n> %s An expert confirmed it against part of the evidence (%s). It is not fixed automatically.\n", NotSettled, p)
+	}
 	if u := inline(strings.TrimSpace(f.Unresolved)); u != "" {
 		// The expert's name is set beside the reason on every path that writes
 		// one, so an empty one is a caller that built the finding by hand. It
