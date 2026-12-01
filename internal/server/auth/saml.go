@@ -232,6 +232,12 @@ func (s *SAML) acs(w http.ResponseWriter, r *http.Request, host server.Host) {
 	directory := assertion.Subject.NameID.Value
 	if s.cfg.DirectoryAttribute != "" {
 		directory = attribute(assertion, s.cfg.DirectoryAttribute)
+		if directory == "" {
+			// Signed in as before; the directory is then asked by the subject, which no
+			// SCIM name equals. Say so, by attribute and never by value.
+			s.log.Warn("saml sign-in has no directory key, so SCIM cannot match this person",
+				"attribute", s.cfg.DirectoryAttribute, "subject", assertion.Issuer.Value+"#"+assertion.Subject.NameID.Value)
+		}
 	}
 	host.SignIn(w, r, server.Identity{
 		Provider:     s.ID(),

@@ -582,3 +582,23 @@ func TestAFloodOfSAMLSignInStartsIsRefusedAndKeepsTheFlowInProgress(t *testing.T
 		t.Fatalf("alive=%v refused=%d: a flood of SAML starts must be refused and must not evict a sign-in in progress", alive, refused)
 	}
 }
+
+// An assertion that lacks the directory attribute still signs the person in, with no key.
+// The log names the attribute.
+func TestADirectoryAttributeTheAssertionLacksIsLoggedByNameAndTheSignInGoesOn(t *testing.T) {
+	signIn := func(attribute string) (string, server.Identity) {
+		s := newSAMLSite(t, newSAMLIDP(t))
+		s.s.cfg.DirectoryAttribute = attribute
+		s.ok("/ui/")
+		return s.log.String(), lastIdentity(t, s.site)
+	}
+	out, id := signIn("employeeNumber") // the fake provider sends no such attribute
+	if id.DirectoryKey != "" || !strings.Contains(out, "level=WARN") || !strings.Contains(out, "employeeNumber") {
+		t.Errorf("a missing attribute: key %q, log:\n%s", id.DirectoryKey, out)
+	}
+	// Rule 10: the default is the NameID. It is always present and logs nothing.
+	out, id = signIn("")
+	if id.DirectoryKey != "una@example.com" || strings.Contains(out, "directory key") {
+		t.Errorf("the default: key %q, log:\n%s", id.DirectoryKey, out)
+	}
+}

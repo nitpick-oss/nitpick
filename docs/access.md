@@ -96,9 +96,13 @@ CSRF token, as any change from the web app does.
 | `GET /v1/admin/bindings` | Lists the bindings. |
 | `POST /v1/admin/bindings` | Adds one. The body is `{"provider": "oidc", "kind": "group", "selector": "eng-*", "roles": ["read"], "deny": false}`. |
 | `DELETE /v1/admin/bindings/{id}` | Removes one. |
-| `GET /v1/admin/effective?provider=oidc&subject=x&group=eng-api` | Shows the roles an identity would hold now. It does not read the directory. |
+| `GET /v1/admin/effective?provider=oidc&subject=x&group=eng-api` | Shows the roles the rules and bindings give an identity now. It does not read the directory, so it does not know that SCIM has switched a person off. The server refuses that person at sign-in whatever this shows. |
 | `GET /v1/admin/options` | Lists the providers that are configured and the roles a component declares, which is what a binding may name. The admin pages build their choices from it. |
 | `GET /v1/admin/audit` | Reads the audit trail. See below. |
+
+The roles of one request are written one at a time. If the request fails part way, the
+roles already written stay. Send the same request again to complete the set: a binding
+that exists is returned as it is.
 
 The server refuses a binding that names a role no component declares, a
 provider that is not configured, a selector of only wildcards, a wildcard on the
@@ -152,7 +156,7 @@ the token as a bearer token.
 |---|---|
 | Resources | `Users` and `Groups`: `POST`, `GET`, list, `PUT`, `PATCH`, `DELETE`. |
 | Discovery | `ServiceProviderConfig`, `ResourceTypes`, `Schemas`. |
-| Filters | `eq`, `ne`, `co`, `sw`, `ew`, `pr`, with `and`, `or`, `not` and parentheses. The attributes are `id`, `userName`, `externalId`, `displayName`, `active`, `name.givenName`, `name.familyName` and `emails.value` for users, and `id`, `displayName` and `externalId` for groups. |
+| Filters | `eq`, `ne`, `co`, `sw`, `ew`, `pr`, with `and`, `or`, `not` and parentheses. The attributes are `id`, `userName`, `externalId`, `displayName`, `active`, `name.givenName`, `name.familyName` and `emails.value` for users, and `id`, `displayName` and `externalId` for groups. `emails.value` is matched against one address for each person, the one marked primary or, when none is, the first. A filter on another address finds no one. |
 | Paging | `startIndex` and `count`, at most 200 a page. |
 | `PATCH` | `add`, `replace` and `remove`, with a path or with an object of attributes and no path. It reads the forms Okta and Entra ID send, such as `"active": "False"` as a string and `members[value eq "id"]`. |
 | Not supported | Bulk, sorting, ETags, passwords. A filter on an attribute not listed above is a 400. |
@@ -182,7 +186,7 @@ because a default would be a name the person may be able to change:
 | Provider | Setting | If you leave it empty |
 |---|---|---|
 | `oidc` | `directory_claim` | The server refuses to start. |
-| `saml` | `directory_attribute` | The NameID is used. The identity provider signs it. |
+| `saml` | `directory_attribute` | The NameID is used. The identity provider signs it, but it is not checked to stay the same. See below. |
 | `oauth2` | `directory_field` | The server refuses to start. |
 
 `scim.match` says which SCIM attribute equals that name: `userName` (compared
@@ -199,6 +203,13 @@ and refuses any other unless you set `scim.allow_mutable_key: true`:
 | `oidc` claims | `sub`, `oid`, `id`, `uid`, `guid`, `objectid`, `object_id` |
 | `oauth2` fields | `id`, `uid`, `guid`, `node_id` |
 | `saml` attributes | the NameID, or an attribute named `objectidentifier`, `objectguid`, `immutableid`, `persistentid`, `uid`, `guid`, `sub`, `oid` or `id` (the last part of the name, in any case) |
+
+With SAML and no `directory_attribute`, the NameID is the name, and it is not checked.
+The server already treats the NameID as who the person is: it is part of the SAML
+subject, and a role rule with `user:` matches on it. If your provider sends an email
+address or another name that can be reassigned as the NameID, a person who takes the
+name takes both the roles and the SCIM groups. Set `directory_attribute` to a
+persistent attribute instead, or have the provider send a persistent NameID.
 
 An email, a login, a username and a name are refused, and so is a name that is not
 on the list, such as `mail` or `sAMAccountName`. A claim name is compared exactly:

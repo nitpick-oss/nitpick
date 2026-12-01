@@ -416,17 +416,22 @@ func (s *Store) change(ctx context.Context, id string, fn func(*userRow) error) 
 			}
 			return err
 		}
+		// The sessions of the name the person had are ended once however many of the
+		// changes below call for it: the count says how many times they were ended.
+		oldKey, newKey := s.keyOf(before), s.keyOf(row)
+		revokeOld := false
 		if before.Active && !row.Active {
 			actions = append(actions, "deactivate")
-			if err := s.revoke(tx, s.keyOf(before)); err != nil {
-				return err
-			}
+			revokeOld = true
 		}
 		if !before.Active && row.Active {
 			actions = append(actions, "activate")
 		}
-		if oldKey, newKey := s.keyOf(before), s.keyOf(row); oldKey != newKey {
+		if oldKey != newKey {
 			actions = append(actions, "rename")
+			revokeOld = true
+		}
+		if revokeOld {
 			if err := s.revoke(tx, oldKey); err != nil {
 				return err
 			}

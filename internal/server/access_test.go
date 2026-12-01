@@ -535,3 +535,82 @@ func TestAnUnlistedPersonLetInOnTheProvidersWordHasNoneOfTheProvidersGroupsWhenT
 		t.Errorf("an unlisted person with no provisional entry: %v, want a refusal", res.Denial)
 	}
 }
+
+// A person the directory refuses has one audit entry, the one that names who it was and
+// why. A second, generic one would double the count and spend the budget that caps how
+// many failed sign-ins the trail takes in ten seconds.
+func TestAPersonTheDirectoryRefusesIsAuditedOnceByNameAndDoesNotUseTheFailureBudget(t *testing.T) {
+	dir := &fakeDirectory{}
+	dir.set("fake", "ana", DirectoryEntry{Known: true, Active: false})
+	audit := &recordingAudit{}
+	e := withDirectory(t, dir, audit)
+	_, page := e.do("GET", "/auth/login", nil, nil)
+	token := between(t, page, `name="csrf_token" value="`, `"`)
+	resp, _ := e.do("POST", "/auth/fake/login", map[string][]string{"username": {"ana"}, "groups": {"ops"}, "csrf_token": {token}, "next": {"/ui/"}}, nil)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("a deactivated person got %d, want 403", resp.StatusCode)
+	}
+	if got := audit.actions(); len(got) != 1 || got[0] != "sign_in:denied" {
+		t.Fatalf("audit = %v, want one sign_in:denied", got)
+	}
+	if actor := audit.events[0].Actor; actor != "fake:ana" {
+		t.Errorf("the entry names %q, want fake:ana", actor)
+	}
+
+	// Rule 10: a refusal by the provider, which names no one, is still audited, so the
+	// single entry above is the directory's and not "nothing is audited".
+	_, page = e.do("GET", "/auth/login", nil, nil)
+	token = between(t, page, `name="csrf_token" value="`, `"`)
+	e.do("POST", "/auth/fake/login", map[string][]string{"username": {""}, "groups": {""}, "csrf_token": {token}, "next": {"/ui/"}}, nil)
+	if got := audit.actions(); len(got) != 2 {
+		t.Errorf("a failed sign-in at the provider added %d entries, want 1: %v", len(got)-1, got)
+	}
+}
+
+// Rules given to GrantWith, such as bindings read from the database, are checked as the
+// map's own were when it was built. A binding written through the API was already
+// checked; one written around it must not grant what the checks exist to refuse.
+func TestAGrantGivenToGrantWithThatFailsValidationGrantsNothing(t *testing.T) {
+	m := newRoles(t)
+	person := Identity{Provider: "fake", Subject: "ana", Groups: []string{"anything", "acme-evil"}}
+	for name, rule := range map[string]RoleRule{
+		"a group of only wildcards":      {Roles: []Role{"read"}, Provider: "fake", Group: "*"},
+		"both selectors":                 {Roles: []Role{"read"}, Provider: "fake", User: "ana", Group: "nobody"},
+		"no provider":                    {Roles: []Role{"read"}, Group: "anything"},
+		"a wildcard on the oauth2 group": {Roles: []Role{"read"}, Provider: "oauth2", Group: "acme*"},
+		"no role at all":                 {Provider: "fake", Group: "anything"},
+	} {
+		who := person
+		if rule.Provider == "oauth2" {
+			who.Provider = "oauth2"
+		}
+		if got := m.GrantWith(who, []RoleRule{rule}); len(got.Roles) != 0 {
+			t.Errorf("%s: an invalid grant gave %v", name, got.Roles)
+		}
+	}
+	// Rule 10: a valid grant of the same shape does grant, so the refusals above are the
+	// validation's and not a GrantWith that grants nothing.
+	valid := []RoleRule{{Roles: []Role{"read"}, Provider: "fake", Group: "anything"}}
+	if got := m.GrantWith(person, valid); !got.Has("read") {
+		t.Errorf("a valid grant gave %v, want read", got.Roles)
+	}
+}
+
+// A deny that would fail validation is still applied: what makes it invalid (a group of
+// only wildcards, both selectors) makes it match more people, never fewer, so skipping
+// it would let a role through that someone meant to take away.
+func TestADenyGivenToGrantWithThatFailsValidationIsStillApplied(t *testing.T) {
+	m := newRoles(t, RoleRule{Roles: []Role{"read"}, Provider: "fake", Group: "staff"})
+	person := Identity{Provider: "fake", Subject: "ana", Groups: []string{"staff"}}
+	if !m.GrantWith(person, nil).Has("read") {
+		t.Fatal("the map's own rule did not grant")
+	}
+	for name, deny := range map[string]RoleRule{
+		"a group of only wildcards": {Roles: []Role{"read"}, Provider: "fake", Group: "*", Deny: true},
+		"both selectors":            {Roles: []Role{"read"}, Provider: "fake", User: "ana", Group: "nobody", Deny: true},
+	} {
+		if got := m.GrantWith(person, []RoleRule{deny}); got.Has("read") {
+			t.Errorf("%s: the deny was skipped and the role stayed: %v", name, got.Roles)
+		}
+	}
+}
