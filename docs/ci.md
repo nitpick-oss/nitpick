@@ -448,7 +448,12 @@ than `max_files` or `max_changed_lines`, that is not text, that adds a line that
 like a credential, or that leaves a Go file that was `gofmt`-formatted unformatted or
 unparseable. A suggestion that dropped the indentation of the lines it replaces gets it
 back first, since a model often answers with the line trimmed. The review does the same
-before it publishes a suggestion, so the one-click button commits at the right column. `denied_paths` adds to that
+before it publishes a suggestion. It restores only when the shape is clear: every line at
+column 0, or the outermost level repeating at column 0 as a closing brace does, and in the
+indentation characters the file uses. A suggestion whose first line is trimmed and whose
+later lines are all indented is left as written, since the text does not say whether they
+are nested or already at the file's level. Nothing checks that the result is formatted:
+autofix refuses an unformatted Go file, and the review does not. `denied_paths` adds to that
 list. At most `max_per_pull_request` fix
 branches are made for one pull request.
 

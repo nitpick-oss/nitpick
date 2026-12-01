@@ -69,6 +69,7 @@ func findingProperties(classes []string) map[string]any {
 		"suggestion": map[string]any{
 			"type": "string",
 			"description": "OPTIONAL. Exact replacement code for the anchored line — or for lines line through fix_end_line when fix_end_line is given — with no placeholders and no prose. " +
+				"Keep the leading whitespace of the replaced lines exactly as the file has it: a suggestion is applied as written, and a trimmed line is committed at column 0. " +
 				"Omit entirely unless the replacement is complete and correct as written.",
 		},
 		"fix_end_line": map[string]any{

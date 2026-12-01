@@ -3,22 +3,21 @@ package indent
 
 import "strings"
 
-// Restore puts the indentation of the replaced lines back on a replacement that dropped
-// all of its own. A model that is shown a line often answers with the line trimmed, and a
-// forge applies a suggestion literally, so the change arrives at column 0: in Go the file
-// is no longer formatted, and in Python the change means something else. The replaced
-// lines' shared indentation is put on every non-blank line, so the nesting inside the
-// replacement is kept.
-//
-// A replacement that kept any indentation of its own, or one with nothing to restore
-// because the replaced lines are not indented or are not known, is returned as it was.
+// Restore puts the indentation of the replaced lines on a replacement that dropped it,
+// because a forge applies a suggestion literally and a trimmed line commits at column 0.
+// It restores only an unambiguous shape: every line at column 0, or the first line and at
+// least one other at column 0 (a closing brace), in the indentation characters the replaced
+// lines use. Anything else comes back as it was, since a wrong guess edits the file as
+// surely as the missing indentation does. A deliberate dedent to column 0 cannot be told
+// from a trimmed line and is restored.
 func Restore(replaced []string, text string) string {
 	prefix := common(replaced)
-	if text == "" {
+	if prefix == "" || text == "" {
 		return text
 	}
 	parts := strings.Split(text, "\n")
-	if common(parts) != "" || !hasCode(parts) {
+	leads, flush := leadsOf(parts)
+	if len(leads) == 0 || !shaped(leads, flush, prefix) {
 		return text
 	}
 	for i, p := range parts {
@@ -29,13 +28,37 @@ func Restore(replaced []string, text string) string {
 	return strings.Join(parts, "\n")
 }
 
-func hasCode(lines []string) bool {
+// leadsOf is the leading whitespace of each non-blank line, and how many are at column 0.
+func leadsOf(lines []string) (leads []string, flush int) {
 	for _, l := range lines {
-		if strings.TrimSpace(l) != "" {
-			return true
+		if strings.TrimSpace(l) == "" {
+			continue
+		}
+		lead := l[:len(l)-len(strings.TrimLeft(l, " \t"))]
+		if lead == "" {
+			flush++
+		}
+		leads = append(leads, lead)
+	}
+	return leads, flush
+}
+
+// shaped reports whether the leads are those of a replacement that is restored.
+func shaped(leads []string, flush int, prefix string) bool {
+	if leads[0] != "" {
+		return false
+	}
+	if flush != len(leads) && flush < 2 {
+		return false
+	}
+	for _, lead := range leads {
+		for _, r := range lead {
+			if !strings.ContainsRune(prefix, r) {
+				return false
+			}
 		}
 	}
-	return false
+	return true
 }
 
 // common is the leading spaces and tabs that every non-blank line starts with.
