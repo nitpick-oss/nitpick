@@ -117,7 +117,7 @@ func closesFence(line string, f fence) bool {
 // with text, and keeps what surrounds them. An empty text deletes the lines. The line
 // ending of the file is kept, and so is whether it ends with one.
 func Splice(content string, start, end int, text string) (string, error) {
-	if start < 1 || end <= start {
+	if start < 1 || end < start {
 		return "", fmt.Errorf("lines %d to %d are not a range", start, end)
 	}
 	if end-start+1 > maxSpan {
