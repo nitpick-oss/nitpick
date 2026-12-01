@@ -101,7 +101,7 @@ export default function Records() {
 
   return (
     <>
-      <PageHeader title="Records" description="What the notary holds: the model answers a review replays or resumes from. Records are listed newest first; a header orders the page on screen." />
+      <PageHeader title="Records" description="Model answers kept from past reviews, so a repeat review replays them and an interrupted one asks only for what is missing. Newest first; sorting reorders only this page." />
       <DataTable
         columns={columns}
         rows={rows}
