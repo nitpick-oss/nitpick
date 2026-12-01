@@ -51,6 +51,11 @@ A rule names its `provider` and selects by exactly one of `user` and `group`.
 A person holds the roles that the allow rules give them, plus the roles the
 hierarchy adds, minus the roles any matching deny rule names.
 
+There is no way to write a literal `*` or `?`. A group whose own name has one is
+matched as a pattern, so a rule for it can match other groups too. Before role rules
+read patterns a group was matched exactly, so look over any rule whose group name has
+either character.
+
 A group made only of wildcards, such as `*`, would match every group. The
 server refuses it at start-up. Write a literal part, such as `eng-*`.
 

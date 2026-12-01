@@ -11,6 +11,9 @@ import (
 	"sync"
 	"time"
 
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+
 	"github.com/nitpick-oss/nitpick/internal/database"
 	"github.com/nitpick-oss/nitpick/internal/server"
 )
@@ -93,19 +96,16 @@ func (s *Store) fail(op string, err error) {
 }
 
 // Rules implements server.RuleSource.
-func (s *Store) Rules(ctx context.Context) ([]server.RoleRule, error) { return s.rulesExcept(ctx, 0) }
-
-// RulesExcept is Rules without the binding that has the given id, for asking what a
-// deletion would do.
-func (s *Store) RulesExcept(ctx context.Context, id uint) ([]server.RoleRule, error) {
-	return s.rulesExcept(ctx, id)
-}
-
-func (s *Store) rulesExcept(ctx context.Context, skip uint) ([]server.RoleRule, error) {
+func (s *Store) Rules(ctx context.Context) ([]server.RoleRule, error) {
 	var rows []bindingRow
 	if err := s.db.WithContext(ctx).Order("id").Find(&rows).Error; err != nil {
 		return nil, fmt.Errorf("read the bindings: %w", err)
 	}
+	return ruleList(rows, 0), nil
+}
+
+// ruleList turns bindings into rules, leaving out the one with the id skip.
+func ruleList(rows []bindingRow, skip uint) []server.RoleRule {
 	rules := make([]server.RoleRule, 0, len(rows))
 	for _, r := range rows {
 		if r.ID == skip {
@@ -119,7 +119,7 @@ func (s *Store) rulesExcept(ctx context.Context, skip uint) ([]server.RoleRule, 
 		}
 		rules = append(rules, rule)
 	}
-	return rules, nil
+	return rules
 }
 
 // List returns every binding.
@@ -157,18 +157,49 @@ func (s *Store) Create(ctx context.Context, b Binding, by string) (Binding, erro
 
 // Delete removes a binding and returns what it was.
 func (s *Store) Delete(ctx context.Context, id uint) (Binding, error) {
-	var row bindingRow
-	res := s.db.WithContext(ctx).Where("id = ?", id).Limit(1).Find(&row)
-	if res.Error != nil {
-		return Binding{}, fmt.Errorf("read the binding: %w", res.Error)
+	return s.DeleteUnless(ctx, id, nil)
+}
+
+// ErrWouldRemoveAdmin is returned when a deletion would leave its caller without the
+// admin role they hold.
+var ErrWouldRemoveAdmin = errors.New("this would remove the caller's own admin role")
+
+// DeleteUnless removes a binding and returns what it was, unless removesAdmin says the
+// bindings that would be left take the caller's admin role away. The check and the
+// delete are one step: two administrators who each hold the role through the other's
+// binding would otherwise each pass the check against the bindings as they were and
+// both delete, leaving none. removesAdmin may be nil, and may run more than once.
+func (s *Store) DeleteUnless(ctx context.Context, id uint, removesAdmin func(rest []server.RoleRule) bool) (Binding, error) {
+	var gone bindingRow
+	err := s.db.Transact(ctx, func(tx *gorm.DB) error {
+		// Every binding is locked, in id order, so two deletions take turns and the second
+		// reads what the first left. Locking only the one being deleted would not do: each
+		// administrator deletes a different row.
+		var rows []bindingRow
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Order("id").Find(&rows).Error; err != nil {
+			return fmt.Errorf("read the bindings: %w", err)
+		}
+		found := false
+		for _, r := range rows {
+			if r.ID == id {
+				gone, found = r, true
+			}
+		}
+		if !found {
+			return ErrNotFound
+		}
+		if removesAdmin != nil && removesAdmin(ruleList(rows, id)) {
+			return ErrWouldRemoveAdmin
+		}
+		if err := tx.Delete(&bindingRow{}, "id = ?", id).Error; err != nil {
+			return fmt.Errorf("delete the binding: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return Binding{}, err
 	}
-	if res.RowsAffected == 0 {
-		return Binding{}, ErrNotFound
-	}
-	if err := s.db.WithContext(ctx).Delete(&bindingRow{}, "id = ?", id).Error; err != nil {
-		return Binding{}, fmt.Errorf("delete the binding: %w", err)
-	}
-	return Binding{ID: row.ID, Provider: row.Provider, Kind: row.Kind, Selector: row.Selector, Role: row.Role, Deny: row.Deny}, nil
+	return Binding{ID: gone.ID, Provider: gone.Provider, Kind: gone.Kind, Selector: gone.Selector, Role: gone.Role, Deny: gone.Deny}, nil
 }
 
 func validate(b Binding) error {

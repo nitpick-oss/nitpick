@@ -592,3 +592,64 @@ func TestADirectoryFieldTheProviderDoesNotReturnIsLoggedByNameAndTheSignInGoesOn
 		t.Errorf("no field configured: key %q, log:\n%s", id.DirectoryKey, out)
 	}
 }
+
+// A group whose name is too long to keep is a group the person has. Reading the rest and
+// leaving it out would sign them in with fewer groups than they hold, and a rule that
+// denies by that group would not apply. The sign-in is refused instead, as it is when a
+// list is cut off.
+func TestAGroupNameTooLongToKeepRefusesTheSignInAndIsNotLeftOut(t *testing.T) {
+	long := strings.Repeat("g", maxGroupLen+1)
+	exact := strings.Repeat("e", maxGroupLen)
+
+	generic := func(names ...string) ([]string, error) {
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Get("page") != "1" {
+				_, _ = io.WriteString(w, "[]")
+				return
+			}
+			_ = json.NewEncoder(w).Encode(names)
+		}))
+		defer srv.Close()
+		o, _ := NewOAuth2(OAuth2Config{ClientID: "c", RedirectURL: "https://n/cb", AuthURL: "https://p/a", TokenURL: "https://p/t", UserURL: "https://p/u", GroupsURL: srv.URL + "/groups"}, nil)
+		return o.groups(t.Context(), srv.Client())
+	}
+	if got, err := generic("ops", long, "eng"); err == nil {
+		t.Errorf("a list with a name of %d characters was read as %v", len(long), got)
+	}
+	// Rule 10: a name exactly at the limit is kept, so the refusal is for the longer one.
+	if got, err := generic("ops", exact); err != nil || len(got) != 2 {
+		t.Errorf("a name of exactly %d characters: %d groups, %v", len(exact), len(got), err)
+	}
+
+	// org names an organisation, and slug a team in it. Either may be empty.
+	github := func(org, slug string) ([]string, error) {
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.URL.Query().Get("page") != "1":
+				_, _ = io.WriteString(w, "[]")
+			case strings.HasSuffix(r.URL.Path, "/orgs") && slug == "":
+				_ = json.NewEncoder(w).Encode([]map[string]string{{"login": org}})
+			case strings.HasSuffix(r.URL.Path, "/teams") && slug != "":
+				_ = json.NewEncoder(w).Encode([]map[string]any{{"slug": slug, "organization": map[string]string{"login": org}}})
+			default:
+				_, _ = io.WriteString(w, "[]")
+			}
+		}))
+		defer srv.Close()
+		o, _ := NewOAuth2(OAuth2Config{Preset: "github", ClientID: "c", RedirectURL: "https://n/cb", UserURL: srv.URL + "/user"}, nil)
+		return o.groups(t.Context(), srv.Client())
+	}
+	if got, err := github(long, ""); err == nil {
+		t.Errorf("a GitHub organisation of %d characters was read as %v", len(long), got)
+	}
+	// A team is named org/slug, so a short organisation and a long slug make a long name.
+	if got, err := github("acme", long); err == nil {
+		t.Errorf("a GitHub team whose name is %d characters was read as %v", len("acme/")+len(long), got)
+	}
+	if got, err := github("acme", strings.Repeat("t", maxGroupLen-len("acme/"))); err != nil || len(got) != 1 {
+		t.Errorf("a team name of exactly %d characters: %d groups, %v", maxGroupLen, len(got), err)
+	}
+	if got, err := github(exact, ""); err != nil || len(got) != 1 {
+		t.Errorf("an organisation of exactly %d characters: %d groups, %v", len(exact), len(got), err)
+	}
+}

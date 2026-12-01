@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -188,6 +189,15 @@ func newSite(t *testing.T) *site {
 	return &site{t: t, ts: ts, c: c, store: store}
 }
 
+// another is a second person at the same server, with a client of their own: the test
+// server's shared one holds one session, and a second jar on it would sign the first
+// person out.
+func (s *site) another() *site {
+	jar, _ := cookiejar.New(nil)
+	c := &http.Client{Transport: s.ts.Client().Transport, Jar: jar, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	return &site{t: s.t, ts: s.ts, store: s.store, c: c}
+}
+
 func (s *site) get(path string) (int, string) {
 	s.t.Helper()
 	resp, err := s.c.Get(s.ts.URL + path)
@@ -276,11 +286,7 @@ func TestABindingAnAdministratorMakesGrantsItsRoleOnThePersonsNextRequest(t *tes
 		t.Fatalf("create = %d %s", code, body)
 	}
 	// ana signs in with no group and, with the binding, is an administrator.
-	other := &site{t: t, ts: s.ts, store: s.store}
-	jar, _ := cookiejar.New(nil)
-	// Its own client: the test server hands out one shared client, and a second jar on
-	// it would sign the administrator out.
-	other.c = &http.Client{Transport: s.ts.Client().Transport, Jar: jar, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	other := s.another()
 	other.signIn("ana")
 	if code, _ := other.get("/v1/admin/bindings"); code != http.StatusOK {
 		t.Fatalf("a bound administrator got %d, want 200", code)
@@ -431,9 +437,7 @@ func TestASelectorWithSpacesAroundItIsKeptTrimmedAndTakesEffectForThePersonItNam
 	if len(bs) != 1 || bs[0].Selector != "ana" {
 		t.Fatalf("the binding was kept as %+v, want the selector trimmed to ana", bs)
 	}
-	ana := &site{t: t, ts: s.ts, store: s.store}
-	jar, _ := cookiejar.New(nil)
-	ana.c = &http.Client{Transport: s.ts.Client().Transport, Jar: jar, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	ana := s.another()
 	ana.signIn("ana")
 	if code, _ := ana.get("/v1/admin/bindings"); code != http.StatusOK {
 		t.Errorf("a binding for a padded name did not reach the person it names: %d", code)
@@ -451,9 +455,7 @@ func TestAnAdministratorCannotDeleteTheBindingThatGivesThemTheAdminRole(t *testi
 	_ = json.Unmarshal([]byte(body), &made)
 	id := itoa(made.Bindings[0].ID)
 
-	ana := &site{t: t, ts: s.ts, store: s.store}
-	jar, _ := cookiejar.New(nil)
-	ana.c = &http.Client{Transport: s.ts.Client().Transport, Jar: jar, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	ana := s.another()
 	ana.signIn("ana")
 	if code, _ := ana.send("DELETE", "/v1/admin/bindings/"+id, nil); code != http.StatusConflict {
 		t.Fatalf("ana deleting her own grant = %d, want 409", code)
@@ -483,10 +485,7 @@ func TestDeletingABindingThatDoesNotCostTheCallerTheirRoleIsAllowed(t *testing.T
 // and are for administrators only.
 func TestTheOptionsNameTheProvidersAndRolesABindingMayUseAndNeedTheAdminRole(t *testing.T) {
 	s := newSite(t)
-	// A second person has a client of her own: the test server's shared one holds one
-	// session.
-	jar, _ := cookiejar.New(nil)
-	staff := &site{t: t, ts: s.ts, store: s.store, c: &http.Client{Transport: s.ts.Client().Transport, Jar: jar, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	staff := s.another()
 	staff.signIn("ana", "staff")
 	if code, _ := staff.get("/v1/admin/options"); code != http.StatusForbidden {
 		t.Errorf("a person without the admin role got %d, want 403", code)
@@ -557,5 +556,218 @@ func TestAskingAgainForRolesWhereSomeAlreadyExistCompletesTheSet(t *testing.T) {
 	_ = json.Unmarshal([]byte(listed), &all2)
 	if len(all2.Bindings) != 2 {
 		t.Errorf("after the repeat there are %d bindings, want 2", len(all2.Bindings))
+	}
+}
+
+// Two administrators who hold the role only through bindings can each delete the other's.
+// Each deletion leaves its caller an administrator, but both landing leaves none, and
+// recovering takes the configuration file or the database. The check and the delete are
+// one step under a lock, so the second sees the first's result and is refused.
+func TestTwoAdministratorsDeletingEachOthersBindingAtOnceDoNotLeaveNoAdministrator(t *testing.T) {
+	databasetest.Each(t, models(), func(t *databasetest.Sub) {
+		ctx := context.Background()
+		store := NewStore(t.DB)
+		roles, err := server.NewRoleMap(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		alice, err := store.Create(ctx, Binding{Provider: "fake", Kind: KindUser, Selector: "alice", Role: string(RoleAdmin)}, "test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		bob, err := store.Create(ctx, Binding{Provider: "fake", Kind: KindUser, Selector: "bob", Role: string(RoleAdmin)}, "test")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Each guard decides, then waits for the other to have decided, or for half a second.
+		// Unlocked, both decide on the rules as they are and both are let through. Locked,
+		// the second cannot decide until the first has finished, so the first's wait ends
+		// by timeout and the second decides on what is left.
+		var mu sync.Mutex
+		arrivals := 0
+		both := make(chan struct{})
+		guard := func(caller string) func([]server.RoleRule) bool {
+			return func(rest []server.RoleRule) bool {
+				removes := !roles.GrantWith(server.Identity{Provider: "fake", Subject: caller}, rest).Has(RoleAdmin)
+				mu.Lock()
+				arrivals++
+				if arrivals == 2 {
+					close(both)
+				}
+				mu.Unlock()
+				select {
+				case <-both:
+				case <-time.After(500 * time.Millisecond):
+				}
+				return removes
+			}
+		}
+
+		errs := make(chan error, 2)
+		go func() { _, err := store.DeleteUnless(ctx, bob.ID, guard("alice")); errs <- err }()
+		go func() { _, err := store.DeleteUnless(ctx, alice.ID, guard("bob")); errs <- err }()
+		var done, refused int
+		for i := 0; i < 2; i++ {
+			switch err := <-errs; {
+			case err == nil:
+				done++
+			case errors.Is(err, ErrWouldRemoveAdmin):
+				refused++
+			default:
+				t.Fatalf("a deletion failed for another reason: %v", err)
+			}
+		}
+		if done != 1 || refused != 1 {
+			t.Errorf("%d deletions went through and %d were refused, want one each", done, refused)
+		}
+		if left, _ := store.List(ctx); len(left) != 1 {
+			t.Errorf("%d bindings are left, want 1: no administrator is left otherwise", len(left))
+		}
+	})
+}
+
+// Rule 10: a deletion that does not cost the caller the role goes through, and a binding
+// that is not there is not found, so the refusal above is the guard's.
+func TestDeleteUnlessRemovesWhatTheGuardAllowsAndReportsWhatIsMissing(t *testing.T) {
+	databasetest.Each(t, models(), func(t *databasetest.Sub) {
+		ctx := context.Background()
+		store := NewStore(t.DB)
+		b, err := store.Create(ctx, Binding{Provider: "fake", Kind: KindGroup, Selector: "eng", Role: "read"}, "test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.DeleteUnless(ctx, b.ID+100, nil); !errors.Is(err, ErrNotFound) {
+			t.Errorf("a missing binding: %v, want ErrNotFound", err)
+		}
+		if _, err := store.DeleteUnless(ctx, b.ID, func([]server.RoleRule) bool { return true }); !errors.Is(err, ErrWouldRemoveAdmin) {
+			t.Errorf("a guard that says it removes the role: %v, want ErrWouldRemoveAdmin", err)
+		}
+		if left, _ := store.List(ctx); len(left) != 1 {
+			t.Fatalf("a refused deletion removed the binding: %d left", len(left))
+		}
+		got, err := store.DeleteUnless(ctx, b.ID, func(rest []server.RoleRule) bool { return len(rest) != 0 })
+		if err != nil || got.Selector != "eng" {
+			t.Errorf("an allowed deletion = %+v, %v", got, err)
+		}
+		if left, _ := store.List(ctx); len(left) != 0 {
+			t.Errorf("%d bindings are left after the deletion", len(left))
+		}
+	})
+}
+
+// A failure reading the bindings for an access check is reported through the same hook as
+// every other store fault, so an operator chasing intermittent failures sees this route's.
+func TestAFailureReadingTheBindingsForAnAccessCheckIsReportedToTheOperator(t *testing.T) {
+	databasetest.Each(t, models(), func(t *databasetest.Sub) {
+		store := NewStore(t.DB)
+		var reported []string
+		store.OnError = func(op string, _ error) { reported = append(reported, op) }
+		roles, err := server.NewRoleMap(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := NewComponent(store, []server.Role{RoleAdmin}, []string{"fake"}, roles)
+		check := func() int {
+			rec := httptest.NewRecorder()
+			c.effective(rec, httptest.NewRequest(http.MethodGet, "/v1/admin/effective?provider=fake&subject=ana", nil))
+			return rec.Code
+		}
+		// Rule 10: while the table is there nothing is reported, so a report means a fault.
+		if code := check(); code != http.StatusOK || len(reported) != 0 {
+			t.Fatalf("a healthy check = %d with %v reported", code, reported)
+		}
+		if err := t.DB.Migrator().DropTable("access_bindings"); err != nil {
+			t.Fatal(err)
+		}
+		if code := check(); code != http.StatusInternalServerError || len(reported) != 1 {
+			t.Errorf("a failed check = %d with %d reported, want 500 and one report", code, len(reported))
+		}
+	})
+}
+
+// A binding the store refuses as malformed is refused with a 400, and the audit trail says
+// so as it does for the other refusals. Otherwise a run of malformed requests leaves no
+// trace.
+func TestABindingTheStoreRefusesIsAuditedAsDenied(t *testing.T) {
+	s := newSite(t)
+	s.signIn("root", "root")
+	code, _ := s.send("POST", "/v1/admin/bindings", map[string]any{"provider": "fake", "kind": "team", "selector": "eng", "roles": []string{"read"}})
+	if code != http.StatusBadRequest {
+		t.Fatalf("a binding of kind team = %d, want 400", code)
+	}
+	_, body := s.get("/v1/admin/audit?action=binding.create")
+	var trail struct {
+		Events []Event `json:"events"`
+	}
+	if err := json.Unmarshal([]byte(body), &trail); err != nil {
+		t.Fatal(err)
+	}
+	if len(trail.Events) != 1 || trail.Events[0].Outcome != "denied" || trail.Events[0].Actor != "fake:root" {
+		t.Fatalf("the audit trail = %+v, want one denied binding.create by fake:root", trail.Events)
+	}
+	// Rule 10: a binding that is accepted is audited as ok, not as denied.
+	if code, _ := s.send("POST", "/v1/admin/bindings", map[string]any{"provider": "fake", "kind": "group", "selector": "eng", "roles": []string{"read"}}); code != http.StatusCreated {
+		t.Fatalf("a good binding = %d", code)
+	}
+	_, body = s.get("/v1/admin/audit?action=binding.create")
+	_ = json.Unmarshal([]byte(body), &trail)
+	var ok, denied int
+	for _, e := range trail.Events {
+		switch e.Outcome {
+		case "ok":
+			ok++
+		case "denied":
+			denied++
+		}
+	}
+	if ok != 1 || denied != 1 {
+		t.Errorf("the trail holds %d ok and %d denied, want one of each", ok, denied)
+	}
+}
+
+// A refused deletion leaves a trace, as the other refusals do: who tried, and why it was
+// refused.
+func TestARefusedDeletionOfTheCallersOwnAdminGrantIsAuditedAsDenied(t *testing.T) {
+	s := newSite(t)
+	s.signIn("root", "root")
+	code, body := s.send("POST", "/v1/admin/bindings", map[string]any{"provider": "fake", "kind": "user", "selector": "ana", "roles": []string{"admin"}})
+	if code != http.StatusCreated {
+		t.Fatalf("create = %d %s", code, body)
+	}
+	var made struct{ Bindings []Binding }
+	_ = json.Unmarshal([]byte(body), &made)
+	ana := s.another()
+	ana.signIn("ana")
+	if code, _ := ana.send("DELETE", "/v1/admin/bindings/"+itoa(made.Bindings[0].ID), nil); code != http.StatusConflict {
+		t.Fatalf("ana deleting her own grant = %d, want 409", code)
+	}
+	_, out := s.get("/v1/admin/audit?action=binding.delete")
+	var trail struct {
+		Events []Event `json:"events"`
+	}
+	if err := json.Unmarshal([]byte(out), &trail); err != nil {
+		t.Fatal(err)
+	}
+	if len(trail.Events) != 1 || trail.Events[0].Outcome != "denied" || trail.Events[0].Actor != "fake:ana" {
+		t.Fatalf("the audit trail = %+v, want one denied binding.delete by fake:ana", trail.Events)
+	}
+	// Rule 10: a deletion that goes through is audited as ok, so the one above is the refusal.
+	if code, _ := s.send("DELETE", "/v1/admin/bindings/"+itoa(made.Bindings[0].ID), nil); code != http.StatusNoContent {
+		t.Fatalf("root deleting it = %d", code)
+	}
+	_, out = s.get("/v1/admin/audit?action=binding.delete")
+	_ = json.Unmarshal([]byte(out), &trail)
+	var ok, denied int
+	for _, e := range trail.Events {
+		switch e.Outcome {
+		case "ok":
+			ok++
+		case "denied":
+			denied++
+		}
+	}
+	if ok != 1 || denied != 1 {
+		t.Errorf("the trail holds %d ok and %d denied, want one of each", ok, denied)
 	}
 }

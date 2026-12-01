@@ -52,7 +52,9 @@ MySQL must be 8.0 or newer. MariaDB is not supported, and the server refuses to
 start against it or against MySQL 5.7. A deployment that ran on either must move to
 MySQL 8 or Postgres before it upgrades. New tables compare strings exactly, as
 Postgres does: "Ana", "ana" and "ana " are three different keys. Tables that an
-earlier release made keep the collation they were made with. The server refuses to
+earlier release made keep the collation they were made with. A table counts as loose
+when its default collation is, and also when any one string column has a loose
+collation of its own. The server refuses to
 start when a table that role bindings or SCIM look people up in is one of them, because
 "Ana" and "ana" would be the same person there. It names the table and the statement
 that converts it:
@@ -262,7 +264,9 @@ user API who the person is.
   GitLab's OpenID Connect provider and its `groups` claim.
 - If the groups cannot be read, the sign-in fails. The person is not signed in with
   fewer groups than they have. A person whose list is longer than this server reads
-  (ten pages of 100) is refused for the same reason: the list was cut off.
+  (ten pages of 100) is refused for the same reason: the list was cut off. So is a
+  person who has a group whose name is over 255 characters, since that group cannot be
+  kept and a rule that denies by it would not apply.
 - `directory_field` names the field a [SCIM directory](access.md#matching-a-person-to-a-sign-in)
   knows the person by. It has no default, and a login or an email is refused
   unless you accept the risk.

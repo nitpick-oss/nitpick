@@ -146,6 +146,7 @@ func (c *Component) create(w http.ResponseWriter, r *http.Request) {
 	for _, role := range req.Roles {
 		b, err := c.store.Create(r.Context(), Binding{Provider: req.Provider, Kind: req.Kind, Selector: req.Selector, Role: role, Deny: req.Deny}, by)
 		if errors.Is(err, ErrInvalid) {
+			c.store.Record(r.Context(), server.AuditEvent{Actor: by, Action: "binding.create", Target: describe(req), Outcome: "denied", Detail: err.Error()})
 			fail(w, http.StatusBadRequest, err.Error())
 			return
 		}
@@ -170,21 +171,6 @@ func verb(deny bool) string {
 
 func describe(req bindingRequest) string {
 	return fmt.Sprintf("%s %s:%s -> %v", verb(req.Deny), req.Provider, req.Selector, req.Roles)
-}
-
-// deletionRemovesTheCallersAdmin reports whether deleting a binding would leave the
-// caller without the admin role they hold now. A read that fails counts as yes: an
-// unreadable answer is not permission to remove access.
-func (c *Component) deletionRemovesTheCallersAdmin(r *http.Request, id uint) bool {
-	caller, ok := server.IdentityFrom(r.Context())
-	if !ok || !caller.Has(RoleAdmin) {
-		return false
-	}
-	rules, err := c.store.RulesExcept(r.Context(), id)
-	if err != nil {
-		return true
-	}
-	return !c.roles.GrantWith(withoutRoles(caller), rules).Has(RoleAdmin)
 }
 
 func withoutRoles(id server.Identity) server.Identity {
@@ -216,12 +202,20 @@ func (c *Component) remove(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "the id is not a number")
 		return
 	}
-	if c.deletionRemovesTheCallersAdmin(r, uint(id)) {
+	// A caller who holds admin must still hold it afterwards. The store checks that and
+	// deletes in one step, so concurrent deletions cannot each pass against the other.
+	var removesAdmin func([]server.RoleRule) bool
+	if caller, ok := server.IdentityFrom(r.Context()); ok && caller.Has(RoleAdmin) {
+		removesAdmin = func(rest []server.RoleRule) bool {
+			return !c.roles.GrantWith(withoutRoles(caller), rest).Has(RoleAdmin)
+		}
+	}
+	b, err := c.store.DeleteUnless(r.Context(), uint(id), removesAdmin)
+	if errors.Is(err, ErrWouldRemoveAdmin) {
 		c.store.Record(r.Context(), server.AuditEvent{Actor: actor(r), Action: "binding.delete", Target: strconv.FormatUint(id, 10), Outcome: "denied", Detail: "it would remove the caller's own admin role"})
 		fail(w, http.StatusConflict, "this would remove your own admin role; ask another administrator")
 		return
 	}
-	b, err := c.store.Delete(r.Context(), uint(id))
 	if errors.Is(err, ErrNotFound) {
 		fail(w, http.StatusNotFound, "no such binding")
 		return
@@ -288,6 +282,7 @@ func (c *Component) effective(w http.ResponseWriter, r *http.Request) {
 	}
 	rules, err := c.store.Rules(r.Context())
 	if err != nil {
+		c.store.fail("read the bindings for an access check", err)
 		fail(w, http.StatusInternalServerError, "could not read the bindings")
 		return
 	}

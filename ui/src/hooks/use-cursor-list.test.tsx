@@ -112,4 +112,97 @@ describe('useCursorList', () => {
     await act(async () => release(page([9], 0)))
     expect(result.current.items).toEqual([{ id: 9 }])
   })
+
+  // An answer with no cursor cannot be told from the end of the list, and reading it as the
+  // end would show part of the list as if it were all. It is an error instead.
+  it('treats an answer with no cursor as a failure and not as the end of the list', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(json({ events: [{ id: 3 }] })))
+    const { result } = renderHook(() => useCursorList<{ id: number }>('/v1/x', {}, 'events'))
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(result.current.error).toBeDefined()
+    expect(result.current.items).toEqual([])
+    expect(result.current.more).toBe(false)
+  })
+
+  it('treats a cursor that is not a number, and a list that is not a list, as failures', async () => {
+    for (const body of [{ events: [{ id: 3 }], next: '2' }, { events: 'nope', next: 0 }, null]) {
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(json(body)))
+      const { result, unmount } = renderHook(() => useCursorList<{ id: number }>('/v1/x', {}, 'events'))
+      await waitFor(() => expect(result.current.loading).toBe(false))
+      expect(result.current.error, JSON.stringify(body)).toBeDefined()
+      unmount()
+    }
+  })
+
+  // Rule 10: a final page with a cursor of zero, and an empty list, are not failures.
+  it('accepts an empty final page', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(page([], 0)))
+    const { result } = renderHook(() => useCursorList<{ id: number }>('/v1/x', {}, 'events'))
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(result.current.error).toBeUndefined()
+    expect(result.current.items).toEqual([])
+  })
+
+  // The second press lands before React has rendered the first one's loading state.
+  it('asks for the next page once when loadMore is called twice before it renders', async () => {
+    let release: (r: Response) => void = () => {}
+    const f = vi.fn().mockResolvedValueOnce(page([3, 2], 2)).mockImplementationOnce(() => new Promise<Response>((r) => (release = r)))
+    vi.stubGlobal('fetch', f)
+    const { result } = renderHook(() => useCursorList<{ id: number }>('/v1/x', {}, 'events'))
+    await waitFor(() => expect(result.current.more).toBe(true))
+    act(() => {
+      result.current.loadMore()
+      result.current.loadMore()
+    })
+    expect(f).toHaveBeenCalledTimes(2) // the first page and one more, not two more
+    await act(async () => release(page([1], 0)))
+    expect(result.current.items.map((e) => e.id)).toEqual([3, 2, 1])
+  })
+
+  // A page asked for and not yet answered is cancelled when the list changes under it or
+  // the page goes away, so it does not run on for nothing.
+  it('cancels the request for the next page when the filter changes and when the page unmounts', async () => {
+    const signals: (AbortSignal | undefined)[] = []
+    const f = vi
+      .fn()
+      .mockResolvedValueOnce(page([3, 2], 2))
+      .mockImplementationOnce((_: string, init: RequestInit) => {
+        signals.push(init.signal ?? undefined)
+        return new Promise<Response>(() => {})
+      })
+      .mockResolvedValueOnce(page([9], 2))
+      .mockImplementationOnce((_: string, init: RequestInit) => {
+        signals.push(init.signal ?? undefined)
+        return new Promise<Response>(() => {})
+      })
+    vi.stubGlobal('fetch', f)
+    const { result, rerender, unmount } = renderHook(({ actor }) => useCursorList<{ id: number }>('/v1/x', { actor }, 'events'), { initialProps: { actor: 'a' } })
+    await waitFor(() => expect(result.current.more).toBe(true))
+    act(() => result.current.loadMore())
+    expect(signals[0]).toBeDefined()
+    expect(signals[0]?.aborted).toBe(false)
+    rerender({ actor: 'b' })
+    expect(signals[0]?.aborted).toBe(true)
+    await waitFor(() => expect(result.current.items).toEqual([{ id: 9 }]))
+    act(() => result.current.loadMore())
+    expect(signals[1]?.aborted).toBe(false)
+    unmount()
+    expect(signals[1]?.aborted).toBe(true)
+  })
+
+  // Once a page has arrived the next one may be asked for. A request that is never marked
+  // finished would leave the list stuck after its second page.
+  it('can load page after page, one at a time, until the end', async () => {
+    const f = vi.fn().mockResolvedValueOnce(page([4, 3], 3)).mockResolvedValueOnce(page([2], 2)).mockResolvedValueOnce(page([1], 0))
+    vi.stubGlobal('fetch', f)
+    const { result } = renderHook(() => useCursorList<{ id: number }>('/v1/x', {}, 'events'))
+    await waitFor(() => expect(result.current.more).toBe(true))
+    act(() => result.current.loadMore())
+    await waitFor(() => expect(result.current.items).toHaveLength(3))
+    act(() => result.current.loadMore())
+    await waitFor(() => expect(result.current.items).toHaveLength(4))
+    expect(result.current.items.map((e) => e.id)).toEqual([4, 3, 2, 1])
+    expect(result.current.more).toBe(false)
+    expect(f.mock.calls.map((c) => c[0])).toEqual(['/v1/x', '/v1/x?before=3', '/v1/x?before=2'])
+  })
 })

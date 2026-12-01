@@ -260,3 +260,48 @@ func TestATableMadeBeforeExactComparisonIsReportedAndOneMadeAfterIsNot(t *testin
 		}
 	})
 }
+
+type mixedProbe struct {
+	ID   uint   `gorm:"primaryKey"`
+	Name string `gorm:"size:50"`
+	Note string `gorm:"size:50"`
+}
+
+func (mixedProbe) TableName() string { return "mixed_probe" }
+
+// MySQL lets a column carry a collation of its own. A table that is exact by default but
+// has one string column that compares loosely would merge "Ana" and "ana" in a unique key
+// on that column, so it is reported as the tables that are loose throughout are.
+func TestATableWithOneLooseColumnIsReportedAndOneWithNoneIsNot(t *testing.T) {
+	databasetest.Each(t, nil, func(t *databasetest.Sub) {
+		db := t.DB
+		if db.Dialect != database.MySQL {
+			t.Skip("only MySQL has columns that compare loosely")
+		}
+		if err := db.Migrate(context.Background(), &newProbe{}); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Exec("CREATE TABLE mixed_probe (id BIGINT UNSIGNED PRIMARY KEY, name VARCHAR(50), note VARCHAR(50) COLLATE utf8mb4_0900_ai_ci) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin").Error; err != nil {
+			t.Fatal(err)
+		}
+		var tableDefault string
+		if err := db.Raw("SELECT table_collation FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'mixed_probe'").Scan(&tableDefault).Error; err != nil || tableDefault != "utf8mb4_0900_bin" {
+			t.Fatalf("the probe's table default is %q (%v), want it exact so only the column is loose", tableDefault, err)
+		}
+		got, err := db.InexactTables(context.Background(), &mixedProbe{}, &newProbe{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 1 || got[0] != "mixed_probe" {
+			t.Errorf("reported %v, want only mixed_probe", got)
+		}
+		// Rule 10: the same table with the column made exact is not reported, so the
+		// report above is the column's.
+		if err := db.Exec("ALTER TABLE mixed_probe MODIFY note VARCHAR(50) COLLATE utf8mb4_0900_bin").Error; err != nil {
+			t.Fatal(err)
+		}
+		if got, err := db.InexactTables(context.Background(), &mixedProbe{}); err != nil || len(got) != 0 {
+			t.Errorf("after the column was made exact: %v, %v; want none", got, err)
+		}
+	})
+}

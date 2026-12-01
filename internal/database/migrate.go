@@ -104,9 +104,10 @@ func IsDuplicate(err error) bool {
 }
 
 // InexactTables lists the tables, among those of the given models, whose strings MySQL
-// compares without regard to case or trailing spaces. The migration makes new tables
-// exact and leaves a table that exists as it was, so a database first created by an
-// earlier release still has some. Postgres compares exactly, and has none.
+// compares without regard to case or trailing spaces, whether by the table's default or
+// by the collation of one string column. The migration makes new tables exact and leaves
+// a table that exists as it was, so a database first created by an earlier release still
+// has some. Postgres compares exactly, and has none.
 func (d *DB) InexactTables(ctx context.Context, models ...any) ([]string, error) {
 	if d.Dialect != MySQL {
 		return nil, nil
@@ -120,9 +121,13 @@ func (d *DB) InexactTables(ctx context.Context, models ...any) ([]string, error)
 		names = append(names, stmt.Schema.Table)
 	}
 	var rows []struct{ Name string }
+	// A column's collation is null for a column that is not a string. The union has each
+	// table once however many of its columns are loose.
 	err := d.WithContext(ctx).Raw(
-		"SELECT table_name AS name FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name IN ? AND table_collation <> ? ORDER BY table_name",
-		names, "utf8mb4_0900_bin").Scan(&rows).Error
+		"SELECT table_name AS name FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name IN ? AND table_collation <> ? "+
+			"UNION SELECT table_name AS name FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name IN ? AND collation_name IS NOT NULL AND collation_name <> ? "+
+			"ORDER BY name",
+		names, "utf8mb4_0900_bin", names, "utf8mb4_0900_bin").Scan(&rows).Error
 	if err != nil {
 		return nil, fmt.Errorf("read the table collations: %w", err)
 	}
