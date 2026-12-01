@@ -71,11 +71,12 @@ jobs:
           app-id: ${{ env.NITPICK_APP_ID }}
           private-key: ${{ secrets.NITPICK_APP_PRIVATE_KEY }}
 
+      # The App credentials are inputs: the action sets these variables from
+      # its own inputs, so env here would be overwritten with empty values.
       - uses: ./
-        env:
-          NITPICK_APP_INSTALLATION_ID: ${{ steps.app.outputs.installation-id }}
-          NITPICK_APP_PRIVATE_KEY: ${{ secrets.NITPICK_APP_PRIVATE_KEY }}
         with:
+          app-installation-id: ${{ steps.app.outputs.installation-id }}
+          app-private-key: ${{ secrets.NITPICK_APP_PRIVATE_KEY }}
           command: autofix
           pr-number: ${{ github.event.workflow_run.pull_requests[0].number }}
           # yamllint disable-line rule:line-length
