@@ -13,6 +13,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 // reaches the browser only with the pages that draw charts.
 const AdminAccess = lazy(() => import('@/pages/admin/access'))
 const AdminAudit = lazy(() => import('@/pages/admin/audit'))
+const AdminTokens = lazy(() => import('@/pages/admin/tokens'))
 const Findings = lazy(() => import('@/pages/findings'))
 const Hotspots = lazy(() => import('@/pages/hotspots'))
 const Overview = lazy(() => import('@/pages/overview'))
@@ -75,6 +76,7 @@ export function App() {
                   <>
                     <Route path="admin" element={<Navigate to="/admin/access" replace />} />
                     <Route path="admin/access" element={<AdminAccess />} />
+                    <Route path="admin/tokens" element={<AdminTokens />} />
                     <Route path="admin/audit" element={<AdminAudit />} />
                   </>
                 )}

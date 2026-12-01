@@ -103,6 +103,9 @@ CSRF token, as any change from the web app does.
 | `DELETE /v1/admin/bindings/{id}` | Removes one. |
 | `GET /v1/admin/effective?provider=oidc&subject=x&group=eng-api` | Shows the roles the rules and bindings give an identity now. It does not read the directory, so it does not know that SCIM has switched a person off. The server refuses that person at sign-in whatever this shows. |
 | `GET /v1/admin/options` | Lists the providers that are configured and the roles a component declares, which is what a binding may name. The admin pages build their choices from it. |
+| `GET /v1/admin/tokens` | Lists the machine tokens an administrator made. See [Machine tokens](#machine-tokens). |
+| `POST /v1/admin/tokens` | Makes one and returns its secret, once. |
+| `DELETE /v1/admin/tokens/{id}` | Revokes one. |
 | `GET /v1/admin/audit` | Reads the audit trail. See below. |
 
 The roles of one request are written one at a time. If the request fails part way, the
@@ -118,6 +121,47 @@ Otherwise one administrator could lock out the others, and two could lock out ea
 other. To remove an administrator, take them out of the group that grants the role at
 the identity provider or in SCIM, or write a deny rule in the configuration file. It
 also refuses to delete the binding that gives the caller the `admin` role.
+
+## Machine tokens
+
+A machine that posts reviews or records, such as CI, needs a token. Without this
+section a token is a start-up flag (`-insights-token`, `-token`), so a new one means
+changing the deployment and restarting the server. An administrator can make one
+instead, from the Tokens page or the routes above, while the server runs.
+
+```sh
+curl -X POST https://nitpick.example.com/v1/admin/tokens \
+  -H "X-CSRF-Token: $CSRF" -H "Content-Type: application/json" --cookie "$SESSION" \
+  -d '{"component": "insights", "name": "github-ci", "role": "write", "expires_in_days": 90}'
+```
+
+The answer holds the token and its `secret`. The server makes the secret, 256 random
+bits after the prefix `npt_`, and keeps only its SHA-256. It cannot show the secret
+again: a lost one is revoked and replaced. The answer is marked `no-store`. A listing
+shows the last four characters, which is for telling tokens apart and nothing more.
+
+| Field | Meaning |
+|---|---|
+| `component` | `insights` or `notary`, and only a component that is turned on. |
+| `role` | One of that component's token roles: `write` or `read` for insights, `authoritative`, `provisional` or `read` for the notary. |
+| `name` | 1 to 100 characters. It appears in the audit trail, and a component keeps a name once. |
+| `expires_in_days` | 1 to 3650. Leave it out for a token that does not expire. |
+
+A token made for one component is refused by the other. The component checks the
+tokens it was started with first, then the ones made here, on every request, in the
+database. Revoking a token therefore stops it on its next request, on every server
+that shares the database. If the database cannot answer, the request is refused.
+
+A token has a last-used time, written at most once a minute. The server keeps at most
+200 tokens. Making and revoking a token are in the audit trail with the last four
+characters and never the secret.
+
+SCIM has no provisioned token: its token can create administrators, so it stays a
+start-up setting for whoever runs the server. Tokens given at start-up are not listed
+on the page and cannot be revoked there.
+
+With the `access` component and a sign-in turned on, the insights component starts with
+no `-insights-token`, since an administrator can make one.
 
 ## SCIM
 
@@ -285,7 +329,7 @@ SCIM governs one provider. Other providers are not checked against it.
 ### The admin pages
 
 The web app has an Administration group for anyone who holds the `admin` role on a
-server that runs the `access` component. It has two pages, and each does only what
+server that runs the `access` component. It has three pages, and each does only what
 the routes above do.
 
 **Access** lists the bindings and adds or removes them. The provider and the roles
@@ -296,6 +340,12 @@ the server refuses a change, the page shows its reason as it is, such as a deny 
 the admin role, or a delete that would take away your own. A removal asks first.
 Below the list, "Check someone's access" shows the roles a person would hold now. It
 does not read the directory, so give it the person's groups.
+
+**Tokens** lists the machine tokens with their component, role, the last four
+characters of the secret, expiry and last use. "Make a token" asks for a component,
+role, name and an optional expiry, then shows the secret in a dialog that closes only
+when you say you have saved it. A revoke asks first. Tokens given at start-up are not
+listed.
 
 **Audit log** reads the trail, newest first. Who and Action match exactly, so the
 page asks only when you press Filter. "Load older events" reads the next page.

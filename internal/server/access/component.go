@@ -62,6 +62,9 @@ func (c *Component) Routes() []server.Route {
 		{Pattern: "GET /v1/admin/audit", Need: RoleAdmin, Handler: h(c.audit)},
 		{Pattern: "GET /v1/admin/effective", Need: RoleAdmin, Handler: h(c.effective)},
 		{Pattern: "GET /v1/admin/options", Need: RoleAdmin, Handler: h(c.options)},
+		{Pattern: "GET /v1/admin/tokens", Need: RoleAdmin, Handler: h(c.tokenList)},
+		{Pattern: "POST /v1/admin/tokens", Need: RoleAdmin, Handler: h(c.tokenCreate)},
+		{Pattern: "DELETE /v1/admin/tokens/{id}", Need: RoleAdmin, Handler: h(c.tokenRevoke)},
 	}
 }
 
@@ -267,7 +270,7 @@ func (c *Component) options(w http.ResponseWriter, _ *http.Request) {
 	for _, role := range c.known {
 		roles = append(roles, string(role))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"providers": providers, "roles": roles})
+	writeJSON(w, http.StatusOK, map[string]any{"providers": providers, "roles": roles, "token_roles": c.store.TokenRoles()})
 }
 
 // effective says what roles an identity would hold now, from the rules and the

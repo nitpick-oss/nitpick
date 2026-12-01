@@ -170,6 +170,7 @@ func newSite(t *testing.T) *site {
 	if err != nil {
 		t.Fatal(err)
 	}
+	store.AllowTokens(map[string][]string{"insights": {"write", "read"}})
 	comp := NewComponent(store, []server.Role{RoleAdmin, "read", "write"}, []string{"fake"}, roles)
 	srv, err := server.New(server.Config{
 		DB: db, Components: []server.Component{comp}, Providers: []server.Provider{fakeProvider{}}, Roles: roles,
@@ -520,7 +521,7 @@ func TestTheOptionsAreEmptyListsAndNotNullWhenNothingIsConfigured(t *testing.T) 
 	c := NewComponent(nil, nil, nil, nil)
 	rec := httptest.NewRecorder()
 	c.options(rec, httptest.NewRequest(http.MethodGet, "/v1/admin/options", nil))
-	if got := strings.TrimSpace(rec.Body.String()); got != `{"providers":[],"roles":[]}` {
+	if got := strings.TrimSpace(rec.Body.String()); got != `{"providers":[],"roles":[],"token_roles":{}}` {
 		t.Errorf("options with nothing configured = %s", got)
 	}
 }

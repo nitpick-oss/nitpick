@@ -53,7 +53,7 @@ type auditRow struct {
 func (auditRow) TableName() string { return "audit_events" }
 
 // Models are the tables this package keeps, for the migration.
-func Models() []any { return []any{&bindingRow{}, &auditRow{}} }
+func Models() []any { return []any{&bindingRow{}, &auditRow{}, &tokenRow{}} }
 
 // Binding is a role rule an administrator manages.
 type Binding struct {
@@ -84,6 +84,10 @@ type Store struct {
 	// OnError is told of a failure to write the audit trail, which does not fail the
 	// request that caused it.
 	OnError func(op string, err error)
+
+	// tokenRoles are the roles a provisioned token may hold, for each component that
+	// takes them. See AllowTokens.
+	tokenRoles map[string][]string
 }
 
 // NewStore returns a store over db. The tables must have been migrated with Models.

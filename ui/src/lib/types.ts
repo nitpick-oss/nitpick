@@ -119,7 +119,20 @@ export type Binding = {
 }
 
 /** What a binding may name: the providers that are configured and the roles some component declares. */
-export type AdminOptions = { providers: string[]; roles: string[] }
+export type AdminOptions = { providers: string[]; roles: string[]; token_roles: Record<string, string[]> }
+
+/** A provisioned machine credential as the server lists it. It never carries the secret. */
+export type MachineToken = {
+  id: number
+  component: string
+  name: string
+  role: string
+  hint: string
+  created_by: string
+  created_at: string
+  expires_at: string | null
+  last_used_at: string | null
+}
 
 /** One line of the audit trail. */
 export type AuditEvent = {

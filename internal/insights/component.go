@@ -61,8 +61,21 @@ func TokenFromHash(name string, role Role, hexHash string) (Token, error) {
 type Component struct {
 	store  *Store
 	tokens []Token
+	// source finds tokens an administrator provisioned, after the ones given at
+	// start-up. It may be nil.
+	source server.TokenSource
 	log    *slog.Logger
 	now    func() time.Time
+}
+
+// Name of this component in a TokenSource, and in the configuration.
+const componentName = "insights"
+
+// WithTokens lets a TokenSource add credentials to the ones the component was built
+// with, and returns the component.
+func (c *Component) WithTokens(src server.TokenSource) *Component {
+	c.source = src
+	return c
 }
 
 // NewComponent builds the component. With no tokens, every machine request is
@@ -75,7 +88,7 @@ func NewComponent(store *Store, tokens []Token, log *slog.Logger) *Component {
 }
 
 // Name implements server.Component.
-func (c *Component) Name() string { return "insights" }
+func (c *Component) Name() string { return componentName }
 
 // Roles implements server.RoleDeclarer.
 func (c *Component) Roles() []server.Role { return []server.Role{server.Role(RoleView)} }
@@ -119,6 +132,16 @@ func (c *Component) authenticate(r *http.Request) (caller, bool) {
 		for _, t := range c.tokens { // no early exit: time does not say which token matched
 			if subtle.ConstantTimeCompare(t.hash[:], sum[:]) == 1 {
 				who, found = caller{Name: t.Name, Write: t.Role == RoleWrite}, true
+			}
+		}
+		if !found && c.source != nil {
+			// A source that cannot answer refuses the request: a token that might be
+			// good is not let in.
+			tok, ok, err := c.source.LookupToken(r.Context(), componentName, sum)
+			if err != nil {
+				c.log.Error("insights: look up a provisioned token", "error", err)
+			} else if ok && (Role(tok.Role) == RoleWrite || Role(tok.Role) == RoleRead) {
+				who, found = caller{Name: tok.Name, Write: Role(tok.Role) == RoleWrite}, true
 			}
 		}
 		return who, found

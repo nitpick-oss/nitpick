@@ -86,12 +86,22 @@ type Component struct {
 	// organisations that let a PR author re-review.
 	allowProvisionalClear bool
 	oidc                  *OIDC
+	// source finds tokens an administrator provisioned, after the static ones. It may
+	// be nil.
+	source server.TokenSource
 }
 
 // NewComponent builds the notary component. With no tokens every machine request
 // is refused; people reach the listing and the pages through a session.
 func NewComponent(store wire.Store, tokens []Token, allowProvisionalClear bool) *Component {
 	return &Component{store: store, tokens: tokens, allowProvisionalClear: allowProvisionalClear}
+}
+
+// WithTokens lets a TokenSource add credentials to the ones the component was built
+// with. It returns c for chaining.
+func (c *Component) WithTokens(src server.TokenSource) *Component {
+	c.source = src
+	return c
 }
 
 // WithOIDC also accepts identity tokens that o verifies, beside the static
@@ -172,6 +182,16 @@ func (c *Component) auth(r *http.Request) (Token, bool) {
 	for _, t := range c.tokens {
 		if subtle.ConstantTimeCompare(t.hash[:], sum[:]) == 1 {
 			found, ok = t, true
+		}
+	}
+	if !ok && c.source != nil {
+		// A source that cannot answer refuses the request: a token that might be good
+		// is not let in.
+		tok, have, err := c.source.LookupToken(r.Context(), "notary", sum)
+		if err != nil {
+			log.Printf("notary: look up a provisioned token: %v", err)
+		} else if role := Role(tok.Role); have && (role == RoleAuthoritative || role == RoleProvisional || role == RoleRead) {
+			return Token{Name: tok.Name, Role: role}, true
 		}
 	}
 	if !ok && c.oidc != nil {

@@ -371,18 +371,24 @@ func assemble(ctx context.Context, o *options, log *slog.Logger) (server.Config,
 	acc := access.NewStore(db)
 	acc.Retention = cfg.auditRetention()
 	acc.OnError = func(op string, err error) { log.Error("access: "+op, "error", err) }
+	// An administrator can provision a token for a component that is on. The roles are
+	// the ones its flags take, so a provisioned token is what a flag would have made.
+	acc.AllowTokens(provisionable(enabled))
 
 	var components []server.Component
 	var directory server.Directory
 	for _, name := range cfg.components() {
 		// knownComponents refuses any other name before this point.
 		if name == "insights" {
-			c, err := buildInsights(o, db, cfg.grantsRole(string(insights.RoleView)) && len(providers) > 0, log)
+			// An administrator who can sign in can make a token, so the component is
+			// reachable without a flag when the access component is on.
+			reachable := (cfg.grantsRole(string(insights.RoleView)) || enabled["access"]) && len(providers) > 0
+			c, err := buildInsights(o, db, reachable, log)
 			if err != nil {
 				closeStore()
 				return zero, nil, err
 			}
-			components = append(components, c)
+			components = append(components, c.WithTokens(acc))
 			continue
 		}
 		switch name {
@@ -408,7 +414,7 @@ func assemble(ctx context.Context, o *options, log *slog.Logger) (server.Config,
 			return zero, nil, errors.New("give at least one -token or an -oidc-audience with -oidc-allow, or configure a sign-in")
 		}
 		store := notary.NewDBStore(db)
-		c := notary.NewComponent(store, o.tokens, o.allowClear)
+		c := notary.NewComponent(store, o.tokens, o.allowClear).WithTokens(acc)
 		if o.oidcAudience != "" {
 			c.WithOIDC(&notary.OIDC{Issuer: o.oidcIssuer, Audience: o.oidcAudience, Allow: o.rules, JWKSURL: o.oidcJWKS})
 		}
@@ -462,12 +468,26 @@ func buildSCIM(cfg *fileConfig, o *options, db *database.DB, audit server.Audito
 	return scim.NewComponent(store, o.scimTokens, audit, log), scim.NewDirectory(store), nil
 }
 
+// provisionable is the roles a token may be made with, for each enabled component that
+// takes provisioned tokens. SCIM is not one: its token can create administrators, so it
+// stays something whoever runs the server sets in the start-up flags.
+func provisionable(enabled map[string]bool) map[string][]string {
+	out := map[string][]string{}
+	if enabled["insights"] {
+		out["insights"] = []string{string(insights.RoleWrite), string(insights.RoleRead)}
+	}
+	if enabled["notary"] {
+		out["notary"] = []string{string(notary.RoleAuthoritative), string(notary.RoleProvisional), string(notary.RoleRead)}
+	}
+	return out
+}
+
 // buildInsights builds the insights component over the database. It is refused
 // unless something can reach it: an insights token, or a role rule that gives the
 // insights role to someone who can sign in.
 func buildInsights(o *options, db *database.DB, roleGrantsView bool, log *slog.Logger) (*insights.Component, error) {
 	if len(o.insightsTokens) == 0 && !roleGrantsView {
-		return nil, errors.New("insights: give at least one -insights-token, or a role rule that grants the insights role to someone who can sign in")
+		return nil, errors.New("insights: give at least one -insights-token, or turn on the access component and a sign-in so an administrator can make one, or a role rule that grants the insights role to someone who can sign in")
 	}
 	return insights.NewComponent(insights.NewStore(db), o.insightsTokens, log), nil
 }
