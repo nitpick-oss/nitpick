@@ -81,3 +81,21 @@ func TestANoticeThatNothingWasReviewedAlsoBoundsItsListOfReasons(t *testing.T) {
 		t.Errorf("the notice does not count what it stopped listing:\n%.800s", notice)
 	}
 }
+
+// A fixture with one file per reason cannot tell a count of files from a count of reasons.
+func TestTheCountOfWhatIsNotShownSeparatesFilesFromReasons(t *testing.T) {
+	var skips []bundle.Skip
+	for r := range 25 {
+		for f := range 3 {
+			skips = append(skips, bundle.Skip{Path: fmt.Sprintf("r%d/f%d.go", r, f), Reason: fmt.Sprintf("reason %d", r)})
+		}
+	}
+	const want = "and 15 more file(s) under 5 other reason(s), not shown"
+
+	if got := groupByReason(skips, ""); !strings.Contains(got, want) {
+		t.Errorf("the grouped list does not say %q:\n%s", want, got)
+	}
+	if got := nothingReviewedNotice(&Report{Plan: &bundle.Plan{Skipped: skips}}); !strings.Contains(got, want) {
+		t.Errorf("the nothing-reviewed notice does not say %q:\n%s", want, got)
+	}
+}
