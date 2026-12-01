@@ -124,7 +124,7 @@ func Splice(content string, start, end int, text string) (string, error) {
 		return "", fmt.Errorf("a suggestion may replace at most %d lines", maxSpan)
 	}
 	lines := splitKeep(content)
-	if end >= len(lines) {
+if end > len(lines) {
 		return "", fmt.Errorf("the file has %d lines and the suggestion replaces through %d", len(lines), end)
 	}
 	eol := "\n"
