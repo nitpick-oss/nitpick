@@ -165,6 +165,10 @@ type Finding struct {
 	// passed validation. Not serialized: a model does not get to claim it.
 	FixValidated bool `json:"-"`
 
+	// FormatHeld is set when a Go suggestion would leave formatted code unformatted. It is
+	// described and not offered as a one-click change.
+	FormatHeld bool `json:"-"`
+
 	// Source names where the finding came from: a linter's rule id, or the
 	// reviewing model. It is not part of the model-facing schema, since the
 	// model does not get to claim provenance, and it is shown to the reader.

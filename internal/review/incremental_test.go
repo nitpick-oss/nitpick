@@ -603,11 +603,16 @@ func TestASuggestionWithoutTheReplacedLinesIndentationIsPublishedWithIt(t *testi
 
 func publishedBodyFor(t *testing.T, title string, f Finding) string {
 	t.Helper()
+	return publishedBodyForDiff(t, title, f, engineDiff)
+}
+
+func publishedBodyForDiff(t *testing.T, title string, f Finding, patch string) string {
+	t.Helper()
 	model := &scriptedLLM{byPrompt: map[string]string{
 		"triaging findings":            mustJSON(t, TriageResult{Summary: "s", Verdicts: verdictsFor([]Finding{f})}),
 		"Review the following changes": mustJSON(t, Result{Findings: []Finding{f}}),
 	}}
-	provider := &stubProvider{diff: engineDiff}
+	provider := &stubProvider{diff: patch}
 	if _, err := newEngine(t, model, provider, func(c *config.Config) { c.Review.MinSeverity = config.SeverityNit }).Review(context.Background(), vcs.Ref{}); err != nil {
 		t.Fatal(err)
 	}
@@ -630,8 +635,9 @@ func TestASingleLineSuggestionWithoutIndentationIsPublishedWithTheLinesIndentati
 }
 
 func TestASuggestionThatKeptItsOwnIndentationOrReplacesLinesTheDiffDoesNotShowIsPublishedAsWritten(t *testing.T) {
-	kept := publishedBodyFor(t, "Kept its own", Finding{Path: "app.go", Line: 7, Severity: "error", Class: "correctness",
-		Title: "Kept its own", Suggestion: "        return err"})
+	// Not Go, so nothing says eight spaces are wrong: the indentation the model wrote stays.
+	kept := publishedBodyForDiff(t, "Kept its own", Finding{Path: "app.txt", Line: 7, Severity: "error", Class: "correctness",
+		Title: "Kept its own", Suggestion: "        return err"}, strings.ReplaceAll(engineDiff, "app.go", "app.txt"))
 	if !strings.Contains(kept, "```suggestion\n        return err\n```") {
 		t.Errorf("a suggestion that had its own indentation was rewritten:\n%s", kept)
 	}

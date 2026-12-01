@@ -258,13 +258,16 @@ func composeComment(f Finding, emoji bool, read map[string][]string, invite bool
 	// IS code for a single line; anything else is shown as an ordinary quote so a
 	// reader can act on it deliberately.
 	if s := strings.TrimRight(f.Suggestion, "\n"); strings.TrimSpace(s) != "" {
-		if f.FixValidated || suggestionIsApplicable(s) {
+		if !f.FormatHeld && (f.FixValidated || suggestionIsApplicable(s)) {
 			fence := fenceFor(s)
 			fmt.Fprintf(&b, "\n%ssuggestion\n%s\n%s\n", fence, s, fence)
 		} else {
 			b.WriteString("\n**Suggested change**\n\n")
 			fence := fenceFor(s)
 			fmt.Fprintf(&b, "%s\n%s\n%s\n", fence, s, fence)
+			if f.FormatHeld {
+				b.WriteString("\nThis is not offered as a one-click change: gofmt would write it differently.\n")
+			}
 		}
 	}
 

@@ -1277,6 +1277,7 @@ func (e *Engine) Review(ctx context.Context, ref vcs.Ref) (*Report, error) {
 
 	findings = restoreSuggestionIndent(findings, files)
 	findings = validateSuggestions(findings, files)
+	findings = holdUnformattedGo(findings, files)
 	findings = e.applyGate(findings)
 	e.snapshot(Snapshot{Stage: "publication-gate", Findings: findings})
 	sortFindings(findings)
@@ -1384,29 +1385,34 @@ func restoreSuggestionIndent(findings []Finding, files diff.Files) []Finding {
 		if strings.TrimSpace(f.Suggestion) == "" {
 			continue
 		}
-		file := files.Find(f.Path)
-		if file == nil {
-			continue
+		if current, ok := replacedLines(f, files); ok {
+			f.Suggestion = indentation.Restore(current, f.Suggestion)
 		}
-		end := max(f.Line, f.FixEndLine)
-		var current []string
-		for _, h := range file.Hunks {
-			if f.Line < h.NewStart || end > h.NewStart+h.NewLines-1 {
-				continue
-			}
-			for _, l := range h.Lines {
-				if l.NewLine >= f.Line && l.NewLine <= end {
-					current = append(current, l.Content)
-				}
-			}
-			break
-		}
-		if len(current) != end-f.Line+1 {
-			continue
-		}
-		f.Suggestion = indentation.Restore(current, f.Suggestion)
 	}
 	return findings
+}
+
+// replacedLines returns the lines a finding's suggestion would replace, as the diff shows
+// them on the new side. ok is false when the diff does not show all of them in one hunk,
+// since a guess about lines nobody read is not something to build a decision on.
+func replacedLines(f *Finding, files diff.Files) (current []string, ok bool) {
+	file := files.Find(f.Path)
+	if file == nil {
+		return nil, false
+	}
+	end := max(f.Line, f.FixEndLine)
+	for _, h := range file.Hunks {
+		if f.Line < h.NewStart || end > h.NewStart+h.NewLines-1 {
+			continue
+		}
+		for _, l := range h.Lines {
+			if l.NewLine >= f.Line && l.NewLine <= end {
+				current = append(current, l.Content)
+			}
+		}
+		break
+	}
+	return current, len(current) == end-f.Line+1
 }
 
 // validateSuggestions decides which multi-line suggestions may be rendered as

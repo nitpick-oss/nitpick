@@ -464,9 +464,13 @@ before it publishes a suggestion. It restores only when the shape is clear: ever
 column 0, or the outermost level repeating at column 0 as a closing brace does, and in the
 indentation characters the file uses. A suggestion whose first line is trimmed and whose
 later lines are all indented is left as written, since the text does not say whether they
-are nested or already at the file's level. Nothing checks that the result is formatted:
-autofix refuses an unformatted Go file, and the review does not. `denied_paths` adds to that
-list. At most `max_per_pull_request` fix
+are nested or already at the file's level. For a Go file the review also runs `gofmt` on
+the suggestion as a fragment. If the lines it replaces are formatted and the suggestion
+is not, it is published as a described change with a line saying why, not as a one-click
+block. It cannot see what the whole file would look like, so it does not hold a fragment that
+does not parse (a `case` clause), lines that were unformatted to begin with (a column of
+aligned comments), or lines the diff does not show. Autofix refuses an unformatted Go file
+outright. `denied_paths` adds to that list. At most `max_per_pull_request` fix
 branches are made for one pull request.
 
 Each fix it proposes leaves a record in the comment it posts on the pull request: the
