@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -531,7 +532,11 @@ func TestAProviderThatIgnoresThePageNumberIsRefusedAndNotTrustedWithTheFirstPage
 
 func TestASlowProviderCannotHoldACallbackOpenPastItsDeadline(t *testing.T) {
 	idp := newFakeOAuth(t)
+	// reached says the slow handler ran, so the callback was held there and not refused
+	// before it by a certificate or a connection error.
+	var reached atomic.Bool
 	slow := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reached.Store(true)
 		select {
 		case <-time.After(5 * time.Second):
 		case <-r.Context().Done():
@@ -552,6 +557,9 @@ func TestASlowProviderCannotHoldACallbackOpenPastItsDeadline(t *testing.T) {
 	}
 	if code == http.StatusSeeOther {
 		t.Error("a sign-in succeeded against a provider that did not answer in time")
+	}
+	if !reached.Load() {
+		t.Error("the slow provider was never reached, so the callback was refused for another reason and the deadline was not tested")
 	}
 }
 
@@ -651,5 +659,47 @@ func TestAGroupNameTooLongToKeepRefusesTheSignInAndIsNotLeftOut(t *testing.T) {
 	}
 	if got, err := github(exact, ""); err != nil || len(got) != 1 {
 		t.Errorf("an organisation of exactly %d characters: %d groups, %v", len(exact), len(got), err)
+	}
+}
+
+// A groups list of objects needs the field that holds each name. With it unset or wrong
+// no object gives a name, and reading every person as having no groups would let a rule
+// that denies by group go unapplied. The sign-in is refused.
+func TestAGroupsListOfObjectsWithNoNameToReadRefusesTheSignInAndIsNotReadAsEmpty(t *testing.T) {
+	listed := func(field, body string) ([]string, error) {
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Get("page") != "1" {
+				_, _ = io.WriteString(w, "[]")
+				return
+			}
+			_, _ = io.WriteString(w, body)
+		}))
+		defer srv.Close()
+		o, err := NewOAuth2(OAuth2Config{ClientID: "c", RedirectURL: "https://n/cb", AuthURL: "https://p/a", TokenURL: "https://p/t", UserURL: "https://p/u", GroupsURL: srv.URL + "/groups", GroupField: field}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return o.groups(t.Context(), srv.Client())
+	}
+	objects := `[{"path":"acme/platform","id":1},{"path":"acme","id":2}]`
+
+	if got, err := listed("", objects); err == nil {
+		t.Errorf("a list of objects with no group_field was read as %v", got)
+	}
+	if got, err := listed("name", objects); err == nil {
+		t.Errorf("a list of objects that lack the field was read as %v", got)
+	}
+	// One element that names no group among others that do is skipped, as it always was.
+	if got, err := listed("path", `[{"path":"acme/platform"},{"id":3}]`); err != nil || len(got) != 1 {
+		t.Errorf("an object with no name beside one with: %v, %v; want the one group", got, err)
+	}
+	// Rule 10: with the field named, the same objects are read, so the refusals above are
+	// for the missing name and not for objects as such.
+	if got, err := listed("path", objects); err != nil || len(got) != 2 || got[0] != "acme/platform" {
+		t.Errorf("objects with the field named: %v, %v; want both groups", got, err)
+	}
+	// Plain strings need no field.
+	if got, err := listed("", `["ops","eng"]`); err != nil || len(got) != 2 {
+		t.Errorf("a list of strings: %v, %v; want both groups", got, err)
 	}
 }
