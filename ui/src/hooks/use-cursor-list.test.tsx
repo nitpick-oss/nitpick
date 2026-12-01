@@ -205,4 +205,60 @@ describe('useCursorList', () => {
     expect(result.current.more).toBe(false)
     expect(f.mock.calls.map((c) => c[0])).toEqual(['/v1/x', '/v1/x?before=3', '/v1/x?before=2'])
   })
+
+  // The key goes a, b, a, so it is the same string again when the cancelled request's
+  // rejection arrives. Comparing keys alone would take that rejection for one about the
+  // current list and show an error while that list is still loading, for a list that
+  // never failed.
+  it('does not show the cancellation of a request as an error when the filter returns to the same value', async () => {
+    let release: (r: Response) => void = () => {}
+    const f = vi
+      .fn()
+      .mockResolvedValueOnce(page([3, 2], 2))
+      .mockImplementationOnce(
+        (_: string, init: RequestInit) =>
+          new Promise<Response>((_resolve, reject) => {
+            init.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')))
+          }),
+      )
+      .mockResolvedValueOnce(page([9], 0))
+      .mockImplementationOnce(() => new Promise<Response>((r) => (release = r)))
+    vi.stubGlobal('fetch', f)
+    const { result, rerender } = renderHook(({ actor }) => useCursorList<{ id: number }>('/v1/x', { actor }, 'events'), { initialProps: { actor: 'a' } })
+    await waitFor(() => expect(result.current.more).toBe(true))
+    act(() => result.current.loadMore())
+    // Away and back before the cancelled request's rejection has been delivered. Each
+    // rerender flushes its effects, and nothing yields between them, so the rejection is
+    // still on its way when the key is the same again.
+    rerender({ actor: 'b' })
+    rerender({ actor: 'a' })
+    await act(async () => {}) // let the cancelled request's rejection land
+    expect(result.current.error).toBeUndefined()
+    expect(result.current.loading).toBe(true) // the fresh list is still on its way
+    await act(async () => release(page([3, 2], 0)))
+    expect(result.current.items).toEqual([{ id: 3 }, { id: 2 }])
+    expect(result.current.error).toBeUndefined()
+  })
+
+  // The same away-and-back, with a request that answers after all: the page it brings is
+  // for a list that was thrown away, though the key now matches again.
+  it('does not add a page to the list when the filter went away and came back before it arrived', async () => {
+    let late: (r: Response) => void = () => {}
+    const f = vi
+      .fn()
+      .mockResolvedValueOnce(page([3, 2], 2))
+      .mockImplementationOnce(() => new Promise<Response>((r) => (late = r))) // ignores the cancel
+      .mockResolvedValueOnce(page([9], 0))
+      .mockResolvedValueOnce(page([3, 2], 0))
+    vi.stubGlobal('fetch', f)
+    const { result, rerender } = renderHook(({ actor }) => useCursorList<{ id: number }>('/v1/x', { actor }, 'events'), { initialProps: { actor: 'a' } })
+    await waitFor(() => expect(result.current.more).toBe(true))
+    act(() => result.current.loadMore())
+    rerender({ actor: 'b' })
+    rerender({ actor: 'a' })
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(result.current.items).toEqual([{ id: 3 }, { id: 2 }])
+    await act(async () => late(page([1], 0)))
+    expect(result.current.items).toEqual([{ id: 3 }, { id: 2 }])
+  })
 })

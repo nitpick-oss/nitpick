@@ -56,18 +56,21 @@ export function useCursorList<T>(path: string, params: Params, field: string) {
 
   const loadMore = useCallback(() => {
     if (state.next === 0 || state.loading || pending.current) return
-    const mine = latest.current
     const ctl = new AbortController()
     pending.current = ctl
+    // Whether this request still belongs to the list on screen is whether it was
+    // cancelled, not whether the key matches: a filter that goes away and comes back is
+    // the same key again. Any change of key cancels the request in the effect's cleanup.
+    const stale = () => ctl.signal.aborted
     setState((s) => ({ ...s, loading: true, error: undefined }))
     getJSON<unknown>(path, { ...params, before: state.next }, ctl.signal)
       .then((body) => {
-        if (latest.current !== mine) return
+        if (stale()) return
         const got = read<T>(body, field)
         setState((s) => ({ items: [...s.items, ...got.items], next: got.next, loading: false }))
       })
       .catch((error) => {
-        if (latest.current !== mine) return
+        if (stale()) return
         setState((s) => ({ ...s, loading: false, error }))
       })
       .finally(() => {
