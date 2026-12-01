@@ -120,7 +120,7 @@ func Splice(content string, start, end int, text string) (string, error) {
 	if start < 1 || end < start {
 		return "", fmt.Errorf("lines %d to %d are not a range", start, end)
 	}
-	if end-start+1 > maxSpan {
+	if end-start+1 >= maxSpan {
 		return "", fmt.Errorf("a suggestion may replace at most %d lines", maxSpan)
 	}
 	lines := splitKeep(content)
