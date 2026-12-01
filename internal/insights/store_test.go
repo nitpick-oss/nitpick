@@ -2,6 +2,7 @@ package insights
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"sync"
@@ -242,6 +243,400 @@ func TestStoreCapsFindingsPerReviewAndSaysSo(t *testing.T) {
 	}
 	if len(got.Findings) != MaxFindings || got.Truncated != 5 {
 		t.Fatalf("kept %d, truncated %d", len(got.Findings), got.Truncated)
+	}
+}
+
+func withheld(path, sev, by, reason string) WithheldFinding {
+	return WithheldFinding{Finding: finding(path, sev), By: by, Reason: reason}
+}
+
+// dropped adds withheld findings to a review the way the client posts them: the list, and a
+// count of how many were dropped.
+func dropped(r Review, list ...WithheldFinding) Review {
+	r.Withheld, r.WithheldFindings = len(list), list
+	return r
+}
+
+// pageOf reads one page of what a review dropped, failing the test when it cannot.
+func pageOf(t *testing.T, s *Store, id string, p ListParams) Paged[WithheldFinding] {
+	t.Helper()
+	if p.Page == 0 {
+		p.Page = 1
+	}
+	if p.PageSize == 0 {
+		p.PageSize = 20
+	}
+	if p.Sort == "" {
+		p.Sort, p.Desc = withheldSorts.def, withheldSorts.defDesc
+	}
+	got, found, err := s.Withheld(context.Background(), id, p)
+	if err != nil || !found {
+		t.Fatalf("Withheld(%s): found %v, err %v", id, found, err)
+	}
+	return got
+}
+
+func TestStoreKeepsWhatWasWithheldWithTheCheckAndItsReason(t *testing.T) {
+	s := openStore(t)
+	refuted := withheld("a.go", "critical", "Correctness reviewer", "the slice is bounded two lines above")
+	rated := withheld("b.go", "error", "Security reviewer", "real, but a hardening note")
+	rated.Revised = "info"
+	got, err := s.Add(context.Background(), dropped(review("acme/api", t0), refuted, rated))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Withheld != 2 || got.WithheldListed != 2 {
+		t.Fatalf("counted %d, listed %d", got.Withheld, got.WithheldListed)
+	}
+	page := pageOf(t, s, got.ID, ListParams{})
+	if page.Total != 2 || len(page.Items) != 2 {
+		t.Fatalf("read back %d of %d", len(page.Items), page.Total)
+	}
+	one, two := page.Items[0], page.Items[1] // most severe first
+	if one.By != "Correctness reviewer" || one.Reason != refuted.Reason || one.Severity != "critical" || one.Revised != "" {
+		t.Errorf("refuted = %+v", one)
+	}
+	// A re-rated finding is told from a refuted one by Revised alone.
+	if two.Revised != "info" || two.Severity != "error" {
+		t.Errorf("re-rated = %+v", two)
+	}
+}
+
+// The body is decoded by every page that lists reviews. What a review dropped stays out of
+// it, and only the two counts are in.
+func TestWhatWasWithheldIsNotInTheStoredBodyOfTheReview(t *testing.T) {
+	s := openStore(t)
+	got, err := s.Add(context.Background(), dropped(review("acme/api", t0), withheld("a.go", "error", "Check", "a distinctive reason")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, _, _ := s.Review(context.Background(), got.ID)
+	b, _ := json.Marshal(stored)
+	if strings.Contains(string(b), "a distinctive reason") || strings.Contains(string(b), "withheld_findings") {
+		t.Fatalf("the review's body holds the findings: %s", b)
+	}
+	if stored.Withheld != 1 || stored.WithheldListed != 1 {
+		t.Fatalf("counts = %d, %d", stored.Withheld, stored.WithheldListed)
+	}
+}
+
+func TestStoreDropsAWithheldFindingItCannotReadAndKeepsTheReview(t *testing.T) {
+	s := openStore(t)
+	r := review("acme/api", t0)
+	r.Withheld = 3
+	r.WithheldFindings = []WithheldFinding{
+		withheld("a.go", "catastrophic", "x", "bad severity"),
+		withheld("../../etc/passwd", "error", "x", "path escapes"),
+		withheld("ok.go", "warning", "x", "fine"),
+	}
+	got, err := s.Add(context.Background(), r)
+	if err != nil {
+		t.Fatalf("a malformed withheld finding refused the review: %v", err)
+	}
+	if got.Withheld != 3 || got.WithheldListed != 1 {
+		t.Fatalf("counted %d, listed %d, want 3 and 1: the dropped ones were still withheld", got.Withheld, got.WithheldListed)
+	}
+	if page := pageOf(t, s, got.ID, ListParams{}); page.Total != 1 || page.Items[0].Path != "ok.go" {
+		t.Fatalf("kept %+v", page)
+	}
+}
+
+// There is no cap of its own. A review that drops more than any fixed number is read back
+// whole, a page at a time, and nothing is lost between pages.
+func TestAReviewThatDroppedManyIsReadBackWholeAPageAtATime(t *testing.T) {
+	s := openStore(t)
+	const n = 1234 // past one insert batch, and not a round number of pages
+	var list []WithheldFinding
+	for i := 0; i < n; i++ {
+		w := withheld(fmt.Sprintf("f%04d.go", i), "nit", "Filter", "below the floor")
+		if i%100 == 0 {
+			w.Severity = "critical"
+		}
+		list = append(list, w)
+	}
+	got, err := s.Add(context.Background(), dropped(review("acme/api", t0), list...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Withheld != n || got.WithheldListed != n {
+		t.Fatalf("counted %d, listed %d", got.Withheld, got.WithheldListed)
+	}
+
+	seen := map[string]bool{}
+	var order []string
+	first := pageOf(t, s, got.ID, ListParams{PageSize: 100})
+	if first.Total != n || first.Pages != 13 {
+		t.Fatalf("total %d over %d pages", first.Total, first.Pages)
+	}
+	for p := 1; p <= first.Pages; p++ {
+		page := pageOf(t, s, got.ID, ListParams{Page: p, PageSize: 100})
+		for _, w := range page.Items {
+			if seen[w.Path] {
+				t.Fatalf("%s is on two pages", w.Path)
+			}
+			seen[w.Path] = true
+			order = append(order, w.Path)
+		}
+	}
+	if len(seen) != n {
+		t.Fatalf("pages held %d of %d", len(seen), n)
+	}
+	// Severity first, and the order the client sent breaks the tie: the 13 criticals, then the rest.
+	if order[0] != "f0000.go" || order[12] != "f1200.go" || order[13] != "f0001.go" {
+		t.Errorf("order starts %v", order[:15])
+	}
+}
+
+// Two reviews drop findings with the same paths. Each reads back only its own.
+func TestEachReviewReadsBackOnlyWhatItDropped(t *testing.T) {
+	s := openStore(t)
+	one, err := s.Add(context.Background(), dropped(review("acme/api", t0), withheld("same.go", "error", "A", "from the first"), withheld("only-one.go", "nit", "A", "r")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	two, err := s.Add(context.Background(), dropped(review("acme/web", t0.Add(time.Hour)), withheld("same.go", "warning", "B", "from the second")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, b := pageOf(t, s, one.ID, ListParams{}), pageOf(t, s, two.ID, ListParams{})
+	if a.Total != 2 || b.Total != 1 {
+		t.Fatalf("totals %d and %d, want 2 and 1", a.Total, b.Total)
+	}
+	for _, w := range a.Items {
+		if w.By != "A" {
+			t.Errorf("the first review reads %+v", w)
+		}
+	}
+	if b.Items[0].Reason != "from the second" {
+		t.Errorf("the second review reads %+v", b.Items[0])
+	}
+}
+
+// One insert statement carries at most 65535 placeholders on either engine, and a row uses
+// seven. A review that dropped more than a statement can hold is still kept whole.
+func TestAReviewThatDroppedMoreThanOneStatementCanCarryIsStillKept(t *testing.T) {
+	s := openStore(t)
+	const n = 65535/7 + 600
+	list := make([]WithheldFinding, n)
+	for i := range list {
+		list[i] = withheld("f.go", "nit", "Filter", "r")
+	}
+	got, err := s.Add(context.Background(), dropped(review("acme/api", t0), list...))
+	if err != nil {
+		t.Fatalf("a large review was refused: %v", err)
+	}
+	if page := pageOf(t, s, got.ID, ListParams{Page: 1, PageSize: 1}); page.Total != n {
+		t.Fatalf("kept %d of %d", page.Total, n)
+	}
+}
+
+// The details are not what a review is. The same review sent again keeps the first, and
+// is kept once: a retry whose reasons were worded differently is not a second review.
+func TestTheDetailsOfWhatWasDroppedDoNotMakeAReviewADifferentOne(t *testing.T) {
+	s := openStore(t)
+	first, err := s.Add(context.Background(), dropped(review("acme/api", t0), withheld("a.go", "error", "Check", "the first wording")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := s.Add(context.Background(), dropped(review("acme/api", t0), withheld("a.go", "error", "Check", "another wording")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.ID != first.ID || len(all(t, s)) != 1 {
+		t.Fatalf("ids %s and %s, %d reviews", first.ID, again.ID, len(all(t, s)))
+	}
+	if page := pageOf(t, s, first.ID, ListParams{}); page.Items[0].Reason != "the first wording" {
+		t.Fatalf("kept %q", page.Items[0].Reason)
+	}
+}
+
+func TestPagesOfWhatWasWithheldAreCutByTheDatabase(t *testing.T) {
+	s := openStore(t)
+	var list []WithheldFinding
+	for i := 0; i < 25; i++ {
+		list = append(list, withheld(fmt.Sprintf("f%02d.go", i), "warning", "Filter", "r"))
+	}
+	got, _ := s.Add(context.Background(), dropped(review("acme/api", t0), list...))
+
+	last := pageOf(t, s, got.ID, ListParams{Page: 3, PageSize: 10})
+	if len(last.Items) != 5 || last.Total != 25 || last.Pages != 3 || last.Page != 3 {
+		t.Fatalf("last page = %d items of %d, page %d of %d", len(last.Items), last.Total, last.Page, last.Pages)
+	}
+	// A page past the end is empty with the true total, which a person reaches by deleting rows.
+	past := pageOf(t, s, got.ID, ListParams{Page: 9, PageSize: 10})
+	if len(past.Items) != 0 || past.Total != 25 {
+		t.Fatalf("past the end = %d items of %d", len(past.Items), past.Total)
+	}
+}
+
+func TestWhatWasWithheldCanBeOrderedBySeverityPathAndTitleBothWays(t *testing.T) {
+	s := openStore(t)
+	a := withheld("b.go", "error", "x", "r")
+	a.Title = "alpha"
+	b := withheld("c.go", "critical", "x", "r")
+	b.Title = "bravo"
+	c := withheld("a.go", "nit", "x", "r")
+	c.Title = "charlie"
+	got, _ := s.Add(context.Background(), dropped(review("acme/api", t0), a, b, c))
+	paths := func(p ListParams) string {
+		var out []string
+		for _, w := range pageOf(t, s, got.ID, p).Items {
+			out = append(out, w.Path)
+		}
+		return strings.Join(out, " ")
+	}
+	for name, tc := range map[string]struct {
+		p    ListParams
+		want string
+	}{
+		"most severe first by default": {ListParams{}, "c.go b.go a.go"},
+		"least severe first":           {ListParams{Sort: "severity", Desc: false}, "a.go b.go c.go"},
+		"by path":                      {ListParams{Sort: "path"}, "a.go b.go c.go"},
+		"by path, reversed":            {ListParams{Sort: "path", Desc: true}, "c.go b.go a.go"},
+		"by title":                     {ListParams{Sort: "title"}, "b.go c.go a.go"},
+	} {
+		if got := paths(tc.p); got != tc.want {
+			t.Errorf("%s: %s, want %s", name, got, tc.want)
+		}
+	}
+}
+
+func TestWhatWasWithheldCanBeSearchedWithoutALikePatternBeingRead(t *testing.T) {
+	s := openStore(t)
+	a := withheld("pkg/Cache.go", "error", "Correctness reviewer", "r")
+	a.Title = "100% of keys expire"
+	b := withheld("pkg/other.go", "error", "Security reviewer", "r")
+	b.Title = "a_b is read as a wildcard"
+	c := withheld("pkg/plain.go", "error", "Filter", "r")
+	c.Title = "nothing special"
+	got, _ := s.Add(context.Background(), dropped(review("acme/api", t0), a, b, c))
+	find := func(q string) []string {
+		var out []string
+		for _, w := range pageOf(t, s, got.ID, ListParams{Q: q}).Items {
+			out = append(out, w.Path)
+		}
+		return out
+	}
+	for q, want := range map[string]string{
+		"cache":      "pkg/Cache.go", // ignoring case, in the path
+		"SECURITY":   "pkg/other.go", // and in the check's name
+		"expire":     "pkg/Cache.go", // and in the title
+		"100%":       "pkg/Cache.go", // a percent sign is a character
+		"a_b":        "pkg/other.go", // and so is an underscore
+		"nothing sp": "pkg/plain.go", // and a space
+	} {
+		if got := find(q); len(got) != 1 || got[0] != want {
+			t.Errorf("q=%q found %v, want [%s]", q, got, want)
+		}
+	}
+	if got := find("%"); len(got) != 1 { // only the title with a percent sign, not everything
+		t.Errorf("q=%%25 found %v, want the one title that holds a percent sign", got)
+	}
+	if got := find("no such thing"); len(got) != 0 { // Rule 10: no match is an empty page
+		t.Errorf("found %v", got)
+	}
+	if page := pageOf(t, s, got.ID, ListParams{Q: "no such thing"}); page.Total != 0 || page.Pages != 0 {
+		t.Errorf("a search that matched nothing says total %d over %d pages", page.Total, page.Pages)
+	}
+}
+
+func TestStoreNeverCountsFewerWithheldThanItListsFor(t *testing.T) {
+	s := openStore(t)
+	r := review("acme/api", t0)
+	r.WithheldFindings = []WithheldFinding{withheld("a.go", "nit", "x", "y"), withheld("b.go", "nit", "x", "y")}
+	got, err := s.Add(context.Background(), r) // Withheld left at zero
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Withheld != 2 {
+		t.Fatalf("count %d for a list of 2", got.Withheld)
+	}
+}
+
+func TestStoreScrubsSecretsFromWhatWasWithheld(t *testing.T) {
+	s := openStore(t)
+	w := withheld("a.go", "error", "Check", "the key ghp_abcdefghijklmnopqrstuvwxyz0123456789 is not real")
+	w.Title = "leaks ghp_abcdefghijklmnopqrstuvwxyz0123456789"
+	got, err := s.Add(context.Background(), dropped(review("acme/api", t0), w))
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := pageOf(t, s, got.ID, ListParams{}).Items[0]
+	for _, text := range []string{read.Reason, read.Title} {
+		if strings.Contains(text, "ghp_") {
+			t.Fatalf("a token reached the database: %q", text)
+		}
+	}
+}
+
+func TestStoreKeepsOnlyARevisedSeverityItKnowsAndANameThatIsPrintable(t *testing.T) {
+	s := openStore(t)
+	odd := withheld("a.go", "error", "bad\nname", "r")
+	odd.Revised = "catastrophic"
+	got, err := s.Add(context.Background(), dropped(review("acme/api", t0), odd))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := pageOf(t, s, got.ID, ListParams{}).Items[0]; w.Revised != "" || w.By != "" {
+		t.Fatalf("an unknown severity or an unprintable name was kept: %+v", w)
+	}
+}
+
+// Rule 10: a review that dropped nothing is found, with an empty page. A review that is not
+// there is another answer, and the two must not be mixed up.
+func TestAReviewThatDroppedNothingHasAnEmptyPageAndAMissingOneIsNotFound(t *testing.T) {
+	s := openStore(t)
+	got, err := s.Add(context.Background(), review("acme/api", t0, finding("a.go", "error")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Withheld != 0 || got.WithheldListed != 0 {
+		t.Fatalf("counted %d, listed %d", got.Withheld, got.WithheldListed)
+	}
+	if b, _ := json.Marshal(got); strings.Contains(string(b), "withheld") {
+		t.Fatalf("the body mentions findings that were not dropped: %s", b)
+	}
+	if page := pageOf(t, s, got.ID, ListParams{}); page.Total != 0 || len(page.Items) != 0 {
+		t.Fatalf("an empty review has %+v", page)
+	}
+	_, found, err := s.Withheld(context.Background(), strings.Repeat("0", 64), ListParams{Page: 1, PageSize: 20, Sort: "severity", Desc: true})
+	if err != nil || found {
+		t.Fatalf("a review that is not there: found %v, err %v", found, err)
+	}
+}
+
+func TestTheSameReviewSentAgainDoesNotDoubleWhatItDropped(t *testing.T) {
+	s := openStore(t)
+	r := dropped(review("acme/api", t0), withheld("a.go", "error", "x", "y"), withheld("b.go", "nit", "x", "y"))
+	first, err := s.Add(context.Background(), r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := s.Add(context.Background(), r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.ID != first.ID {
+		t.Fatalf("ids differ: %s %s", first.ID, again.ID)
+	}
+	if page := pageOf(t, s, first.ID, ListParams{}); page.Total != 2 {
+		t.Fatalf("a resend left %d findings, want 2", page.Total)
+	}
+}
+
+// The review and what it dropped are one write. If the second part fails, there is no
+// review with a count and no details, which would read as one kept before the details were.
+func TestAReviewIsNotKeptWhenWhatItDroppedCannotBe(t *testing.T) {
+	s := openStore(t)
+	if err := s.db.Migrator().DropTable(&storedWithheld{}); err != nil {
+		t.Fatal(err)
+	}
+	r := dropped(review("acme/api", t0), withheld("a.go", "error", "x", "y"))
+	if _, err := s.Add(context.Background(), r); err == nil {
+		t.Fatal("the write succeeded with nowhere to keep what was dropped")
+	}
+	if n := len(all(t, s)); n != 0 {
+		t.Fatalf("a review was kept without its details: %d", n)
 	}
 }
 

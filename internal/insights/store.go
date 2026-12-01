@@ -19,6 +19,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
 	"github.com/nitpick-oss/nitpick/internal/database"
@@ -72,6 +73,21 @@ type Finding struct {
 	Rationale string `json:"rationale,omitempty"`
 }
 
+// WithheldFinding is a finding the reviewer raised and a later check dropped before it
+// was posted, with the check that dropped it and why. It is kept so a reader can see what
+// was not posted and judge whether the check was right.
+type WithheldFinding struct {
+	Finding
+	// By names the check that dropped it, as the review client names it.
+	By string `json:"by"`
+	// Reason is what that check said, which is what lets a reader judge it.
+	Reason string `json:"reason"`
+	// Revised is the severity the check moved it to. Set when the check agreed the defect
+	// is real and rated it below the repository's minimum. A refuted or filtered finding
+	// leaves it empty, and that is the only difference between the two.
+	Revised string `json:"revised,omitempty"`
+}
+
 // Review is one run of nitpick against one change.
 type Review struct {
 	ID       string    `json:"id"`
@@ -83,9 +99,19 @@ type Review struct {
 	Complete bool      `json:"complete"`
 	Findings []Finding `json:"findings"`
 	// Truncated is how many findings past MaxFindings were dropped.
-	Truncated int    `json:"truncated,omitempty"`
-	Withheld  int    `json:"withheld,omitempty"`
-	Source    string `json:"source,omitempty"`
+	Truncated int `json:"truncated,omitempty"`
+	// Withheld is how many findings were dropped before posting, and WithheldListed is
+	// how many of them have their details kept. Listed can be fewer: an entry that cannot
+	// be read is counted and not kept, and a review stored before the details were has
+	// none. The details are in their own table, read a page at a time with Withheld.
+	Withheld       int    `json:"withheld,omitempty"`
+	WithheldListed int    `json:"withheld_listed,omitempty"`
+	Source         string `json:"source,omitempty"`
+
+	// WithheldFindings carries the details into Add and is never part of the stored body.
+	// Every page that lists reviews decodes the body of each one in its window, and these
+	// are read only by the page of one review.
+	WithheldFindings []WithheldFinding `json:"-"`
 }
 
 // Filter narrows a listing of reviews.
@@ -109,8 +135,25 @@ type storedReview struct {
 
 func (storedReview) TableName() string { return "insights_reviews" }
 
+// storedWithheld is one finding a review raised and a later check dropped. The columns
+// beside the body are what a page is cut, ordered and searched by, so the database
+// does that and no request reads every row of a review to show twenty.
+//
+// The names avoid words the engines reserve: by, rank.
+type storedWithheld struct {
+	ReviewID     string `gorm:"primaryKey;size:64;not null;index:idx_insights_withheld_order,priority:1"`
+	Seq          int    `gorm:"primaryKey;autoIncrement:false;not null"`
+	SeverityRank int    `gorm:"not null;index:idx_insights_withheld_order,priority:2"`
+	Path         string `gorm:"size:500;not null"`
+	Title        string `gorm:"size:300;not null"`
+	DroppedBy    string `gorm:"size:100;not null"`
+	Body         []byte
+}
+
+func (storedWithheld) TableName() string { return "insights_withheld" }
+
 // Models are the tables the insights component keeps, for the migration.
-func Models() []any { return []any{&storedReview{}} }
+func Models() []any { return []any{&storedReview{}, &storedWithheld{}} }
 
 // Store holds reviews in a SQL database that any number of servers may write.
 type Store struct{ db *database.DB }
@@ -129,16 +172,40 @@ func (s *Store) Add(ctx context.Context, r Review) (Review, error) {
 	if err != nil {
 		return Review{}, err
 	}
+	withheld := r.WithheldFindings
+	r.WithheldFindings = nil
 	body, err := json.Marshal(r)
 	if err != nil {
 		return Review{}, fmt.Errorf("encode the review: %w", err)
 	}
-	row := storedReview{ID: r.ID, Repo: r.Repo, At: r.At, Complete: r.Complete, Body: body}
-	res := s.db.WithContext(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(&row)
-	if res.Error != nil {
-		return Review{}, fmt.Errorf("store the review: %w", res.Error)
+	rows, err := withheldRows(r.ID, withheld)
+	if err != nil {
+		return Review{}, err
 	}
-	if res.RowsAffected == 0 {
+	row := storedReview{ID: r.ID, Repo: r.Repo, At: r.At, Complete: r.Complete, Body: body}
+
+	// The review and what it dropped go in together. A review with a count and no
+	// details, from a write that stopped between the two, would read as one stored before
+	// the details were kept, and nothing would say it was not.
+	created := false
+	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		res := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&row)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return nil
+		}
+		created = true
+		if len(rows) == 0 {
+			return nil
+		}
+		return tx.CreateInBatches(rows, withheldBatch).Error
+	})
+	if err != nil {
+		return Review{}, fmt.Errorf("store the review: %w", err)
+	}
+	if !created {
 		kept, ok, err := s.Review(ctx, r.ID)
 		if err != nil {
 			return Review{}, err
@@ -150,6 +217,93 @@ func (s *Store) Add(ctx context.Context, r Review) (Review, error) {
 	}
 	return r, nil
 }
+
+// withheldBatch is how many rows one insert carries. Both engines cap a statement's
+// placeholders at 65535, and a row uses seven.
+const withheldBatch = 500
+
+func withheldRows(id string, list []WithheldFinding) ([]storedWithheld, error) {
+	rows := make([]storedWithheld, 0, len(list))
+	for i, w := range list {
+		body, err := json.Marshal(w)
+		if err != nil {
+			return nil, fmt.Errorf("encode a withheld finding: %w", err)
+		}
+		rows = append(rows, storedWithheld{
+			ReviewID: id, Seq: i, SeverityRank: severityRank(w.Severity),
+			Path: w.Path, Title: w.Title, DroppedBy: w.By, Body: body,
+		})
+	}
+	return rows, nil
+}
+
+// severityRank is a severity's place on the scale, least severe first.
+func severityRank(name string) int {
+	for i, s := range severityScale {
+		if s.name == name {
+			return i
+		}
+	}
+	return -1
+}
+
+// withheldSorts is what the withheld findings of a review may be ordered by. Severity
+// comes first by default, and what the client sent breaks a tie, so a page does not
+// shuffle between two requests.
+var withheldSorts = sortSpec{allowed: []string{"severity", "path", "title"}, def: "severity", defDesc: true}
+
+var withheldColumn = map[string]string{"severity": "severity_rank", "path": "path", "title": "title"}
+
+// Withheld reads one page of what a review dropped, and whether the review exists. A
+// review that dropped nothing is a found review with an empty page, which is not the
+// same answer as one that is not there.
+func (s *Store) Withheld(ctx context.Context, id string, p ListParams) (Paged[WithheldFinding], bool, error) {
+	out := Paged[WithheldFinding]{Items: []WithheldFinding{}, Page: p.Page, PageSize: p.PageSize}
+	var exists int64
+	if err := s.db.WithContext(ctx).Model(&storedReview{}).Where("id = ?", id).Count(&exists).Error; err != nil {
+		return out, false, fmt.Errorf("read the review: %w", err)
+	}
+	if exists == 0 {
+		return out, false, nil
+	}
+
+	tx := s.db.WithContext(ctx).Model(&storedWithheld{}).Where("review_id = ?", id)
+	if q := strings.TrimSpace(p.Q); q != "" {
+		like := "%" + likeEscaper.Replace(strings.ToLower(q)) + "%"
+		tx = tx.Where("LOWER(path) LIKE ? ESCAPE '!' OR LOWER(title) LIKE ? ESCAPE '!' OR LOWER(dropped_by) LIKE ? ESCAPE '!'", like, like, like)
+	}
+	var total int64
+	if err := tx.Count(&total).Error; err != nil {
+		return out, true, fmt.Errorf("count what the review dropped: %w", err)
+	}
+	out.Total = int(total)
+	out.Pages = (out.Total + p.PageSize - 1) / p.PageSize
+
+	dir := "ASC"
+	if p.Desc {
+		dir = "DESC"
+	}
+	column, ok := withheldColumn[p.Sort]
+	if !ok {
+		column, dir = withheldColumn[withheldSorts.def], "DESC"
+	}
+	var rows []storedWithheld
+	if err := tx.Order(column + " " + dir + ", seq ASC").Offset((p.Page - 1) * p.PageSize).Limit(p.PageSize).Find(&rows).Error; err != nil {
+		return out, true, fmt.Errorf("read what the review dropped: %w", err)
+	}
+	for _, row := range rows {
+		var w WithheldFinding
+		if err := json.Unmarshal(row.Body, &w); err != nil {
+			return out, true, fmt.Errorf("a finding %s dropped cannot be decoded", id)
+		}
+		out.Items = append(out.Items, w)
+	}
+	return out, true, nil
+}
+
+// likeEscaper escapes what LIKE reads as a pattern, with ! as the escape character,
+// since that is the one both engines take without a quoting rule of their own.
+var likeEscaper = strings.NewReplacer("!", "!!", "%", "!%", "_", "!_")
 
 // Review returns one review by its id.
 func (s *Store) Review(ctx context.Context, id string) (Review, bool, error) {
@@ -229,22 +383,18 @@ func clean(r Review) (Review, error) {
 	}
 	out := make([]Finding, 0, len(r.Findings))
 	for i, f := range r.Findings {
-		if _, ok := severityWeight[f.Severity]; !ok {
-			return Review{}, invalid("finding %d: severity %q is not one of %s", i, f.Severity, strings.Join(Severities, ", "))
+		f, err := cleanFinding(f)
+		if err != nil {
+			return Review{}, invalid("finding %d: %v", i, err)
 		}
-		p := path.Clean(strings.ReplaceAll(f.Path, "\\", "/"))
-		if f.Path == "" || len(p) > maxPath || p == "." || strings.HasPrefix(p, "/") || p == ".." || strings.HasPrefix(p, "../") || hasControl(p) {
-			return Review{}, invalid("finding %d: path %q is not a path inside the repository", i, f.Path)
-		}
-		f.Path = p
-		f.Line = max(f.Line, 0)
-		f.EndLine = max(f.EndLine, 0)
-		f.Class, f.Category = limit(f.Class, 60), limit(f.Category, 60)
-		f.Title = redact.Secrets(limit(f.Title, 300))
-		f.Rationale = redact.Secrets(limit(f.Rationale, maxText))
 		out = append(out, f)
 	}
 	r.Findings = out
+	r.WithheldFindings = cleanWithheld(r.WithheldFindings)
+	r.WithheldListed = len(r.WithheldFindings)
+	// A review built by hand may list findings and leave the count at zero. The table shows
+	// the count, so it must never be less than the list.
+	r.Withheld = max(r.Withheld, r.WithheldListed)
 	// The id is taken before a missing time is filled in, so a retry that carries
 	// no time is the same review and is kept once.
 	r.ID = digest(r)
@@ -252,6 +402,49 @@ func clean(r Review) (Review, error) {
 		r.At = time.Now().UTC()
 	}
 	return r, nil
+}
+
+// cleanFinding checks one finding and returns it in the form that is stored.
+func cleanFinding(f Finding) (Finding, error) {
+	if _, ok := severityWeight[f.Severity]; !ok {
+		return Finding{}, fmt.Errorf("severity %q is not one of %s", f.Severity, strings.Join(Severities, ", "))
+	}
+	p := path.Clean(strings.ReplaceAll(f.Path, "\\", "/"))
+	if f.Path == "" || len(p) > maxPath || p == "." || strings.HasPrefix(p, "/") || p == ".." || strings.HasPrefix(p, "../") || hasControl(p) {
+		return Finding{}, fmt.Errorf("path %q is not a path inside the repository", f.Path)
+	}
+	f.Path = p
+	f.Line = max(f.Line, 0)
+	f.EndLine = max(f.EndLine, 0)
+	f.Class, f.Category = limit(f.Class, 60), limit(f.Category, 60)
+	f.Title = redact.Secrets(limit(f.Title, 300))
+	f.Rationale = redact.Secrets(limit(f.Rationale, maxText))
+	return f, nil
+}
+
+// cleanWithheld keeps the withheld findings that can be read.
+//
+// A finding that cannot be read is dropped and the review is kept. This is a record of
+// what was not posted. Losing the whole review over one bad entry would be the worse loss.
+func cleanWithheld(in []WithheldFinding) []WithheldFinding {
+	var out []WithheldFinding
+	for _, w := range in {
+		f, err := cleanFinding(w.Finding)
+		if err != nil {
+			continue
+		}
+		w.Finding = f
+		w.By = limit(w.By, 100)
+		if hasControl(w.By) {
+			w.By = ""
+		}
+		w.Reason = redact.Secrets(limit(w.Reason, maxText))
+		if _, ok := severityWeight[w.Revised]; !ok {
+			w.Revised = ""
+		}
+		out = append(out, w)
+	}
+	return out
 }
 
 // digest identifies a review by what it says, not by when it arrived.

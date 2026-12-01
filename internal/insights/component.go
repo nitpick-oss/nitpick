@@ -108,6 +108,7 @@ func (c *Component) Routes() []server.Route {
 		{Pattern: "POST /v1/reviews", Handler: h(c.post)},
 		{Pattern: "GET /v1/reviews", Handler: h(c.list)},
 		{Pattern: "GET /v1/reviews/{id}", Handler: h(c.one)},
+		{Pattern: "GET /v1/reviews/{id}/withheld", Handler: h(c.withheld)},
 		{Pattern: "GET /v1/insights/overview", Handler: h(c.overview)},
 		{Pattern: "GET /v1/insights/hotspots", Handler: h(c.hotspots)},
 		{Pattern: "GET /v1/insights/repos", Handler: h(c.repos)},
@@ -186,17 +187,35 @@ type Report struct {
 	Withheld json.RawMessage `json:"withheld,omitempty"`
 }
 
+// withheldPosted is one entry of the report's withheld list, as `-format json` prints it:
+// the finding's own fields, the check that dropped it and why.
+type withheldPosted struct {
+	Finding
+	By      string `json:"withheld_by"`
+	Reason  string `json:"reason"`
+	Revised string `json:"revised"`
+}
+
 // Review turns a submission into a review for the store.
 func (s Submission) Review(source string) Review {
-	withheld := 0
-	var w []json.RawMessage
-	if json.Unmarshal(s.Report.Withheld, &w) == nil {
-		withheld = len(w)
+	var entries []json.RawMessage
+	if json.Unmarshal(s.Report.Withheld, &entries) != nil {
+		entries = nil
+	}
+	// Each entry is read on its own, so one with a field of the wrong type is not
+	// counted as readable and does not take the others with it. The count is of every
+	// entry, read or not: it is how many findings were dropped.
+	var listed []WithheldFinding
+	for _, raw := range entries {
+		var p withheldPosted
+		if json.Unmarshal(raw, &p) == nil {
+			listed = append(listed, WithheldFinding(p))
+		}
 	}
 	return Review{
 		Repo: s.Repo, Ref: s.Ref, Commit: s.Commit, At: s.At,
 		Result: s.Report.Result, Complete: s.Report.Complete, Findings: s.Report.Findings,
-		Withheld: withheld, Source: source,
+		Withheld: len(entries), WithheldFindings: listed, Source: source,
 	}
 }
 
@@ -368,6 +387,29 @@ func (c *Component) one(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, rv)
+}
+
+// withheld answers one page of the findings a review raised and a later check dropped.
+func (c *Component) withheld(w http.ResponseWriter, r *http.Request) {
+	if _, ok := c.need(w, r, false); !ok {
+		return
+	}
+	p, err := parseList(r, withheldSorts)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	page, ok, err := c.store.Withheld(r.Context(), r.PathValue("id"), p)
+	if err != nil {
+		c.log.Error("insights: read what a review dropped", "error", err)
+		http.Error(w, "the findings could not be read", http.StatusInternalServerError)
+		return
+	}
+	if !ok {
+		http.Error(w, "no such review", http.StatusNotFound)
+		return
+	}
+	writeJSON(w, http.StatusOK, page)
 }
 
 func (c *Component) overview(w http.ResponseWriter, r *http.Request) {

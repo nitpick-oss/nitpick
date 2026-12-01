@@ -58,6 +58,29 @@ scrubbed of credential-shaped strings before it is stored, a review keeps at mos
 500 findings (the page says how many were dropped), and a path that leaves the
 repository is refused.
 
+### Findings that were not posted
+
+During a review the model raises findings, and later checks can drop some before they
+are posted: an expert that refutes one, a repository check that cannot confirm it, a
+filter below a confidence floor, or a check that agrees it is real but rates it below
+the repository's minimum severity. The report lists each of them with the check that
+dropped it and its reason, in `withheld`.
+
+The server keeps all of them, in their own table, `insights_withheld`, apart from the
+review. Every page that lists reviews reads the body of each review in its window, so
+the findings are not in it, and only the review's page reads them, a page at a time.
+A review carries two counts: `withheld`, how many were dropped, and `withheld_listed`,
+how many have their details kept. A finding that cannot be read (an unknown severity,
+or a path outside the repository) is counted and not kept, and does not cost the review.
+A review kept before this has a count and no details, and the page says so.
+
+`GET /v1/reviews/{id}/withheld` answers one page in the same envelope as the other
+lists, with a finding's own fields, `by` (the check) and `reason`, and `revised` when the
+check agreed it was real and rated it lower. It takes `page` and `page_size`, `sort`
+(`severity`, the default and most severe first, `path` or `title`), `order`, and `q`,
+which finds text in the path, the title or the check's name. A review that dropped
+nothing is an empty page, and one that does not exist is a 404.
+
 ## Size and retention
 
 There is no retention yet: every review stays in the table. A request reads the
@@ -67,7 +90,12 @@ the history. A review with the maximum 500 findings is about 1 to 2 MB, and a
 typical one is a few kilobytes. If the database cannot be read, a page is a 500
 and says so; it is never an empty dashboard, and a stored review that cannot be
 decoded fails the read for the same reason. To trim, delete rows from
-`insights_reviews` older than you want to keep.
+`insights_reviews` older than you want to keep, and then the findings that belonged to
+them:
+
+```sql
+DELETE FROM insights_withheld WHERE review_id NOT IN (SELECT id FROM insights_reviews);
+```
 
 A write token may post up to 8 MiB per request and there is no rate limit. Give
 write tokens only to CI jobs you trust. A review dated more than five minutes

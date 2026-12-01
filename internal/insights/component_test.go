@@ -104,6 +104,152 @@ func TestPostedReviewIsReadableBackWithItsFindingAndWithheldCount(t *testing.T) 
 	}
 }
 
+// The shape `nitpick review -format json` prints: the finding's own fields, the check that
+// dropped it and its reason, and fields the server does not keep.
+const withheldSubmission = `{"repo":"acme/api","commit":"abc1234","at":"2026-10-31T10:00:00Z",
+ "report":{"result":"clean","complete":true,"findings":[],
+  "withheld":[
+   {"path":"internal/indent/indent.go","line":80,"severity":"critical","class":"correctness","title":"shared[:n+1] panics",
+    "rationale":"the slice runs past the end","suggestion":"ignored","confidence":0.8,"withheld_by":"Correctness reviewer","reason":"n is bounded by len(shared) above","cited":"go-slice"},
+   {"path":"b.go","line":3,"severity":"error","class":"race","title":"unsynchronised write","withheld_by":"Security reviewer","reason":"real, but a hardening note","revised":"info"}]}}`
+
+func postWithheld(t *testing.T, ts *httptest.Server, submission string) string {
+	t.Helper()
+	code, body := do(t, "POST", ts.URL+"/v1/reviews", writeSecret, submission)
+	var made struct {
+		ID string `json:"id"`
+	}
+	if code != 201 || json.Unmarshal([]byte(body), &made) != nil || made.ID == "" {
+		t.Fatalf("%d %q", code, body)
+	}
+	return made.ID
+}
+
+func TestPostedWithheldFindingsAreReadPageByPageWithTheirCheckAndReason(t *testing.T) {
+	ts, _ := newHub(t)
+	id := postWithheld(t, ts, withheldSubmission)
+
+	// The review carries the two counts, and not the findings.
+	_, review := do(t, "GET", ts.URL+"/v1/reviews/"+id, readSecret, "")
+	var rv Review
+	if err := json.Unmarshal([]byte(review), &rv); err != nil {
+		t.Fatal(err)
+	}
+	if rv.Withheld != 2 || rv.WithheldListed != 2 {
+		t.Fatalf("counted %d, listed %d", rv.Withheld, rv.WithheldListed)
+	}
+	if strings.Contains(review, "Correctness reviewer") || strings.Contains(review, "withheld_findings") {
+		t.Errorf("the review carries what it dropped: %s", review)
+	}
+
+	code, got := do(t, "GET", ts.URL+"/v1/reviews/"+id+"/withheld", readSecret, "")
+	var page Paged[WithheldFinding]
+	if code != 200 || json.Unmarshal([]byte(got), &page) != nil {
+		t.Fatalf("%d %s", code, got)
+	}
+	if page.Total != 2 || page.Page != 1 || page.PageSize != 20 || page.Pages != 1 || len(page.Items) != 2 {
+		t.Fatalf("page = %+v", page)
+	}
+	one, two := page.Items[0], page.Items[1]
+	if one.Path != "internal/indent/indent.go" || one.Line != 80 || one.Severity != "critical" || one.By != "Correctness reviewer" || one.Reason != "n is bounded by len(shared) above" || one.Revised != "" {
+		t.Errorf("first = %+v", one)
+	}
+	if two.By != "Security reviewer" || two.Revised != "info" || two.Severity != "error" {
+		t.Errorf("second = %+v", two)
+	}
+	for _, field := range []string{"suggestion", "confidence", "cited"} {
+		if strings.Contains(got, `"`+field+`"`) {
+			t.Errorf("the page carries %q, which the server does not keep", field)
+		}
+	}
+}
+
+func TestTheWithheldRouteTakesTheSameParametersAsEveryOtherList(t *testing.T) {
+	ts, _ := newHub(t)
+	id := postWithheld(t, ts, withheldSubmission)
+	url := ts.URL + "/v1/reviews/" + id + "/withheld"
+	read := func(query string) Paged[WithheldFinding] {
+		t.Helper()
+		code, body := do(t, "GET", url+query, readSecret, "")
+		var page Paged[WithheldFinding]
+		if code != 200 || json.Unmarshal([]byte(body), &page) != nil {
+			t.Fatalf("%s: %d %s", query, code, body)
+		}
+		return page
+	}
+	if p := read("?page_size=1&page=2"); len(p.Items) != 1 || p.Items[0].By != "Security reviewer" || p.Total != 2 || p.Pages != 2 {
+		t.Errorf("page 2 of 1 = %+v", p)
+	}
+	if p := read("?page_size=1&page=3"); len(p.Items) != 0 || p.Total != 2 { // past the end: empty, with the true total
+		t.Errorf("past the end = %+v", p)
+	}
+	if p := read("?sort=severity&order=asc"); p.Items[0].Severity != "error" {
+		t.Errorf("least severe first = %+v", p.Items)
+	}
+	if p := read("?q=indent"); len(p.Items) != 1 || p.Total != 1 {
+		t.Errorf("a search = %+v", p)
+	}
+	for _, bad := range []string{"?page=0", "?page=x", "?page_size=0", "?page_size=101", "?sort=nonsense", "?order=up", "?q=" + strings.Repeat("x", 201)} {
+		if code, _ := do(t, "GET", url+bad, readSecret, ""); code != 400 {
+			t.Errorf("%s answered %d, want 400", bad, code)
+		}
+	}
+}
+
+func TestTheWithheldRouteNeedsAReadTokenAndSaysWhenThereIsNoSuchReview(t *testing.T) {
+	ts, _ := newHub(t)
+	id := postWithheld(t, ts, withheldSubmission)
+	if code, _ := do(t, "GET", ts.URL+"/v1/reviews/"+id+"/withheld", "", ""); code != 401 {
+		t.Errorf("no token: %d", code)
+	}
+	if code, _ := do(t, "GET", ts.URL+"/v1/reviews/"+id+"/withheld", "nope", ""); code != 401 {
+		t.Errorf("wrong token: %d", code)
+	}
+	if code, _ := do(t, "GET", ts.URL+"/v1/reviews/"+id+"/withheld", writeSecret, ""); code != 200 {
+		t.Errorf("a write token reads too: %d", code)
+	}
+	if code, _ := do(t, "GET", ts.URL+"/v1/reviews/"+strings.Repeat("0", 64)+"/withheld", readSecret, ""); code != 404 {
+		t.Errorf("a review that is not there: %d", code)
+	}
+}
+
+// A withheld entry with a field of the wrong type is one entry. It must not take the
+// others with it, and it still counts as a finding that was dropped.
+func TestOneUnreadableWithheldEntryDoesNotLoseTheOthers(t *testing.T) {
+	ts, _ := newHub(t)
+	id := postWithheld(t, ts, `{"repo":"acme/api","at":"2026-10-31T10:00:00Z","report":{"result":"clean","complete":true,"findings":[],
+	  "withheld":[{"path":"a.go","line":"not a number","severity":"error","title":"x","withheld_by":"c","reason":"r"},
+	              {"path":"b.go","line":2,"severity":"warning","title":"y","withheld_by":"c","reason":"r"}]}}`)
+	_, review := do(t, "GET", ts.URL+"/v1/reviews/"+id, readSecret, "")
+	var rv Review
+	if err := json.Unmarshal([]byte(review), &rv); err != nil {
+		t.Fatal(err)
+	}
+	if rv.Withheld != 2 || rv.WithheldListed != 1 {
+		t.Fatalf("counted %d, listed %d", rv.Withheld, rv.WithheldListed)
+	}
+	_, got := do(t, "GET", ts.URL+"/v1/reviews/"+id+"/withheld", readSecret, "")
+	var page Paged[WithheldFinding]
+	_ = json.Unmarshal([]byte(got), &page)
+	if len(page.Items) != 1 || page.Items[0].Path != "b.go" {
+		t.Fatalf("items = %+v", page.Items)
+	}
+}
+
+// The list is for the page of one review. A table of reviews carries the count and not
+// every dropped finding of every row.
+func TestAListOfReviewsCarriesTheWithheldCountAndNotTheFindings(t *testing.T) {
+	ts, _ := newHub(t)
+	_ = postWithheld(t, ts, withheldSubmission)
+	_, got := do(t, "GET", ts.URL+"/v1/reviews", readSecret, "")
+	if !strings.Contains(got, `"withheld":2`) {
+		t.Errorf("the row lacks the count: %s", got)
+	}
+	if strings.Contains(got, "withheld_findings") || strings.Contains(got, "Correctness reviewer") {
+		t.Errorf("the list carries the dropped findings: %s", got)
+	}
+}
+
 func TestPostRefusesBadInputWithTheRightStatus(t *testing.T) {
 	ts, _ := newHub(t)
 	for name, tc := range map[string]struct {
