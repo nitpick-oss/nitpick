@@ -623,8 +623,15 @@ func nothingReviewedNotice(report *Report) string {
 	b.WriteString("**Nothing in this change was reviewed.**\n" +
 		"Every changed file was set aside before the review began, so the absence of\n" +
 		"findings below says nothing about this change:\n")
-	for _, reason := range order {
+	for _, reason := range order[:min(len(order), maxReasonLines)] {
 		fmt.Fprintf(&b, "- %s: %d file(s)\n", inline(reason), counts[reason])
+	}
+	if len(order) > maxReasonLines {
+		rest := 0
+		for _, reason := range order[maxReasonLines:] {
+			rest += counts[reason]
+		}
+		b.WriteString(moreReasons(rest, len(order)-maxReasonLines))
 	}
 
 	return blockquote(b.String())
@@ -1145,7 +1152,7 @@ func groupByReason(skips []bundle.Skip, omit string) string {
 	}
 
 	var b strings.Builder
-	for _, reason := range order {
+	for _, reason := range order[:min(len(order), maxReasonLines)] {
 		all := byReason[reason]
 		shown := all
 		if len(shown) > maxPathsPerReason {
@@ -1161,7 +1168,28 @@ func groupByReason(skips []bundle.Skip, omit string) string {
 		}
 		fmt.Fprintf(&b, "- %s: %s\n", inline(reason), line)
 	}
+	if len(order) > maxReasonLines {
+		rest := 0
+		for _, reason := range order[maxReasonLines:] {
+			rest += len(byReason[reason])
+		}
+		b.WriteString(moreReasons(rest, len(order)-maxReasonLines))
+	}
 	return b.String()
+}
+
+// maxReasonLines bounds how many distinct reasons a skip list prints. The design packer
+// writes the task id and its rank into each reason, so a change cut by
+// review.max_design_tasks has one reason per task, thousands on a large change, and
+// maxPathsPerReason never applies to a reason with one path. GitHub cuts a review body
+// from the end and the engineering practices block is written last, so an unbounded
+// list removes the part that says why a check failed.
+const maxReasonLines = 20
+
+// moreReasons says how much a skip list stopped printing, so a bounded list is not read as
+// a complete one.
+func moreReasons(files, reasons int) string {
+	return fmt.Sprintf("- and %d more file(s) under %d other reason(s), not shown\n", files, reasons)
 }
 
 // budgetNote states what a spending ceiling changed, and returns "" when no
