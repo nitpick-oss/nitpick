@@ -37,6 +37,11 @@ review:
   # block its own PRs.
   fail_on: none
   min_severity: info
+  # The default of 24 is hit by nearly every code change here: a 2-file change
+  # yields 67 design tasks and an 8-file one 220, and the lowest ranked are
+  # reported as not reviewed. 100 roughly doubles the model input of a small
+  # change (50k to 79k tokens measured on a 2-file one) and covers most of them.
+  max_design_tasks: 100
   concurrency: 4
   # A clean completed review closes its own earlier threads and submits
   # APPROVE, so a green review check is also a green review disposition.
