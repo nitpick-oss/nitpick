@@ -1,0 +1,134 @@
+// Sample data for the mock hub. Every value is typed against the shapes the real
+// routes answer with (src/lib/types.ts), so a renamed or removed field is a compile
+// error here and not a page that quietly shows nothing.
+import type { Paged } from '../src/lib/api.ts'
+import type { AdminOptions, AuditEvent, Binding, FindingRow, Hotspot, MachineToken, Overview, OverviewTotals, RecordSummary, RecordView, RepoRow, Review, ReviewRow } from '../src/lib/types.ts'
+
+export const HOUR = 3_600_000
+export const DAY = 24 * HOUR
+
+/** What the server renders into the page for a signed-in administrator, with every component on. */
+export const session = {
+  name: 'Jordan',
+  provider: 'github',
+  roles: ['insights', 'authoritative', 'admin'],
+  components: ['insights', 'notary', 'access'],
+  csrf: 'mock',
+}
+
+export const adminOptions: AdminOptions = {
+  providers: ['github', 'gitlab'],
+  roles: ['insights', 'authoritative', 'admin'],
+  // The roles a token of each component may hold.
+  token_roles: { insights: ['write', 'read'], notary: ['read'] },
+}
+
+export const severities = ['critical', 'error', 'warning', 'info', 'nit']
+const classes = ['overflow', 'race', 'nil-deref', 'sql-injection', 'doc']
+const repos = ['acme/api', 'acme/web', 'acme/infra']
+const files = ['pkg/a.go', 'pkg/b.go', 'internal/store/db.go', 'cmd/server/main.go', 'web/src/app.tsx', 'deploy/chart/values.yaml']
+const titles = ['Unsynchronised write to a shared map', 'Mul overflows silently', 'Possible nil dereference', 'Query built from a string', 'Missing doc comment']
+
+/** Built from the clock when the server starts, so "3 minutes ago" is true when it is read. */
+export function build(now: number) {
+  const ago = (ms: number) => new Date(now - ms).toISOString()
+
+  const models = ['anthropic/claude-sonnet-5-5', 'deepseek/deepseek-v4.1-flash', 'z-ai/glm-5.3-flash', 'google/gemini-3.8-flash']
+  const records: RecordSummary[] = Array.from({ length: 64 }, (_, i) => ({
+    hash: (i + 1).toString(16).padStart(2, 'a').repeat(32).slice(0, 64),
+    created: ago(i * 1.5 * HOUR),
+    tool: i < 40 ? '3.0.0' : '2.9.1',
+    provider: 'openrouter',
+    model: models[i % models.length],
+    source: i % 3 === 0 ? 'github-action' : 'cli',
+    complete: i % 4 !== 3,
+    batches: 6 + i,
+    answers: i % 4 !== 3 ? 6 + i : 3,
+    clears: 0,
+  }))
+  const recordView = (r: RecordSummary): RecordView => ({
+    hash: r.hash, tool: r.tool, provider: r.provider, model: r.model, source: r.source, effort: 'low', complete: r.complete, created: r.created, clears: r.clears, cleared_by: [],
+    answers: [
+      { request: 'batch 1 of 3', slot: 'review', text: '{"findings":[{"path":"pkg/a.go","line":8,"title":"Sub can overflow"}]}', unusable: false },
+      { request: 'batch 2 of 3', slot: 'review', text: '{"findings":[]}', unusable: false },
+      { request: 'batch 3 of 3', slot: 'triage', text: 'not json', unusable: true },
+    ],
+  })
+
+  const findings: FindingRow[] = Array.from({ length: 23 }, (_, i) => ({
+    path: files[i % files.length],
+    line: 5 + ((i * 7) % 90),
+    severity: severities[i % severities.length],
+    class: classes[i % classes.length],
+    category: ['correctness', 'security', 'design', 'style'][i % 4],
+    title: titles[i % titles.length],
+    rationale: 'The value is written without a lock, so two goroutines can corrupt it.',
+    repo: repos[i % repos.length],
+    review_id: `rev-${100 + (i % 8)}`,
+    commit: 'a1b2c3d',
+    at: ago(i * 5 * HOUR),
+  }))
+  const reviews: ReviewRow[] = Array.from({ length: 12 }, (_, i) => ({
+    id: `rev-${100 + i}`,
+    repo: repos[i % repos.length],
+    ref: `refs/pull/${40 + i}/head`,
+    commit: ['a1b2c3d', 'b2c3d4e', 'c3d4e5f'][i % 3],
+    result: i % 5 === 4 ? 'incomplete' : i % 3 === 0 ? 'clean' : 'findings',
+    at: ago(i * 7 * HOUR),
+    complete: i % 5 !== 4,
+    findings: (i * 3) % 9,
+    errors: i % 3,
+    worst: severities[i % severities.length],
+    withheld: i % 4 === 0 ? 1 : 0,
+  }))
+  const reviewView = (r: ReviewRow): Review => ({ id: r.id, repo: r.repo, ref: r.ref, commit: r.commit, at: r.at, result: r.result, complete: r.complete, findings: findings.slice(0, 6), truncated: 0, withheld: r.withheld, source: 'github-action' })
+
+  const hotspots: Hotspot[] = files.map((path, i) => ({
+    repo: repos[i % repos.length], path, score: 90 - i * 11, findings: 14 - i * 2, recent: 6 - i, prior: 4,
+    worst: severities[i % severities.length], trend: (['up', 'down', 'flat'] as const)[i % 3], baseline: i === 5, delta: 3 - i, last: ago(i * 9 * HOUR),
+    spark: Array.from({ length: 14 }, (_, j) => ((i + 2) * (j + 1) * 7) % 9),
+  }))
+  const repoRows: RepoRow[] = repos.map((repo, i) => ({ repo, reviews: 14 - i * 3, findings: 41 - i * 12, errors: 7 - i * 2, last: ago(i * 6 * HOUR) }))
+
+  const totals = (n: number): OverviewTotals => ({
+    reviews: 12 * n, findings: 40 * n, errors: 6 * n, repos: 3, files: 30 * n, incomplete: 1, empty: false,
+    by_severity: { critical: n, error: 5 * n, warning: 14 * n, info: 12 * n, nit: 8 * n },
+    by_class: classes.slice(0, 4).map((label, i) => ({ label, n: 9 - i * 2 })),
+  })
+  const overview: Overview = {
+    overview: totals(2),
+    prior: totals(1),
+    series: Array.from({ length: 14 }, (_, i) => ({ day: new Date(now - (13 - i) * DAY).toISOString().slice(0, 10), reviews: 2 + (i % 4), findings: 3 + ((i * 5) % 11), errors: i % 3 })),
+  }
+
+  const bindings: Binding[] = [
+    { id: 1, provider: 'github', kind: 'user', selector: 'jdziat', role: 'admin', deny: false, created_by: 'jdziat', created_at: ago(9 * DAY) },
+    { id: 2, provider: 'github', kind: 'group', selector: 'nitpick-oss/maintainers', role: 'insights', deny: false, created_by: 'jdziat', created_at: ago(6 * DAY) },
+    { id: 3, provider: 'github', kind: 'user', selector: 'contractor-7', role: 'authoritative', deny: true, created_by: '', created_at: ago(2 * DAY) },
+    ...Array.from({ length: 44 }, (_, i): Binding => ({
+      id: 10 + i, provider: 'github', kind: i % 5 === 0 ? 'group' : 'user',
+      selector: i % 5 === 0 ? `nitpick-oss/team-${i}` : `contributor-${String(i).padStart(2, '0')}`,
+      role: adminOptions.roles[i % 3], deny: i % 11 === 0, created_by: 'jdziat', created_at: ago((10 + i) * DAY),
+    })),
+  ]
+
+  const tokens: MachineToken[] = [
+    { id: 1, component: 'insights', name: 'github-ci', role: 'write', hint: 'aB3x', created_by: 'github:jdziat', created_at: ago(20 * DAY), expires_at: null, last_used_at: ago(2 * HOUR) },
+    { id: 2, component: 'notary', name: 'nightly-replay', role: 'read', hint: 'Zq81', created_by: 'github:jdziat', created_at: ago(12 * DAY), expires_at: new Date(now + 18 * DAY).toISOString(), last_used_at: ago(DAY) },
+    { id: 3, component: 'insights', name: 'old-runner', role: 'read', hint: 'k0Pw', created_by: 'github:octocat', created_at: ago(120 * DAY), expires_at: ago(30 * DAY), last_used_at: ago(45 * DAY) },
+    ...Array.from({ length: 21 }, (_, i): MachineToken => ({
+      id: 10 + i, component: i % 3 === 0 ? 'notary' : 'insights', name: `runner-${String(i).padStart(2, '0')}`, role: i % 3 === 0 ? 'read' : 'write',
+      hint: `x${String(i).padStart(3, '0')}`, created_by: 'github:jdziat', created_at: ago((10 + i) * DAY), expires_at: i % 4 === 0 ? new Date(now + (5 + i) * DAY).toISOString() : null, last_used_at: i % 2 === 0 ? ago(i * HOUR) : null,
+    })),
+  ]
+
+  const audit: AuditEvent[] = Array.from({ length: 60 }, (_, i) => ({
+    id: 1000 - i, at: ago(i * 3 * HOUR), actor: i % 4 === 0 ? 'jdziat' : 'octocat', action: ['sign_in', 'binding.create', 'binding.delete', 'sign_out'][i % 4],
+    target: i % 4 === 0 ? 'github:jdziat' : 'github:user:octocat', outcome: i % 7 === 0 ? 'denied' : 'ok', detail: i % 7 === 0 ? 'no matching rule' : '',
+  }))
+
+  return { records, recordView, findings, reviews, reviewView, hotspots, repoRows, overview, bindings, tokens, audit, repos, classes }
+}
+
+export type Fixtures = ReturnType<typeof build>
+export type { Paged }

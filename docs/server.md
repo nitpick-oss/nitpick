@@ -113,6 +113,20 @@ A plain `go build` skips it. The server it produces starts and serves its
 components, and the UI pages say that the UI was not built. Node 24 is needed only
 to build; the binary has no Node dependency.
 
+### Working on the UI
+
+`npm run mock`, run in `ui/`, starts the UI on sample data with no server and no
+database. It signs in as an administrator with every role and answers each route the
+pages call, from `ui/dev/routes.ts`. Open the address it prints, which ends in
+`/ui/`. A page you edit reloads at once. A binding you add on the Access page lasts
+until the mock stops.
+
+The sample data is typed against `ui/src/lib/types.ts`, so a renamed field fails
+`npm run typecheck`. A test in `ui/dev/routes.test.ts` fails if a page calls a route
+the mock does not answer, or checks a role or component its session lacks. The mock
+runs under `vite` only.
+Nothing in `ui/dev/` is part of `npm run build` or of the binary.
+
 The server sends a strict Content-Security-Policy: scripts, styles, fonts and
 images come from the server itself, and nothing is inline. The build checks its
 own output against that and fails on a `data:` URL or a file from another origin.

@@ -1,0 +1,158 @@
+// The mock hub's API: a pure function from a request to the answer the real server
+// would give, over the sample data in fixtures.ts. Nothing here touches the network
+// or the clock except through createMock's argument, so tests can run it directly.
+import type { Paged } from '../src/lib/api.ts'
+import type { AdminOptions, AuditEvent, Binding, Effective, MachineToken } from '../src/lib/types.ts'
+import { adminOptions, build, severities } from './fixtures.ts'
+
+export type Reply = { status: number; body: unknown }
+
+const ok = (body: unknown): Reply => ({ status: 200, body })
+
+/** Higher is worse, so a descending sort by severity puts the worst first. */
+const weight = (severity: string) => severities.length - (severities.indexOf(severity) === -1 ? severities.length : severities.indexOf(severity))
+
+const textOf = (row: object) =>
+  Object.values(row)
+    .filter((v) => typeof v === 'string')
+    .join(' ')
+    .toLowerCase()
+
+/** The page the request names, with the counts the real list routes answer with. */
+function paged<T>(rows: T[], q: URLSearchParams): Paged<T> {
+  const size = Math.max(1, Number(q.get('page_size')) || 20)
+  const pages = Math.max(1, Math.ceil(rows.length / size))
+  const page = Math.max(1, Number(q.get('page')) || 1)
+  return { items: rows.slice((page - 1) * size, page * size), total: rows.length, page, page_size: size, pages }
+}
+
+/**
+ * Orders rows by the field the request names. A name that is not a field of the row
+ * leaves the order alone, as the real server would reject it and the UI never sends one.
+ */
+function ordered<T extends object>(rows: T[], q: URLSearchParams): T[] {
+  const key = q.get('sort')
+  if (!key || !rows.length || !(key in rows[0])) return rows
+  const value = (r: T) => {
+    const v = (r as Record<string, unknown>)[key]
+    return key === 'severity' || key === 'worst' ? weight(String(v)) : (v as string | number)
+  }
+  const dir = q.get('order') === 'asc' ? 1 : -1
+  return [...rows].sort((a, b) => (value(a) < value(b) ? -1 : value(a) > value(b) ? 1 : 0) * dir)
+}
+
+const hasText = <T extends object>(rows: T[], q: URLSearchParams) => {
+  const needle = (q.get('q') ?? '').trim().toLowerCase()
+  return needle ? rows.filter((r) => textOf(r).includes(needle)) : rows
+}
+const inRepo = <T extends { repo: string }>(rows: T[], q: URLSearchParams) => (q.get('repo') ? rows.filter((r) => r.repo === q.get('repo')) : rows)
+
+/** Rows at least as severe as the floor the request names. */
+const atLeast = <T>(rows: T[], q: URLSearchParams, of: (r: T) => string) => {
+  const floor = q.get('min_severity')
+  return floor ? rows.filter((r) => weight(of(r)) >= weight(floor)) : rows
+}
+
+export function createMock(now = Date.now()) {
+  const f = build(now)
+  const bindings = [...f.bindings]
+  let nextBinding = Math.max(...bindings.map((b) => b.id)) + 1
+  const tokens = [...f.tokens]
+  let nextToken = Math.max(...tokens.map((t) => t.id)) + 1
+
+  function answer(method: string, url: URL, body: unknown): Reply | undefined {
+    const p = url.pathname
+    const q = url.searchParams
+
+    if (method === 'GET') {
+      if (p === '/v1/insights/overview') return ok(f.overview)
+      if (p === '/v1/insights/facets') return ok({ repos: f.repos, classes: f.classes, severities })
+      if (p === '/v1/insights/hotspots') {
+        const rows = atLeast(inRepo(hasText(f.hotspots, q), q), q, (r) => r.worst).filter((r) => !q.get('trend') || r.trend === q.get('trend'))
+        return ok(paged(ordered(rows, q), q))
+      }
+      if (p === '/v1/insights/findings') {
+        let rows = atLeast(inRepo(hasText(f.findings, q), q), q, (r) => r.severity)
+        if (q.get('path')) rows = rows.filter((r) => r.path === q.get('path'))
+        if (q.get('class')) rows = rows.filter((r) => r.class === q.get('class'))
+        return ok(paged(ordered(rows, q), q))
+      }
+      if (p === '/v1/insights/repos') return ok(paged(ordered(hasText(f.repoRows, q), q), q))
+      if (p === '/v1/reviews') {
+        const complete = q.get('complete')
+        const rows = inRepo(hasText(f.reviews, q), q).filter((r) => !complete || String(r.complete) === complete)
+        return ok(paged(ordered(rows, q), q))
+      }
+      if (p.startsWith('/v1/reviews/')) {
+        const id = decodeURIComponent(p.slice('/v1/reviews/'.length))
+        const row = f.reviews.find((r) => r.id === id)
+        return row ? ok(f.reviewView(row)) : { status: 404, body: { error: `no review ${id}` } }
+      }
+
+      // Newest first. The cursor is the index of the first record of the next page, as the real one is opaque.
+      if (p === '/v1/records/view') {
+        const limit = Number(q.get('limit')) || 50
+        const from = Number(q.get('cursor')) || 0
+        const rows = f.records.filter((r) => (!q.get('model') || r.model === q.get('model')) && (!q.get('version') || r.tool === q.get('version')))
+        return ok({ records: rows.slice(from, from + limit), next_cursor: from + limit < rows.length ? String(from + limit) : '' })
+      }
+      if (p.startsWith('/v1/records/view/')) {
+        const hash = decodeURIComponent(p.slice('/v1/records/view/'.length))
+        const row = f.records.find((r) => r.hash === hash)
+        return row ? ok(f.recordView(row)) : { status: 404, body: { error: `no record ${hash}` } }
+      }
+
+      if (p === '/v1/admin/bindings') return ok({ bindings })
+      if (p === '/v1/admin/tokens') return ok({ tokens })
+      if (p === '/v1/admin/options') return ok(adminOptions satisfies AdminOptions)
+      if (p === '/v1/admin/effective') {
+        const effective: Effective = { provider: q.get('provider') ?? '', subject: q.get('subject') ?? '', groups: q.getAll('group'), roles: ['insights'] }
+        return ok(effective)
+      }
+      // Newest first. `before` is an id, and `next` is the id to ask `before` for the page after this one, zero at the end.
+      if (p === '/v1/admin/audit') {
+        const before = Number(q.get('before')) || Infinity
+        const limit = Number(q.get('limit')) || 50
+        const rows = f.audit.filter((e: AuditEvent) => e.id < before && (!q.get('actor') || e.actor === q.get('actor')) && (!q.get('action') || e.action === q.get('action')))
+        const events = rows.slice(0, limit)
+        return ok({ events, next: rows.length > limit ? events[events.length - 1].id : 0 })
+      }
+    }
+
+    // One binding for each role the request names, as the real route makes them.
+    if (method === 'POST' && p === '/v1/admin/bindings') {
+      const b = (body ?? {}) as { provider?: string; kind?: Binding['kind']; selector?: string; roles?: string[]; deny?: boolean }
+      for (const role of b.roles ?? []) {
+        bindings.push({ id: nextBinding++, provider: b.provider ?? 'github', kind: b.kind ?? 'user', selector: b.selector ?? '', role, deny: Boolean(b.deny), created_by: 'Jordan', created_at: new Date(now).toISOString() })
+      }
+      return { status: 204, body: undefined }
+    }
+    // The secret is shown once, when the token is made, and the list keeps only the end of it.
+    if (method === 'POST' && p === '/v1/admin/tokens') {
+      const b = (body ?? {}) as { component?: string; name?: string; role?: string; expires_in_days?: number }
+      const secret = `mock-secret-${nextToken}-${(b.name ?? 'token').replace(/\W+/g, '-')}`
+      const days = Number(b.expires_in_days) || 0
+      const token: MachineToken = {
+        id: nextToken++, component: b.component ?? '', name: b.name ?? '', role: b.role ?? '', hint: secret.slice(-4), created_by: 'Jordan',
+        created_at: new Date(now).toISOString(), expires_at: days > 0 ? new Date(now + days * 86_400_000).toISOString() : null, last_used_at: null,
+      }
+      tokens.push(token)
+      return { status: 201, body: { token, secret } }
+    }
+    if (method === 'DELETE' && p.startsWith('/v1/admin/tokens/')) {
+      const i = tokens.findIndex((x) => x.id === Number(p.slice('/v1/admin/tokens/'.length)))
+      if (i < 0) return { status: 404, body: { error: 'no such token' } }
+      tokens.splice(i, 1)
+      return { status: 204, body: undefined }
+    }
+    if (method === 'DELETE' && p.startsWith('/v1/admin/bindings/')) {
+      const i = bindings.findIndex((x) => x.id === Number(p.slice('/v1/admin/bindings/'.length)))
+      if (i < 0) return { status: 404, body: { error: 'no such binding' } }
+      bindings.splice(i, 1)
+      return { status: 204, body: undefined }
+    }
+    return undefined
+  }
+
+  return { answer, fixtures: f }
+}

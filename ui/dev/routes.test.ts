@@ -1,0 +1,264 @@
+import { readdirSync, readFileSync } from 'node:fs'
+import path from 'node:path'
+import { describe, expect, it } from 'vitest'
+import type { Paged } from '../src/lib/api.ts'
+import type { AuditEvent, Binding, FindingRow, MachineToken, RecordSummary, ReviewRow } from '../src/lib/types.ts'
+import { session } from './fixtures.ts'
+import { createMock } from './routes.ts'
+
+const NOW = Date.UTC(2026, 11, 1)
+const get = (mock: ReturnType<typeof createMock>, target: string) => {
+  const reply = mock.answer('GET', new URL(target, 'http://mock'), undefined)
+  if (!reply) throw new Error(`the mock does not answer GET ${target}`)
+  return reply.body
+}
+
+/** The source files of the app, tests aside: what the pages ask for. */
+function sources(dir = path.resolve(import.meta.dirname, '../src')): string[] {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
+    const full = path.join(dir, e.name)
+    if (e.isDirectory()) return sources(full)
+    return /\.(ts|tsx)$/.test(e.name) && !/\.test\./.test(e.name) ? [readFileSync(full, 'utf8')] : []
+  })
+}
+const code = sources().join('\n')
+
+describe('what the app asks for', () => {
+  // The mock is a copy of an API. A page that starts calling a route the mock has never
+  // heard of must fail here, and not show an empty table that looks like data.
+  it('is answered for every API path the pages use', () => {
+    const paths = [...new Set([...code.matchAll(/['"`](\/v1\/[^'"`?\s]*)/g)].map((m) => m[1].replace(/\$\{[^}]*\}/g, 'x')))]
+    // Rule 10: a scan that found nothing would pass and say nothing.
+    expect(paths.length).toBeGreaterThanOrEqual(12)
+
+    const mock = createMock(NOW)
+    const unanswered = paths.filter((p) => !['GET', 'POST', 'DELETE'].some((m) => mock.answer(m, new URL(p, 'http://mock'), {}) !== undefined))
+    expect(unanswered).toEqual([])
+  })
+
+  // The sidebar hides a page from an account without its component and role, so a mock
+  // session that lacks one would hide a page with no error anywhere.
+  it('is given every role and component the pages check', () => {
+    const components = [...new Set([...code.matchAll(/hasComponent\('([\w-]+)'\)/g)].map((m) => m[1]))]
+    const roles = [...new Set([...code.matchAll(/hasRole\('([\w-]+)'\)/g)].map((m) => m[1]))]
+    expect(components.length).toBeGreaterThan(0)
+    expect(roles.length).toBeGreaterThan(0)
+    expect(components.filter((c) => !session.components.includes(c))).toEqual([])
+    expect(roles.filter((r) => !session.roles.includes(r))).toEqual([])
+  })
+
+  it('says nothing for a route it has no data for, and for the right route with the wrong method', () => {
+    const mock = createMock(NOW)
+    expect(mock.answer('GET', new URL('/v1/nope', 'http://mock'), undefined)).toBeUndefined()
+    expect(mock.answer('POST', new URL('/v1/insights/overview', 'http://mock'), {})).toBeUndefined()
+    expect(mock.answer('GET', new URL('/ui/insights', 'http://mock'), undefined)).toBeUndefined()
+  })
+})
+
+describe('the numbered lists', () => {
+  const mock = createMock(NOW)
+
+  it('page the rows and say how many there are', () => {
+    const third = get(mock, '/v1/insights/findings?page=3&page_size=10') as Paged<FindingRow>
+    expect(third).toMatchObject({ total: 23, page: 3, page_size: 10, pages: 3 })
+    expect(third.items).toHaveLength(3)
+    const all = [1, 2, 3].flatMap((n) => (get(mock, `/v1/insights/findings?page=${n}&page_size=10`) as Paged<FindingRow>).items)
+    expect(new Set(all.map((r) => `${r.path}:${r.line}:${r.at}`)).size).toBe(23) // each row once
+  })
+
+  it('order by the field named, worst first for severity, and leave a field it does not know alone', () => {
+    const first = (q: string) => (get(mock, `/v1/insights/findings?page_size=100&${q}`) as Paged<FindingRow>).items
+    expect(first('sort=severity&order=desc')[0].severity).toBe('critical')
+    expect(first('sort=severity&order=asc')[0].severity).toBe('nit')
+    expect(first('sort=at&order=asc')[0].at < first('sort=at&order=desc')[0].at).toBe(true)
+    expect(first('sort=no-such-field&order=asc')).toEqual(first(''))
+  })
+
+  it('narrow by the filters the pages send', () => {
+    const rows = (q: string) => (get(mock, `/v1/insights/findings?page_size=100&${q}`) as Paged<FindingRow>).items
+    expect(rows('min_severity=error').every((r) => ['critical', 'error'].includes(r.severity))).toBe(true)
+    expect(rows('min_severity=error').length).toBeGreaterThan(0)
+    expect(rows('class=race').every((r) => r.class === 'race')).toBe(true)
+    expect(rows('repo=acme/web').every((r) => r.repo === 'acme/web')).toBe(true)
+    expect(rows('path=pkg/a.go').every((r) => r.path === 'pkg/a.go')).toBe(true)
+    expect(rows('q=nil%20dereference').every((r) => r.title.toLowerCase().includes('nil dereference'))).toBe(true)
+    expect(rows('q=nil%20dereference').length).toBeGreaterThan(0)
+    expect(rows('q=nothing-matches-this')).toEqual([]) // Rule 10: an empty answer, for the right reason
+  })
+
+  it('split reviews by whether they finished, and hotspots by trend', () => {
+    const reviews = (c: string) => (get(mock, `/v1/reviews?page_size=100&complete=${c}`) as Paged<ReviewRow>).items
+    expect(reviews('true').length + reviews('false').length).toBe(12)
+    expect(reviews('false').every((r) => !r.complete) && reviews('false').length > 0).toBe(true)
+    const up = get(mock, '/v1/insights/hotspots?page_size=100&trend=up') as Paged<{ trend: string }>
+    expect(up.items.length).toBeGreaterThan(0)
+    expect(up.items.every((h) => h.trend === 'up')).toBe(true)
+  })
+})
+
+describe('the notary', () => {
+  const mock = createMock(NOW)
+  /** Every record the cursor reaches, and how many requests it took. */
+  const walkPages = (q: string) => {
+    const seen: RecordSummary[] = []
+    let cursor = ''
+    for (let pages = 1; pages <= 50; pages++) {
+      const page = get(mock, `/v1/records/view?${q}${cursor ? `&cursor=${cursor}` : ''}`) as { records: RecordSummary[]; next_cursor: string }
+      seen.push(...page.records)
+      if (!page.next_cursor) return { seen, pages }
+      cursor = page.next_cursor
+    }
+    throw new Error('the cursor never ended')
+  }
+  const walk = (q: string) => walkPages(q).seen
+
+  // The cursor must reach every record once and then end, or Records pages are decorative.
+  it('hands out a cursor that visits every record exactly once, newest first, and ends', () => {
+    const all = walk('limit=20')
+    expect(all).toHaveLength(64)
+    expect(new Set(all.map((r) => r.hash)).size).toBe(64)
+    expect(all.map((r) => r.created)).toEqual(all.map((r) => r.created).sort().reverse())
+    expect((get(mock, '/v1/records/view?limit=20&cursor=60') as { next_cursor: string }).next_cursor).toBe('')
+  })
+
+  // The last page must say it is the last. A walk that ends on an extra empty page would
+  // pass the test above, and the pager would offer a Next that opens nothing.
+  it('says the last page is the last, including when the records fill it exactly', () => {
+    expect(walkPages('limit=20').pages).toBe(4) // 20, 20, 20, 4
+    expect(walkPages('limit=16').pages).toBe(4) // 16 x 4 with nothing left over
+    expect(walkPages('limit=64').pages).toBe(1)
+  })
+
+  it('applies the filters before it pages, so the pages of a filter are that filter all through', () => {
+    const one = walk('limit=5&model=google/gemini-3.8-flash')
+    expect(one.length).toBeGreaterThan(5) // more than one page of it, so the cursor was needed
+    expect(one.every((r) => r.model === 'google/gemini-3.8-flash')).toBe(true)
+    expect(walk('limit=5&version=2.9.1').every((r) => r.tool === '2.9.1')).toBe(true)
+  })
+
+  it('answers one record by its hash, and says so for one that is not there', () => {
+    const [first] = walk('limit=5')
+    expect(get(mock, `/v1/records/view/${first.hash}`)).toMatchObject({ hash: first.hash, model: first.model })
+    expect(mock.answer('GET', new URL('/v1/records/view/zzz', 'http://mock'), undefined)?.status).toBe(404)
+  })
+})
+
+describe('the audit log', () => {
+  const mock = createMock(NOW)
+  /** Every event the cursor reaches, and how many requests it took. */
+  const walkPages = (q: string) => {
+    const seen: AuditEvent[] = []
+    let before = 0
+    for (let pages = 1; pages <= 50; pages++) {
+      const page = get(mock, `/v1/admin/audit?${q}${before ? `&before=${before}` : ''}`) as { events: AuditEvent[]; next: number }
+      expect(typeof page.next).toBe('number') // the page reads a missing or textual cursor as a failure
+      seen.push(...page.events)
+      if (page.next === 0) return { seen, pages }
+      before = page.next
+    }
+    throw new Error('the cursor never ended')
+  }
+  const walk = (q: string) => walkPages(q).seen
+
+  it('hands out ids that walk back through every event once, newest first, and end at zero', () => {
+    const all = walk('limit=25')
+    expect(all).toHaveLength(60)
+    expect(all.map((e) => e.id)).toEqual(all.map((e) => e.id).sort((a, b) => b - a))
+    expect(new Set(all.map((e) => e.id)).size).toBe(60)
+  })
+
+  it('says the last page is the last, including when the events fill it exactly', () => {
+    expect(walkPages('limit=25').pages).toBe(3) // 25, 25, 10
+    expect(walkPages('limit=20').pages).toBe(3) // 20 x 3 with nothing left over
+    expect(walkPages('limit=60').pages).toBe(1)
+  })
+
+  it('filters by who and by what, exactly', () => {
+    const who = walk('limit=7&actor=jdziat')
+    expect(who.length).toBeGreaterThan(7)
+    expect(who.every((e) => e.actor === 'jdziat')).toBe(true)
+    expect(walk('limit=50&action=sign_out').every((e) => e.action === 'sign_out')).toBe(true)
+    expect(walk('limit=50&actor=nobody')).toEqual([]) // Rule 10: no events, for the right reason
+  })
+})
+
+describe('the access page', () => {
+  const post = (mock: ReturnType<typeof createMock>, body: object) => mock.answer('POST', new URL('/v1/admin/bindings', 'http://mock'), body)
+  const list = (mock: ReturnType<typeof createMock>) => (get(mock, '/v1/admin/bindings') as { bindings: Binding[] }).bindings
+
+  it('makes one binding for each role a request names, as the real route does', () => {
+    const mock = createMock(NOW)
+    const before = list(mock).length
+    expect(post(mock, { provider: 'github', kind: 'group', selector: 'eng', roles: ['insights', 'admin'], deny: true })?.status).toBe(204)
+    const added = list(mock).slice(before)
+    expect(added.map((b) => b.role)).toEqual(['insights', 'admin'])
+    expect(added.every((b) => b.selector === 'eng' && b.kind === 'group' && b.deny)).toBe(true)
+    expect(new Set(list(mock).map((b) => b.id)).size).toBe(list(mock).length) // no id twice
+  })
+
+  it('removes the binding named, says so for one that is not there, and keeps each server its own', () => {
+    const mock = createMock(NOW)
+    const other = createMock(NOW)
+    const count = list(mock).length
+    expect(mock.answer('DELETE', new URL('/v1/admin/bindings/1', 'http://mock'), undefined)?.status).toBe(204)
+    expect(list(mock)).toHaveLength(count - 1)
+    expect(list(mock).some((b) => b.id === 1)).toBe(false)
+    expect(mock.answer('DELETE', new URL('/v1/admin/bindings/1', 'http://mock'), undefined)?.status).toBe(404)
+    expect(list(other)).toHaveLength(count) // a change to one is not a change to the other
+  })
+
+  it('answers a lookup with the groups it was given', () => {
+    const answer = get(createMock(NOW), '/v1/admin/effective?provider=github&subject=octocat&group=eng&group=ops')
+    expect(answer).toMatchObject({ provider: 'github', subject: 'octocat', groups: ['eng', 'ops'] })
+  })
+})
+
+describe('the tokens page', () => {
+  const make = (mock: ReturnType<typeof createMock>, body: object) => mock.answer('POST', new URL('/v1/admin/tokens', 'http://mock'), body)
+  const list = (mock: ReturnType<typeof createMock>) => (get(mock, '/v1/admin/tokens') as { tokens: MachineToken[] }).tokens
+
+  it('offers the roles each component may give a token, so the form has something to choose', () => {
+    const options = get(createMock(NOW), '/v1/admin/options') as { token_roles: Record<string, string[]> }
+    expect(Object.keys(options.token_roles).length).toBeGreaterThan(0)
+    expect(Object.values(options.token_roles).every((roles) => roles.length > 0)).toBe(true)
+  })
+
+  it('makes a token, shows its secret once, and lists it with only the end of that secret', () => {
+    const mock = createMock(NOW)
+    const before = list(mock).length
+    const reply = make(mock, { component: 'insights', name: 'deploy bot', role: 'write', expires_in_days: 30 })
+    const made = reply?.body as { token: MachineToken; secret: string }
+    expect(reply?.status).toBe(201)
+    expect(made.token).toMatchObject({ component: 'insights', name: 'deploy bot', role: 'write', last_used_at: null })
+    expect(made.token.expires_at).toBe(new Date(NOW + 30 * 86_400_000).toISOString())
+    expect(made.secret.endsWith(made.token.hint)).toBe(true)
+    expect(JSON.stringify(list(mock))).not.toContain(made.secret) // the list never carries the secret
+    expect(list(mock)).toHaveLength(before + 1)
+    expect(new Set(list(mock).map((t) => t.id)).size).toBe(list(mock).length)
+  })
+
+  it('makes a token that never expires when no days are given', () => {
+    const made = make(createMock(NOW), { component: 'notary', name: 'x', role: 'read', expires_in_days: 0 })?.body as { token: MachineToken }
+    expect(made.token.expires_at).toBeNull()
+  })
+
+  it('revokes the token named, says so for one that is not there, and keeps each server its own', () => {
+    const mock = createMock(NOW)
+    const other = createMock(NOW)
+    const count = list(mock).length
+    expect(mock.answer('DELETE', new URL('/v1/admin/tokens/1', 'http://mock'), undefined)?.status).toBe(204)
+    expect(list(mock).some((t) => t.id === 1)).toBe(false)
+    expect(mock.answer('DELETE', new URL('/v1/admin/tokens/1', 'http://mock'), undefined)?.status).toBe(404)
+    expect(list(other)).toHaveLength(count)
+  })
+
+  // The page shows an expired token, a never-expiring one and a used one differently.
+  it('has tokens in each of those states, so every state of the table can be seen', () => {
+    const tokens = list(createMock(NOW))
+    expect(tokens.some((t) => t.expires_at === null)).toBe(true)
+    expect(tokens.some((t) => t.expires_at !== null && Date.parse(t.expires_at) < NOW)).toBe(true)
+    expect(tokens.some((t) => t.expires_at !== null && Date.parse(t.expires_at) > NOW)).toBe(true)
+    expect(tokens.some((t) => t.last_used_at === null)).toBe(true)
+    expect(tokens.some((t) => t.last_used_at !== null)).toBe(true)
+  })
+})
