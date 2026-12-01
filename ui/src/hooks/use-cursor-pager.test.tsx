@@ -63,6 +63,18 @@ describe('useCursorPager, with its position in the address', () => {
     expect(result.current.search).toBe('?cursor=zzz&page=5') // it did nothing
   })
 
+  // The page opened by a link has no record of how it was reached, but once the reader
+  // goes forward from it, the way back to it is known: it is the cursor in the address.
+  it('can go back to a page opened by a link after going forward from it', () => {
+    const { result } = url('/notary?cursor=zzz&page=5')
+    act(() => result.current.pager.controls('c6', 20).onNext())
+    expect(result.current.search).toBe('?cursor=c6&page=6')
+    expect(result.current.pager.controls(undefined, 20).canPrevious).toBe(true)
+    act(() => result.current.pager.controls(undefined, 20).onPrevious())
+    expect(result.current.search).toBe('?cursor=zzz&page=5') // the page the link opened
+    expect(result.current.pager.controls('c6', 20).canPrevious).toBe(false) // and still no way back from it
+  })
+
   it('has a Previous for page 2 of a link, since the page before it is the first', () => {
     const { result } = url('/notary?cursor=zzz&page=2')
     expect(result.current.pager.controls(undefined, 20).canPrevious).toBe(true)

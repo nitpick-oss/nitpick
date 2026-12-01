@@ -10,6 +10,9 @@ export function useLocalPages<T>(all: T[], defaultSize = 20) {
   const [pageSize, setPageSize] = useState(defaultSize)
   const pages = Math.max(1, Math.ceil(all.length / pageSize))
   const page = Math.min(pageNo, pages)
+  // Commit the clamp. Held in state as the out-of-range number, the reader would see page 1
+  // after the list shrank and be sent back to the old page the next time it grew.
+  if (pageNo !== page) setPageNo(page)
   return {
     rows: all.slice((page - 1) * pageSize, page * pageSize),
     // Everything a Pagination takes, so a page spreads it on and keeps no paging state of its own.

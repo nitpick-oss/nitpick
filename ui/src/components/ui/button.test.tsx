@@ -27,14 +27,21 @@ describe('LinkButton', () => {
     expect([...error.mock.calls, ...warn.mock.calls]).toEqual([])
   })
 
-  it('wears the same classes as the button of the same variant and size', () => {
-    render(
-      <MemoryRouter>
-        <Button variant="outline" size="sm">Save</Button>
-        <LinkButton to="/x" variant="outline" size="sm">Go</LinkButton>
-      </MemoryRouter>,
-    )
-    const classes = (el: HTMLElement) => el.className.split(' ').filter((c) => c.startsWith('h-') || c.startsWith('border') || c.startsWith('px-'))
-    expect(classes(screen.getByRole('link', { name: 'Go' }))).toEqual(classes(screen.getByRole('button', { name: 'Save' })))
+  // A link styled as a button must look like the button of the same variant and size, in
+  // every class: colours, hover and focus states as well as the size. The two are built
+  // from one set of variants, and this holds them to it.
+  it.each(['default', 'outline', 'secondary', 'ghost', 'destructive', 'link'] as const)('wears every class of the %s button, at every size', (variant) => {
+    for (const size of ['default', 'xs', 'sm', 'lg', 'icon', 'icon-xs', 'icon-sm', 'icon-lg'] as const) {
+      const { unmount } = render(
+        <MemoryRouter>
+          <Button variant={variant} size={size}>Save</Button>
+          <LinkButton to="/x" variant={variant} size={size}>Go</LinkButton>
+        </MemoryRouter>,
+      )
+      const button = screen.getByRole('button', { name: 'Save' }).className
+      expect(button.length).toBeGreaterThan(40) // a real set of classes, not two empty strings that agree
+      expect(screen.getByRole('link', { name: 'Go' }).className).toBe(button)
+      unmount()
+    }
   })
 })

@@ -50,7 +50,8 @@ export function useLocalCursorStore(defaultSize: number): CursorStore {
  * Turns a cursor list's position into the controls of a pager. The server gives a way
  * forward and nothing back, so the cursor that opened each page is remembered as the
  * reader goes, and Previous is offered only for a page whose cursor is known. A page
- * reached by a link has no such memory, and its Previous is off while First still works.
+ * reached by a link has no such memory, so its own Previous is off while First still
+ * works, until the reader goes forward from it and can come back.
  *
  * A cursor opens a page of one list at one size, so each is remembered under the list's
  * key and the size as well as the page. A filter or a new size then needs no clearing:
@@ -75,7 +76,10 @@ export function useCursorPager(store: CursorStore, listKey = '') {
       onPrevious: () => before !== undefined && go(before, page - 1),
       onNext: () => {
         if (!next) return
-        setOpened((o) => ({ ...o, [at(page + 1)]: next }))
+        // The page being left is remembered as well as the one reached. A page opened by a
+        // link has no record of how it was reached, but its own cursor is in hand here, and
+        // it is what Previous needs once the reader has gone forward from it.
+        setOpened((o) => ({ ...o, [at(page)]: cursor, [at(page + 1)]: next }))
         go(next, page + 1)
       },
       onPageSize: setPageSize,

@@ -29,6 +29,15 @@ describe('useLocalPages', () => {
     expect(result.current.rows).toEqual(rows(20))
   })
 
+  it('stays where the clamp put it when the list grows again, and does not return to the page it left', () => {
+    const { result, rerender } = renderHook(({ n }) => useLocalPages(rows(n), 20), { initialProps: { n: 21 } })
+    act(() => result.current.controls.onPage(2))
+    rerender({ n: 20 }) // page 2 is gone, and the reader is on page 1
+    rerender({ n: 45 }) // and the list grows past two pages again
+    expect(result.current.controls.page).toBe(1)
+    expect(result.current.rows).toEqual(rows(20))
+  })
+
   it('starts again from the first page when the size changes', () => {
     const { result } = renderHook(() => useLocalPages(rows(47), 20))
     act(() => result.current.controls.onPage(3))
