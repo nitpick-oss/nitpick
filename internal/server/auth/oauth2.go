@@ -381,10 +381,10 @@ func (o *OAuth2) groups(ctx context.Context, c *http.Client) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	// A list that was cut off means the person has groups that were not read. A role
-	// rule that denies by one of them would not apply.
+	// A list that was cut off, or that holds a name too long to keep, means the person has
+	// groups that were not read. A role rule that denies by one of them would not apply.
 	if cut || len(out) >= maxGroups {
-		return nil, fmt.Errorf("the person is in more groups than this server reads (%d)", maxGroups)
+		return nil, fmt.Errorf("the person has groups this server cannot read in full: more than %d, or a name over %d characters", maxGroups, maxGroupLen)
 	}
 	return dedupe(out), nil
 }
@@ -395,6 +395,7 @@ func (o *OAuth2) listedGroups(ctx context.Context, c *http.Client) ([]string, bo
 		return nil, false, nil
 	}
 	var out []string
+	cut := false
 	for page := 1; page <= maxPages; page++ {
 		var list []any
 		if err := getJSON(ctx, c, withPage(o.cfg.GroupsURL, page), &list); err != nil {
@@ -404,15 +405,17 @@ func (o *OAuth2) listedGroups(ctx context.Context, c *http.Client) ([]string, bo
 		// the page size below the one asked for, or ignore it, and stopping at the first
 		// short page would drop groups without a word.
 		if len(list) == 0 {
-			return out, false, nil
+			return out, cut, nil
 		}
 		for _, e := range list {
+			var long bool
 			switch g := e.(type) {
 			case string:
-				out = appendGroup(out, g)
+				out, long = appendGroup(out, g)
 			case map[string]any:
-				out = appendGroup(out, fieldString(g, o.cfg.GroupField))
+				out, long = appendGroup(out, fieldString(g, o.cfg.GroupField))
 			}
+			cut = cut || long
 		}
 		if len(out) >= maxGroups {
 			break
@@ -424,11 +427,17 @@ func (o *OAuth2) listedGroups(ctx context.Context, c *http.Client) ([]string, bo
 
 const pageSize = 100
 
-func appendGroup(out []string, g string) []string {
-	if g == "" || len(g) > maxGroupLen || len(out) >= maxGroups {
-		return out
+// appendGroup adds a group name. An empty name is not a group and is skipped. A name too
+// long to keep is a group the person has, so it is reported and the caller refuses the
+// sign-in: leaving it out would sign them in with fewer groups than they hold.
+func appendGroup(out []string, g string) (list []string, tooLong bool) {
+	if len(g) > maxGroupLen {
+		return out, true
 	}
-	return append(out, g)
+	if g == "" || len(out) >= maxGroups {
+		return out, false
+	}
+	return append(out, g), false
 }
 
 func dedupe(in []string) []string {
@@ -473,7 +482,9 @@ func (o *OAuth2) githubGroups(ctx context.Context, c *http.Client) ([]string, bo
 			return nil, false, err
 		}
 		for _, org := range orgs {
-			out = appendGroup(out, org.Login)
+			var long bool
+			out, long = appendGroup(out, org.Login)
+			cut = cut || long
 		}
 		if len(orgs) == 0 {
 			break
@@ -492,7 +503,9 @@ func (o *OAuth2) githubGroups(ctx context.Context, c *http.Client) ([]string, bo
 		}
 		for _, t := range teams {
 			if t.Org.Login != "" && t.Slug != "" {
-				out = appendGroup(out, t.Org.Login+"/"+t.Slug)
+				var long bool
+				out, long = appendGroup(out, t.Org.Login+"/"+t.Slug)
+				cut = cut || long
 			}
 		}
 		if len(teams) == 0 {

@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
@@ -140,9 +139,7 @@ role_hierarchy:
 	if code, _ := do("GET", "/v1/admin/bindings", "Bearer "+scimSecret, ""); code != http.StatusUnauthorized {
 		t.Errorf("the admin API with the SCIM token = %d, want 401: a provisioning token is not an administrator", code)
 	}
-	var health map[string]any
 	_, body := do("GET", "/healthz", "", "")
-	_ = json.Unmarshal([]byte(body), &health)
 	if !strings.Contains(body, "scim") || !strings.Contains(body, "access") {
 		t.Errorf("healthz = %s, want scim and access named", body)
 	}

@@ -4,21 +4,34 @@ import { getJSON, type Params } from '@/lib/api'
 type State<T> = { items: T[]; next: number; loading: boolean; error?: unknown }
 
 /**
+ * Reads one answer. A list that is not a list, or a cursor that is not a number, is an
+ * error: an answer with no cursor cannot be told from the last page, and reading it as
+ * the last would show part of the list as if it were all.
+ */
+function read<T>(body: unknown, field: string): { items: T[]; next: number } {
+  const b = (body ?? {}) as Record<string, unknown>
+  const items = b[field]
+  if (!Array.isArray(items) || typeof b.next !== 'number') {
+    throw new Error(`the answer has no ${field} list and next cursor`)
+  }
+  return { items: items as T[], next: b.next }
+}
+
+/**
  * A list the server pages by a cursor: each answer holds the items under `field` and
  * `next`, the id to ask `before` for the page after it, zero at the end. Changing the
  * path or the parameters starts again from the top. A page that was asked for before
- * that, and arrives after, is dropped and not added to a list it does not belong to.
+ * that, and arrives after, is dropped and not added to a list it does not belong to, and
+ * its request is cancelled, as it is when the page goes away.
  */
 export function useCursorList<T>(path: string, params: Params, field: string) {
   const [state, setState] = useState<State<T>>({ items: [], next: 0, loading: true })
   const [tick, setTick] = useState(0)
   const key = JSON.stringify([path, params, field, tick])
   const latest = useRef(key)
-
-  const read = (body: unknown) => {
-    const b = body as Record<string, unknown>
-    return { items: (b[field] as T[] | undefined) ?? [], next: typeof b.next === 'number' ? b.next : 0 }
-  }
+  // The request for the next page, if one is out. Set at once, before the state catches
+  // up, so two presses in a row ask once.
+  const pending = useRef<AbortController | null>(null)
 
   useEffect(() => {
     latest.current = key
@@ -27,33 +40,42 @@ export function useCursorList<T>(path: string, params: Params, field: string) {
     // oxlint-disable-next-line react/set-state-in-effect
     setState({ items: [], next: 0, loading: true })
     getJSON<unknown>(path, params, ctl.signal)
-      .then((body) => latest.current === key && setState({ ...read(body), loading: false }))
+      .then((body) => latest.current === key && setState({ ...read<T>(body, field), loading: false }))
       .catch((error) => {
         if (ctl.signal.aborted) return
         setState({ items: [], next: 0, loading: false, error })
       })
-    return () => ctl.abort()
+    return () => {
+      ctl.abort()
+      pending.current?.abort()
+      pending.current = null
+    }
     // The key holds everything the request depends on.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key])
 
   const loadMore = useCallback(() => {
-    if (state.next === 0 || state.loading) return
+    if (state.next === 0 || state.loading || pending.current) return
     const mine = latest.current
+    const ctl = new AbortController()
+    pending.current = ctl
     setState((s) => ({ ...s, loading: true, error: undefined }))
-    getJSON<unknown>(path, { ...params, before: state.next })
+    getJSON<unknown>(path, { ...params, before: state.next }, ctl.signal)
       .then((body) => {
         if (latest.current !== mine) return
-        const got = read(body)
+        const got = read<T>(body, field)
         setState((s) => ({ items: [...s.items, ...got.items], next: got.next, loading: false }))
       })
       .catch((error) => {
         if (latest.current !== mine) return
         setState((s) => ({ ...s, loading: false, error }))
       })
-    // read depends only on field, which is in the key.
+      .finally(() => {
+        if (pending.current === ctl) pending.current = null
+      })
+    // The key holds the path, parameters and field the request depends on.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [path, key, state.next, state.loading])
+  }, [key, state.next, state.loading])
 
   return { items: state.items, more: state.next !== 0, loading: state.loading, error: state.error, loadMore, reload: () => setTick((t) => t + 1) }
 }
