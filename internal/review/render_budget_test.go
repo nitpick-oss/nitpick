@@ -50,7 +50,7 @@ func TestAnyGrowingSectionLeavesThePracticesBlockInsideTheSummaryBudget(t *testi
 		if len(body) > vcs.SummaryBudget {
 			t.Errorf("%s: the summary is %d bytes, over the %d the forge keeps", name, len(body), vcs.SummaryBudget)
 		}
-		for _, want := range []string{"Engineering practices", "yamllint(truthy)", "left out to keep the engineering practices result"} {
+		for _, want := range []string{"Engineering practices", "yamllint(truthy)", "left out to keep the engineering practices result", "(" + name + ": "} {
 			if !strings.Contains(body, want) {
 				t.Errorf("%s: the summary does not contain %q", name, want)
 			}
