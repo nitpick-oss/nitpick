@@ -146,7 +146,14 @@ func (v *Validator) validateWithCoverage(ctx context.Context, findings []Finding
 			case <-ctx.Done():
 				// The call never started, so nothing was checked. A cancelled
 				// or timed-out run must not empty a review.
-				outcomes[i] = outcome{finding: f, failure: ctx.Err().Error()}
+				outcomes[i] = outcome{finding: f, failure: errorKind(ctx.Err())}
+				return
+			}
+			// Both cases of the select are ready when a slot frees after the context was
+			// cancelled, and Go picks one at random, so a finding that waited in the queue
+			// can hold the slot of a run that is already over and call the model.
+			if err := ctx.Err(); err != nil {
+				outcomes[i] = outcome{finding: f, failure: errorKind(err)}
 				return
 			}
 

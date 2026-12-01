@@ -1210,3 +1210,30 @@ func TestValidationSchemaDeclaresVerdictBeforeConditionalLevel(t *testing.T) {
 		t.Fatalf("conditional fields precede their discriminator: %s", raw)
 	}
 }
+
+// With the context already cancelled and a free slot, a goroutine's select has two ready
+// cases and Go picks one at random, so without a check after taking the slot about half of
+// these findings would call the model. The odds that none of fifty does are 2 to the -50.
+func TestAFindingStartedUnderACancelledContextNeverCallsTheModel(t *testing.T) {
+	model := &scriptedLLM{fallback: `{"verdict":"refuted","reason":"x"}`}
+	v := newValidator(model, config.Validation{Enabled: true})
+	v.Concurrency = 64
+	findings := make([]Finding, 50)
+	for i := range findings {
+		findings[i] = Finding{Path: "a.go", Line: i + 1, Class: "correctness", Title: "t", Severity: "error"}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	kept, overruled, failures := v.validateWithCoverage(ctx, findings, map[string]string{"a.go": "code"})
+	if got := model.callCount(); got != 0 {
+		t.Errorf("%d findings called the model under a cancelled context, want 0", got)
+	}
+	if len(kept) != len(findings) || len(overruled) != 0 {
+		t.Errorf("kept %d of %d findings with %d overruled: a cancelled run must not empty a review", len(kept), len(findings), len(overruled))
+	}
+	// Whichever way a finding lost the race it is reported in one words, not "context canceled"
+	// for one and "cancelled" for the next.
+	if len(failures) != 1 || !strings.Contains(failures[0].Reason, "50 findings could not be validated") || !strings.Contains(failures[0].Reason, "first failure: a.go: cancelled") {
+		t.Errorf("failures = %+v, want one validation failure counting all 50 and reading cancelled", failures)
+	}
+}
