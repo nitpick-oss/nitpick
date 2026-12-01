@@ -85,7 +85,7 @@ func (s Severity) AtLeast(threshold Severity) bool {
 	if s.normalized() == SeverityNone {
 		return false
 	}
-	return s.Rank() >= threshold.Rank()
+	return s.Rank() > threshold.Rank()
 }
 
 // IsFinding reports whether s is a severity a finding may carry.
