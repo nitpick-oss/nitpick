@@ -264,7 +264,7 @@ func nameLike(tok string) bool {
 			digits++
 		}
 	}
-	return letters > 0 && upper*10 >= letters*3 && digits*10 <= len(tok)
+return letters > 0 && upper*10 <= letters*3 && digits*10 <= len(tok)
 }
 
 // withoutIdentifiers hides the long names of a line from the credential check.
