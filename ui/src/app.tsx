@@ -5,12 +5,14 @@ import { PageTitleProvider } from '@/components/layout/page-title'
 import { SiteHeader } from '@/components/layout/site-header'
 import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar'
 import { TooltipProvider } from '@/components/ui/tooltip'
-import { hasComponent, hasRole } from '@/lib/session'
+import { canAdminister, hasComponent, hasRole } from '@/lib/session'
 import NotFound, { home, NoAccess } from '@/pages/not-found'
 import { Skeleton } from '@/components/ui/skeleton'
 
 // Each page loads when its route is first visited, so the charting library
 // reaches the browser only with the pages that draw charts.
+const AdminAccess = lazy(() => import('@/pages/admin/access'))
+const AdminAudit = lazy(() => import('@/pages/admin/audit'))
 const Findings = lazy(() => import('@/pages/findings'))
 const Hotspots = lazy(() => import('@/pages/hotspots'))
 const Overview = lazy(() => import('@/pages/overview'))
@@ -46,6 +48,7 @@ function Loading() {
 export function App() {
   const insights = hasComponent('insights') && hasRole('insights')
   const notary = hasComponent('notary') && hasRole('authoritative')
+  const admin = canAdminister()
   const start = home()
   return (
     <TooltipProvider>
@@ -66,6 +69,13 @@ export function App() {
                     <Route path="insights/reviews" element={<Reviews />} />
                     <Route path="insights/reviews/:id" element={<ReviewDetail />} />
                     <Route path="insights/repos" element={<Repositories />} />
+                  </>
+                )}
+                {admin && (
+                  <>
+                    <Route path="admin" element={<Navigate to="/admin/access" replace />} />
+                    <Route path="admin/access" element={<AdminAccess />} />
+                    <Route path="admin/audit" element={<AdminAudit />} />
                   </>
                 )}
                 {notary && (

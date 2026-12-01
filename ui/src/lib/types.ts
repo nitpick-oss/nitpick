@@ -105,3 +105,32 @@ export type RecordView = {
   cleared_by: string[]
   answers: { request: string; slot: string; text: string; unusable: boolean }[]
 }
+
+/** A role given to, or denied, a person or a group, kept by an administrator. */
+export type Binding = {
+  id: number
+  provider: string
+  kind: 'user' | 'group'
+  selector: string
+  role: string
+  deny: boolean
+  created_by: string
+  created_at: string
+}
+
+/** What a binding may name: the providers that are configured and the roles some component declares. */
+export type AdminOptions = { providers: string[]; roles: string[] }
+
+/** One line of the audit trail. */
+export type AuditEvent = {
+  id: number
+  at: string
+  actor: string
+  action: string
+  target: string
+  outcome: string
+  detail: string
+}
+
+/** The roles a person would hold now, from the rules and the bindings. */
+export type Effective = { provider: string; subject: string; groups: string[]; roles: string[] }
