@@ -1,5 +1,31 @@
 # Changelog
 
+## [3.3.0](https://github.com/nitpick-oss/nitpick/compare/v3.2.0...v3.3.0) (2026-12-01)
+
+
+### ⚠ BREAKING CHANGES
+
+* **server:** MariaDB and MySQL 5.7 are refused at start. A MySQL table that role bindings or SCIM use, and that compares strings without regard to case, stops the server until it is converted or -allow-inexact-tables is passed.
+
+### Features
+
+* **fix:** fix published findings automatically, with checks and write guards ([#287](https://github.com/nitpick-oss/nitpick/issues/287)) ([f5832cc](https://github.com/nitpick-oss/nitpick/commit/f5832cc474f1120e2eae4d0c9a455900ec8ae2fd)), closes [#294](https://github.com/nitpick-oss/nitpick/issues/294) [#285](https://github.com/nitpick-oss/nitpick/issues/285)
+* **review:** sticky summary, finding index and severity badges ([#297](https://github.com/nitpick-oss/nitpick/issues/297)) ([08105be](https://github.com/nitpick-oss/nitpick/commit/08105bed61d6c8e6b339f295381f8632add0c922)), closes [#290](https://github.com/nitpick-oss/nitpick/issues/290)
+* **server:** add OAuth 2.0, SCIM 2.0 and role-based access control ([#286](https://github.com/nitpick-oss/nitpick/issues/286)) ([f96f252](https://github.com/nitpick-oss/nitpick/commit/f96f2529414f96216bc51b61516e076d95550e44))
+* **server:** let an administrator make machine tokens from the UI ([#316](https://github.com/nitpick-oss/nitpick/issues/316)) ([d0f9750](https://github.com/nitpick-oss/nitpick/commit/d0f9750dae36341070a80b79d3486d009d807ce4))
+
+
+### Fixes
+
+* **autofix:** let a test name a fixture secret when a call builds it ([#312](https://github.com/nitpick-oss/nitpick/issues/312)) ([fb55f03](https://github.com/nitpick-oss/nitpick/commit/fb55f03c430a9a1212de48a18b16221047254c6a)), closes [#294](https://github.com/nitpick-oss/nitpick/issues/294)
+* **autofix:** treat a check the sandbox could not start as not run ([#313](https://github.com/nitpick-oss/nitpick/issues/313)) ([f564606](https://github.com/nitpick-oss/nitpick/commit/f56460644d6a9b218651a5b0f99634a96ab0b9c5))
+
+
+### Documentation
+
+* compare fast-review, review and deep-review with percentages ([#288](https://github.com/nitpick-oss/nitpick/issues/288)) ([2907cbc](https://github.com/nitpick-oss/nitpick/commit/2907cbc29c4ec28b875b9c08787aac5273cbc88c))
+* **comparison:** say learnings are opt-in and list what a comment carries ([#309](https://github.com/nitpick-oss/nitpick/issues/309)) ([c1fe1fd](https://github.com/nitpick-oss/nitpick/commit/c1fe1fd333ddb41bd8763614f463d08882bcaddf))
+
 ## [3.2.0](https://github.com/nitpick-oss/nitpick/compare/v3.1.0...v3.2.0) (2026-11-30)
 
 
