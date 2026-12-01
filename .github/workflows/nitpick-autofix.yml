@@ -71,17 +71,26 @@ jobs:
           app-id: ${{ env.NITPICK_APP_ID }}
           private-key: ${{ secrets.NITPICK_APP_PRIVATE_KEY }}
 
-      # The App credentials are inputs: the action sets these variables from
-      # its own inputs, so env here would be overwritten with empty values.
-      - uses: ./
+      # Build the checkout, not the released action binary: this repository
+      # runs the fixes it has merged and not yet released. The checkout is the
+      # default branch, never the pull request's.
+      # yamllint disable-line rule:line-length
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
-          app-installation-id: ${{ steps.app.outputs.installation-id }}
-          app-private-key: ${{ secrets.NITPICK_APP_PRIVATE_KEY }}
-          command: autofix
-          pr-number: ${{ github.event.workflow_run.pull_requests[0].number }}
-          # yamllint disable-line rule:line-length
-          bot-login: ${{ steps.app.outputs.app-slug && format('{0}[bot]', steps.app.outputs.app-slug) || 'github-actions[bot]' }}
-          github-token: ${{ steps.app.outputs.token }}
-          provider: openrouter
-          model: z-ai/glm-5.3-flash
-          api-key: ${{ secrets.OPENROUTER_API_KEY || secrets.LLM_API_KEY }}
+          go-version-file: go.mod
+
+      - name: Autofix with the current source
+        env:
+          GITHUB_TOKEN: ${{ steps.app.outputs.token }}
+          NITPICK_APP_INSTALLATION_ID: ${{ steps.app.outputs.installation-id }}
+          NITPICK_APP_PRIVATE_KEY: ${{ secrets.NITPICK_APP_PRIVATE_KEY }}
+          NITPICK_BOT_LOGIN: >-
+            ${{ steps.app.outputs.app-slug && format('{0}[bot]',
+              steps.app.outputs.app-slug) || 'github-actions[bot]' }}
+          LLM_PROVIDER: openrouter
+          LLM_MODEL: z-ai/glm-5.3-flash
+          LLM_API_KEY: ${{ secrets.OPENROUTER_API_KEY || secrets.LLM_API_KEY }}
+          PR_NUMBER: ${{ github.event.workflow_run.pull_requests[0].number }}
+        run: >-
+          go run ./cmd/nitpick autofix
+          -repo "$GITHUB_WORKSPACE" -pr "$PR_NUMBER"
