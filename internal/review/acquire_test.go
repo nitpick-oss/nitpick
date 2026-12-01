@@ -2,6 +2,7 @@ package review
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 
@@ -128,5 +129,25 @@ func TestStyleBatchesQueuedAfterTheRunWasCancelledNeverCallTheModelAndTheErrorIs
 	}
 	if err == nil {
 		t.Error("a style pass that never started reports no error, so its missing findings read as none")
+	}
+}
+
+// A style pass that never ran must not read as one that found nothing. A cancelled run ends
+// in an error and no report at all, so there is no report in which style findings are
+// missing without anyone being told.
+func TestARunCancelledWhileItIsReviewingWithTheStylePassOnIsAnErrorAndNotAReport(t *testing.T) {
+	f := Finding{Path: "app.go", Line: 7, Severity: "error", Class: "correctness", Title: "x"}
+	ctx, cancel := context.WithCancel(context.Background())
+	model := &scriptedLLM{byPrompt: map[string]string{
+		"triaging findings":            mustJSON(t, TriageResult{Summary: "s", Verdicts: verdictsFor([]Finding{f})}),
+		"Review the following changes": mustJSON(t, Result{Findings: []Finding{f}}),
+	}}
+	model.onCall = cancel
+	e := newEngine(t, model, &stubProvider{diff: engineDiff}, func(c *config.Config) { c.Persona.Nitpick = config.NitpickPedantic })
+
+	report, err := e.Review(ctx, vcs.Ref{})
+
+	if !errors.Is(err, context.Canceled) || report != nil {
+		t.Errorf("report = %v, err = %v, want no report and the cancellation", report != nil, err)
 	}
 }
