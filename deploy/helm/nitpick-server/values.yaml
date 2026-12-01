@@ -32,9 +32,10 @@ insightsTokens: []
 # Or a Secret you manage yourself, with one key, `tokens`.
 insightsExistingSecret: ""
 
-# Bearer tokens an identity provider uses to call /scim/v2 (beta). Give hashes: a
-# secret is at least 32 characters and the server compares its SHA-256. Needs the
-# `scim` component in the server configuration (config.existingSecret).
+# Bearer tokens an identity provider uses to call /scim/v2 (beta). Give hashes:
+# a secret is at least 32 characters and the server compares its SHA-256.
+# Needs the `scim` component in the server configuration
+# (config.existingSecret).
 scimTokens: []
 #  - name: okta
 #    hash: <64 hex characters>

@@ -574,3 +574,43 @@ func TestAProviderThatOmitsGroupsBecauseThereAreTooManyDoesNotSignThePersonIn(t 
 		}
 	}
 }
+
+// A person whose token has no claim the directory knows them by is signed in with no key,
+// and SCIM cannot match them. The sign-in goes on, and the log names the claim.
+func TestADirectoryClaimTheTokenLacksIsLoggedByNameAndTheSignInGoesOn(t *testing.T) {
+	signIn := func(claim string, extra map[string]any) (string, server.Identity) {
+		idp := newFakeIDP(t)
+		idp.extra = extra
+		s := newOIDCSiteWith(t, idp, func(c *OIDCConfig) { c.DirectoryClaim = claim })
+		var buf strings.Builder
+		s.o.log = slog.New(slog.NewTextHandler(&buf, nil))
+		resp, _ := s.finish(s.begin("/ui/"))
+		if resp.StatusCode != http.StatusSeeOther {
+			t.Fatalf("with claim %q the sign-in answered %d, want it to go on", claim, resp.StatusCode)
+		}
+		return buf.String(), lastIdentity(t, s.site)
+	}
+	out, id := signIn("oid", map[string]any{"email": "ana@example.com"})
+	if id.DirectoryKey != "" || !strings.Contains(out, "level=WARN") || !strings.Contains(out, "oid") {
+		t.Errorf("a missing claim: key %q, log:\n%s", id.DirectoryKey, out)
+	}
+	if strings.Contains(out, "ana@example.com") {
+		t.Errorf("the log carries what the token held:\n%s", out)
+	}
+	// An email the provider has not verified is not offered, which is the same absence.
+	out, id = signIn("email", map[string]any{"email": "ana@example.com"})
+	if id.DirectoryKey != "" || !strings.Contains(out, "email") {
+		t.Errorf("an unverified email: key %q, log:\n%s", id.DirectoryKey, out)
+	}
+	// Rule 10: with the claim present nothing is logged.
+	out, id = signIn("oid", map[string]any{"oid": "7f0c-object-id"})
+	if id.DirectoryKey != "7f0c-object-id" || strings.Contains(out, "directory") {
+		t.Errorf("a claim that was there: key %q, log:\n%s", id.DirectoryKey, out)
+	}
+	// With no claim configured the directory is asked by the subject on purpose, and that
+	// is not a person who went unmatched, so nothing is logged for every sign-in.
+	out, id = signIn("", map[string]any{"email": "ana@example.com"})
+	if id.DirectoryKey != "" || strings.Contains(out, "directory") {
+		t.Errorf("no claim configured: key %q, log:\n%s", id.DirectoryKey, out)
+	}
+}

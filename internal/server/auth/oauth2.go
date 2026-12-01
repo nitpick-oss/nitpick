@@ -298,6 +298,12 @@ func (o *OAuth2) callback(w http.ResponseWriter, r *http.Request, host server.Ho
 		if len(directory) > maxKeyLen {
 			directory = ""
 		}
+		if directory == "" {
+			// The person is signed in as before and the directory is asked by their
+			// subject, which no SCIM name equals. Say so, by field and never by value.
+			o.log.Warn("oauth2 sign-in has no directory key, so SCIM cannot match this person",
+				"field", field, "subject", o.namespace+"#"+subject)
+		}
 	}
 	name := fieldString(user, o.cfg.NameField)
 	if name == "" {

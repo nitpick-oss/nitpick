@@ -554,3 +554,41 @@ func TestASlowProviderCannotHoldACallbackOpenPastItsDeadline(t *testing.T) {
 		t.Error("a sign-in succeeded against a provider that did not answer in time")
 	}
 }
+
+// A person whose provider does not return the field the directory knows them by is
+// signed in with no key, and SCIM then cannot match them. The sign-in goes on as it
+// always has, and the log says which field was missing, so an operator can see why a
+// person is not matched. The log names the field and carries nothing the person sent.
+func TestADirectoryFieldTheProviderDoesNotReturnIsLoggedByNameAndTheSignInGoesOn(t *testing.T) {
+	signIn := func(field string) (string, server.Identity, int) {
+		idp := newFakeOAuth(t)
+		s := newOAuthSite(t, idp, func(c *OAuth2Config) { c.DirectoryField = field })
+		var buf strings.Builder
+		s.o.log = slog.New(slog.NewTextHandler(&buf, nil))
+		code := s.finish(s.begin())
+		return buf.String(), lastIdentity(t, s.site), code
+	}
+
+	out, id, code := signIn("employee_number") // the fake user has no such field
+	if code != http.StatusSeeOther || id.DirectoryKey != "" {
+		t.Fatalf("callback = %d, directory key %q; want the sign-in to go on with no key", code, id.DirectoryKey)
+	}
+	if !strings.Contains(out, "level=WARN") || !strings.Contains(out, "employee_number") {
+		t.Errorf("the missing field was not logged by name:\n%s", out)
+	}
+	if strings.Contains(out, "Ana Lopez") {
+		t.Errorf("the log carries what the person's profile held:\n%s", out)
+	}
+
+	// Rule 10: with the field present nothing is logged, so a quiet log means a match.
+	out, id, _ = signIn("login")
+	if id.DirectoryKey != "ana" || strings.Contains(out, "directory") {
+		t.Errorf("a field that was returned: key %q, log:\n%s", id.DirectoryKey, out)
+	}
+	// With no field configured the directory is asked by the subject on purpose, so a
+	// sign-in logs nothing about it.
+	out, id, _ = signIn("")
+	if id.DirectoryKey != "" || strings.Contains(out, "directory") {
+		t.Errorf("no field configured: key %q, log:\n%s", id.DirectoryKey, out)
+	}
+}

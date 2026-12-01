@@ -162,12 +162,19 @@ func hierarchyCycle(includes map[Role][]Role) string {
 func (m *RoleMap) Grant(id Identity) Identity { return m.GrantWith(id, nil) }
 
 // GrantWith is Grant with more rules than the map holds, such as bindings kept in the
-// database. The extra rules are checked as the map's own are.
+// database. The map's own rules were checked when it was built. Each extra grant is
+// checked here and skipped if it fails, so a row written around the API cannot grant
+// what the checks exist to refuse. An extra deny is applied whether or not it passes:
+// what makes one invalid, such as a group of only wildcards, makes it match more people
+// and never fewer, so skipping it could let through a role someone meant to take away.
 func (m *RoleMap) GrantWith(id Identity, extra []RoleRule) Identity {
 	granted := map[Role]bool{}
 	denied := map[Role]bool{}
-	apply := func(rules []RoleRule) {
+	apply := func(rules []RoleRule, checked bool) {
 		for _, r := range rules {
+			if !checked && !r.Deny && r.Validate() != nil {
+				continue
+			}
 			if r.Provider != id.Provider || !matches(r, id) {
 				continue
 			}
@@ -180,8 +187,8 @@ func (m *RoleMap) GrantWith(id Identity, extra []RoleRule) Identity {
 			}
 		}
 	}
-	apply(m.rules)
-	apply(extra)
+	apply(m.rules, true)
+	apply(extra, false)
 
 	// The hierarchy adds the roles a granted role confers, however deep. A deny rule
 	// takes away the role it names and the roles that role confers, since a person

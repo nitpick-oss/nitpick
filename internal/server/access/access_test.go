@@ -525,3 +525,37 @@ func TestTheOptionsAreEmptyListsAndNotNullWhenNothingIsConfigured(t *testing.T) 
 		t.Errorf("options with nothing configured = %s", got)
 	}
 }
+
+// The roles of one request are written one at a time. If the request fails part way, the
+// ones already written stay, and asking again completes the set: a binding that exists is
+// returned as it is and not refused. That is what makes a retry safe, and why the writes
+// need no transaction.
+func TestAskingAgainForRolesWhereSomeAlreadyExistCompletesTheSet(t *testing.T) {
+	s := newSite(t)
+	s.signIn("root", "root")
+	one := map[string]any{"provider": "fake", "kind": "group", "selector": "eng", "roles": []string{"read"}}
+	if code, body := s.send("POST", "/v1/admin/bindings", one); code != http.StatusCreated {
+		t.Fatalf("first request = %d %s", code, body)
+	}
+	all := map[string]any{"provider": "fake", "kind": "group", "selector": "eng", "roles": []string{"read", "write"}}
+	code, body := s.send("POST", "/v1/admin/bindings", all)
+	if code != http.StatusCreated {
+		t.Fatalf("the repeated request = %d %s, want 201", code, body)
+	}
+	var made struct {
+		Bindings []Binding `json:"bindings"`
+	}
+	if err := json.Unmarshal([]byte(body), &made); err != nil || len(made.Bindings) != 2 {
+		t.Fatalf("the repeated request returned %d bindings (%v), want both roles", len(made.Bindings), err)
+	}
+	// Rule 10: the table holds two bindings and not three, so the repeat found the first
+	// and did not write it again.
+	_, listed := s.get("/v1/admin/bindings")
+	var all2 struct {
+		Bindings []Binding `json:"bindings"`
+	}
+	_ = json.Unmarshal([]byte(listed), &all2)
+	if len(all2.Bindings) != 2 {
+		t.Errorf("after the repeat there are %d bindings, want 2", len(all2.Bindings))
+	}
+}

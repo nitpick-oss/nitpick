@@ -34,6 +34,9 @@ What is in it:
 |---|---|---|
 | `notary_records`, `notary_history` | records, and what a clear or a repair took out | the [notary](notary.md) |
 | `insights_reviews` | reviews | [insights](insights.md) |
+| `access_bindings`, `audit_events` | role bindings an administrator manages, and the audit trail | [access](access.md) |
+| `scim_users`, `scim_groups`, `scim_members`, `scim_revocations` | the people and groups a provisioning feed manages, and how many times each person's sessions were ended | [SCIM](access.md#scim) |
+| `server_settings` | settings kept in the database | [settings](#settings-in-the-database) |
 | `server_state` | sessions, sign-in in progress, the SAML replay guard, the sign-in limits, the CSRF key | the server |
 
 Because none of it is in a process, a person who signed in through one server is
@@ -166,7 +169,7 @@ auth:
     client_secret_file: /etc/nitpick/oidc-secret
     redirect_url: https://nitpick.example.com/auth/oidc/callback
     groups_claim: groups          # the default
-    directory_claim: preferred_username   # for SCIM, see below
+    directory_claim: sub          # for SCIM: a name that never changes, see below
     label: Example SSO
 ```
 

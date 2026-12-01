@@ -213,13 +213,20 @@ func (o *OIDC) callback(w http.ResponseWriter, r *http.Request, host server.Host
 		o.fail(w, r, host, "the provider omitted the groups claim because the person has too many groups")
 		return
 	}
+	directory := directoryKey(claims, o.cfg.DirectoryClaim)
+	if o.cfg.DirectoryClaim != "" && directory == "" {
+		// Signed in as before; the directory is then asked by the subject, which no SCIM
+		// name equals. Say so, by claim and never by value.
+		o.log.Warn("oidc sign-in has no directory key, so SCIM cannot match this person",
+			"claim", o.cfg.DirectoryClaim, "subject", idt.Issuer+"#"+idt.Subject)
+	}
 	host.SignIn(w, r, server.Identity{
 		Provider: o.ID(),
 		Subject:  idt.Issuer + "#" + idt.Subject,
 		Name:     firstString(claims, "name", "preferred_username", "email"),
 		Groups:   stringList(claims[o.cfg.GroupsClaim]),
 
-		DirectoryKey: directoryKey(claims, o.cfg.DirectoryClaim),
+		DirectoryKey: directory,
 	}, fl.next)
 }
 

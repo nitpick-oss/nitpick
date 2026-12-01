@@ -634,3 +634,26 @@ func TestAReplaceThatLeavesOutActiveKeepsAPersonDeactivated(t *testing.T) {
 		t.Errorf("a new user = %d active=%v, want active", code, u["active"])
 	}
 }
+
+// emails.value is matched against one address per person: the one marked primary, or the
+// first when none is. A filter on another address finds nobody, and that is documented
+// rather than left to be found out.
+func TestAnEmailFilterMatchesThePrimaryAddressOrTheFirstWhenNoneIsPrimary(t *testing.T) {
+	a := newAPI(t, Config{})
+	a.mustUser("ana", map[string]any{"emails": []map[string]any{{"value": "work@example.com"}, {"value": "Home@Example.com", "primary": true}}})
+	a.mustUser("bob", map[string]any{"emails": []map[string]any{{"value": "first@example.com"}, {"value": "second@example.com"}}})
+	found := func(email string) float64 {
+		_, out, _ := a.do("GET", `/Users?filter=`+urlEscape(`emails.value eq "`+email+`"`), nil)
+		return out["totalResults"].(float64)
+	}
+	for email, want := range map[string]float64{
+		"home@example.com":   1, // the primary, matched without regard to case
+		"work@example.com":   0, // a second address is not matched
+		"first@example.com":  1, // no primary: the first
+		"second@example.com": 0,
+	} {
+		if got := found(email); got != want {
+			t.Errorf("emails.value eq %q found %v, want %v", email, got, want)
+		}
+	}
+}

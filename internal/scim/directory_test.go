@@ -402,3 +402,35 @@ func TestWhoseGroupsAGovernedPersonHasFollowsTheGroupsSetting(t *testing.T) {
 		}
 	}
 }
+
+// One change that both switches a person off and renames them ends the sessions of the
+// name they leave once. The count says how many times sessions were ended, so a second
+// bump for the same change would misreport it.
+func TestSwitchingAPersonOffAndRenamingThemInOneChangeRevokesTheOldNameOnce(t *testing.T) {
+	a := newAPI(t, Config{})
+	id := a.mustUser("ana", nil)
+	code, _, _ := a.do("PATCH", "/Users/"+id, patch(
+		map[string]any{"op": "replace", "path": "active", "value": false},
+		map[string]any{"op": "replace", "path": "userName", "value": "ana.new"},
+	))
+	if code != 200 {
+		t.Fatalf("patch = %d", code)
+	}
+	if e := lookup(t, a, "fake", "ana"); e.Generation != 1 {
+		t.Errorf("the old name was revoked %d times by one change, want once", e.Generation)
+	}
+	// Rule 10: each half alone still revokes, so the count of one is not "nothing
+	// happened".
+	b := newAPI(t, Config{})
+	id = b.mustUser("bob", nil)
+	b.do("PATCH", "/Users/"+id, patch(map[string]any{"op": "replace", "path": "userName", "value": "bob.new"}))
+	if e := lookup(t, b, "fake", "bob"); e.Generation != 1 {
+		t.Errorf("a rename alone revoked the old name %d times, want once", e.Generation)
+	}
+	c := newAPI(t, Config{})
+	id = c.mustUser("cy", nil)
+	c.do("PATCH", "/Users/"+id, patch(map[string]any{"op": "replace", "path": "active", "value": false}))
+	if e := lookup(t, c, "fake", "cy"); e.Generation != 1 {
+		t.Errorf("a switch off alone revoked %d times, want once", e.Generation)
+	}
+}

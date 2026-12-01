@@ -88,8 +88,11 @@ func (s *Server) SignIn(w http.ResponseWriter, r *http.Request, id Identity, nex
 	}
 	granted := res.Identity
 	if res.Denial != denyNone {
+		// This entry names who was refused and why, so the generic one LoginFailed
+		// records for a refusal that names no one is left out: it would count the
+		// refusal twice and spend the budget that caps how many failures the trail takes.
 		s.record(r.Context(), AuditEvent{Actor: actorOf(id), Action: "sign_in", Outcome: "denied", Detail: string(res.Denial)})
-		s.LoginFailed(w, r, http.StatusForbidden, "This account may not sign in. Ask an administrator.")
+		s.renderLogin(w, r, http.StatusForbidden, "This account may not sign in. Ask an administrator.", r.FormValue("next"))
 		return
 	}
 	// The session keeps the groups the provider reported and nothing the directory
