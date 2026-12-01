@@ -467,10 +467,12 @@ later lines are all indented is left as written, since the text does not say whe
 are nested or already at the file's level. For a Go file the review also runs `gofmt` on
 the suggestion as a fragment. If the lines it replaces are formatted and the suggestion
 is not, it is published as a described change with a line saying why, not as a one-click
-block. It cannot see what the whole file would look like, so it does not hold a fragment that
-does not parse (a `case` clause), lines that were unformatted to begin with (a column of
-aligned comments), or lines the diff does not show. Autofix refuses an unformatted Go file
-outright. `denied_paths` adds to that list. At most `max_per_pull_request` fix
+block. It cannot see what the whole file would look like, so it says nothing about a
+fragment that does not parse (a `case` clause), one that holds a label, lines that were
+unformatted to begin with, or lines the diff does not show. It does not compare runs of
+spaces inside a line, which `gofmt` pads to line up neighbours it cannot see, so a wrongly
+padded line passes and is left to the repository's formatting check. Autofix refuses an
+unformatted Go file outright. `denied_paths` adds to that list. At most `max_per_pull_request` fix
 branches are made for one pull request.
 
 Each fix it proposes leaves a record in the comment it posts on the pull request: the

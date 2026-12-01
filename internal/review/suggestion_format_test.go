@@ -1,10 +1,13 @@
 package review
 
 import (
+	"context"
 	"strings"
 	"testing"
 
+	"github.com/nitpick-oss/nitpick/internal/config"
 	"github.com/nitpick-oss/nitpick/internal/diff"
+	"github.com/nitpick-oss/nitpick/internal/vcs"
 )
 
 func goFinding(line, end int, suggestion string) Finding {
@@ -67,13 +70,13 @@ func TestAGoSuggestionIsNotHeldWhenGofmtCannotDecideOrTheLinesWereNotFormattedBe
 	files := hunk("app.go",
 		"\tcase 1:", // a clause does not parse as a fragment
 		"\treturn 1",
-		"\ta := 1   // c", // aligned with the next line's comment, so it fails as a fragment already
-		"\tbbbbb := 2 // d",
+		"\tx:=1", // spacing gofmt would change, so the edit is not what made it unformatted
 	)
 	cases := map[string]Finding{
 		// The replaced line is formatted, so only the replacement's own parse decides.
 		"a replacement that does not parse as a fragment": goFinding(2, 0, "\t} else {"),
-		"lines that were not formatted before":            goFinding(3, 0, "\ta := 10  // c"),
+		"replaced lines that do not parse as a fragment":  goFinding(1, 0, "\tx:=1"),
+		"lines that were not formatted before":            goFinding(3, 0, "\ty:=2"),
 		"lines the diff does not show":                    goFinding(3, 9, "\tx:=1"),
 	}
 	for name, f := range cases {
@@ -93,4 +96,45 @@ func TestAHeldMultiLineSuggestionIsNoLongerAValidatedRange(t *testing.T) {
 	if !got.FormatHeld || got.FixValidated {
 		t.Errorf("held = %v, validated = %v, want a held suggestion that is not a validated range", got.FormatHeld, got.FixValidated)
 	}
+}
+
+// gofmt aligns neighbours and puts labels one level out, and a fragment sees neither, so a
+// correct suggestion in these shapes reads as unformatted. Each is formatted as a whole file.
+func TestACorrectGoSuggestionThatOnlyAFragmentViewReadsAsUnformattedIsNotHeld(t *testing.T) {
+	cases := map[string]struct{ before, suggestion string }{
+		"a constant added to an aligned block":        {"\tBcdef = 2", "\tBcdef = 2\n\tC     = 3"},
+		"a constant aligned by exactly two spaces":    {"\tAb = 1", "\tAb = 1\n\tC  = 2"},
+		"a trailing comment aligned with a neighbour": {"\ta := 1", "\ta := 1      // x"},
+		"a labeled loop at the depth of its function": {"\tx := 1", "outer:\n\tfor {\n\t\tbreak outer\n\t}"},
+		"a labeled loop one level in":                 {"\tx := 1", "\touter:\n\t\tfor {\n\t\t\tbreak outer\n\t\t}"},
+	}
+	for name, c := range cases {
+		got := holdUnformattedGo([]Finding{goFinding(1, 0, c.suggestion)}, hunk("app.go", c.before))
+		if got[0].FormatHeld {
+			t.Errorf("held %s, which gofmt accepts in a whole file", name)
+		}
+	}
+}
+
+// The hold has to run after validateSuggestions, which sets FixValidated, or a held range is
+// anchored as one and the forge is asked to apply it.
+func TestAHeldMultiLineSuggestionIsPublishedAsOneLineAndNotARange(t *testing.T) {
+	f := goFinding(4, 5, "\tif err != nil {\n\treturn err\n\t}\n\tdefer resp.Body.Close()")
+	model := &scriptedLLM{byPrompt: map[string]string{
+		"triaging findings":            mustJSON(t, TriageResult{Summary: "s", Verdicts: verdictsFor([]Finding{f})}),
+		"Review the following changes": mustJSON(t, Result{Findings: []Finding{f}}),
+	}}
+	provider := &stubProvider{diff: engineDiff}
+	if _, err := newEngine(t, model, provider, func(c *config.Config) { c.Review.MinSeverity = config.SeverityNit }).Review(context.Background(), vcs.Ref{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range provider.published.Comments {
+		if strings.Contains(c.Body, "Change it") {
+			if c.StartLine != 0 || c.Line != 4 {
+				t.Errorf("a held suggestion is anchored as lines %d to %d, want line 4 alone", c.StartLine, c.Line)
+			}
+			return
+		}
+	}
+	t.Fatal("no comment was published")
 }
