@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { Paged } from '../src/lib/api.ts'
-import type { AuditEvent, Binding, FindingRow, MachineToken, RecordSummary, ReviewRow } from '../src/lib/types.ts'
+import type { AuditEvent, Binding, FindingRow, MachineToken, RecordSummary, ReviewRow, WithheldFinding } from '../src/lib/types.ts'
 import { forge, session } from './fixtures.ts'
 import { createMock, forgeMeta, parseBody, sessionMeta } from './routes.ts'
 
@@ -336,5 +336,91 @@ describe('a finding and the review it came from', () => {
   it('name a pull request the way the client posts it, for the links built from it', () => {
     const rows = (get(createMock(NOW), '/v1/insights/findings?page_size=100') as Paged<FindingRow>).items
     expect(rows.every((f) => /^pull\/\d+$/.test(f.ref ?? ''))).toBe(true)
+  })
+})
+
+describe('reviews that dropped findings', () => {
+  const mock = createMock(NOW)
+  const rows = (get(mock, '/v1/reviews?page_size=100') as Paged<ReviewRow>).items.filter((r) => (r.withheld ?? 0) > 0)
+  const detail = (id: string) => get(mock, `/v1/reviews/${id}`) as { withheld?: number; withheld_listed?: number }
+  const withheld = (id: string, q = '') => get(mock, `/v1/reviews/${id}/withheld${q}`) as Paged<WithheldFinding>
+
+  // The review page draws four states, and the mock has to hold each, or a change to one
+  // can only be looked at by guessing.
+  it('has one review for each way the page can show what was not posted', () => {
+    expect(rows.length).toBeGreaterThanOrEqual(3)
+    const [all, countOnly, partial] = rows.map((r) => r.id)
+
+    expect(detail(all).withheld).toBe(detail(all).withheld_listed)
+    expect(withheld(all).items.some((w) => w.revised)).toBe(true) // one the check agreed was real
+    expect(withheld(all).items.some((w) => !w.revised)).toBe(true) // and one it dropped
+
+    expect(detail(countOnly).withheld).toBeGreaterThan(0)
+    expect(detail(countOnly).withheld_listed).toBeUndefined() // a review kept before the details were
+    expect(withheld(countOnly).total).toBe(0)
+
+    // More than a page, and fewer listed than counted.
+    expect(withheld(partial).pages).toBeGreaterThan(1)
+    expect(detail(partial).withheld_listed).toBe(withheld(partial).total)
+    expect(detail(partial).withheld_listed!).toBeLessThan(detail(partial).withheld!)
+  })
+
+  it('has a review with nothing dropped, which shows nothing about it', () => {
+    const none = (get(mock, '/v1/reviews?page_size=100') as Paged<ReviewRow>).items.find((r) => !r.withheld)
+    expect(none).toBeDefined()
+    expect(detail(none!.id).withheld_listed).toBeUndefined()
+    expect(withheld(none!.id)).toMatchObject({ total: 0, items: [] }) // an empty page, and not a 404
+  })
+
+  it('pages what a review dropped, and reaches every finding once, most severe first', () => {
+    const id = rows[2].id
+    const total = withheld(id).total
+    const seen: WithheldFinding[] = []
+    for (let page = 1; page <= withheld(id, '?page_size=10').pages; page++) seen.push(...withheld(id, `?page_size=10&page=${page}`).items)
+    expect(seen).toHaveLength(total)
+    expect(new Set(seen.map((w) => `${w.path}:${w.line}`)).size).toBe(total)
+    const rank = ['nit', 'info', 'warning', 'error', 'critical']
+    expect(seen.map((w) => rank.indexOf(w.severity))).toEqual(seen.map((w) => rank.indexOf(w.severity)).sort((a, b) => b - a))
+    expect(withheld(id, '?page=99')).toMatchObject({ items: [], total }) // past the end: empty, with the true total
+  })
+
+  it('orders and searches as the real route does', () => {
+    const id = rows[2].id
+    expect(withheld(id, '?sort=severity&order=asc').items[0].severity).toBe('nit')
+    const byPath = withheld(id, '?sort=path&order=asc&page_size=100').items.map((w) => w.path)
+    expect(byPath).toEqual([...byPath].sort())
+    // The path, the title and the check's name are searched, and the reason is not.
+    expect(withheld(id, '?q=security%20reviewer&page_size=100').items.every((w) => w.by === 'Security reviewer')).toBe(true)
+    expect(withheld(id, '?q=PART07').items.every((w) => w.path.toLowerCase().includes('part07'))).toBe(true)
+    expect(withheld(id, '?q=PART07').total).toBeGreaterThan(0)
+    expect(withheld(id, '?q=hardening%20note').total).toBe(0) // that text is in a reason only
+    expect(withheld(id, '?q=nothing-matches-this')).toMatchObject({ total: 0, items: [] })
+  })
+
+  it('says a review that is not there is not there', () => {
+    expect(createMock(NOW).answer('GET', new URL('/v1/reviews/nope/withheld', 'http://mock'), undefined)?.status).toBe(404)
+  })
+
+  // A review page builds its title from the ref, so a fixture ref the client would never post
+  // makes every title look different from a real one.
+  it('names a pull request the way the client posts it', () => {
+    const refs = (get(mock, '/v1/reviews?page_size=100') as Paged<ReviewRow>).items.map((r) => r.ref)
+    expect(refs.length).toBeGreaterThan(0)
+    expect(refs.every((r) => /^pull\/\d+$/.test(r ?? ''))).toBe(true)
+  })
+})
+
+describe('a review row and its detail', () => {
+  // The list says how many findings a review has, and its page must hold that many. A "clean"
+  // review that lists six findings would make every page built on the mock look wrong.
+  it('agree on how many findings the review has', () => {
+    const mock = createMock(NOW)
+    const rows = (get(mock, '/v1/reviews?page_size=100') as Paged<ReviewRow>).items
+    expect(rows.length).toBeGreaterThan(0)
+    for (const r of rows) {
+      const view = get(mock, `/v1/reviews/${r.id}`) as { findings: unknown[]; result: string }
+      expect(view.findings, r.id).toHaveLength(r.findings)
+      if (view.result === 'clean') expect(view.findings, `${r.id} is clean`).toHaveLength(0)
+    }
   })
 })

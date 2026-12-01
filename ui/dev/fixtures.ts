@@ -2,7 +2,7 @@
 // routes answer with (src/lib/types.ts), so a renamed or removed field is a compile
 // error here and not a page that quietly shows nothing.
 import type { Paged } from '../src/lib/api.ts'
-import type { AdminOptions, AuditEvent, Binding, FindingRow, Hotspot, MachineToken, Overview, OverviewTotals, RecordSummary, RecordView, RepoRow, Review, ReviewRow } from '../src/lib/types.ts'
+import type { AdminOptions, AuditEvent, Binding, FindingRow, Hotspot, MachineToken, Overview, OverviewTotals, RecordSummary, RecordView, RepoRow, Review, ReviewRow, WithheldFinding } from '../src/lib/types.ts'
 
 export const HOUR = 3_600_000
 export const DAY = 24 * HOUR
@@ -89,7 +89,36 @@ export function build(now: number) {
       at: ago(i * 5 * HOUR),
     }
   })
-  const reviewView = (r: ReviewRow): Review => ({ id: r.id, repo: r.repo, ref: r.ref, commit: r.commit, at: r.at, result: r.result, complete: r.complete, findings: findings.slice(0, 6), truncated: 0, withheld: r.withheld, source: 'github-action' })
+
+  // Findings a later check dropped, and the three ways a review can have them. The first that
+  // dropped any lists a few, with one the check agreed was real and re-rated. The second has a
+  // count and no details, as a review kept before the details were stored does. The third dropped
+  // more than a page holds, and some of its entries could not be read, so it lists fewer than it
+  // counts.
+  const templates: WithheldFinding[] = [
+    { path: 'internal/indent/indent.go', line: 80, severity: 'critical', class: 'correctness', category: 'correctness', title: 'shared[:n+1] panics or over-restores indentation', rationale: 'When the shared prefix is a strict prefix of a later lead, n equals len(shared) and the slice runs past the end.', by: 'Correctness and control flow reviewer', reason: 'n is bounded by len(shared) two lines above, so the slice cannot run past the end' },
+    { path: 'pkg/store.go', line: 41, severity: 'error', class: 'race', title: 'Unsynchronised write to a shared map', rationale: 'Table is written without a lock.', by: 'Security reviewer', reason: 'only one goroutine ever writes it, so this is a hardening note', revised: 'info' },
+    { path: 'cmd/server/main.go', line: 12, severity: 'warning', class: 'doc', title: 'Exported function has no comment', by: 'Confidence filter', reason: 'scored 0.31, under the 0.5 floor' },
+  ]
+  const many: WithheldFinding[] = Array.from({ length: 53 }, (_, i) => ({
+    ...templates[i % templates.length],
+    severity: severities[i % severities.length],
+    path: `pkg/part${String(i).padStart(2, '0')}/${templates[i % templates.length].path.split('/').pop()}`,
+    line: 10 + i,
+    title: `${templates[i % templates.length].title} (${i + 1})`,
+  }))
+  const withheldReviews = reviews.filter((r) => (r.withheld ?? 0) > 0).map((r) => r.id)
+  /** What a review dropped, in the order the client sent it. Empty for a review that dropped nothing and for one kept before the details were. */
+  const withheldOf = (id: string): WithheldFinding[] => {
+    const nth = withheldReviews.indexOf(id)
+    return nth === 0 ? templates : nth === 2 ? many : []
+  }
+  const reviewView = (r: ReviewRow): Review => {
+    const nth = withheldReviews.indexOf(r.id)
+    const listed = withheldOf(r.id).length
+    const count = nth === 2 ? listed + 7 : nth === 1 ? 3 : listed || r.withheld
+    return { id: r.id, repo: r.repo, ref: r.ref, commit: r.commit, at: r.at, result: r.result, complete: r.complete, findings: findings.slice(0, r.findings), truncated: 0, withheld: count, withheld_listed: listed || undefined, source: 'github-action' }
+  }
 
   const hotspots: Hotspot[] = files.map((path, i) => ({
     repo: repos[i % repos.length], path, score: 90 - i * 11, findings: 14 - i * 2, recent: 6 - i, prior: 4,
@@ -135,7 +164,7 @@ export function build(now: number) {
     target: i % 4 === 0 ? 'github:jdziat' : 'github:user:octocat', outcome: i % 7 === 0 ? 'denied' : 'ok', detail: i % 7 === 0 ? 'no matching rule' : '',
   }))
 
-  return { records, recordView, findings, reviews, reviewView, hotspots, repoRows, overview, bindings, tokens, audit, repos, classes }
+  return { records, recordView, findings, reviews, reviewView, withheldOf, hotspots, repoRows, overview, bindings, tokens, audit, repos, classes }
 }
 
 export type Fixtures = ReturnType<typeof build>

@@ -11,6 +11,15 @@ export type Finding = {
   rationale?: string
 }
 
+/** A finding the reviewer raised and a later check dropped, with the check and its reason. */
+export type WithheldFinding = Finding & {
+  /** The check that dropped it. */
+  by: string
+  reason: string
+  /** Set when the check agreed it was real and rated it below the minimum severity. */
+  revised?: string
+}
+
 export type FindingRow = Finding & { repo: string; review_id: string; /** The review's pull request, pull/N. */ ref?: string; commit?: string; at: string }
 
 export type ReviewRow = {
@@ -37,7 +46,10 @@ export type Review = {
   complete: boolean
   findings: Finding[]
   truncated?: number
+  /** How many findings were dropped before posting. */
   withheld?: number
+  /** How many of them have their details kept, read a page at a time. Fewer than withheld for a review kept before the details were, or one with an entry that could not be read. */
+  withheld_listed?: number
   source?: string
 }
 

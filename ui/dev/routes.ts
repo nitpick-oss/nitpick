@@ -2,7 +2,7 @@
 // would give, over the sample data in fixtures.ts. Nothing here touches the network
 // or the clock except through createMock's argument, so tests can run it directly.
 import type { Paged } from '../src/lib/api.ts'
-import type { AdminOptions, AuditEvent, Binding, Effective, MachineToken } from '../src/lib/types.ts'
+import type { AdminOptions, AuditEvent, Binding, Effective, MachineToken, WithheldFinding } from '../src/lib/types.ts'
 import { adminOptions, build, severities } from './fixtures.ts'
 
 export type Reply = { status: number; body: unknown }
@@ -115,6 +115,21 @@ export function createMock(now = Date.now()) {
         const complete = q.get('complete')
         const rows = inRepo(hasText(f.reviews, q), q).filter((r) => !complete || String(r.complete) === complete)
         return ok(paged(ordered(rows, q), q))
+      }
+      // What a review dropped, a page at a time, as the real route answers: most severe first
+      // unless asked otherwise, and what the client sent breaks a tie. A review that dropped
+      // nothing is an empty page, and one that is not there is a 404.
+      if (p.startsWith('/v1/reviews/') && p.endsWith('/withheld')) {
+        const id = decodeURIComponent(p.slice('/v1/reviews/'.length, -'/withheld'.length))
+        if (!f.reviews.some((r) => r.id === id)) return { status: 404, body: { error: `no review ${id}` } }
+        const sort = q.get('sort') ?? 'severity'
+        // The real route finds text in the path, the title and the check's name, and in no other field.
+        const needle = (q.get('q') ?? '').trim().toLowerCase()
+        const rows: WithheldFinding[] = f.withheldOf(id).filter((w) => !needle || [w.path, w.title, w.by].some((v) => v.toLowerCase().includes(needle)))
+        const order = new URLSearchParams(q)
+        order.set('sort', sort)
+        if (!order.get('order')) order.set('order', sort === 'severity' ? 'desc' : 'asc')
+        return ok(paged(ordered(rows, order), q))
       }
       if (p.startsWith('/v1/reviews/')) {
         const id = decodeURIComponent(p.slice('/v1/reviews/'.length))

@@ -11,12 +11,16 @@ import { Badge } from '@/components/ui/badge'
 import { LinkButton } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
+import { DataTable, type Column } from '@/components/data-table/data-table'
+import { Pagination, PAGE_SIZES } from '@/components/data-table/pagination'
 import { useApi } from '@/hooks/use-api'
-import { ApiError } from '@/lib/api'
+import { useSearchState } from '@/hooks/use-search-state'
+import { ApiError, type Paged } from '@/lib/api'
 import { formatDateTime } from '@/lib/format'
 import { carry } from '@/lib/scope'
 import { severityRank } from '@/lib/severity'
-import type { Review } from '@/lib/types'
+import type { Review, WithheldFinding } from '@/lib/types'
+import { notPostedSummary, whyNotPosted } from '@/lib/withheld'
 
 export function reviewTitle(r: Review) {
   return `${r.repo}${r.ref ? ` · ${r.ref}` : r.commit ? ` · ${r.commit.slice(0, 8)}` : ''}`
@@ -64,6 +68,7 @@ export default function ReviewDetail() {
   }
 
   const findings = [...data.findings].sort((a, b) => severityRank(b.severity) - severityRank(a.severity))
+  const listed = data.withheld_listed ?? 0
   return (
     <>
       {back}
@@ -95,8 +100,12 @@ export default function ReviewDetail() {
               {data.findings.length}
               {data.truncated ? <span className="text-muted-foreground"> (and {data.truncated} more that were not kept)</span> : null}
             </Fact>
-            {data.withheld ? <Fact label="Withheld">{data.withheld} drafted and held back by a later stage</Fact> : null}
             {data.source && <Fact label="Posted by">{data.source}</Fact>}
+            {data.withheld ? (
+              <div className="sm:col-span-2 lg:col-span-4">
+                <Fact label="Not posted">{notPostedSummary(data.withheld, listed)}</Fact>
+              </div>
+            ) : null}
           </dl>
         </CardContent>
       </Card>
@@ -128,6 +137,8 @@ export default function ReviewDetail() {
           ))}
         </ul>
       )}
+
+      {listed > 0 && <NotPosted id={data.id} />}
     </>
   )
 }
@@ -138,5 +149,98 @@ function Fact({ label, children }: { label: string; children: React.ReactNode })
       <dt className="text-muted-foreground text-xs">{label}</dt>
       <dd>{children}</dd>
     </div>
+  )
+}
+
+type Dropped = WithheldFinding & { n: number }
+
+// The page is kept in the address, so a reload and a link to page 3 land where they should.
+const PAGING = { page_size: '20' }
+
+/**
+ * The findings the reviewer raised and a check dropped, a page at a time. There can be
+ * many, so they are not part of the review the page loads, and each page is a request.
+ */
+function NotPosted({ id }: { id: string }) {
+  const { get, set } = useSearchState(PAGING)
+  const page = Math.max(1, Math.floor(Number(get('page'))) || 1)
+  const size = PAGE_SIZES.includes(get('page_size')) ? Number(get('page_size')) : 20
+  const { data, error, loading, reload } = useApi<Paged<WithheldFinding>>(`/v1/reviews/${encodeURIComponent(id)}/withheld`, { page, page_size: size })
+
+  // A finding can be dropped twice and nothing in one says which is which, so a row is named
+  // by its place on the page.
+  const rows: Dropped[] = (data?.items ?? []).map((w, i) => ({ ...w, n: i }))
+  const columns: Column<Dropped>[] = [
+    { id: 'severity', header: 'Severity', required: true, cell: (w) => <SeverityBadge severity={w.severity} /> },
+    {
+      id: 'finding',
+      header: 'Finding',
+      required: true,
+      className: 'whitespace-normal',
+      cell: (w) => (
+        <div className="min-w-0 space-y-1">
+          <p className="font-medium">{w.title}</p>
+          <div className="flex flex-wrap items-center gap-2">
+            {w.class && (
+              <Badge variant="outline" className="font-normal">
+                {w.class}
+              </Badge>
+            )}
+            <code className="text-muted-foreground text-xs break-all">
+              {w.path}
+              {w.line ? `:${w.line}` : ''}
+            </code>
+          </div>
+        </div>
+      ),
+    },
+    {
+      id: 'why',
+      header: 'Why it was not posted',
+      required: true,
+      className: 'max-w-md whitespace-normal',
+      cell: (w) => (
+        <div className="space-y-1">
+          <p className="text-sm leading-relaxed">{whyNotPosted(w)}</p>
+          {w.rationale && <p className="text-muted-foreground text-xs leading-relaxed whitespace-pre-wrap">{w.rationale}</p>}
+        </div>
+      ),
+    },
+  ]
+
+  return (
+    <section aria-labelledby="not-posted" className="space-y-3">
+      <div>
+        <h2 id="not-posted" className="text-lg font-semibold tracking-tight">
+          Not posted
+        </h2>
+        <p className="text-muted-foreground max-w-3xl text-sm">The reviewer raised these and a check dropped them before the review was posted. Read why, and whether the check was right.</p>
+      </div>
+      <DataTable
+        columns={columns}
+        rows={rows}
+        rowKey={(w) => String(w.n)}
+        loading={loading}
+        error={error}
+        onRetry={reload}
+        caption="Findings that were not posted"
+        columnsMenu={false}
+        empty={<EmptyState title="Nothing is listed">The details of what was dropped were not kept for this review.</EmptyState>}
+        pager={
+          data &&
+          ((position) => (
+            <Pagination
+              page={data.page}
+              pageSize={data.page_size}
+              pages={data.pages}
+              total={data.total}
+              onPage={(p) => set({ page: String(p) }, { keepPage: true })}
+              onPageSize={(n) => set({ page_size: String(n) })}
+              position={position}
+            />
+          ))
+        }
+      />
+    </section>
   )
 }
