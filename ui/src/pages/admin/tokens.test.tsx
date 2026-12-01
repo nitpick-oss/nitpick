@@ -29,6 +29,25 @@ describe('the tokens page', () => {
     expect(within(rows[2]).getByText('zz99')).toBeInTheDocument()
   })
 
+  // The server lists every token, so the page slices them. Twenty are shown, and the other
+  // three must be one press away from either end of the table.
+  it('pages the tokens, with the same pager above the table and below it', async () => {
+    const many = Array.from({ length: 23 }, (_, i) => token({ id: i + 1, name: `ci-${String(i + 1).padStart(2, '0')}` }))
+    stubFetch({ 'GET /v1/admin/tokens': () => json({ tokens: many }), 'GET /v1/admin/options': () => json(options) })
+    const user = userEvent.setup()
+    render(<AdminTokens />)
+    await screen.findByText('ci-01')
+    expect(screen.getAllByRole('row')).toHaveLength(21) // the header and 20
+    expect(screen.queryByText('ci-21')).not.toBeInTheDocument()
+    expect(screen.getAllByText('Showing 1 to 20 of 23')).toHaveLength(2)
+
+    await user.click(within(screen.getByRole('navigation', { name: 'Pages, above the table' })).getByRole('button', { name: 'Next page' }))
+    expect(await screen.findByText('ci-21')).toBeInTheDocument()
+    expect(screen.queryByText('ci-01')).not.toBeInTheDocument()
+    await user.click(within(screen.getByRole('navigation', { name: 'Pages, below the table' })).getByRole('button', { name: 'First page' }))
+    expect(await screen.findByText('ci-01')).toBeInTheDocument()
+  })
+
   it('says so when there are no tokens', async () => {
     stubFetch({ 'GET /v1/admin/tokens': () => json({ tokens: [] }), 'GET /v1/admin/options': () => json(options) })
     render(<AdminTokens />)

@@ -2,6 +2,7 @@ import { CheckIcon, CopyIcon, PlusIcon, Trash2Icon } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
 import { When } from '@/components/columns'
 import { DataTable, type Column } from '@/components/data-table/data-table'
+import { Pagination } from '@/components/data-table/pagination'
 import { PageHeader } from '@/components/page-header'
 import { EmptyState } from '@/components/state'
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -12,6 +13,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { useApi } from '@/hooks/use-api'
+import { useLocalPages } from '@/hooks/use-local-pages'
 import { describe, sendJSON } from '@/lib/api'
 import { canMake, componentsOf, envLine, rolesFor, standing, toTokenRequest, type TokenDraft } from '@/lib/tokens'
 import type { AdminOptions, MachineToken } from '@/lib/types'
@@ -21,6 +23,7 @@ type Made = { token: MachineToken; secret: string }
 export default function AdminTokens() {
   const list = useApi<{ tokens: MachineToken[] }>('/v1/admin/tokens')
   const options = useApi<AdminOptions>('/v1/admin/options')
+  const local = useLocalPages(list.data?.tokens ?? [])
   const [making, setMaking] = useState(false)
   const [shown, setShown] = useState<Made | null>(null)
   const [revoking, setRevoking] = useState<MachineToken | null>(null)
@@ -96,13 +99,14 @@ export default function AdminTokens() {
       />
       <DataTable
         columns={columns}
-        rows={list.data?.tokens ?? []}
+        rows={local.rows}
         rowKey={(t) => String(t.id)}
         loading={list.loading}
         error={list.error}
         onRetry={list.reload}
         caption="Machine tokens"
         columnsMenu={false}
+        pager={list.data && ((position) => <Pagination {...local.controls} position={position} />)}
         empty={
           <EmptyState title="No tokens yet">
             {options.data && components.length === 0
