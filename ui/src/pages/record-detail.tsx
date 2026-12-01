@@ -1,10 +1,10 @@
 import { ArrowLeftIcon } from 'lucide-react'
-import { Link, useParams } from 'react-router'
+import { useParams } from 'react-router'
 import { When } from '@/components/columns'
 import { PageHeader } from '@/components/page-header'
 import { EmptyState, ErrorState } from '@/components/state'
 import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
+import { LinkButton } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useApi } from '@/hooks/use-api'
@@ -15,9 +15,9 @@ export default function RecordDetail() {
   const { hash = '' } = useParams()
   const { data, error, reload } = useApi<RecordView>(`/v1/records/view/${encodeURIComponent(hash)}`)
   const back = (
-    <Button variant="ghost" size="sm" className="-ml-2 w-fit" render={<Link to="/notary" />}>
+    <LinkButton variant="ghost" size="sm" className="-ml-2 w-fit" to={"/notary"}>
       <ArrowLeftIcon /> All records
-    </Button>
+    </LinkButton>
   )
   if (error instanceof ApiError && error.status === 404) {
     return (

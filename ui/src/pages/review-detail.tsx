@@ -1,5 +1,5 @@
 import { ArrowLeftIcon } from 'lucide-react'
-import { Link, useLocation, useParams } from 'react-router'
+import { useLocation, useParams } from 'react-router'
 import { RepoName, ResultBadge } from '@/components/columns'
 import { usePageTitle } from '@/components/layout/page-title'
 import { PageHeader } from '@/components/page-header'
@@ -7,7 +7,7 @@ import { SeverityBadge } from '@/components/severity-badge'
 import { EmptyState, ErrorState } from '@/components/state'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
+import { LinkButton } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useApi } from '@/hooks/use-api'
@@ -27,9 +27,9 @@ export default function ReviewDetail() {
   const { data, error, loading, reload } = useApi<Review>(`/v1/reviews/${encodeURIComponent(id)}`)
   usePageTitle(data ? reviewTitle(data) : undefined)
   const back = (
-    <Button variant="ghost" size="sm" className="-ml-2 w-fit" render={<Link to={{ pathname: '/insights/reviews', search: carry(search) }} />}>
+    <LinkButton variant="ghost" size="sm" className="-ml-2 w-fit" to={{ pathname: '/insights/reviews', search: carry(search) }}>
       <ArrowLeftIcon /> All reviews
-    </Button>
+    </LinkButton>
   )
 
   if (error instanceof ApiError && error.status === 404) {

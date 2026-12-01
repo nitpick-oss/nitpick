@@ -1,6 +1,5 @@
-import { Link } from 'react-router'
 import { EmptyState } from '@/components/state'
-import { Button } from '@/components/ui/button'
+import { LinkButton } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { canAdminister, hasComponent, hasRole } from '@/lib/session'
 
@@ -15,7 +14,7 @@ export default function NotFound() {
   const to = home()
   return (
     <Card>
-      <EmptyState title="There is nothing at this address" action={to ? <Button variant="outline" size="sm" render={<Link to={to} />}>Go to the start page</Button> : undefined}>
+      <EmptyState title="There is nothing at this address" action={to ? <LinkButton variant="outline" size="sm" to={to}>Go to the start page</LinkButton> : undefined}>
         The link may be old, or the page may need a role this account does not hold.
       </EmptyState>
     </Card>

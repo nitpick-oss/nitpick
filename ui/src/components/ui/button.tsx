@@ -1,5 +1,6 @@
 import { Button as ButtonPrimitive } from "@base-ui/react/button"
 import { cva, type VariantProps } from "class-variance-authority"
+import { Link } from "react-router"
 import { cn } from "cn"
 
 const buttonVariants = cva(
@@ -54,4 +55,27 @@ function Button({
   )
 }
 
-export { Button, buttonVariants }
+/**
+ * A link that looks like a button. It is a plain link, so it keeps the link role
+ * and its href. Base UI's Button adds role="button" to anything that is not a
+ * native button, which reads as a button to a screen reader and warns in the
+ * console on every render.
+ */
+function LinkButton({
+  className,
+  variant = "default",
+  size = "default",
+  to,
+  ...props
+}: Omit<React.ComponentProps<typeof Link>, "to"> & { to: React.ComponentProps<typeof Link>["to"] } & VariantProps<typeof buttonVariants>) {
+  return (
+    <Link
+      data-slot="button"
+      className={cn(buttonVariants({ variant, size, className }))}
+      to={to}
+      {...props}
+    />
+  )
+}
+
+export { Button, LinkButton, buttonVariants }

@@ -9,7 +9,7 @@ import { PageHeader } from '@/components/page-header'
 import { StatCard } from '@/components/stat-card'
 import { EmptyState, ErrorState } from '@/components/state'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
-import { Button } from '@/components/ui/button'
+import { LinkButton } from '@/components/ui/button'
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useApi } from '@/hooks/use-api'
@@ -122,9 +122,9 @@ export default function Overview() {
           <CardTitle>Where findings concentrate</CardTitle>
           <CardDescription>The files with the most, and the most recent, severe findings.</CardDescription>
           <CardAction>
-            <Button variant="ghost" size="sm" render={<Link to={{ pathname: '/insights/hotspots', search: scope }} />}>
+            <LinkButton variant="ghost" size="sm" to={{ pathname: '/insights/hotspots', search: scope }}>
               All hotspots <ArrowRightIcon />
-            </Button>
+            </LinkButton>
           </CardAction>
         </CardHeader>
         <CardContent className="px-0">
@@ -148,9 +148,9 @@ export default function Overview() {
         <CardHeader>
           <CardTitle>Latest reviews</CardTitle>
           <CardAction>
-            <Button variant="ghost" size="sm" render={<Link to={{ pathname: '/insights/reviews', search: scope }} />}>
+            <LinkButton variant="ghost" size="sm" to={{ pathname: '/insights/reviews', search: scope }}>
               All reviews <ArrowRightIcon />
-            </Button>
+            </LinkButton>
           </CardAction>
         </CardHeader>
         <CardContent className="px-0">
