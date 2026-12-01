@@ -65,8 +65,12 @@ func checksVerifier(provider vcs.Provider, ref vcs.Ref, settings config.Executio
 				return unavailable(err)
 			}
 			cand := comparison.Candidate
+			ran, passed := candidateVerdict(cand)
+			if !ran {
+				return unavailable(fmt.Errorf("%s %s did not run (exit %d): %s", check.Kind, check.Package, cand.ExitCode, tail(string(cand.Output), 400)))
+			}
 			fmt.Fprintf(summary, "- `%s %s`: baseline **%s**, candidate **%s**\n", check.Kind, check.Package, comparison.Baseline.Status, cand.Status)
-			if cand.Status != execution.Passed || cand.ExitCode != 0 || cand.OutputTruncated {
+			if !passed {
 				verdict.Passed = false
 				fmt.Fprintf(&detail, "%s %s: %s (exit %d)\n%s\n", check.Kind, check.Package, cand.Status, cand.ExitCode, string(cand.Output))
 			}
@@ -74,6 +78,17 @@ func checksVerifier(provider vcs.Provider, ref vcs.Ref, settings config.Executio
 		verdict.Detail = tail(detail.String(), fix.MaxFeedback)
 		return verdict, nil
 	}
+}
+
+// candidateVerdict says whether a check ran on the candidate and whether it passed. A check
+// the sandbox could not start is not a verdict on the change: sent to the implementer as a
+// failure, it reads as "your change broke the build" and spends the rounds on a change that
+// was never tested.
+func candidateVerdict(cand execution.Result) (ran, passed bool) {
+	if cand.Status == execution.Unavailable {
+		return false, false
+	}
+	return true, cand.Status == execution.Passed && cand.ExitCode == 0 && !cand.OutputTruncated
 }
 
 // tail is the last n bytes of s, which is where a build prints its verdict.

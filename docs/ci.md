@@ -458,6 +458,13 @@ With `require_checks: true`, which is the default, an automatic fix is proposed 
 `execution` is configured and its checks ran and passed. Set it to `false` to propose a
 change that was never run, which its pull request says plainly.
 
+`execution` is operator configuration: a repository's own `.nitpick.yaml` cannot set it,
+and its image is the checker built by `tools/execution/build.sh`, not a plain Go image.
+[Selected execution evidence](guide/execution-evidence.md) has the setup. Without it every
+pass ends `checks are required for an automatic fix and none could be run`. A check the
+sandbox could not start is reported that way too, and never sent to the implementer as a
+failure of its change.
+
 `nitpick autofix -dry-run` works out the same fix and writes nothing.
 
 ### A reviewer, an implementer and a critic
