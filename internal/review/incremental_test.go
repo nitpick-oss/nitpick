@@ -573,3 +573,72 @@ func TestNarrowingToNothingKeepsTheWholeChangeOnTheReport(t *testing.T) {
 		t.Errorf("change = %q, want the whole diff", got)
 	}
 }
+
+// A suggestion the model wrote without the indentation of the line it replaces is applied
+// literally by the forge's one-click button, which leaves the file at column 0. The
+// published block has to carry the indentation.
+func TestASuggestionWithoutTheReplacedLinesIndentationIsPublishedWithIt(t *testing.T) {
+	// Line 4 of the stub diff is indented with a tab (see engineDiff).
+	bare := Finding{Path: "app.go", Line: 4, Severity: "error", Class: "correctness", Title: "Check the error",
+		Suggestion: "resp, err := http.Get(\"http://x\")\nif err != nil {\n\treturn err\n}", FixEndLine: 5}
+	model := &scriptedLLM{byPrompt: map[string]string{
+		"triaging findings":            mustJSON(t, TriageResult{Summary: "s", Verdicts: verdictsFor([]Finding{bare})}),
+		"Review the following changes": mustJSON(t, Result{Findings: []Finding{bare}}),
+	}}
+	provider := &stubProvider{diff: engineDiff}
+	if _, err := newEngine(t, model, provider, func(c *config.Config) { c.Review.MinSeverity = config.SeverityNit }).Review(context.Background(), vcs.Ref{}); err != nil {
+		t.Fatal(err)
+	}
+	var body string
+	for _, c := range provider.published.Comments {
+		if strings.Contains(c.Body, "Check the error") {
+			body = c.Body
+		}
+	}
+	want := "```suggestion\n\tresp, err := http.Get(\"http://x\")\n\tif err != nil {\n\t\treturn err\n\t}\n```"
+	if !strings.Contains(body, want) {
+		t.Errorf("the published suggestion lost the indentation of the lines it replaces:\n%s", body)
+	}
+}
+
+func publishedBodyFor(t *testing.T, title string, f Finding) string {
+	t.Helper()
+	model := &scriptedLLM{byPrompt: map[string]string{
+		"triaging findings":            mustJSON(t, TriageResult{Summary: "s", Verdicts: verdictsFor([]Finding{f})}),
+		"Review the following changes": mustJSON(t, Result{Findings: []Finding{f}}),
+	}}
+	provider := &stubProvider{diff: engineDiff}
+	if _, err := newEngine(t, model, provider, func(c *config.Config) { c.Review.MinSeverity = config.SeverityNit }).Review(context.Background(), vcs.Ref{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range provider.published.Comments {
+		if strings.Contains(c.Body, title) {
+			return c.Body
+		}
+	}
+	t.Fatalf("no comment titled %q was published", title)
+	return ""
+}
+
+func TestASingleLineSuggestionWithoutIndentationIsPublishedWithTheLinesIndentation(t *testing.T) {
+	// Line 7 of the stub diff is "\treturn nil".
+	body := publishedBodyFor(t, "Return the error", Finding{Path: "app.go", Line: 7, Severity: "error", Class: "correctness",
+		Title: "Return the error", Suggestion: "return err"})
+	if !strings.Contains(body, "```suggestion\n\treturn err\n```") {
+		t.Errorf("a one-line suggestion lost the line's tab:\n%s", body)
+	}
+}
+
+func TestASuggestionThatKeptItsOwnIndentationOrReplacesLinesTheDiffDoesNotShowIsPublishedAsWritten(t *testing.T) {
+	kept := publishedBodyFor(t, "Kept its own", Finding{Path: "app.go", Line: 7, Severity: "error", Class: "correctness",
+		Title: "Kept its own", Suggestion: "        return err"})
+	if !strings.Contains(kept, "```suggestion\n        return err\n```") {
+		t.Errorf("a suggestion that had its own indentation was rewritten:\n%s", kept)
+	}
+	// Lines 7 to 20 leave the hunk, so the indentation is not known and nothing is guessed.
+	outside := publishedBodyFor(t, "Leaves the hunk", Finding{Path: "app.go", Line: 7, FixEndLine: 20, Severity: "error", Class: "correctness",
+		Title: "Leaves the hunk", Suggestion: "return err"})
+	if strings.Contains(outside, "\treturn err") {
+		t.Errorf("indentation was guessed for lines the diff does not show:\n%s", outside)
+	}
+}

@@ -447,7 +447,8 @@ looks like a key or a credential. It refuses a change that creates a file, that 
 than `max_files` or `max_changed_lines`, that is not text, that adds a line that looks
 like a credential, or that leaves a Go file that was `gofmt`-formatted unformatted or
 unparseable. A suggestion that dropped the indentation of the lines it replaces gets it
-back first, since a model often answers with the line trimmed. `denied_paths` adds to that
+back first, since a model often answers with the line trimmed. The review does the same
+before it publishes a suggestion, so the one-click button commits at the right column. `denied_paths` adds to that
 list. At most `max_per_pull_request` fix
 branches are made for one pull request.
 

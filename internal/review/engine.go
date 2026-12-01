@@ -24,6 +24,7 @@ import (
 	"github.com/nitpick-oss/nitpick/internal/diff"
 	"github.com/nitpick-oss/nitpick/internal/fence"
 	"github.com/nitpick-oss/nitpick/internal/flow"
+	indentation "github.com/nitpick-oss/nitpick/internal/indent"
 	"github.com/nitpick-oss/nitpick/internal/llm"
 	"github.com/nitpick-oss/nitpick/internal/practices"
 	"github.com/nitpick-oss/nitpick/internal/prompt"
@@ -1274,6 +1275,7 @@ func (e *Engine) Review(ctx context.Context, ref vcs.Ref) (*Report, error) {
 	// one. This is the application of linters.max_severity that binds.
 	findings = e.capAnalyzerFindings(findings)
 
+	findings = restoreSuggestionIndent(findings, files)
 	findings = validateSuggestions(findings, files)
 	findings = e.applyGate(findings)
 	e.snapshot(Snapshot{Stage: "publication-gate", Findings: findings})
@@ -1370,6 +1372,42 @@ var ErrPublish = errors.New("the review could not be published")
 // and a rewrite applied with one click is not something a reviewer should
 // be offering.
 const maxFixLines = 40
+
+// restoreSuggestionIndent gives a suggestion the indentation of the lines it replaces,
+// read from the diff, when the model wrote it without any. The forge applies a
+// suggestion block literally, so a trimmed one commits at column 0 on one click. It runs
+// before validation so a replacement is compared with the lines as it will be applied.
+// Lines the diff does not show wholly are left alone: the indentation is not known.
+func restoreSuggestionIndent(findings []Finding, files diff.Files) []Finding {
+	for i := range findings {
+		f := &findings[i]
+		if strings.TrimSpace(f.Suggestion) == "" {
+			continue
+		}
+		file := files.Find(f.Path)
+		if file == nil {
+			continue
+		}
+		end := max(f.Line, f.FixEndLine)
+		var current []string
+		for _, h := range file.Hunks {
+			if f.Line < h.NewStart || end > h.NewStart+h.NewLines-1 {
+				continue
+			}
+			for _, l := range h.Lines {
+				if l.NewLine >= f.Line && l.NewLine <= end {
+					current = append(current, l.Content)
+				}
+			}
+			break
+		}
+		if len(current) != end-f.Line+1 {
+			continue
+		}
+		f.Suggestion = indentation.Restore(current, f.Suggestion)
+	}
+	return findings
+}
 
 // validateSuggestions decides which multi-line suggestions may be rendered as
 // committable. A range is accepted when every line from the anchor to
