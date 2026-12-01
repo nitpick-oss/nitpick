@@ -396,6 +396,10 @@ func (o *OAuth2) listedGroups(ctx context.Context, c *http.Client) ([]string, bo
 	}
 	var out []string
 	cut := false
+	// objects and named count the elements that are objects and the ones that gave a
+	// name. A list of objects where none did means group_field is unset or wrong, and
+	// every person would be read as having no groups.
+	objects, named := 0, 0
 	for page := 1; page <= maxPages; page++ {
 		var list []any
 		if err := getJSON(ctx, c, withPage(o.cfg.GroupsURL, page), &list); err != nil {
@@ -405,6 +409,9 @@ func (o *OAuth2) listedGroups(ctx context.Context, c *http.Client) ([]string, bo
 		// the page size below the one asked for, or ignore it, and stopping at the first
 		// short page would drop groups without a word.
 		if len(list) == 0 {
+			if objects > 0 && named == 0 {
+				return nil, false, fmt.Errorf("the groups list holds objects and none has a %q field: check group_field", o.cfg.GroupField)
+			}
 			return out, cut, nil
 		}
 		for _, e := range list {
@@ -413,7 +420,12 @@ func (o *OAuth2) listedGroups(ctx context.Context, c *http.Client) ([]string, bo
 			case string:
 				out, long = appendGroup(out, g)
 			case map[string]any:
-				out, long = appendGroup(out, fieldString(g, o.cfg.GroupField))
+				objects++
+				name := fieldString(g, o.cfg.GroupField)
+				if name != "" {
+					named++
+				}
+				out, long = appendGroup(out, name)
 			}
 			cut = cut || long
 		}

@@ -245,7 +245,11 @@ auth:
 `preset` is `github` or `gitlab`. For GitHub Enterprise Server or a GitLab of your
 own, add `base_url`. For any other provider, leave `preset` out and give
 `auth_url`, `token_url` and `user_url`, and optionally `groups_url`,
-`subject_field`, `name_field`, `directory_field` and `group_field`.
+`subject_field`, `name_field`, `directory_field` and `group_field`. A `groups_url` that
+returns objects needs `group_field` to say which field holds each name. If the list
+holds objects and none has that field, the sign-in is refused, since every person would
+otherwise be read as having no groups. One object without the field among others that
+have it is skipped.
 
 This is the authorization code flow with PKCE, with the same `state` and browser
 binding as OpenID Connect. After the code exchange the server asks the provider's
