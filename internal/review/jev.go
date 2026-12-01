@@ -126,13 +126,12 @@ func (e *Engine) jevFilter(ctx context.Context, ref vcs.Ref, pr *vcs.PullRequest
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			select {
-			case sem <- struct{}{}:
-				defer func() { <-sem }()
-			case <-ctx.Done():
-				outcomes[i] = jevOutcome{failed: errorKind(ctx.Err())}
+			release, err := acquire(ctx, sem)
+			if err != nil {
+				outcomes[i] = jevOutcome{failed: errorKind(err)}
 				return
 			}
+			defer release()
 			f := findings[i]
 			state := jevState(ctx, pr, changed, f, files[f.Path], evidence[findingKey(f)], tools)
 			scores, err := decider.Classify(ctx, state)

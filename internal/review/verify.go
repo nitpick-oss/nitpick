@@ -233,13 +233,12 @@ func (e *Engine) verifyFindings(ctx context.Context, ref vcs.Ref, findings []Fin
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			select {
-			case sem <- struct{}{}:
-				defer func() { <-sem }()
-			case <-ctx.Done():
-				outcomes[i] = verifyOutcome{failed: errorKind(ctx.Err())}
+			release, err := acquire(ctx, sem)
+			if err != nil {
+				outcomes[i] = verifyOutcome{failed: errorKind(err)}
 				return
 			}
+			defer release()
 			outcomes[i] = e.verifyCached(ctx, ref, system, tools, findings[i], files[findings[i].Path])
 			outcomes[i] = e.executeClaim(ctx, ref, findings[i], outcomes[i])
 		}(i)

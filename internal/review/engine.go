@@ -1946,10 +1946,8 @@ func (e *Engine) analyze(ctx context.Context, pr *vcs.PullRequest, plan *bundle.
 		go func(i int, b bundle.Batch) {
 			defer wg.Done()
 
-			select {
-			case sem <- struct{}{}:
-				defer func() { <-sem }()
-			case <-ctx.Done():
+			release, err := acquire(ctx, sem)
+			if err != nil {
 				// Never started, so its files were not reviewed either.
 				mu.Lock()
 				unreviewed = append(unreviewed, b.Paths()...)
@@ -1957,6 +1955,7 @@ func (e *Engine) analyze(ctx context.Context, pr *vcs.PullRequest, plan *bundle.
 				mu.Unlock()
 				return
 			}
+			defer release()
 
 			started := time.Now()
 			e.log().Info("batch started", "batch", i+1, "of", total, "files", len(b.Entries), "tokens", b.Tokens, "first", firstPath(b))
@@ -2063,12 +2062,14 @@ func (e *Engine) analyzeStyle(ctx context.Context, pr *vcs.PullRequest, plan *bu
 		go func(b bundle.Batch) {
 			defer wg.Done()
 
-			select {
-			case sem <- struct{}{}:
-				defer func() { <-sem }()
-			case <-ctx.Done():
+			// A batch that never started is not counted here: the pass returns the
+			// context's error once every batch has finished, and the caller reports
+			// that as a style stage that did not complete.
+			release, err := acquire(ctx, sem)
+			if err != nil {
 				return
 			}
+			defer release()
 
 			result, err := e.analyzeBatch(ctx, base, prContext, b, true)
 
