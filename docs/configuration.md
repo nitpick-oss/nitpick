@@ -787,6 +787,15 @@ centered. The table names only comments that were posted, so findings cut by the
 per-review cap are not in it, and it is left out when the summary already fills
 GitHub's size limit.
 
+GitHub cuts a summary that is too long from the end, and the engineering practices
+block is the last thing written. So when a practices report exists, its size is taken
+off the room first, and the sections that grow with the change (findings an expert
+withheld, design evidence, claims with unsupported source locations) are kept whole in
+order while they fit. Any that do not are left out, and the summary says how many. The
+notices that explain what was not reviewed, and the list under "This review is
+incomplete", are never left out; that list names the first 20 files and counts the rest.
+With no practices report, nothing is left out for it.
+
 ## What triage may and may not do
 
 Triage merges duplicates across batches, drops findings the reviewer could not

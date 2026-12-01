@@ -529,8 +529,9 @@ and runs the highest ranked. The order is the lines the change adds or removes i
 the task's own declaration, then the caller obligations the task carries, then fewer
 source files, then the task ID. A task is kept or left out whole. The tasks left out
 are not planned, so the design check finishes over the tasks that ran and the run does
-not fail for them. The summary lists them under "Scope limit" with their rank, and the
-report lists them in the design plan's `deferred` field. A task that was kept and did
+not fail for them. The summary lists the first 20 under "Files not reviewed" with their
+rank and counts the rest, and the report lists every one in the design plan's `deferred`
+field. A task that was kept and did
 not complete still leaves the check partial. The cap counts design tasks only, not
 slop-only assessments.
 

@@ -861,6 +861,11 @@ const maxSummaryBytes = 60000
 // head, completion and spend markers a body gets after it is bounded.
 const reservedMarkerBytes = 1000
 
+// SummaryBudget is the most a review summary may be before the forge cuts it from the end. A
+// renderer that wants a part of the body to survive has to fit it under this, since what is
+// cut is whatever was written last.
+const SummaryBudget = maxSummaryBytes - reservedMarkerBytes
+
 // postDraftsAlone posts each draft as its own review comment and returns how
 // many the forge accepted.
 func (g *GitHub) postDraftsAlone(ctx context.Context, ref Ref, head string, drafts []*github.DraftReviewComment) int {
