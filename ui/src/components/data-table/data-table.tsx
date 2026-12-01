@@ -5,6 +5,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { cn } from '@/lib/utils'
 import { ColumnsMenu } from './columns-menu'
+import type { PagerPosition } from './pagination'
 
 export type Column<T> = {
   id: string
@@ -42,6 +43,11 @@ type Props<T> = {
   /** Draw no frame of its own, for a table that sits inside a card. */
   bare?: boolean
   footer?: ReactNode
+  /**
+   * Page controls for the table, drawn above it and below it. Given as a function of
+   * the position so the table, not each page, decides that both ends get one.
+   */
+  pager?: (position: PagerPosition) => ReactNode
 }
 
 /**
@@ -49,7 +55,7 @@ type Props<T> = {
  * pages nothing itself: it shows what it is given, says when it is waiting, and asks
  * for a new order when a header is pressed.
  */
-export function DataTable<T>({ columns, rows, rowKey, loading, error, onRetry, sort, order, onSort, empty, placeholderRows = 8, caption, toolbar, columnsMenu = true, bare = false, footer }: Props<T>) {
+export function DataTable<T>({ columns, rows, rowKey, loading, error, onRetry, sort, order, onSort, empty, placeholderRows = 8, caption, toolbar, columnsMenu = true, bare = false, footer, pager }: Props<T>) {
   const [shown, setShown] = useState<Record<string, boolean>>(() => Object.fromEntries(columns.map((c) => [c.id, !c.hidden])))
   const visible = columns.filter((c) => c.required || shown[c.id] !== false)
   const choices = columns.filter((c) => !c.required).map((c) => ({ id: c.id, header: c.header, visible: shown[c.id] !== false }))
@@ -64,6 +70,7 @@ export function DataTable<T>({ columns, rows, rowKey, loading, error, onRetry, s
         </div>
       )}
       <div className={cn(!bare && "bg-card overflow-hidden rounded-xl border")}>
+        {pager?.('top')}
         <div className={cn('scroll-shadow overflow-x-auto transition-opacity', loading && rows.length > 0 && 'opacity-60')} aria-busy={loading}>
           <Table className="[&_td:first-child]:pl-4 [&_td:last-child]:pr-4 [&_th:first-child]:pl-4 [&_th:last-child]:pr-4">
             <caption className="sr-only">{caption}</caption>
@@ -125,6 +132,7 @@ export function DataTable<T>({ columns, rows, rowKey, loading, error, onRetry, s
             </button>
           </p>
         )}
+        {pager?.('bottom')}
         {footer}
       </div>
     </div>

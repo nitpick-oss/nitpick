@@ -56,7 +56,7 @@ export default function Repositories() {
         caption="Repositories"
         toolbar={<SearchInput value={list.q} onChange={list.onSearch} placeholder="Search repositories" label="Search repositories" />}
         empty={<EmptyState title={list.q ? 'No repository matches' : 'No reviews in this period'} />}
-        footer={data && <Pagination page={data.page} pageSize={data.page_size} pages={data.pages} total={data.total} onPage={list.onPage} onPageSize={list.onPageSize} />}
+        pager={data && ((position) => <Pagination page={data.page} pageSize={data.page_size} pages={data.pages} total={data.total} onPage={list.onPage} onPageSize={list.onPageSize} position={position} />)}
       />
     </>
   )

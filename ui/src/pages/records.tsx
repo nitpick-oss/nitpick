@@ -1,20 +1,19 @@
-import { ChevronLeftIcon, ChevronRightIcon } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { Link } from 'react-router'
 import { DataTable, type Column } from '@/components/data-table/data-table'
+import { CursorPagination } from '@/components/data-table/pagination'
 import { ClearFilters, SearchInput } from '@/components/data-table/toolbar'
 import { When } from '@/components/columns'
 import { PageHeader } from '@/components/page-header'
 import { EmptyState } from '@/components/state'
 import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
 import { useApi } from '@/hooks/use-api'
+import { useCursorPager, useUrlCursorStore } from '@/hooks/use-cursor-pager'
 import { useSearchState } from '@/hooks/use-search-state'
 import { formatNumber } from '@/lib/format'
 import type { RecordSummary } from '@/lib/types'
 
 type Listing = { records: RecordSummary[]; next_cursor: string }
-const PAGE = 25
 
 const keys: Record<string, (r: RecordSummary) => string | number> = {
   created: (r) => r.created,
@@ -34,13 +33,12 @@ function breakable(name: string) {
 // order. Pressing a header orders the page that is on screen, and says so.
 export default function Records() {
   const { get, set } = useSearchState()
-  const cursor = get('cursor')
   const model = get('model')
   const version = get('version')
   const [sort, setSort] = useState('created')
   const [order, setOrder] = useState<'asc' | 'desc'>('desc')
-  const [trail, setTrail] = useState<string[]>([])
-  const { data, error, loading, reload } = useApi<Listing>('/v1/records/view', { limit: PAGE, cursor, model, version })
+  const pager = useCursorPager(useUrlCursorStore(20), `${model}\u0000${version}`)
+  const { data, error, loading, reload } = useApi<Listing>('/v1/records/view', { limit: pager.pageSize, cursor: pager.cursor, model, version })
   const filtered = Boolean(model || version)
 
   const rows = useMemo(() => {
@@ -84,18 +82,7 @@ export default function Records() {
     },
   ]
 
-  const older = () => {
-    if (!data?.next_cursor) return
-    setTrail((t) => [...t, cursor])
-    set({ cursor: data.next_cursor }, { keepPage: true })
-  }
-  const newer = () => {
-    const back = trail[trail.length - 1] ?? ''
-    setTrail((t) => t.slice(0, -1))
-    set({ cursor: back }, { keepPage: true })
-  }
   const reset = () => {
-    setTrail([])
     set({ model: '', version: '', cursor: '' })
   }
 
@@ -115,25 +102,13 @@ export default function Records() {
         caption="Notary records"
         toolbar={
           <>
-            <SearchInput value={model} onChange={(v) => { setTrail([]); set({ model: v, cursor: '' }) }} placeholder="Model (exact)" label="Filter by model, exactly" />
-            <SearchInput value={version} onChange={(v) => { setTrail([]); set({ version: v, cursor: '' }) }} placeholder="Version (exact)" label="Filter by version, exactly" />
+            <SearchInput value={model} onChange={(v) => set({ model: v, cursor: '' })} placeholder="Model (exact)" label="Filter by model, exactly" />
+            <SearchInput value={version} onChange={(v) => set({ version: v, cursor: '' })} placeholder="Version (exact)" label="Filter by version, exactly" />
             <ClearFilters show={filtered} onClear={reset} />
           </>
         }
         empty={<EmptyState title={filtered ? 'No record matches this filter' : 'The notary holds no records'}>{filtered ? 'Reset the filter to see every record.' : 'A review run with -notary leaves one.'}</EmptyState>}
-        footer={
-          <div className="flex items-center justify-between gap-3 border-t px-4 py-3">
-            <p className="text-muted-foreground text-sm">{data ? `${rows.length} record${rows.length === 1 ? '' : 's'} on this page` : ''}</p>
-            <div className="flex gap-1">
-              <Button variant="outline" size="sm" onClick={newer} disabled={trail.length === 0 && !cursor}>
-                <ChevronLeftIcon /> Newer
-              </Button>
-              <Button variant="outline" size="sm" onClick={older} disabled={!data?.next_cursor}>
-                Older <ChevronRightIcon />
-              </Button>
-            </div>
-          </div>
-        }
+        pager={(position) => <CursorPagination {...pager.controls(data?.next_cursor, rows.length)} position={position} />}
       />
     </>
   )

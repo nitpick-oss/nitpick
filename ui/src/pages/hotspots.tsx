@@ -53,7 +53,7 @@ export default function Hotspots() {
           </>
         }
         empty={<EmptyState title={filtered ? 'No file matches these filters' : 'No findings in this period'}>{filtered ? 'Widen the period or reset the filters.' : 'Reviews ran and reported nothing, or none ran.'}</EmptyState>}
-        footer={data && <Pagination page={data.page} pageSize={data.page_size} pages={data.pages} total={data.total} onPage={list.onPage} onPageSize={list.onPageSize} />}
+        pager={data && ((position) => <Pagination page={data.page} pageSize={data.page_size} pages={data.pages} total={data.total} onPage={list.onPage} onPageSize={list.onPageSize} position={position} />)}
       />
     </>
   )

@@ -90,4 +90,21 @@ describe('DataTable', () => {
     expect(await screen.findByRole('menuitemcheckbox', { name: 'Count' })).toBeInTheDocument()
     expect(screen.queryByRole('menuitemcheckbox', { name: 'Name' })).toBeNull()
   })
+
+  // A long page puts its controls a screen away from whichever end the reader is at.
+  // The table draws the pager itself, at both ends, so a page cannot forget one.
+  it('draws the pager above the rows and below them', () => {
+    show({ pager: (position) => <nav aria-label={`pager ${position}`}>{position}</nav> })
+    const top = screen.getByRole('navigation', { name: 'pager top' })
+    const bottom = screen.getByRole('navigation', { name: 'pager bottom' })
+    const header = screen.getAllByRole('row')[0]
+    const last = screen.getAllByRole('row').at(-1)!
+    expect(top.compareDocumentPosition(header) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(bottom.compareDocumentPosition(last) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy()
+  })
+
+  it('draws no pager when the page gives none', () => {
+    show()
+    expect(screen.queryByRole('navigation')).toBeNull()
+  })
 })

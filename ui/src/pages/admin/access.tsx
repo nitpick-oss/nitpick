@@ -2,6 +2,7 @@ import { PlusIcon, SearchIcon, Trash2Icon } from 'lucide-react'
 import { Fragment, useState, type FormEvent } from 'react'
 import { When } from '@/components/columns'
 import { DataTable, type Column } from '@/components/data-table/data-table'
+import { Pagination } from '@/components/data-table/pagination'
 import { PageHeader } from '@/components/page-header'
 import { EmptyState } from '@/components/state'
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -22,6 +23,13 @@ import type { AdminOptions, Binding, Effective } from '@/lib/types'
 export default function AdminAccess() {
   const list = useApi<{ bindings: Binding[] }>('/v1/admin/bindings')
   const options = useApi<AdminOptions>('/v1/admin/options')
+  // The server answers with every binding, so the table pages them here. The page is
+  // kept in range, since removing the last binding on a page leaves it past the end.
+  const [pageNo, setPageNo] = useState(1)
+  const [pageSize, setPageSize] = useState(20)
+  const all = list.data?.bindings ?? []
+  const pages = Math.max(1, Math.ceil(all.length / pageSize))
+  const page = Math.min(pageNo, pages)
   const [adding, setAdding] = useState(false)
   const [removing, setRemoving] = useState<Binding | null>(null)
 
@@ -78,13 +86,30 @@ export default function AdminAccess() {
       />
       <DataTable
         columns={columns}
-        rows={list.data?.bindings ?? []}
+        rows={all.slice((page - 1) * pageSize, page * pageSize)}
         rowKey={(b) => String(b.id)}
         loading={list.loading}
         error={list.error}
         onRetry={list.reload}
         caption="Role bindings"
         columnsMenu={false}
+        pager={
+          list.data &&
+          ((position) => (
+            <Pagination
+              page={page}
+              pageSize={pageSize}
+              pages={pages}
+              total={all.length}
+              onPage={setPageNo}
+              onPageSize={(n) => {
+                setPageSize(n)
+                setPageNo(1)
+              }}
+              position={position}
+            />
+          ))
+        }
         empty={
           <EmptyState title="No bindings yet">Roles come from the configuration file until someone adds a binding here.</EmptyState>
         }

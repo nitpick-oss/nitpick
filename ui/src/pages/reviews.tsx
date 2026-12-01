@@ -54,7 +54,7 @@ export default function Reviews() {
           </>
         }
         empty={<EmptyState title={filtered ? 'No review matches these filters' : 'No reviews in this period'}>{filtered ? 'Widen the period or reset the filters.' : 'A review appears once nitpick posts its report here.'}</EmptyState>}
-        footer={data && <Pagination page={data.page} pageSize={data.page_size} pages={data.pages} total={data.total} onPage={list.onPage} onPageSize={list.onPageSize} />}
+        pager={data && ((position) => <Pagination page={data.page} pageSize={data.page_size} pages={data.pages} total={data.total} onPage={list.onPage} onPageSize={list.onPageSize} position={position} />)}
       />
     </>
   )

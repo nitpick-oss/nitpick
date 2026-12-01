@@ -7,7 +7,10 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { useCursorList } from '@/hooks/use-cursor-list'
+import { CursorPagination } from '@/components/data-table/pagination'
+import { useApi } from '@/hooks/use-api'
+import { useCursorPager, useLocalCursorStore } from '@/hooks/use-cursor-pager'
+import { cursorPage } from '@/lib/cursor-page'
 import { outcomeVariant } from '@/lib/access'
 import type { AuditEvent } from '@/lib/types'
 
@@ -18,7 +21,11 @@ export default function AdminAudit() {
   const [action, setAction] = useState('')
   const [applied, setApplied] = useState({ actor: '', action: '' })
   const filtered = applied.actor !== '' || applied.action !== ''
-  const { items, more, loading, error, loadMore, reload } = useCursorList<AuditEvent>('/v1/admin/audit', { ...applied, limit: 50 }, 'events')
+  // No list key: the position lives in the page, and every filter change returns to the
+  // first page, so a remembered cursor is rewritten on the way forward before it is read.
+  const pager = useCursorPager(useLocalCursorStore(50))
+  const { data, loading, error, reload } = useApi('/v1/admin/audit', { ...applied, limit: pager.pageSize, before: pager.cursor }, cursorPage<AuditEvent>('events'))
+  const items = data?.items ?? []
 
   const columns: Column<AuditEvent>[] = [
     { id: 'when', header: 'When', required: true, cell: (e) => <When at={e.at} /> },
@@ -32,12 +39,14 @@ export default function AdminAudit() {
   function apply(e: FormEvent) {
     e.preventDefault()
     setApplied({ actor: actor.trim(), action: action.trim() })
+    pager.reset()
   }
 
   function clear() {
     setActor('')
     setAction('')
     setApplied({ actor: '', action: '' })
+    pager.reset()
   }
 
   return (
@@ -47,8 +56,8 @@ export default function AdminAudit() {
         columns={columns}
         rows={items}
         rowKey={(e) => String(e.id)}
-        loading={loading && items.length === 0}
-        error={items.length === 0 ? error : undefined}
+        loading={loading}
+        error={error}
         onRetry={reload}
         caption="Audit events"
         columnsMenu={false}
@@ -79,16 +88,7 @@ export default function AdminAudit() {
             <EmptyState title="No events yet">Sign-ins and changes to access appear here.</EmptyState>
           )
         }
-        footer={
-          <div className="flex flex-col items-center gap-2 py-2" aria-live="polite">
-            {error !== undefined && items.length > 0 && <p role="alert" className="text-destructive text-sm">The next page could not be loaded.</p>}
-            {more && (
-              <Button variant="outline" size="sm" onClick={loadMore} disabled={loading}>
-                {loading ? 'Loading' : 'Load older events'}
-              </Button>
-            )}
-          </div>
-        }
+        pager={(position) => <CursorPagination {...pager.controls(data?.next ? String(data.next) : undefined, items.length)} position={position} />}
       />
     </>
   )

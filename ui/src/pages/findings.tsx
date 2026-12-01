@@ -9,7 +9,7 @@ import { PageHeader } from '@/components/page-header'
 import { SeverityBadge } from '@/components/severity-badge'
 import { EmptyState } from '@/components/state'
 import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
+import { Button, LinkButton } from '@/components/ui/button'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { useApi } from '@/hooks/use-api'
 import { useListState } from '@/hooks/use-list-state'
@@ -102,7 +102,7 @@ export default function Findings() {
             {filtered ? 'The period had reviews, so this is a result and not a gap. Widen the period or reset the filters.' : 'Reviews ran and reported nothing, or none ran.'}
           </EmptyState>
         }
-        footer={data && <Pagination page={data.page} pageSize={data.page_size} pages={data.pages} total={data.total} onPage={list.onPage} onPageSize={list.onPageSize} />}
+        pager={data && ((position) => <Pagination page={data.page} pageSize={data.page_size} pages={data.pages} total={data.total} onPage={list.onPage} onPageSize={list.onPageSize} position={position} />)}
       />
 
       <Sheet open={open !== null} onOpenChange={(o) => !o && setOpen(null)}>
@@ -140,9 +140,9 @@ export default function Findings() {
                   <dt className="text-muted-foreground">Reported</dt>
                   <dd>{formatDateTime(open.at)}</dd>
                 </dl>
-                <Button variant="outline" size="sm" render={<Link to={{ pathname: `/insights/reviews/${open.review_id}`, search: carry(search) }} />}>
+                <LinkButton variant="outline" size="sm" to={{ pathname: `/insights/reviews/${open.review_id}`, search: carry(search) }}>
                   Open the review <ExternalLinkIcon />
-                </Button>
+                </LinkButton>
               </div>
             </>
           )}

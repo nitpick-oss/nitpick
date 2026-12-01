@@ -29,6 +29,43 @@ describe('the access page', () => {
     expect(within(rows[2]).getByText('Deny')).toBeInTheDocument()
   })
 
+  // The server answers with every binding, so the page slices them. A pager that
+  // shows 20 and says there are 23 must leave the other 3 one press away.
+  it('shows the first 20 bindings, says how many there are, and turns to the rest at either end', async () => {
+    const many = Array.from({ length: 23 }, (_, i) => binding({ id: i + 1, selector: `team-${String(i + 1).padStart(2, '0')}` }))
+    stubFetch({ 'GET /v1/admin/bindings': () => json({ bindings: many }), 'GET /v1/admin/options': () => json(options) })
+    const user = userEvent.setup()
+    render(<AdminAccess />)
+    await screen.findByText('team-01')
+    expect(screen.getAllByRole('row')).toHaveLength(21) // the header and 20
+    expect(screen.queryByText('team-21')).not.toBeInTheDocument()
+    expect(screen.getAllByText('Showing 1 to 20 of 23')).toHaveLength(2)
+
+    await user.click(screen.getAllByRole('button', { name: 'Next page' })[1]) // the bottom one
+    expect(await screen.findByText('team-21')).toBeInTheDocument()
+    expect(screen.queryByText('team-01')).not.toBeInTheDocument()
+    expect(screen.getAllByText('Showing 21 to 23 of 23')).toHaveLength(2)
+    for (const next of screen.getAllByRole('button', { name: 'Next page' })) expect(next).toBeDisabled()
+
+    await user.click(screen.getAllByRole('button', { name: 'First page' })[0]) // the top one
+    expect(await screen.findByText('team-01')).toBeInTheDocument()
+  })
+
+  it('starts again from the first page when the size changes', async () => {
+    const many = Array.from({ length: 23 }, (_, i) => binding({ id: i + 1, selector: `team-${String(i + 1).padStart(2, '0')}` }))
+    stubFetch({ 'GET /v1/admin/bindings': () => json({ bindings: many }), 'GET /v1/admin/options': () => json(options) })
+    const user = userEvent.setup()
+    render(<AdminAccess />)
+    await screen.findByText('team-01')
+    await user.click(screen.getAllByRole('button', { name: 'Next page' })[0])
+    await screen.findByText('team-21')
+    await user.click(screen.getAllByRole('combobox')[0])
+    await user.click(await screen.findByRole('option', { name: '50' }))
+    expect(await screen.findByText('team-01')).toBeInTheDocument()
+    expect(screen.getByText('team-23')).toBeInTheDocument()
+    expect(screen.getAllByText('Page 1 of 1')).toHaveLength(2)
+  })
+
   it('says so when there are no bindings, and does not draw an empty table as if it were data', async () => {
     stubFetch({ 'GET /v1/admin/bindings': () => json({ bindings: [] }), 'GET /v1/admin/options': () => json(options) })
     render(<AdminAccess />)
@@ -138,6 +175,27 @@ describe('the access page', () => {
     expect(net.of('DELETE', '/v1/admin/bindings/7')[0].headers['X-CSRF-Token']).toBe('tok-9')
     await waitFor(() => expect(screen.queryByText('eng')).not.toBeInTheDocument())
     expect(screen.getByText('ops')).toBeInTheDocument()
+  })
+
+  // Removing the only binding on the last page leaves that page past the end. The table
+  // must show the new last page and not an empty one that says there are rows.
+  it('moves back to the last page that still exists when removing a binding empties the page it was on', async () => {
+    const make = (n: number) => Array.from({ length: n }, (_, i) => binding({ id: i + 1, selector: `team-${String(i + 1).padStart(2, '0')}` }))
+    let listed = 0
+    stubFetch({
+      'GET /v1/admin/bindings': () => json({ bindings: make(listed++ === 0 ? 21 : 20) }),
+      'GET /v1/admin/options': () => json(options),
+      'DELETE /v1/admin/bindings/21': () => new Response(null, { status: 204 }),
+    })
+    const user = userEvent.setup()
+    render(<AdminAccess />)
+    await screen.findByText('team-01')
+    await user.click(screen.getAllByRole('button', { name: 'Next page' })[0])
+    await user.click(await screen.findByRole('button', { name: /^Remove: .*team-21/ }))
+    await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Remove' }))
+    expect(await screen.findByText('team-01')).toBeInTheDocument()
+    expect(screen.getAllByText('Showing 1 to 20 of 20')).toHaveLength(2)
+    expect(screen.getAllByText('Page 1 of 1')).toHaveLength(2)
   })
 
   it('shows why a removal was refused, such as taking away your own admin role', async () => {
