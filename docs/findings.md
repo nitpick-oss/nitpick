@@ -3400,3 +3400,26 @@ Not changed by this: the first study's finding that bug plus error at 0.3 is a p
 on planted-defect fixtures still stands, as does the cost of sending source to a third
 party.
 
+
+## Checking a finding on a widely called function against part of its evidence (2026-12-01)
+
+When a design finding's evidence is larger than the expert's prompt limit, the expert is
+now shown the finding's own file plus whichever other files fit whole, and is told how many
+were left out. Before, the finding went unchecked (#334). Issue #321 stays open.
+
+What was measured: nothing about quality. Whether a verdict on part of the evidence agrees
+with a verdict on all of it is unmeasured, so this change claims no number. It is built so
+that the gap cannot cost a finding: a partial view can confirm, and the comment then says
+"Not settled." and is never fixed automatically; a partial refutation or re-rating is not
+applied and becomes unresolved.
+
+What was tried: a replay of the pull request that produced #319 (throwaway #341, closed)
+completed with the finding at `internal/config/severity.go:88`, no partial note and no
+"exceeds the expert prompt limit" log line. The evidence fit, so the reduced-view path did
+not run live. It also did not reproduce locally at budgets from 120k down to 6k tokens.
+The path is covered by fixture tests only, and whether a finding's path matches its task's
+file path on real data is unconfirmed.
+
+Not measured: how often the greedy ordering leaves out the one caller that matters, and
+the cost of the checkpoint now storing each file twice. The `partial` and `left_out` log
+fields are there to count the first.
