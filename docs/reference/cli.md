@@ -88,7 +88,12 @@ tokens (`review.whole_pull_request`), and grades each finding with a critique
 built-in 6 files or 60,000 tokens is replaced, unless `review.whole_pull_request`
 is `false`. None of this applies under the engineering profile, chosen with
 `-profile engineering` or `practices.profile`: it keeps its own limits and no
-critique, because it packs its design tasks by those limits. `review.votes` reviews each batch several times and keeps
+critique, because it packs its design tasks by those limits. Under it the run exits 1 when a
+blocking finding stands (a linter finding on a changed line, a commit subject the policy
+refuses, a convention break), whatever `fail_on` says, and 2 when its report cannot be
+trusted. The log has one `ERROR` line for each blocking finding, or each problem, with its check,
+rule, path, line and title, and nothing when the gate passes. The values are quoted, so
+repository text such as a commit subject cannot start a line of its own. `review.votes` reviews each batch several times and keeps
 what a majority reports; it is off, because three runs cost 2.5 times as much and
 no measured difference separated them from one. See [Choosing between review and
 deep-review](../usage.md#choosing-between-fast-review-review-and-deep-review).

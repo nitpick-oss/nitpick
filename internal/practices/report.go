@@ -368,14 +368,31 @@ func (r Report) ExitCode() int {
 	if len(r.Problems()) > 0 {
 		return 2
 	}
+	if len(r.Blocking()) > 0 {
+		return 1
+	}
+	return 0
+}
+
+// BlockedBy is a finding that fails the gate, with the check that made it.
+type BlockedBy struct {
+	Check   string
+	Finding Finding
+}
+
+// Blocking is every finding that makes ExitCode 1: blocking, with no exception and no
+// stated uncertainty. ExitCode reads it, so a log that lists these and the exit status
+// cannot disagree.
+func (r Report) Blocking() []BlockedBy {
+	var out []BlockedBy
 	for _, c := range r.Checks {
 		for _, f := range c.Findings {
 			if f.Blocking && f.Exception == "" && f.Uncertainty == "" {
-				return 1
+				out = append(out, BlockedBy{Check: c.ID, Finding: f})
 			}
 		}
 	}
-	return 0
+	return out
 }
 
 // Text renders coverage next to findings rather than turning silence into a grade.
