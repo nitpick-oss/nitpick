@@ -1,5 +1,5 @@
 import { DatabaseIcon, FlameIcon, KeyRoundIcon, ScrollTextIcon, ShieldCheckIcon, FolderGitIcon, GitPullRequestArrowIcon, LayoutDashboardIcon, ListChecksIcon } from 'lucide-react'
-import logo from '@/assets/logo.svg'
+import mark from '@/assets/mark.svg'
 import { matchPath, NavLink, useLocation } from 'react-router'
 import {
   Sidebar,
@@ -55,7 +55,11 @@ export function AppSidebar() {
         <SidebarMenu>
           <SidebarMenuItem>
             <SidebarMenuButton size="lg" render={<NavLink to="/" />} tooltip="nitpick">
-              <img src={logo} alt="" className="size-8 shrink-0 rounded-lg" />
+              {/* The mark has no tile of its own, so it needs none of the clipping the old square logo got: it sits
+                  in the same 32px box the nav icons centre in, at 24px, and nothing crops it. */}
+              <span className="grid size-8 shrink-0 place-items-center">
+                <img src={mark} alt="" className="size-6" />
+              </span>
               <span className="grid flex-1 text-left leading-tight">
                 <span className="truncate text-sm font-semibold tracking-tight">nitpick</span>
                 <span className="text-muted-foreground truncate text-xs">Review hub</span>
