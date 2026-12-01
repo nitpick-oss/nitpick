@@ -459,9 +459,9 @@ func renderSummary(report *Report, cfg *config.Config) string {
 			parts = append(parts, summaryPart{text: text})
 		}
 	}
-	may := func(text string) {
+	may := func(kind, text string) {
 		if text != "" {
-			parts = append(parts, summaryPart{text: text, optional: true})
+			parts = append(parts, summaryPart{text: text, optional: true, kind: kind})
 		}
 	}
 
@@ -506,12 +506,12 @@ func renderSummary(report *Report, cfg *config.Config) string {
 		// The heading has to describe what happened. These findings were
 		// reported and then withheld; calling them anything else repeats an
 		// error this renderer has already been fixed for once.
-		may("\n<details>\n<summary>Reported by the reviewer, then withheld " + report.WithheldCause() + "</summary>\n\n" + notes + "\n</details>\n")
+		may("withheld findings", "\n<details>\n<summary>Reported by the reviewer, then withheld "+report.WithheldCause()+"</summary>\n\n"+notes+"\n</details>\n")
 	}
 
 	for _, finding := range report.Findings {
 		if finding.SummaryOnly {
-			may(fmt.Sprintf("\n\n<details><summary>Design evidence: %s</summary>\n\n%s\n</details>\n", designEvidenceLocation(report, finding), renderComment(finding, cfg == nil || cfg.Persona.EmojiEnabled(), nil)))
+			may("design evidence", fmt.Sprintf("\n\n<details><summary>Design evidence: %s</summary>\n\n%s\n</details>\n", designEvidenceLocation(report, finding), renderComment(finding, cfg == nil || cfg.Persona.EmojiEnabled(), nil)))
 		}
 	}
 	if len(report.UnpublishedModelFindings) > 0 {
@@ -521,12 +521,12 @@ func renderSummary(report *Report, cfg *config.Config) string {
 			fmt.Fprintf(&b, "<p><code>%s:%d</code>: %s — %s</p>\n", inline(finding.Path), finding.Line, inline(finding.Title), inline(finding.Unresolved))
 		}
 		b.WriteString("\n</details>\n")
-		may(b.String())
+		may("claims with unsupported locations", b.String())
 	}
 
 	var practicesBlock string
 	if report.Practices != nil {
-		practicesBlock = "\n\n<details><summary>Engineering practices</summary>\n\n<pre>" + html.EscapeString(report.Practices.Text()) + "</pre>\n\n</details>"
+		practicesBlock = "\n\n<details><summary>Engineering practices</summary>\n\n<pre>" + html.EscapeString(boundPracticesText(report.Practices.Text(), maxPracticesBytes)) + "</pre>\n\n</details>"
 	}
 	head := header(report, cfg)
 	out := strings.TrimSpace(fitSummary(parts, practicesBlock, summaryRoom(head)))
@@ -541,10 +541,40 @@ func summaryRoom(head string) int {
 	return vcs.SummaryBudget - len(head) - len("\n\n") - len(vcs.SummaryFooter)
 }
 
-// summaryPart is one piece of a review summary. An optional part can be left out whole.
+// summaryPart is one piece of a review summary. An optional part can be left out whole, and
+// its kind is what the note says was left out.
 type summaryPart struct {
 	text     string
 	optional bool
+	kind     string
+}
+
+// maxPracticesBytes bounds the practices text shown in the summary. The block is the part
+// fitSummary protects, so it cannot also be the part nothing bounds: a policy with a thousand
+// violations lists a line for each, and the forge would cut it anyway. The text is cut at a
+// line, so the checks and their counts, which come first, are shown, and the omission is
+// counted. The review log carries every finding that blocked.
+const maxPracticesBytes = 20000
+
+// boundPracticesText returns text cut at a line boundary within limit bytes, with a count of
+// the lines that were not shown.
+func boundPracticesText(text string, limit int) string {
+	if len(text) <= limit {
+		return text
+	}
+	lines := strings.SplitAfter(text, "\n")
+	if lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+	used, shown := 0, 0
+	for _, l := range lines {
+		if used+len(l) > limit {
+			break
+		}
+		used += len(l)
+		shown++
+	}
+	return strings.Join(lines[:shown], "") + fmt.Sprintf("... %d more line(s) of this report are not shown. The review log lists each finding that blocked.\n", len(lines)-shown)
 }
 
 // omissionNoteReserve is the room kept for the note that says sections were left out, so
@@ -558,10 +588,11 @@ const omissionNoteReserve = 200
 // last, so a list that grows with the change removed the one part that says why a check
 // failed, and a cut in the middle of a <details> block swallowed what followed it. A part
 // is therefore kept whole or left out whole, in the order written, and the block's size is
-// taken off the room before any optional part is placed. Parts that are not optional are
-// kept whatever their size: they are the notices that make silence mean something, and a
-// summary too large to hold them is the old behaviour, not a new one. With no block to
-// protect nothing is left out.
+// taken off the room before any optional part is placed, and the block is itself bounded
+// (see maxPracticesBytes). Parts that are not optional are kept whatever their size: they are
+// the notices that make silence mean something, and each is bounded where it is written, so a
+// summary too large to hold them is the old behaviour, not a new one. With no block to protect
+// nothing is left out.
 func fitSummary(parts []summaryPart, block string, room int) string {
 	var b strings.Builder
 	used := len(block) + omissionNoteReserve
@@ -571,7 +602,8 @@ func fitSummary(parts []summaryPart, block string, room int) string {
 		}
 	}
 
-	left := 0
+	left, kinds := 0, map[string]int{}
+	var order []string
 	for _, p := range parts {
 		switch {
 		case !p.optional:
@@ -581,10 +613,18 @@ func fitSummary(parts []summaryPart, block string, room int) string {
 			used += len(p.text)
 		default:
 			left++
+			if _, seen := kinds[p.kind]; !seen {
+				order = append(order, p.kind)
+			}
+			kinds[p.kind]++
 		}
 	}
 	if left > 0 {
-		fmt.Fprintf(&b, "\n\n> %d section(s) of this summary were left out to keep the engineering practices result within the size GitHub keeps.\n", left)
+		named := make([]string, 0, len(order))
+		for _, k := range order {
+			named = append(named, fmt.Sprintf("%s: %d", k, kinds[k]))
+		}
+		fmt.Fprintf(&b, "\n\n> %d section(s) of this summary were left out to keep the engineering practices result within the size GitHub keeps (%s).\n", left, strings.Join(named, ", "))
 	}
 	b.WriteString(block)
 	return b.String()

@@ -147,3 +147,83 @@ func TestTheRoomForTheBodyIsTheBudgetLessTheHeaderTheGapAndTheFooter(t *testing.
 		t.Errorf("room = %d, want %d", got, want)
 	}
 }
+
+// Essential parts are never left out, so they have to be counted before an optional part is
+// placed. Here they leave room for the block and not for the optional part, which fits only if
+// their size is ignored.
+func TestEssentialBulkIsCountedBeforeAnOptionalPartIsPlaced(t *testing.T) {
+	essential := summaryPart{text: strings.Repeat("e", 30000)}
+	optional := summaryPart{text: strings.Repeat("o", 20000), optional: true}
+	const room = 40000
+
+	got := fitSummary([]summaryPart{essential, optional}, strings.Repeat("b", 5000), room)
+
+	if strings.Contains(got, "ooo") {
+		t.Errorf("the optional part was placed although the essential part left no room for it")
+	}
+	if len(got) > room {
+		t.Errorf("the summary is %d bytes, over the %d it was given", len(got), room)
+	}
+}
+
+// The block is what is protected, so it cannot be the one thing that is not bounded. A policy
+// with a thousand violations would otherwise be cut by the forge and cost the withheld findings
+// for nothing.
+func TestAPracticesReportWithThousandsOfFindingsIsBoundedAndKeepsTheOtherSections(t *testing.T) {
+	var findings []practices.Finding
+	for i := range 1500 {
+		findings = append(findings, practices.Finding{Rule: "yamllint(truthy)", Target: practices.Target{Kind: practices.FileTarget, ID: "a.yml", Line: i + 1}, Title: strings.Repeat("title ", 8), Blocking: true})
+	}
+	report := &Report{Plan: &bundle.Plan{Batches: []bundle.Batch{{}}}, Practices: practicesReport(findings...), Overruled: withheld(50)}
+
+	body := renderSummary(report, config.Defaults())
+
+	if len(body) > vcs.SummaryBudget {
+		t.Errorf("the summary is %d bytes, over the %d the forge keeps", len(body), vcs.SummaryBudget)
+	}
+	for _, want := range []string{"Engineering practices", "yamllint(truthy)", "Reported by the reviewer, then withheld", "more line(s) of this report are not shown"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the summary does not contain %q", want)
+		}
+	}
+	if strings.Contains(body, "left out to keep") {
+		t.Errorf("sections were left out although the bounded block leaves room for them")
+	}
+}
+
+func TestAShortPracticesReportIsShownWholeWithNoNoteOfLinesNotShown(t *testing.T) {
+	report := &Report{Plan: &bundle.Plan{Batches: []bundle.Batch{{}}}, Practices: failingPractices()}
+	if body := renderSummary(report, config.Defaults()); strings.Contains(body, "are not shown") {
+		t.Errorf("a short report claims lines were cut:\n%s", body)
+	}
+}
+
+func TestTheNoteNamesWhichKindsOfSectionWereLeftOut(t *testing.T) {
+	parts := []summaryPart{
+		{text: strings.Repeat("w", 600), optional: true, kind: "withheld findings"},
+		{text: strings.Repeat("d", 600), optional: true, kind: "design evidence"},
+		{text: strings.Repeat("e", 600), optional: true, kind: "design evidence"},
+	}
+	got := fitSummary(parts, "BLOCK", 100)
+	if !strings.Contains(got, "3 section(s) of this summary were left out") || !strings.Contains(got, "withheld findings: 1, design evidence: 2") {
+		t.Errorf("the note does not name what was left out:\n%s", got)
+	}
+}
+
+func TestBoundedPracticesTextStopsAtTheLastWholeLineThatFitsAndCountsTheRest(t *testing.T) {
+	text := "aaaa\nbbbb\ncccc\ndddd\n"
+
+	got := boundPracticesText(text, 10)
+
+	if !strings.HasPrefix(got, "aaaa\nbbbb\n") || strings.Contains(got, "cccc") {
+		t.Errorf("want the first two whole lines and nothing of the third, got %q", got)
+	}
+	// Five bytes a line: ten fits two lines exactly, so cccc and dddd are the two not shown. The
+	// empty tail after the last newline is not a line.
+	if !strings.Contains(got, "... 2 more line(s)") {
+		t.Errorf("the count of lines not shown is wrong: %q", got)
+	}
+	if got := boundPracticesText(text, 20); got != text {
+		t.Errorf("text exactly at the limit was cut: %q", got)
+	}
+}
