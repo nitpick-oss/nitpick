@@ -415,9 +415,8 @@ func TestAnAcceptThatIsQuotedOrFencedIsADraftRequestAndNeverAnAcceptance(t *test
 	}
 }
 
-// The learn workflow holds contents: write, and the binary is the gate that holds: a missing or
-// misspelled variable leaves it answering every kind with nothing failing, so the step that
-// runs it is checked for the value the parser's own kind carries.
+// A missing or misspelled variable leaves the writing workflow answering every kind while
+// nothing fails, so the step that runs the binary is checked against the parser's own kind.
 func TestTheLearnWorkflowRestrictsTheBinaryToAcceptingALearning(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", "nitpick-learn.yml"))
 	if err != nil {
