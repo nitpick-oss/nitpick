@@ -107,7 +107,7 @@ func flowNotice(report *Report) string {
 func flowHeadline(changed []string) string {
 	const shown = 3
 	if len(changed) <= shown {
-		return literalClipped(strings.Join(changed, ", "), 2*maxNoticeText)
+		return htmlClipped(strings.Join(changed, ", "), 2*maxNoticeText)
 	}
-	return fmt.Sprintf("%s and %d more", literalClipped(strings.Join(changed[:shown], ", "), 2*maxNoticeText), len(changed)-shown)
+	return fmt.Sprintf("%s and %d more", htmlClipped(strings.Join(changed[:shown], ", "), 2*maxNoticeText), len(changed)-shown)
 }

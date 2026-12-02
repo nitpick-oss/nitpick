@@ -129,12 +129,14 @@ func TestLiveMarkupSeesATagALinkAndAMentionAndNothingEscaped(t *testing.T) {
 // Text a diff supplied cannot go live in any notice that prints it. Each case names the notice,
 // because a notice that stopped escaping is a different bug in a different place.
 func TestTextFromADiffCannotGoLiveInTheNoticesThatPrintIt(t *testing.T) {
+	// The flow headline is not here: it sits in a summary line, where nothing is parsed as Markdown,
+	// so this scanner's link rule does not apply. TestTheFlowHeadlineShowsFileNamesAsTheyAreOnDiskAndStaysInert
+	// and the live summary test cover it.
 	cfg := config.Defaults()
 	for name, notice := range map[string]string{
 		"linter state":   linterNotice(&Report{Linters: []LinterStatus{{Linter: "golangci-lint", Outcome: LinterRan, State: hostile}}}),
 		"policy failure": policyFailureNotice(errors.New(hostile)),
 		"policy edit":    policyNotice(&Report{Policy: Policy{Config: cfg, Replaced: true, Modified: hostile}}),
-		"flow headline":  flowHeadline([]string{hostile, "b.go"}),
 		"uncovered path": uncoveredNotice(&Report{Uncovered: []LinterUncovered{{Linter: "golangci-lint", Path: hostile, Reason: UncoveredBuildExcluded}}}),
 	} {
 		if strings.TrimSpace(notice) == "" {
@@ -183,3 +185,28 @@ func TestAPolicyFailureCauseCannotStartABlockOfItsOwn(t *testing.T) {
 }
 
 var blockMarker = regexp.MustCompile(`^(#|[-+]\s|\d+[.)]\s)`)
+
+// The flow headline sits in a summary line, where nothing is parsed as Markdown, so a backslash
+// escape would print and a file named a_b.go would read as a\_b.go. A hostile name is inert there too.
+func TestTheFlowHeadlineShowsFileNamesAsTheyAreOnDiskAndStaysInert(t *testing.T) {
+	got := flowHeadline([]string{"0001.init.sql", "a_b.go", "-x.go"})
+	if strings.Contains(got, `\`) {
+		t.Errorf("the headline prints a backslash a reader never typed: %q", got)
+	}
+	if got != "0001.init.sql, a_b.go, -x.go" {
+		t.Errorf("headline = %q", got)
+	}
+
+	hostile := flowHeadline([]string{"<img src=x onerror=1>", "[x](http://e.example)", "@octocat"})
+	if strings.Contains(hostile, "<img") || liveMention.MatchString(hostile) {
+		t.Errorf("a name went live in the headline: %q", hostile)
+	}
+	if !strings.Contains(hostile, "&lt;img") {
+		t.Errorf("the tag was not shown as text: %q", hostile)
+	}
+
+	long := flowHeadline([]string{"a_b.go", "c.go", "d.go", "e.go"})
+	if !strings.HasSuffix(long, " and 1 more") || strings.Contains(long, `\`) {
+		t.Errorf("headline with more than three files = %q", long)
+	}
+}

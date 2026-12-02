@@ -152,3 +152,23 @@ func TestLiteralEscapesABlockMarkerAtTheStartAndNowhereElse(t *testing.T) {
 		}
 	}
 }
+
+// A summary line parses no Markdown, so HTML adds no backslash: a file named a_b.go or
+// 0001.init.sql must read as it is on disk. A tag is escaped, and a mention is broken.
+func TestHTMLEscapesMarkupAndAMentionAndAddsNoBackslash(t *testing.T) {
+	for in, want := range map[string]string{
+		"a_b.go":           "a_b.go",
+		"0001.init.sql":    "0001.init.sql",
+		"-x.go":            "-x.go",
+		"<img src=x>":      "&lt;img src=x&gt;",
+		"[x](http://e)":    "[x](http://e)",
+		"a\nb  c":          "a b c",
+		"hi @octocat":      "hi @\u200boctocat",
+		`say "hi" & 'bye'`: "say &#34;hi&#34; &amp; &#39;bye&#39;",
+		"":                 "",
+	} {
+		if got := HTML(in); got != want {
+			t.Errorf("HTML(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

@@ -285,3 +285,35 @@ func TestOnGitHubLiteralAtTheStartOfALineStaysAParagraphShownAsTyped(t *testing.
 		t.Errorf("only %d of 3 unescaped block markers made a block, so this test cannot tell", made)
 	}
 }
+
+// Markdown is not parsed in a summary line, so Literal's backslashes would print there, and HTML's
+// plain text shows as typed. The control proves the page prints them, so the check can tell.
+func TestOnGitHubHTMLInASummaryShowsAsTypedWhereLiteralWouldPrintBackslashes(t *testing.T) {
+	summary := regexp.MustCompile(`(?s)<summary>(.*?)</summary>`)
+	page := func(text string) string {
+		out := renderOnGitHub(t, "<details><summary>Flow around "+text+"</summary>\n\nbody\n\n</details>")
+		m := summary.FindStringSubmatch(out)
+		if m == nil {
+			t.Fatalf("no summary on the page:\n%s", out)
+		}
+		return m[1]
+	}
+	if got := shown(page(Literal("0001.init.sql and a_b.go"))); !strings.Contains(got, `a\_b.go`) || !strings.Contains(got, `0001\.init.sql`) {
+		t.Fatalf("the control did not print Literal's backslashes, so this test cannot tell: %q", got)
+	}
+	for _, in := range awkward {
+		if strings.TrimSpace(in) == "" {
+			continue
+		}
+		out := page(HTML(in))
+		if liveTags.MatchString(out) && strings.Contains(in, "<") {
+			t.Errorf("%q put a live tag in the summary:\n%s", in, out)
+		}
+		if strings.Contains(out, "user-mention") || strings.Contains(out, `href="https://github.com/octocat"`) {
+			t.Errorf("%q notified someone from a summary:\n%s", in, out)
+		}
+		if got, want := shown(out), "Flow around "+Flat(in); got != want {
+			t.Errorf("%q is shown as %q", in, got)
+		}
+	}
+}

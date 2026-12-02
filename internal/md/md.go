@@ -14,7 +14,8 @@
 //   - A bare URL becomes a link even from Literal, and no Markdown escape stops that without
 //     breaking the address for anyone who copies it. A path goes in Code, where it does not.
 //
-//   - Inside an inline <code> element Markdown is shown as typed and entities are decoded.
+//   - Inside an inline <code> element, or any other HTML element such as a summary line, Markdown
+//     is shown as typed and entities are decoded, so a backslash would print.
 //
 // Text is for words that keep the markdown their author gave them. Literal and Code are for
 // values that must not: a title in a link, a path, a reason that came from a diff.
@@ -34,6 +35,12 @@ func Flat(s string) string { return strings.Join(strings.Fields(s), " ") }
 // entities. Use it for text the reviewer wrote and nothing else controls. Text that came from
 // a diff and must be inert is Literal.
 func Text(s string) string { return html.EscapeString(Flat(s)) }
+
+// HTML writes text that sits inside an HTML element, a summary line for one. GitHub parses no
+// Markdown there, so a backslash would print as a backslash and nothing else is needed: the text is
+// flattened and HTML-escaped. An @ still gets the zero-width space, because a mention in a summary
+// notifies like any other. Use Literal where Markdown is parsed, and HTML where it is not.
+func HTML(s string) string { return strings.ReplaceAll(html.EscapeString(Flat(s)), "@", "@\u200b") }
 
 // literalEscapes are the characters a reader would see disappear or change if they were left
 // alone: the backslash itself, emphasis, a code span, a link, strikethrough, a table cell.

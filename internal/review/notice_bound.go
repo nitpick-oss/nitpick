@@ -84,6 +84,9 @@ func textClipped(s string, n int) string { return fitEscaped(s, n, md.Text) }
 // literalClipped is md.Literal for text a diff supplied that has to stay short.
 func literalClipped(s string, n int) string { return fitEscaped(s, n, md.Literal) }
 
+// htmlClipped is md.HTML for text a diff supplied that sits in an HTML element and has to stay short.
+func htmlClipped(s string, n int) string { return fitEscaped(s, n, md.HTML) }
+
 // codeClipped is md.Code for a path or a name that has to stay short.
 func codeClipped(s string, n int) string { return fitEscaped(s, n, md.Code) }
 
