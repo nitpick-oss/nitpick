@@ -46,6 +46,17 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- if .Values.database.existingSecret -}}{{ .Values.database.existingSecret }}{{- else -}}{{ include "notary.fullname" . }}-db{{- end -}}
 {{- end -}}
 
+{{/* The bundled database's password, made once per render. A password is generated on the first install and read back from the cluster after that, so it keeps matching the data directory the database made with it. It is cached on .Values because randAlphaNum returns a new value at every call, and the Secret and the checksum on the Deployment must hold the same one: otherwise the first upgrade after an install would restart the pods for no change. */}}
+{{- define "notary.dbPassword" -}}
+{{- if not (hasKey .Values "_dbPassword") -}}
+{{- $old := lookup "v1" "Secret" .Release.Namespace (printf "%s-db" (include "notary.fullname" .)) -}}
+{{- $pw := randAlphaNum 32 -}}
+{{- if and $old $old.data }}{{ $pw = index $old.data "password" | b64dec }}{{ end -}}
+{{- $_ := set .Values "_dbPassword" $pw -}}
+{{- end -}}
+{{- index .Values "_dbPassword" -}}
+{{- end -}}
+
 {{- define "notary.dbPort" -}}{{ if eq .Values.database.bundled "mysql" }}3306{{ else }}5432{{ end }}{{- end -}}
 
 {{/* The Secret holding the external database's URL: the operator's, or the one this chart makes. */}}

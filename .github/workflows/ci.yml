@@ -163,13 +163,21 @@ jobs:
           key=checksum/database-password
           url=postgres://u:p@db.example:5432/nitpick
           render() { helm template r "$chart" "$@"; }
-          # The password is new at every render, so a checksum that follows
-          # it differs between two renders. One that hashed something fixed,
-          # such as the Secret's name, would not.
-          first=$(render | grep "$key")
-          second=$(render | grep "$key")
-          if [ -z "$first" ] || [ "$first" = "$second" ]; then
-            echo "$key is missing or does not follow the password" >&2
+          # One render makes one password, so the Deployment's annotation must
+          # be the hash of the password the Secret in that same render holds.
+          # A checksum of anything else, or one on another resource, differs.
+          out=$(render)
+          want=$(printf '%s\n' "$out" | awk '
+            /^# Source: .*database-secret.yaml/ { s = 1; next }
+            /^# Source:/ { s = 0 }
+            s && $1 == "password:" { print $2; exit }' |
+            base64 -d | sha256sum | cut -d' ' -f1)
+          have=$(printf '%s\n' "$out" | awk '
+            /^# Source: .*deployment.yaml/ { d = 1; next }
+            /^# Source:/ { d = 0 }
+            d && $1 == "checksum/database-password:" { print $2; exit }')
+          if [ -z "$want" ] || [ "$want" != "$have" ]; then
+            echo "$key is not the hash of the Secret's password" >&2
             exit 1
           fi
           # A Secret the operator keeps is not the chart's to hash. The render
