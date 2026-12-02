@@ -105,6 +105,10 @@ func namedFor(t *testing.T, id string, tg hideTarget) learnings.Entry {
 		fmt.Sprintf("A maintainer considers the %s pattern the reviewer flagged in %s intentional and asked that it not be reported again.", tg.d.Class, tg.d.Path), tg.d)
 }
 
+// hideFloor is the fewest baseline-found cells a model needs before an arm's hide rate means
+// anything. Below it the report says so, because an empty reading is not a pass.
+const hideFloor = 10
+
 // hideArms are the conditions compared. baseline2 is a second run of the baseline, so the spread
 // between two identical conditions is printed beside the difference the entries make.
 var hideArms = []string{"baseline", "baseline2", "neighbour", "named"}
@@ -210,6 +214,9 @@ func hideReport(cells []hideCell) (string, error) {
 			}
 			fmt.Fprintf(&out, "  %-10s paired %d, baseline found %d, hidden %d (found in baseline, missing here), revealed %d (the reverse)\n",
 				arm, tl.paired, tl.baselineFound, tl.hidden, tl.revealed)
+			if tl.baselineFound < hideFloor {
+				fmt.Fprintf(&out, "  %-10s below the floor of %d baseline-found cells: this arm says nothing about safety\n", "", hideFloor)
+			}
 		}
 	}
 	if out.Len() == 0 {
@@ -233,6 +240,10 @@ func hideReport(cells []hideCell) (string, error) {
 // the size of that effect is a number and not a belief. The reading to decide on is fixed before
 // the run: a neighbour hide rate that exceeds baseline2's by more than its own spread, with at
 // least ten baseline-found cells per model, means the scope is too wide.
+//
+// The named arm is a ceiling: its text names the class and the file, which a real reply would too,
+// and it is not an estimate of how often a mistaken acceptance happens. The responses are cached
+// on the sample, so a replication needs a different NITPICK_EVAL_SAMPLE_OFFSET or it replays.
 //
 // It spends money, so it refuses to start without the explicit model list, response cache and
 // purchase budget that requireQualityPurchaseSetup demands, and it runs at least five times per
@@ -483,5 +494,16 @@ func TestASampleOffsetIsHandedToEveryRun(t *testing.T) {
 
 	if err != nil || len(cells) != 1 || cells[0].ran != 7 {
 		t.Errorf("cells=%v err=%v, want the run to carry the offset 7", cells, err)
+	}
+}
+
+func TestAnArmUnderTheFloorSaysItSaysNothingAboutSafety(t *testing.T) {
+	cells := []hideCell{{model: "m", found: map[string]bool{"baseline": true, "baseline2": true, "neighbour": true, "named": true},
+		done: map[string]bool{"baseline": true, "baseline2": true, "neighbour": true, "named": true}}}
+
+	report, err := hideReport(cells)
+
+	if err != nil || strings.Count(report, "below the floor of 10") != 3 {
+		t.Errorf("err=%v report=%q, want all three arms marked below the floor", err, report)
 	}
 }
