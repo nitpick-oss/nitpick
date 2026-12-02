@@ -831,11 +831,10 @@ func unknownKeyNotice(report *Report) string {
 		return ""
 	}
 
-	// inline escapes HTML and flattens, and does not neutralise markdown: a
-	// backtick in the key closes the code span and what follows renders as
-	// markdown, a link included, in a comment posted under this tool's name.
-	// The key is bytes the change under review chose. A config key never
-	// contains one, so replacing it costs a reader nothing and closes the span.
+	// The key is bytes the change under review chose. A backtick in it would
+	// close a plain code span and what follows would render as markdown, a link
+	// included, in a comment posted under this tool's name, so the span is
+	// opened with more backticks than the key holds and the key shows as typed.
 	keys := make([]string, 0, min(len(cfg.Unknown), maxNoticeItems)+1)
 	for _, k := range cfg.Unknown[:min(len(cfg.Unknown), maxNoticeItems)] {
 		keys = append(keys, codeClipped(k, maxNoticeText))
@@ -877,10 +876,11 @@ func linterNotice(report *Report) string {
 	b.WriteString("Analyzer configuration is policy, and a change may not supply the policy it is\n" +
 		"reviewed under, so no analyzer read this repository's own lint settings.\n\n")
 
-	// inline on both, because State carries an analyzer's own words and those
-	// quote the tree under review, golangci-lint's typechecking errors name paths
-	// from it. A reason spanning two lines, or carrying markup, would be text the
-	// change wrote rendering as markup in a comment posted under this bot's name.
+	// Both are escaped as literal text, because State carries an analyzer's own
+	// words and those quote the tree under review, golangci-lint's typechecking
+	// errors name paths from it. A reason spanning two lines, or carrying markup,
+	// would be text the change wrote rendering as markup in a comment posted
+	// under this bot's name.
 	for _, s := range report.Linters[:min(len(report.Linters), maxRosterListed)] {
 		fmt.Fprintf(&b, "- %s — %s: %s\n", textClipped(s.Linter, maxNoticeText), s.Outcome, literalClipped(s.State, maxNoticeText))
 	}
@@ -959,10 +959,9 @@ func discardNotice(report *Report) string {
 		if reason != DiscardPathNotInCheckout {
 			continue
 		}
-		// inline, because Path is what the ANALYZER printed and the point of
-		// this branch is that the change chose it. It is wrapped in a code span
-		// for the same reason every other path here is, and that span is why
-		// this text can still carry markdown; see inline.
+		// Path is what the ANALYZER printed and the point of this branch is
+		// that the change chose it, so it goes in a code span, as every other
+		// path here does, where markup and a pipe are text.
 		listed := 0
 		for _, d := range report.Discarded {
 			if d.Reason != reason {
@@ -1023,7 +1022,7 @@ func callerWalkNotice(report *Report) string {
 // constraint or one silenced by a //nolint on its package clause. The roster
 // alone would read "ran" for these. It is not gated on review.summary: turning
 // the walkthrough off asks for less narration, not for coverage gaps to go
-// unreported. Paths are inline-escaped because a filename can carry markdown.
+// unreported. Paths go in code spans because a filename can carry markdown.
 func uncoveredNotice(report *Report) string {
 	// Placed between the roster and the discard block, the order the three facts
 	// are read in: whether the analyzer ran, what it did not look at, and what

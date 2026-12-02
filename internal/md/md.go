@@ -28,11 +28,11 @@ import (
 // Flat puts text on one line. A newline would end a table row, a link text or a list item.
 func Flat(s string) string { return strings.Join(strings.Fields(s), " ") }
 
-// Text writes prose, or text inside HTML. Inside an inline <code> element GitHub shows
-// Markdown as typed and decodes entities, so Text is also the right escape there. It is flattened and HTML-escaped once, and keeps
-// the Markdown it was given, so `code` in a title is shown as code. Use it for text the
-// reviewer wrote and nothing else controls. Text that came from a diff and must be inert is
-// Literal.
+// Text writes prose, or text inside HTML, flattened and HTML-escaped once. It keeps the
+// Markdown it was given, so `code` in a title is shown as code, and it is also the right
+// escape inside an inline <code> element, where GitHub shows Markdown as typed and decodes
+// entities. Use it for text the reviewer wrote and nothing else controls. Text that came from
+// a diff and must be inert is Literal.
 func Text(s string) string { return html.EscapeString(Flat(s)) }
 
 // literalEscapes are the characters a reader would see disappear or change if they were left
