@@ -14,14 +14,16 @@ import (
 
 // What a reader sees is whatever GitHub's renderer makes of the text, so these tests ask it. They
 // run when MD_GITHUB_RENDER holds a token, because they need the network. Without one they skip
-// and say so, except under CI, where the workflow supplies the token and a missing one fails.
+// and say so, unless MD_GITHUB_RENDER_REQUIRED=1, which CI sets in one job and which turns a
+// missing token into a failure.
 func renderOnGitHub(t *testing.T, markdown string) string {
 	t.Helper()
 	token := os.Getenv("MD_GITHUB_RENDER")
-	if token == "" && os.Getenv("CI") == "true" {
-		// Silence has to be proved. A skipped run in CI is the same green as a passing one, and
-		// these are the only tests that check the rules against what GitHub does.
-		t.Fatal("MD_GITHUB_RENDER is not set in CI, so nothing here checked GitHub's renderer")
+	if token == "" && os.Getenv("MD_GITHUB_RENDER_REQUIRED") == "1" {
+		// Silence has to be proved. A skipped run where the workflow means to ask the renderer is
+		// the same green as a passing one, and these are the only tests that check the rules
+		// against what GitHub does.
+		t.Fatal("MD_GITHUB_RENDER_REQUIRED is set and MD_GITHUB_RENDER is not, so nothing here checked GitHub's renderer")
 	}
 	if token == "" {
 		t.Skip("MD_GITHUB_RENDER is not set; these check the helpers against GitHub's own renderer")

@@ -86,12 +86,18 @@ jobs:
 
       # The race detector matters here: the engine reviews batches concurrently
       # and mutates a shared client's structured-output mode.
+      #
       # internal/md checks its escaping rules against GitHub's own
-      # renderer. It fails rather than skips when this token is missing,
-      # so a green run means the renderer was asked.
+      # renderer, about ninety requests a run, so one engine leg asks
+      # it and the other skips. The leg that asks fails rather than
+      # skips when the token is missing, so a green run means it asked.
       - name: Test
         env:
-          MD_GITHUB_RENDER: ${{ secrets.GITHUB_TOKEN }}
+          MD_GITHUB_RENDER: >-
+            ${{ matrix.engine == 'postgres'
+            && secrets.GITHUB_TOKEN || '' }}
+          MD_GITHUB_RENDER_REQUIRED: >-
+            ${{ matrix.engine == 'postgres' && '1' || '' }}
         run: go test -race -p 1 -coverprofile=coverage.out ./...
 
       - name: Coverage summary
