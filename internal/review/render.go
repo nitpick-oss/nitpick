@@ -453,6 +453,25 @@ func fenceFor(s string) string {
 // findings were all thrown away for a forged path, publishes nothing at all
 // and is indistinguishable from a clean review.
 func renderSummary(report *Report, cfg *config.Config) string {
+	parts := summaryParts(report, cfg)
+
+	var practicesBlock string
+	if report.Practices != nil {
+		practicesBlock = "\n\n<details><summary>Engineering practices</summary>\n\n<pre>" + html.EscapeString(boundPracticesText(report.Practices.Text(), maxPracticesBytes)) + "</pre>\n\n</details>"
+	}
+	head := header(report, cfg)
+	out := strings.TrimSpace(fitSummary(parts, practicesBlock, summaryRoom(head)))
+	if out == "" {
+		return ""
+	}
+	return head + out + "\n\n" + vcs.SummaryFooter
+}
+
+// summaryParts is every part of the summary body in the order it is written, each marked as one
+// that is kept whatever its size or one that may be left out whole. Kept apart from the parts
+// the engineering practices block has to fit around so that what is a part of its own can be
+// tested.
+func summaryParts(report *Report, cfg *config.Config) []summaryPart {
 	var parts []summaryPart
 	must := func(text string) {
 		if text != "" {
@@ -496,7 +515,9 @@ func renderSummary(report *Report, cfg *config.Config) string {
 	must(EscalationNotice(report))
 
 	if cfg == nil || cfg.Review.Summary {
-		must(walkthrough(report, cfg))
+		for _, part := range walkthroughParts(report, cfg) {
+			must(part)
+		}
 	}
 
 	// From here on each part is a list that grows with the change and that the review does
@@ -523,17 +544,7 @@ func renderSummary(report *Report, cfg *config.Config) string {
 		b.WriteString("\n</details>\n")
 		may("claims with unsupported locations", b.String())
 	}
-
-	var practicesBlock string
-	if report.Practices != nil {
-		practicesBlock = "\n\n<details><summary>Engineering practices</summary>\n\n<pre>" + html.EscapeString(boundPracticesText(report.Practices.Text(), maxPracticesBytes)) + "</pre>\n\n</details>"
-	}
-	head := header(report, cfg)
-	out := strings.TrimSpace(fitSummary(parts, practicesBlock, summaryRoom(head)))
-	if out == "" {
-		return ""
-	}
-	return head + out + "\n\n" + vcs.SummaryFooter
+	return parts
 }
 
 // summaryRoom is what the body may use once the header and the footer are written around it.
@@ -851,8 +862,9 @@ func unknownKeyNotice(report *Report) string {
 //
 // The headline goes in the <summary>, which forges render whether or not anyone
 // expands the block: a reader who never opens it still learns that something did
-// not run. The roster inside is COMPLETE rather than only the degradations,
-// because a shorter list next run tells nobody which line went missing.
+// not run. The roster inside lists every outcome and not only the degradations, up to
+// maxRosterListed rows, because a shorter list next run tells nobody which line went missing.
+// The headline counts every analyzer, so a row left off the list is still counted.
 func linterNotice(report *Report) string {
 	if len(report.Linters) == 0 {
 		return ""
@@ -872,7 +884,7 @@ func linterNotice(report *Report) string {
 		fmt.Fprintf(&b, "- %s — %s: %s\n", inlineClipped(s.Linter, maxNoticeText), s.Outcome, inlineClipped(s.State, maxNoticeText))
 	}
 	if rest := len(report.Linters) - maxRosterListed; rest > 0 {
-		fmt.Fprintf(&b, "- %s, counted in the line above\n", moreItems(rest, "analyzer(s) not listed"))
+		fmt.Fprintf(&b, "- %s, counted in the headline\n", moreItems(rest, "analyzer(s) not listed"))
 	}
 
 	b.WriteString("\n</details>\n")
@@ -1123,6 +1135,14 @@ const maxIncompleteListed = 20
 
 // walkthrough is the narration review.summary controls.
 func walkthrough(report *Report, cfg *config.Config) string {
+	return strings.Join(walkthroughParts(report, cfg), "")
+}
+
+// walkthroughParts is the walkthrough in the pieces that are bounded apart: the narration, the
+// notice that files could not be reviewed, and the notes on files that were set aside or read
+// less fully. The second is the one sentence a partial review cannot go without, so it is a part
+// of its own and a long narration cannot be what pushes it out of the summary.
+func walkthroughParts(report *Report, cfg *config.Config) []string {
 	var b strings.Builder
 
 	// review.summary_style picks between the receipt, counted from the report,
@@ -1142,6 +1162,9 @@ func walkthrough(report *Report, cfg *config.Config) string {
 		fmt.Fprintf(&b, "\n**Findings:** %s\n", report.Counts)
 	}
 
+	narration := b.String()
+	b.Reset()
+
 	// A review that lost batches must say so. Without this, "no issues found" on
 	// a partially-failed run is indistinguishable from a clean bill of health,
 	// the single most misleading thing this tool could print.
@@ -1158,6 +1181,9 @@ func walkthrough(report *Report, cfg *config.Config) string {
 			fmt.Fprintf(&b, "> - and %d more\n", rest)
 		}
 	}
+
+	incomplete := b.String()
+	b.Reset()
 
 	// Surfacing skips is a correctness matter, not a nicety: a review that
 	// quietly ignored most of the diff otherwise looks like a clean bill of
@@ -1185,7 +1211,7 @@ func walkthrough(report *Report, cfg *config.Config) string {
 		b.WriteString("\n</details>\n")
 	}
 
-	return b.String()
+	return []string{narration, incomplete, b.String()}
 }
 
 // overruledNotes lists findings an expert kept off the pull request, each with

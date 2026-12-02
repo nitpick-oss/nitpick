@@ -82,24 +82,40 @@ func cutLines(text string, limit int) (kept string, hidden int) {
 // noticeCutNote is the room kept for what boundNotice appends after the cut.
 const noticeCutNote = 220
 
-// boundNotice shortens a notice to at most limit bytes at a line, closes what the cut left
-// open, and says how much it left out. A <details> block or a fenced block that was cut
-// would swallow the rest of the summary, so each is closed again.
-func boundNotice(text string, limit int) string {
-	if len(text) <= limit {
-		return text
+// openBlocks reports what a cut text leaves open: the fence that has not been closed, and how
+// many <details> blocks. Only a line that starts with the marker counts, which is where this
+// renderer writes them, so prose that mentions a tag in a sentence or a code span does not.
+func openBlocks(kept string) (fence string, details int) {
+	for _, line := range strings.Split(kept, "\n") {
+		t := strings.TrimLeft(line, " ")
+		switch {
+		case fence != "":
+			if strings.HasPrefix(t, fence) {
+				fence = ""
+			}
+		case strings.HasPrefix(t, "```") || strings.HasPrefix(t, "~~~"):
+			fence = strings.Repeat(t[:1], len(t)-len(strings.TrimLeft(t, t[:1])))
+		case strings.HasPrefix(t, "</details>"):
+			details = max(details-1, 0)
+		case strings.HasPrefix(t, "<details"):
+			details++
+		}
 	}
-	kept, hidden := cutLines(text, max(limit-noticeCutNote, 0))
+	return fence, details
+}
 
+// closeCut ends a cut text: what it left open is closed, and the note says how much was left out.
+func closeCut(kept string, hidden int) string {
 	var b strings.Builder
 	b.WriteString(kept)
 	if !strings.HasSuffix(kept, "\n") {
 		b.WriteString("\n")
 	}
-	if strings.Count(kept, "```")%2 == 1 {
-		b.WriteString("```\n")
+	fence, details := openBlocks(kept)
+	if fence != "" {
+		b.WriteString(fence + "\n")
 	}
-	for open := strings.Count(kept, "<details") - strings.Count(kept, "</details>"); open > 0; open-- {
+	for ; details > 0; details-- {
 		b.WriteString("</details>\n")
 	}
 	if hidden > 0 {
@@ -108,6 +124,28 @@ func boundNotice(text string, limit int) string {
 		b.WriteString("\nThis section is cut here, to keep the review within the size GitHub keeps.\n")
 	}
 	return b.String()
+}
+
+// boundNotice shortens a notice to at most limit bytes at a line, closes what the cut left
+// open, and says how much it left out. A <details> block or a fenced block that was cut would
+// swallow the rest of the summary, so each is closed again, and the closing is counted in the
+// limit: the text is cut again, shorter, until what is returned fits.
+func boundNotice(text string, limit int) string {
+	if len(text) <= limit {
+		return text
+	}
+	budget := max(limit-noticeCutNote, 0)
+	for {
+		kept, hidden := cutLines(text, budget)
+		out := closeCut(kept, hidden)
+		if len(out) <= limit {
+			return out
+		}
+		if budget == 0 {
+			return clipText(out, limit)
+		}
+		budget = max(budget-(len(out)-limit), 0)
+	}
 }
 
 // noticeShare is the size every notice may reach so that all of them together fit in
