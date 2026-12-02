@@ -162,3 +162,23 @@ func TestAFindingWhoseEvidenceDoesNotFitIsNotCountedAsAnswered(t *testing.T) {
 		t.Errorf("answers = %+v, want none: no expert was asked", got)
 	}
 }
+
+// The line is what tells a reader the validator answered badly, so it is never the part that is
+// left out when the practices block needs the room.
+func TestTheLineAboutUnusableExpertAnswersIsNeverAnOptionalPart(t *testing.T) {
+	report := &Report{ExpertAnswers: ExpertAnswers{Answered: 4, Unusable: 2}}
+
+	var carriers []summaryPart
+	for _, p := range summaryParts(report, config.Defaults()) {
+		if strings.Contains(p.text, "expert answers could not be used") {
+			carriers = append(carriers, p)
+		}
+	}
+
+	if len(carriers) != 1 {
+		t.Fatalf("%d part(s) carry the line, want 1", len(carriers))
+	}
+	if carriers[0].optional {
+		t.Error("the line may be left out whole under size pressure")
+	}
+}
