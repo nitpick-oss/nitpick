@@ -172,13 +172,17 @@ jobs:
             echo "$key is missing or does not follow the password" >&2
             exit 1
           fi
-          # A Secret the operator keeps is not the chart's to hash.
-          if render --set database.existingSecret=mine | grep -q "$key"; then
+          # A Secret the operator keeps is not the chart's to hash. The render
+          # is captured first, so one that fails is a failure here and not an
+          # empty result that reads as "not hashed".
+          kept=$(render --set database.existingSecret=mine)
+          if printf '%s\n' "$kept" | grep -q "$key"; then
             echo "$key hashes a Secret the chart does not render" >&2
             exit 1
           fi
           none=(--set database.bundled=none --set "externalDatabase.url=$url")
-          if render "${none[@]}" | grep -q "$key"; then
+          external=$(render "${none[@]}")
+          if printf '%s\n' "$external" | grep -q "$key"; then
             echo "$key is set with no bundled database" >&2
             exit 1
           fi
