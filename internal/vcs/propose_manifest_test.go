@@ -271,3 +271,17 @@ func TestAManifestChangeRemovesItsBranchWhenThePullRequestIsRefused(t *testing.T
 		t.Errorf("err=%v deleted=%q, want a failure and the branch removed", err, f.deleted)
 	}
 }
+
+// A forge that returned no head sha would equal an empty Base, so the comparison alone would let
+// the write through.
+func TestAManifestChangeWithNoBaseIsRefusedEvenWhenTheForgeReportsNoHead(t *testing.T) {
+	for _, base := range []string{"", " "} {
+		f := &manifestFake{head: ""}
+		p := goodManifestProposal()
+		p.Base = base
+
+		if _, err := proposeManifest(t, f, p); err == nil || f.posts != 0 {
+			t.Errorf("base %q: err=%v writes=%d, want a refusal before any write", base, err, f.posts)
+		}
+	}
+}

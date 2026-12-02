@@ -94,6 +94,26 @@ App token, not the default one, opens the pull request, so its own checks run.
 What this does not do is verify that the change is right. The checks cover what is
 selected, and the pull request is a draft for a person to read.
 
+## A learned entry becomes active only when a person merges it
+
+A learning drafted from a reply changes what the reviewer is told about a repository, so
+nothing in the flow activates it. `vcs.ProposeManifestChange` writes one file,
+`.nitpick/learnings/manifest.json`, on a new `nitpick/learn/` branch parented on the default
+branch, and opens a draft pull request into it. It refuses if the default branch moved since
+the manifest was read, creates a ref and never moves one, and has no way to name another path.
+A review loads the manifest only from the trusted base revision, so the entry counts once that
+pull request is merged and not before.
+
+That last step belongs to the repository, not to this code. Nothing here stops the App's own
+token from marking its draft ready and merging it. Protect the default branch so it cannot:
+require a pull request review from someone who is not the App, and keep the App off the bypass
+list. Without that rule, "a person merges it" is a convention and not a control.
+
+The token needs `contents: write` and `pull-requests: write`, and the accept step runs in its
+own workflow so the read-only respond workflow never holds them. Findings of the security and
+data-loss classes are never learned from, and an entry that suppresses them is refused when the
+manifest loads.
+
 ## Who may make the reviewer spend
 
 A stranger's comment must not be able to spend your model credit. A

@@ -25,8 +25,7 @@ var manifestBranchPattern = regexp.MustCompile(`^nitpick/learn/[a-z0-9][a-z0-9._
 // ManifestProposal is one change to the learnings manifest on the default branch.
 type ManifestProposal struct {
 	// Base is the default branch's head as the manifest was read at it, and the parent of the
-	// commit. The caller read the manifest it is replacing at this revision. An empty Base never
-	// equals the branch's head, so it is refused as a head that moved.
+	// commit. The caller read the manifest it is replacing at this revision.
 	Base string
 	// Branch is a new ref, without refs/heads/.
 	Branch string
@@ -54,6 +53,11 @@ func (g *GitHub) ProposeManifestChange(ctx context.Context, owner, repo string, 
 	}
 	if !manifestBranchPattern.MatchString(p.Branch) {
 		return nil, fmt.Errorf("github: %q is not a branch a manifest change may create", p.Branch)
+	}
+	// A forge that reported no head would match an empty Base, so a blank one is refused here and
+	// not left to the head comparison.
+	if strings.TrimSpace(p.Base) == "" {
+		return nil, errors.New("github: a manifest change needs the revision the manifest was read at")
 	}
 	if len(p.Content) == 0 || len(p.Content) > maxManifestBytes {
 		return nil, errors.New("github: the manifest is empty or larger than one this tool writes")
