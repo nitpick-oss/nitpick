@@ -3,8 +3,8 @@ import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { Paged } from '../src/lib/api.ts'
 import type { AuditEvent, Binding, FindingRow, MachineToken, RecordSummary, ReviewRow } from '../src/lib/types.ts'
-import { session } from './fixtures.ts'
-import { createMock, parseBody, sessionMeta } from './routes.ts'
+import { forge, session } from './fixtures.ts'
+import { createMock, forgeMeta, parseBody, sessionMeta } from './routes.ts'
 
 const NOW = Date.UTC(2026, 11, 1)
 const get = (mock: ReturnType<typeof createMock>, target: string) => {
@@ -290,5 +290,41 @@ describe('the session in the page', () => {
     const tag = sessionMeta({ name: `x'"><script>alert(1)</script>` })
     expect(new DOMParser().parseFromString(`<head>${tag}</head>`, 'text/html').head.children).toHaveLength(1)
     expect(tag).not.toContain('<script>')
+  })
+})
+
+describe('the forge in the page', () => {
+  const read = (tag: string) => new DOMParser().parseFromString(`<head>${tag}</head>`, 'text/html').head.querySelector<HTMLMetaElement>('meta[name="nitpick-forge"]')?.content
+
+  it('reaches the app whole, as the tag the server writes', () => {
+    expect(read(forgeMeta(forge))).toBe(forge)
+    expect(read(forgeMeta('https://ghe.example.com/a&b'))).toBe('https://ghe.example.com/a&b')
+  })
+
+  it('cannot end its attribute and add markup', () => {
+    const tag = forgeMeta('https://x.example/"><script>alert(1)</script>')
+    expect(new DOMParser().parseFromString(`<head>${tag}</head>`, 'text/html').head.children).toHaveLength(1)
+    expect(tag).not.toContain('<script>')
+  })
+})
+
+describe('a finding and the review it came from', () => {
+  // The links on a finding are built from its repository, pull request and commit. If those
+  // disagreed with the review's, every link on a page built on the mock would go somewhere else.
+  it('agree on the repository, the pull request and the commit', () => {
+    const mock = createMock(NOW)
+    const reviews = new Map((get(mock, '/v1/reviews?page_size=100') as Paged<ReviewRow>).items.map((r) => [r.id, r]))
+    const rows = (get(mock, '/v1/insights/findings?page_size=100') as Paged<FindingRow>).items
+    expect(rows.length).toBeGreaterThan(0)
+    for (const f of rows) {
+      const r = reviews.get(f.review_id)
+      expect(r, f.review_id).toBeDefined()
+      expect([f.repo, f.ref, f.commit], f.review_id).toEqual([r!.repo, r!.ref, r!.commit])
+    }
+  })
+
+  it('name a pull request the way the client posts it, for the links built from it', () => {
+    const rows = (get(createMock(NOW), '/v1/insights/findings?page_size=100') as Paged<FindingRow>).items
+    expect(rows.every((f) => /^pull\/\d+$/.test(f.ref ?? ''))).toBe(true)
   })
 })

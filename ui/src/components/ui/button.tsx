@@ -78,4 +78,26 @@ function LinkButton({
   )
 }
 
-export { Button, LinkButton, buttonVariants }
+/**
+ * A link to another site that looks like a button. It opens in a new tab and sends no
+ * referrer or window handle to the page it opens, which is not this server's. The two
+ * attributes follow the caller's props so a caller cannot take them off.
+ */
+function ExternalLinkButton({
+  className,
+  variant = "default",
+  size = "default",
+  ...props
+}: React.ComponentProps<"a"> & VariantProps<typeof buttonVariants>) {
+  return (
+    <a
+      data-slot="button"
+      className={cn(buttonVariants({ variant, size, className }))}
+      {...props}
+      target="_blank"
+      rel="noopener noreferrer"
+    />
+  )
+}
+
+export { Button, LinkButton, ExternalLinkButton, buttonVariants }

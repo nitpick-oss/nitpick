@@ -1,7 +1,7 @@
 import { render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { Button, LinkButton } from './button'
+import { Button, ExternalLinkButton, LinkButton } from './button'
 
 describe('LinkButton', () => {
   afterEach(() => vi.restoreAllMocks())
@@ -43,5 +43,32 @@ describe('LinkButton', () => {
       expect(screen.getByRole('link', { name: 'Go' }).className).toBe(button)
       unmount()
     }
+  })
+})
+
+describe('ExternalLinkButton', () => {
+  it('opens a new tab and hands the opened page nothing, whatever the caller passes', () => {
+    render(
+      <>
+        <ExternalLinkButton href="https://example.com/a">Plain</ExternalLinkButton>
+        <ExternalLinkButton href="https://example.com/b" target="_self" rel="opener">Pushed</ExternalLinkButton>
+      </>,
+    )
+    for (const name of ['Plain', 'Pushed']) {
+      const link = screen.getByRole('link', { name })
+      expect(link).toHaveAttribute('target', '_blank')
+      expect(link).toHaveAttribute('rel', 'noopener noreferrer')
+      expect(link.getAttribute('role')).toBeNull()
+    }
+  })
+
+  it('wears the classes of the button of the same variant and size', () => {
+    render(
+      <>
+        <Button variant="outline" size="sm">Save</Button>
+        <ExternalLinkButton href="https://example.com" variant="outline" size="sm">Go</ExternalLinkButton>
+      </>,
+    )
+    expect(screen.getByRole('link', { name: 'Go' }).className).toBe(screen.getByRole('button', { name: 'Save' }).className)
   })
 })

@@ -448,6 +448,30 @@ With `insights` in `components`, the hub also shows the findings that reviews re
 a dashboard, the files that keep producing findings, and an MCP endpoint for
 agents. See [Insights](insights.md).
 
+### Links to the pull request
+
+A review records its repository as `owner/name` and its pull request as `pull/N`, and
+not which host they are on. The Reviews, Review and Findings pages open the pull request
+on the forge, and the Findings page opens the file at the reviewed commit with the
+finding's lines selected. They build those links from an address the server gives the
+page: `-forge-url`, or `NITPICK_FORGE_URL`, which is `https://github.com` when unset.
+For GitHub Enterprise, give its address:
+
+```sh
+nitpick-server -forge-url https://github.example.com ...
+```
+
+The address must be a plain web address, `https://` or `http://`, with no user name,
+password, query or fragment, and a path is kept for a forge served under one. The server
+refuses to start with anything else. One server has one forge: reviews from another host
+would link to the wrong place.
+
+A link is built only from values that look right, and left out otherwise. A repository
+must be exactly `owner/name`, a pull request exactly `pull/N`, a commit a hexadecimal
+hash, and a path may not go up a directory. A review that does not fit, such as one
+posted with a repository name that is not `owner/name`, shows its ref as text with no link.
+Links open in a new tab and give the page they open nothing of the hub's.
+
 ## Deploying
 
 The image and chart are published to `ghcr.io` as `nitpick-server` when a release tag

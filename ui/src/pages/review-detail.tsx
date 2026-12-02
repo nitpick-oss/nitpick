@@ -1,6 +1,7 @@
 import { ArrowLeftIcon } from 'lucide-react'
 import { useLocation, useParams } from 'react-router'
 import { RepoName, ResultBadge } from '@/components/columns'
+import { PullRequestButton } from '@/components/forge-link'
 import { usePageTitle } from '@/components/layout/page-title'
 import { PageHeader } from '@/components/page-header'
 import { SeverityBadge } from '@/components/severity-badge'
@@ -66,7 +67,12 @@ export default function ReviewDetail() {
   return (
     <>
       {back}
-      <PageHeader title={reviewTitle(data)} description={`Reported ${formatDateTime(data.at)}`} actions={<ResultBadge complete={data.complete} result={data.result} />} />
+      <PageHeader title={reviewTitle(data)} description={`Reported ${formatDateTime(data.at)}`} actions={
+          <div className="flex flex-wrap items-center gap-2">
+            <PullRequestButton repo={data.repo} reference={data.ref} />
+            <ResultBadge complete={data.complete} result={data.result} />
+          </div>
+        } />
       {!data.complete && (
         <Alert variant="destructive">
           <AlertTitle>This review stopped early</AlertTitle>

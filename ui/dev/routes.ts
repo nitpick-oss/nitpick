@@ -73,8 +73,17 @@ export function parseBody(text: string): { body: unknown } | undefined {
  * with no session that hides its own menu.
  */
 export function sessionMeta(session: unknown): string {
-  const value = JSON.stringify(session).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-  return `<meta name="nitpick-session" content="${value}">`
+  return metaTag('nitpick-session', JSON.stringify(session))
+}
+
+/** The tag that tells the app which forge to link to. The server renders it into the page beside the session. */
+export function forgeMeta(forge: string): string {
+  return metaTag('nitpick-forge', forge)
+}
+
+function metaTag(name: string, value: string): string {
+  const escaped = value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  return `<meta name="${name}" content="${escaped}">`
 }
 
 export function createMock(now = Date.now()) {

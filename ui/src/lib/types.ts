@@ -11,7 +11,7 @@ export type Finding = {
   rationale?: string
 }
 
-export type FindingRow = Finding & { repo: string; review_id: string; commit?: string; at: string }
+export type FindingRow = Finding & { repo: string; review_id: string; /** The review's pull request, pull/N. */ ref?: string; commit?: string; at: string }
 
 export type ReviewRow = {
   id: string

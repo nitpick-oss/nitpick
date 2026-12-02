@@ -5,15 +5,17 @@ import { RepoName, When } from '@/components/columns'
 import { DataTable, type Column } from '@/components/data-table/data-table'
 import { Pagination } from '@/components/data-table/pagination'
 import { ClearFilters, FilterSelect, SearchInput } from '@/components/data-table/toolbar'
+import { PullRequestButton } from '@/components/forge-link'
 import { PageHeader } from '@/components/page-header'
 import { SeverityBadge } from '@/components/severity-badge'
 import { EmptyState } from '@/components/state'
 import { Badge } from '@/components/ui/badge'
-import { Button, LinkButton } from '@/components/ui/button'
+import { Button, ExternalLinkButton, LinkButton } from '@/components/ui/button'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { useApi } from '@/hooks/use-api'
 import { useListState } from '@/hooks/use-list-state'
 import type { Paged } from '@/lib/api'
+import { fileUrl, forgeBase } from '@/lib/forge'
 import { formatDateTime, shortCommit } from '@/lib/format'
 import { carry } from '@/lib/scope'
 import { SEVERITIES } from '@/lib/severity'
@@ -140,14 +142,30 @@ export default function Findings() {
                   <dt className="text-muted-foreground">Reported</dt>
                   <dd>{formatDateTime(open.at)}</dd>
                 </dl>
-                <LinkButton variant="outline" size="sm" to={{ pathname: `/insights/reviews/${open.review_id}`, search: carry(search) }}>
-                  Open the review <ExternalLinkIcon />
-                </LinkButton>
+                <div className="flex flex-wrap gap-2">
+                  <LinkButton variant="outline" size="sm" to={{ pathname: `/insights/reviews/${open.review_id}`, search: carry(search) }}>
+                    Open the review
+                  </LinkButton>
+                  <PullRequestButton repo={open.repo} reference={open.ref} />
+                  <CodeButton finding={open} />
+                </div>
               </div>
             </>
           )}
         </SheetContent>
       </Sheet>
     </>
+  )
+}
+
+/** The file at the commit that was reviewed, with the finding's lines selected. Nothing, when it cannot be linked. */
+function CodeButton({ finding: f }: { finding: FindingRow }) {
+  const href = fileUrl(forgeBase(), f.repo, f.commit, f.path, f.line, f.end_line)
+  if (!href) return null
+  return (
+    <ExternalLinkButton variant="outline" size="sm" href={href}>
+      View the code <ExternalLinkIcon />
+      <span className="sr-only"> (opens in a new tab)</span>
+    </ExternalLinkButton>
   )
 }

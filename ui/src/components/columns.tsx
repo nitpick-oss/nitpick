@@ -1,3 +1,4 @@
+import { PullRequestLink } from '@/components/forge-link'
 import { Link } from 'react-router'
 import type { Column } from '@/components/data-table/data-table'
 import { SeverityBadge } from '@/components/severity-badge'
@@ -52,7 +53,7 @@ export function reviewColumns(search: string): Column<ReviewRow>[] {
       ),
     },
     { id: 'repo', header: 'Repository', sort: 'repo', className: 'hidden sm:table-cell', cell: (r) => <RepoName repo={r.repo} /> },
-    { id: 'ref', header: 'Ref', className: 'hidden md:table-cell', cell: (r) => r.ref ?? <span className="text-muted-foreground">–</span> },
+    { id: 'ref', header: 'Pull request', className: 'hidden md:table-cell', cell: (r) => <PullRequestLink repo={r.repo} reference={r.ref} /> },
     { id: 'commit', header: 'Commit', className: 'hidden lg:table-cell', cell: (r) => <code className="text-xs">{shortCommit(r.commit)}</code> },
     { id: 'result', header: 'Result', sort: 'result', cell: (r) => <ResultBadge complete={r.complete} result={r.result} /> },
     { id: 'findings', header: 'Findings', sort: 'findings', align: 'right', cell: (r) => formatNumber(r.findings) },

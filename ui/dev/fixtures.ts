@@ -16,6 +16,9 @@ export const session = {
   csrf: 'mock',
 }
 
+/** The forge the pages link to, which the server names in the page. */
+export const forge = 'https://github.com'
+
 export const adminOptions: AdminOptions = {
   providers: ['github', 'gitlab'],
   roles: ['insights', 'authoritative', 'admin'],
@@ -55,23 +58,10 @@ export function build(now: number) {
     ],
   })
 
-  const findings: FindingRow[] = Array.from({ length: 23 }, (_, i) => ({
-    path: files[i % files.length],
-    line: 5 + ((i * 7) % 90),
-    severity: severities[i % severities.length],
-    class: classes[i % classes.length],
-    category: ['correctness', 'security', 'design', 'style'][i % 4],
-    title: titles[i % titles.length],
-    rationale: 'The value is written without a lock, so two goroutines can corrupt it.',
-    repo: repos[i % repos.length],
-    review_id: `rev-${100 + (i % 8)}`,
-    commit: 'a1b2c3d',
-    at: ago(i * 5 * HOUR),
-  }))
   const reviews: ReviewRow[] = Array.from({ length: 12 }, (_, i) => ({
     id: `rev-${100 + i}`,
     repo: repos[i % repos.length],
-    ref: `refs/pull/${40 + i}/head`,
+    ref: `pull/${40 + i}`,
     commit: ['a1b2c3d', 'b2c3d4e', 'c3d4e5f'][i % 3],
     result: i % 5 === 4 ? 'incomplete' : i % 3 === 0 ? 'clean' : 'findings',
     at: ago(i * 7 * HOUR),
@@ -81,6 +71,24 @@ export function build(now: number) {
     worst: severities[i % severities.length],
     withheld: i % 4 === 0 ? 1 : 0,
   }))
+  // A finding names the review it came from, so its repository, pull request and commit are that review's.
+  const findings: FindingRow[] = Array.from({ length: 23 }, (_, i) => {
+    const review = reviews[i % 8]
+    return {
+      path: files[i % files.length],
+      line: 5 + ((i * 7) % 90),
+      severity: severities[i % severities.length],
+      class: classes[i % classes.length],
+      category: ['correctness', 'security', 'design', 'style'][i % 4],
+      title: titles[i % titles.length],
+      rationale: 'The value is written without a lock, so two goroutines can corrupt it.',
+      repo: review.repo,
+      review_id: review.id,
+      ref: review.ref,
+      commit: review.commit,
+      at: ago(i * 5 * HOUR),
+    }
+  })
   const reviewView = (r: ReviewRow): Review => ({ id: r.id, repo: r.repo, ref: r.ref, commit: r.commit, at: r.at, result: r.result, complete: r.complete, findings: findings.slice(0, 6), truncated: 0, withheld: r.withheld, source: 'github-action' })
 
   const hotspots: Hotspot[] = files.map((path, i) => ({

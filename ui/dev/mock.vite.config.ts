@@ -8,8 +8,8 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { defineConfig, mergeConfig, type Plugin } from 'vite'
 import base from '../vite.config.ts'
-import { session } from './fixtures.ts'
-import { createMock, parseBody, sessionMeta } from './routes.ts'
+import { forge, session } from './fixtures.ts'
+import { createMock, forgeMeta, parseBody, sessionMeta } from './routes.ts'
 
 function mockHub(): Plugin {
   const mock = createMock()
@@ -60,7 +60,7 @@ function mockHub(): Plugin {
         if (url.pathname.startsWith('/ui/') && !url.pathname.startsWith('/ui/assets/') && (req.headers.accept ?? '').includes('text/html')) {
           const html = readFileSync(path.resolve(import.meta.dirname, '../index.html'), 'utf8')
           res.setHeader('Content-Type', 'text/html')
-          res.end(await server.transformIndexHtml(url.pathname, html.replace('<head>', `<head>${sessionMeta(session)}`)))
+          res.end(await server.transformIndexHtml(url.pathname, html.replace('<head>', `<head>${sessionMeta(session)}${forgeMeta(forge)}`)))
           return
         }
         next()
