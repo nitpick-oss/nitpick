@@ -246,6 +246,10 @@ func TestConcurrentHashesAreBounded(t *testing.T) {
 		pw.hashing <- struct{}{}
 	}
 	pw.ByAddress = &Limiter{Name: "t", Max: 1000, Window: time.Hour, Lockout: time.Hour, Keys: 100}
+	// A hash that starts is counted, so a sign-in that timed out only because the hash is slow
+	// cannot pass for one that waited.
+	var started atomic.Int32
+	pw.Users.observe = func() func() { started.Add(1); return func() {} }
 	s := newSite(t, pw)
 	client := *s.c
 	client.Timeout = 300 * time.Millisecond
@@ -263,6 +267,9 @@ func TestConcurrentHashesAreBounded(t *testing.T) {
 	}
 	if err == nil {
 		t.Error("a sign-in went ahead while every hashing slot was held")
+	}
+	if n := started.Load(); n != 0 {
+		t.Errorf("%d hash(es) started while every hashing slot was held", n)
 	}
 	// Released, the same sign-in goes through.
 	for i := 0; i < maxConcurrentHashes; i++ {
