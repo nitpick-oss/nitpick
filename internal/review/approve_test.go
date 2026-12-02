@@ -403,3 +403,22 @@ func TestResidualApproveRefusesAFindingNoExpertChecked(t *testing.T) {
 		t.Errorf("event = %q, want approve once the finding is checked", got)
 	}
 }
+
+// The stage used to fail over an answer the tool could not use, and that failure is what stopped
+// an approval. It no longer fails, so the finding itself has to.
+func TestResidualApproveRefusesAFindingWhoseExpertAnswerCouldNotBeUsed(t *testing.T) {
+	v := newValidator(&scriptedLLM{fallback: `{"reason":"looks fine"}`}, config.Validation{Enabled: true})
+	claim := Finding{Path: "a.go", Line: 4, Severity: "info", Class: "correctness", Title: "doc"}
+	kept, _, failures := v.validateWithCoverage(context.Background(), []Finding{claim}, map[string]string{"a.go": "package a\n"})
+	if len(failures) != 0 || len(kept) != 1 || !kept[0].AnswerUnusable() {
+		t.Fatalf("setup: failures %+v kept %+v, want one finding marked unusable and no failed stage", failures, kept)
+	}
+
+	r := &Report{Findings: kept, ResidualApprove: true}
+	if got := reviewEvent(r, residualApproving(config.SeverityInfo)); got != vcs.EventComment {
+		t.Errorf("event = %q, want comment: nobody settled the finding", got)
+	}
+	if residualJudgeEligible(r, residualApproving(config.SeverityInfo)) {
+		t.Error("the judge was asked to approve a review with a finding no expert settled")
+	}
+}

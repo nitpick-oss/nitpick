@@ -307,6 +307,16 @@ type outcome struct {
 // Approval reads it, so the writer and that reader share one definition.
 const unvalidatedPrefix = "expert validation did not run"
 
+// unusableAnswerPrefix opens the Unresolved text of a finding whose expert answered in a form
+// that could not be acted on.
+const unusableAnswerPrefix = "the expert's answer could not be used"
+
+// AnswerUnusable reports whether the expert answered and the answer carried no verdict. Unlike
+// Unchecked an expert did look, and unlike a verdict of unresolved nobody decided anything.
+func (f Finding) AnswerUnusable() bool {
+	return strings.HasPrefix(f.Unresolved, unusableAnswerPrefix)
+}
+
 // Unchecked reports whether no expert looked at the finding, because its evidence did
 // not fit the expert's prompt. That is different from an expert that looked and could
 // not decide.
@@ -508,7 +518,7 @@ func (v *Validator) check(ctx context.Context, f Finding, code string) outcome {
 // stage ran, so it is not a failure; the finding is kept and marked not resolved, the record
 // autofix reads to refuse it. An expert that could not be reached is a failure elsewhere.
 func unusable(keep outcome, expert prompt.Expert, what string) outcome {
-	keep.unresolved = "the expert's answer could not be used (" + what + "), so this was not resolved"
+	keep.unresolved = unusableAnswerPrefix + " (" + what + "), so this was not resolved"
 	keep.expert = expertLabel(expert)
 	keep.malformed = true
 	return keep

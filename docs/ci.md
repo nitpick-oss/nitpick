@@ -432,10 +432,11 @@ What a pass does, in order:
    never selected: a check could not decide about it, or did not run, so no one has
    confirmed it. An expert answer this tool cannot act on (a refutation or a re-rating
    with no reason, a level that is not one, a verdict it does not know) is treated the
-   same way: the finding is kept as the reviewer wrote it, marked not settled with that
-   reason, and the validation stage is not reported as failed, since the expert did
-   answer. Only an expert that could not be reached fails the stage. A finding on a function with so many callers that the evidence does not
-   fit the expert's prompt is checked on part of it: the finding's own file and whatever
+   same way. The finding is kept as the reviewer wrote it and marked not settled with
+   that reason. It also blocks a residual approval. The validation stage is not
+   reported as failed, since the expert did answer; only an expert that could not be
+   reached fails the stage. A finding on a function with so many callers that the
+   evidence does not fit the expert's prompt is checked on part of it: the finding's own file and whatever
    else fits whole, with the expert told how many files were left out (not their names).
    That view can corroborate the finding and cannot delete or lower it, and it is never
    enough to fix it: a refutation or a re-rating is kept as doubt on the comment, a

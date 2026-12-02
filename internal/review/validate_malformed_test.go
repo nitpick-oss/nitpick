@@ -58,7 +58,7 @@ func TestAMalformedExpertAnswerLeavesTheFindingNotSettledAndSaysWhyItCouldNotBeU
 
 			kept, _, _ := v.validateWithCoverage(context.Background(), []Finding{claimed}, claimedCode)
 
-			if !strings.Contains(kept[0].Unresolved, "answer could not be used") || kept[0].UnresolvedBy == "" {
+			if !strings.Contains(kept[0].Unresolved, unusableAnswerPrefix) || kept[0].UnresolvedBy == "" {
 				t.Fatalf("Unresolved = %q by %q, want the finding marked as not resolved and why", kept[0].Unresolved, kept[0].UnresolvedBy)
 			}
 			if strings.Contains(kept[0].Unresolved, "did not complete") {
