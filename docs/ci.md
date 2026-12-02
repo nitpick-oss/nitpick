@@ -112,7 +112,17 @@ the reason and posts it with the finding it applies to. It is off unless the ope
 sets `review.learnings.learn_from_replies`, it writes nothing to the repository, and
 the draft is not active. The entry's path, language and class come from the thread and
 the finding, never from the reply, and findings of the security and data-loss classes
-are not learned from. Anything else is a
+are not learned from.
+
+`@nitpick-review learn accept <hash>`, written in the thread of that draft by someone with
+write access, opens a draft pull request that adds the entry to
+`.nitpick/learnings/manifest.json`, with the accepter as its approver. It runs in
+`nitpick-learn.yml`, the only workflow here that can write for this, and it is refused for the
+author of the pull request unless the operator sets `review.learnings.allow_self_accept`. Before
+it writes, it checks that the draft comment is the one the reviewer posted and that the finding's
+class, the file and the reply's classification are the thread's. The entry is active when a
+person merges that pull request, so the default branch should require a review the App cannot
+give (see [Trust model](trust-model.md)). Anything else is a
 question, answered in the same thread by the
 review model with the diff, the lines around the thread, and the thread
 so far as its context; forge-authored text is fenced as untrusted, so a

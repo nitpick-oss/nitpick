@@ -38,6 +38,31 @@ type ManifestProposal struct {
 	Content []byte
 }
 
+// DefaultBranchHead returns the repository's default branch and the revision it points at. The
+// accept step reads the manifest at this revision and hands it back to ProposeManifestChange as
+// Base, which refuses if the branch has moved since.
+func (g *GitHub) DefaultBranchHead(ctx context.Context, owner, repo string) (branch, sha string, err error) {
+	if owner == "" || repo == "" {
+		return "", "", errors.New("github: owner and repo are required")
+	}
+	meta, _, err := g.client.Repositories.Get(ctx, owner, repo)
+	if err != nil {
+		return "", "", fmt.Errorf("github: read %s/%s: %w", owner, repo, err)
+	}
+	branch = meta.GetDefaultBranch()
+	if branch == "" {
+		return "", "", fmt.Errorf("github: %s/%s reports no default branch", owner, repo)
+	}
+	head, _, err := g.client.Git.GetRef(ctx, owner, repo, "heads/"+branch)
+	if err != nil {
+		return "", "", fmt.Errorf("github: read the head of %s: %w", branch, err)
+	}
+	if sha = head.GetObject().GetSHA(); sha == "" {
+		return "", "", fmt.Errorf("github: %s reports no head revision", branch)
+	}
+	return branch, sha, nil
+}
+
 // ProposeManifestChange publishes a replacement manifest as a branch and a draft pull request
 // into the repository's default branch.
 //

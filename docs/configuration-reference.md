@@ -1815,6 +1815,11 @@ KnowledgeQuery is what gets embedded to retrieve against: "batch", the changed l
 integer, default `0`.
 KnowledgeTokens bounds the retrieved section, counted with its own framing. Zero is unbounded, which is what shipped: the section carries at most five entries and the ceiling below is what a measurement would tighten.
 
+### `review.learnings.allow_self_accept`
+
+boolean, default `false`.
+AllowSelfAccept lets the author of a pull request accept a learning drafted on it.
+
 ### `review.learnings.enabled`
 
 boolean, default `false`.

@@ -235,6 +235,18 @@ func runRespond(ctx context.Context, args []string) error {
 		}
 		return gh.React(ctx, ref, ev.CommentID, ev.Inline, "+1")
 
+	case converse.KindAcceptLearning:
+		accepted, err := runAcceptLearning(ctx, gh, policy, ref, ev, text, mention, gh.Bot, log)
+		if err != nil {
+			_ = gh.React(ctx, ref, ev.CommentID, ev.Inline, "confused")
+			return err
+		}
+		if !accepted {
+			// Refused, and the reply in the thread says why.
+			return nil
+		}
+		return gh.React(ctx, ref, ev.CommentID, ev.Inline, "+1")
+
 	case converse.KindFix:
 		return runFix(ctx, gh, policy, ref, ev, converse.FixesAll(text), log)
 

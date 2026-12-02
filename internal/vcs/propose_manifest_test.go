@@ -285,3 +285,28 @@ func TestAManifestChangeWithNoBaseIsRefusedEvenWhenTheForgeReportsNoHead(t *test
 		}
 	}
 }
+
+func TestTheDefaultBranchHeadNamesTheBranchAndItsRevision(t *testing.T) {
+	f := &manifestFake{head: "head01", defaultBranch: "trunk"}
+	gh := newFakeGitHub(t, f.handler(t))
+
+	branch, sha, err := gh.DefaultBranchHead(context.Background(), "o", "r")
+
+	if err != nil || branch != "trunk" || sha != "head01" {
+		t.Errorf("got %q %q %v, want trunk head01", branch, sha, err)
+	}
+}
+
+func TestTheDefaultBranchHeadRefusesWhatItCannotName(t *testing.T) {
+	gh := newFakeGitHub(t, (&manifestFake{head: "", defaultBranch: "main"}).handler(t))
+	if _, _, err := gh.DefaultBranchHead(context.Background(), "o", "r"); err == nil {
+		t.Error("a head with no revision was returned")
+	}
+	if _, _, err := gh.DefaultBranchHead(context.Background(), "", "r"); err == nil {
+		t.Error("a blank owner was accepted")
+	}
+	noBranch := newFakeGitHub(t, func(w http.ResponseWriter, r *http.Request) { _ = json.NewEncoder(w).Encode(map[string]any{}) })
+	if _, _, err := noBranch.DefaultBranchHead(context.Background(), "o", "r"); err == nil {
+		t.Error("a repository with no default branch was accepted")
+	}
+}

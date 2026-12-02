@@ -60,6 +60,9 @@ jobs:
     # stops. internal/converse/gates_test.go keeps this list and the parser in
     # step, and fails when one gains a trigger the other lacks.
     #
+    # Accepting a learning is answered by nitpick-learn.yml, which carries contents: write, so it
+    # is excluded here for the reason a fix is.
+    #
     # A fix is answered by nitpick-fix.yml, which carries contents: write and
     # a fork test this workflow does not need. Excluded here so one ask does
     # not start two runs that both try to create the same branch.
@@ -86,7 +89,10 @@ jobs:
           contains(github.event.comment.body, '/nitpick fix') &&
           !contains(github.event.comment.body, '/nitpick fixed')
         ) ||
-        contains(github.event.comment.body, '/nitpick apply')
+        contains(github.event.comment.body, '/nitpick apply') ||
+        contains(github.event.comment.body, '@nitpick-review learn accept') ||
+        contains(github.event.comment.body, '@open-nitpick learn accept') ||
+        contains(github.event.comment.body, '/nitpick learn accept')
       ) &&
       (
         github.event_name == 'pull_request_review_comment' ||

@@ -65,3 +65,22 @@ func TestTheOperatorCanTurnOnLearningFromReplies(t *testing.T) {
 		t.Errorf("learning from replies is on by default")
 	}
 }
+
+// Letting the change's author accept a learning is a decision about the repository, so a change
+// cannot make it for itself.
+func TestARepositoryCannotLetTheAuthorOfAChangeAcceptItsOwnLearning(t *testing.T) {
+	writeUser(t, jevBase+"review:\n  learnings: {enabled: true, repository: example/project, learn_from_replies: true}\n")
+	root := writeConfig(t, "review:\n  learnings: {allow_self_accept: true}\n")
+
+	cfg, err := Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if cfg.Review.Learnings.AllowSelfAccept || !slices.Contains(cfg.Dropped, "review.learnings") {
+		t.Errorf("the repository allowed it: %+v dropped=%v", cfg.Review.Learnings, cfg.Dropped)
+	}
+	if Defaults().Review.Learnings.AllowSelfAccept {
+		t.Error("self-accept is on by default")
+	}
+}

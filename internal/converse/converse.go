@@ -137,6 +137,11 @@ const (
 	// only verb that is not a question, and it is refused unless the operator enabled
 	// review.learnings.learn_from_replies.
 	KindLearn Kind = "learn"
+	// KindAcceptLearning accepts a drafted learning: it opens a draft pull request that adds the
+	// entry to the manifest. It is the second verb that writes to the repository, and like fix it
+	// counts only after a single space, so the workflow that may write is chosen by a text match
+	// that sees what the parser sees. See classify.
+	KindAcceptLearning Kind = "accept-learning"
 	// KindReply is a reply under one of the reviewer's own findings that did
 	// not mention it. Command never returns it: it is decided from where the
 	// comment sits, not from what it says.
@@ -330,9 +335,24 @@ func classify(rest, gap string) (Kind, string, bool) {
 	case "improve", "polish":
 		return KindImprove, rest, true
 	case "learn":
+		if gap == " " && acceptsLearning(rest) {
+			return KindAcceptLearning, rest, true
+		}
 		return KindLearn, rest, true
 	}
 	return KindAsk, rest, true
+}
+
+// acceptsLearning reports whether rest is "learn accept" with one space between the words and
+// the second word ending there. The write workflow's gate is a substring match on exactly that
+// text, so any other spacing is read as a draft request, which writes nothing.
+func acceptsLearning(rest string) bool {
+	const verb = "learn accept"
+	if len(rest) < len(verb) || !strings.EqualFold(rest[:len(verb)], verb) {
+		return false
+	}
+	after := rest[len(verb):]
+	return after == "" || after[0] == ' ' || after[0] == '\t' || after[0] == '\n' || after[0] == '\r'
 }
 
 // handlePattern is the alternation of handles that address the reviewer under

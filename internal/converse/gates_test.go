@@ -67,12 +67,14 @@ func gateRuns(t *testing.T, expr string, ctx map[string]any) bool {
 func TestTheWorkflowGatesStartTheRunnerForEveryCommandTheParserReads(t *testing.T) {
 	respond := gateIf(t, "nitpick-respond.yml", "respond")
 	fix := gateIf(t, "nitpick-fix.yml", "fix")
+	learn := gateIf(t, "nitpick-learn.yml", "learn")
 
 	triggers := []string{config.DefaultMention, config.LegacyMention, SlashCommand, "@NITPICK-REVIEW"}
 	verbs := []string{
 		"review", "restart-review", "rereview", "resolve", "fixed in the last push",
 		"fix", "fix all", "apply this", "improve", "polish this", "learn convention x", "learn false-positive y",
 		"why does this fail?", "what does this do",
+		"learn convention x because y", "learn false-positive y", "learn accept abc123", "learn  accept abc123", "learning accept",
 	}
 	checked := 0
 	for _, trigger := range triggers {
@@ -84,12 +86,14 @@ func TestTheWorkflowGatesStartTheRunnerForEveryCommandTheParserReads(t *testing.
 				}
 				checked++
 				ctx := comment(body, "User", "MEMBER", nil)
-				gotRespond, gotFix := gateRuns(t, respond, ctx), gateRuns(t, fix, ctx)
+				gotRespond, gotFix, gotLearn := gateRuns(t, respond, ctx), gateRuns(t, fix, ctx), gateRuns(t, learn, ctx)
 				switch {
-				case kind == KindFix && (!gotFix || gotRespond):
-					t.Errorf("%q is a fix: fix workflow runs=%v respond workflow runs=%v, want true and false", body, gotFix, gotRespond)
-				case kind != KindFix && (!gotRespond || gotFix):
-					t.Errorf("%q is %s: respond workflow runs=%v fix workflow runs=%v, want true and false", body, kind, gotRespond, gotFix)
+				case kind == KindFix && (!gotFix || gotRespond || gotLearn):
+					t.Errorf("%q is a fix: fix=%v respond=%v learn=%v, want only the fix workflow", body, gotFix, gotRespond, gotLearn)
+				case kind == KindAcceptLearning && (!gotLearn || gotRespond || gotFix):
+					t.Errorf("%q accepts a learning: learn=%v respond=%v fix=%v, want only the learn workflow", body, gotLearn, gotRespond, gotFix)
+				case kind != KindFix && kind != KindAcceptLearning && (!gotRespond || gotFix || gotLearn):
+					t.Errorf("%q is %s: respond=%v fix=%v learn=%v, want only the respond workflow", body, kind, gotRespond, gotFix, gotLearn)
 				}
 			}
 		}
@@ -300,5 +304,83 @@ func TestAFixAfterAFencedMentionObeysTheSameGapRule(t *testing.T) {
 		if !ok || got != want {
 			t.Errorf("a fix after a fenced mention with gap %q = (%q, %v), want %q", gap, got, ok, want)
 		}
+	}
+}
+
+func TestTheParserAndTheGatesNeverDisagreeAboutAnAcceptanceWhateverTheWhitespace(t *testing.T) {
+	respond := gateIf(t, "nitpick-respond.yml", "respond")
+	learn := gateIf(t, "nitpick-learn.yml", "learn")
+	accepts, others := 0, 0
+	for _, trigger := range []string{config.DefaultMention, config.LegacyMention, SlashCommand, "please " + config.DefaultMention} {
+		for _, gap := range []string{" ", "  ", "\t", "\n", "\r\n", ": ", ":  "} {
+			for _, verb := range []string{"learn accept abc", "learn accept", "Learn Accept abc", "learn  accept abc", "learn\taccept abc", "learn\naccept abc", "learn accepted abc", "learn convention accept", "learning accept abc"} {
+				body := trigger + gap + verb
+				kind, _, ok := Command(body, config.DefaultMention)
+				if !ok {
+					continue
+				}
+				ctx := comment(body, "User", "MEMBER", nil)
+				gotLearn, gotRespond := gateRuns(t, learn, ctx), gateRuns(t, respond, ctx)
+				if kind == KindAcceptLearning {
+					accepts++
+					if !gotLearn || gotRespond {
+						t.Errorf("%q accepts a learning: learn=%v respond=%v, want true and false", body, gotLearn, gotRespond)
+					}
+					continue
+				}
+				others++
+				if !gotRespond && !gotLearn {
+					t.Errorf("%q is %s and neither workflow starts for it", body, kind)
+				}
+				if gotLearn && !strings.Contains(strings.ToLower(body), "learn accept") {
+					t.Errorf("%q has no \"learn accept\" and the learn workflow starts for it", body)
+				}
+			}
+		}
+	}
+	if accepts < 8 || others < 30 {
+		t.Fatalf("checked %d acceptances and %d others; the sweep is not reading enough of either", accepts, others)
+	}
+}
+
+func TestALearnAcceptCountsOnlyAfterASingleSpaceAndWithOneSpaceBetweenTheWords(t *testing.T) {
+	for body, want := range map[string]Kind{
+		SlashCommand + " learn accept abc":           KindAcceptLearning,
+		SlashCommand + " LEARN ACCEPT abc":           KindAcceptLearning,
+		SlashCommand + " learn accept":               KindAcceptLearning,
+		config.DefaultMention + " learn accept abc":  KindAcceptLearning,
+		SlashCommand + "  learn accept abc":          KindLearn,
+		SlashCommand + "\tlearn accept abc":          KindLearn,
+		SlashCommand + " learn  accept abc":          KindLearn,
+		SlashCommand + " learn\naccept abc":          KindLearn,
+		SlashCommand + " learn accept\tabc":          KindAcceptLearning,
+		SlashCommand + " learn accept\nabc":          KindAcceptLearning,
+		SlashCommand + " learn accept\r\nabc":        KindAcceptLearning,
+		SlashCommand + " learn acc":                  KindLearn,
+		SlashCommand + " learn":                      KindLearn,
+		SlashCommand + " learn accepted abc":         KindLearn,
+		SlashCommand + " learn convention accept it": KindLearn,
+	} {
+		if got, _, ok := Command(body, config.DefaultMention); !ok || got != want {
+			t.Errorf("%q = (%q, %v), want %q", body, got, ok, want)
+		}
+	}
+}
+
+func TestTheLearnGateRefusesWhatItIsMeantToRefuse(t *testing.T) {
+	learn := gateIf(t, "nitpick-learn.yml", "learn")
+	for name, ctx := range map[string]map[string]any{
+		"a bot wrote it":         comment("/nitpick learn accept abc", "Bot", "OWNER", nil),
+		"a stranger wrote it":    comment("/nitpick learn accept abc", "User", "NONE", nil),
+		"a contributor":          comment("/nitpick learn accept abc", "User", "CONTRIBUTOR", nil),
+		"only a draft was asked": comment("/nitpick learn convention x because y", "User", "OWNER", nil),
+		"a fix was asked":        comment("/nitpick fix", "User", "OWNER", nil),
+	} {
+		if gateRuns(t, learn, ctx) {
+			t.Errorf("%s: the learn gate started a runner", name)
+		}
+	}
+	if !gateRuns(t, learn, comment("/nitpick learn accept abc", "User", "OWNER", nil)) {
+		t.Error("an owner's acceptance was refused")
 	}
 }

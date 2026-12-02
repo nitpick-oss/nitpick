@@ -15,4 +15,8 @@ type Learnings struct {
 	// the entry becomes active only after a separate approval. Off by default and, like the rest
 	// of this block, settable only by the operator, since it sends reply text to the model.
 	LearnFromReplies bool `yaml:"learn_from_replies"`
+	// AllowSelfAccept lets the author of a pull request accept a learning drafted on it. Off by
+	// default: an entry changes what the reviewer says about later changes, and the person whose
+	// change it was drafted on has a stake in it. Operator-only, like the rest of this block.
+	AllowSelfAccept bool `yaml:"allow_self_accept"`
 }
