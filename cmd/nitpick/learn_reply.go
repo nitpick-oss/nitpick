@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"strings"
 	"time"
 
@@ -17,6 +18,16 @@ import (
 	"github.com/nitpick-oss/nitpick/internal/security"
 	"github.com/nitpick-oss/nitpick/internal/vcs"
 )
+
+// htmlComment matches a comment anywhere in a line. The reviewer reads its own comments back by
+// their markers, so a marker in text shown here would make this comment pose as a finding.
+var htmlComment = regexp.MustCompile(`(?s)<!--.*?-->`)
+
+// plain removes every HTML comment from text a model or a finding supplied, and any opener left
+// without a closer, so what is posted holds no marker but the one carrier appended after it.
+func plain(text string) string {
+	return strings.ReplaceAll(htmlComment.ReplaceAllString(text, ""), "<!--", "")
+}
 
 // maxFindingQuote bounds how much of the finding is shown beside the draft. The person accepting
 // has to see what the entry would quiet, and the finding is the reviewer's own text.
@@ -66,10 +77,10 @@ type learnForge interface {
 // nothing to the repository. The finding's path and class come from the reviewer's own root
 // comment and the forge's record of the thread, and never from the text the person typed.
 func runLearn(ctx context.Context, gh learnForge, policy *config.Config, ref vcs.Ref, ev *converse.Event,
-	text, mention string, generate func(context.Context, string) (learnings.Entry, error), log *slog.Logger) error {
+	text, mention string, generate func(context.Context, string) (learnings.Entry, error), log *slog.Logger) (drafted bool, err error) {
 
-	say := func(body string) error {
-		return gh.ReplyToReviewComment(ctx, ref, ev.RootID, body+"\n\n"+vcs.AnswerMarker)
+	say := func(body string) (bool, error) {
+		return false, gh.ReplyToReviewComment(ctx, ref, ev.RootID, body+"\n\n"+vcs.AnswerMarker)
 	}
 	if !policy.Review.Learnings.LearnFromReplies {
 		log.Info("a learn request on a repository that has not enabled learning from replies", "comment", ev.CommentID)
@@ -80,7 +91,7 @@ func runLearn(ctx context.Context, gh learnForge, policy *config.Config, ref vcs
 	}
 	target, err := findingBeingAnswered(ctx, gh, ref, ev, log)
 	if err != nil || target == nil {
-		return err
+		return false, err
 	}
 	request, err := parseLearn(text)
 	if err != nil {
@@ -92,7 +103,7 @@ func runLearn(ctx context.Context, gh learnForge, policy *config.Config, ref vcs
 	}
 	pr, err := gh.PullRequest(ctx, ref)
 	if err != nil {
-		return err
+		return false, err
 	}
 	facts := learnings.ReplyFacts{
 		Repository:     ref.Owner + "/" + ref.Repo,
@@ -114,7 +125,8 @@ func runLearn(ctx context.Context, gh learnForge, policy *config.Config, ref vcs
 	if err != nil {
 		return say("Nothing was drafted: " + err.Error() + ".")
 	}
-	return say(draftComment(draft, target.root.Body, carrier))
+	_, err = say(draftComment(draft, target.root.Body, carrier))
+	return err == nil, err
 }
 
 // draftComment shows a person everything the entry would do before they accept it: what it
@@ -123,7 +135,7 @@ func draftComment(d learnings.Draft, findingBody, carrier string) string {
 	e := d.Entry
 	var b strings.Builder
 	fmt.Fprintf(&b, "Drafted a learning for `%s` (%s findings, classified `%s`). It is not active.\n\n", e.Paths[0], e.Classes[0], e.Classification)
-	fmt.Fprintf(&b, "**%s**\n\n%s\n\n", e.Title, e.Body)
+	fmt.Fprintf(&b, "**%s**\n\n%s\n\n", plain(e.Title), plain(e.Body))
 	b.WriteString("The finding it applies to:\n\n")
 	for _, line := range strings.Split(findingExcerpt(findingBody), "\n") {
 		b.WriteString("> " + line + "\n")
@@ -134,14 +146,7 @@ func draftComment(d learnings.Draft, findingBody, carrier string) string {
 
 // findingExcerpt is the finding's visible text without its markers, cut at maxFindingQuote.
 func findingExcerpt(body string) string {
-	var kept []string
-	for _, line := range strings.Split(body, "\n") {
-		if strings.HasPrefix(strings.TrimSpace(line), "<!--") {
-			continue
-		}
-		kept = append(kept, line)
-	}
-	text := strings.TrimSpace(strings.Join(kept, "\n"))
+	text := strings.TrimSpace(plain(body))
 	if len(text) > maxFindingQuote {
 		text = strings.ToValidUTF8(text[:maxFindingQuote], "") + " ..."
 	}

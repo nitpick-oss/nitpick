@@ -14,6 +14,7 @@ import (
 	"github.com/nitpick-oss/nitpick/internal/config"
 	"github.com/nitpick-oss/nitpick/internal/converse"
 	"github.com/nitpick-oss/nitpick/internal/diff"
+	"github.com/nitpick-oss/nitpick/internal/learnings"
 	"github.com/nitpick-oss/nitpick/internal/llm"
 	"github.com/nitpick-oss/nitpick/internal/vcs"
 )
@@ -213,14 +214,24 @@ func runRespond(ctx context.Context, args []string) error {
 		return resolveOnRequest(ctx, gh, policy, ref, ev, log)
 
 	case converse.KindLearn:
-		client, err := llm.BuildContext(ctx, policy.Models.ResolveModel(config.RoleReview))
-		if err != nil {
-			return err
+		// The model client is built when a draft needs one, so a request the repository has not
+		// enabled, or one refused for its class, is answered without needing a key.
+		generate := func(ctx context.Context, text string) (learnings.Entry, error) {
+			client, err := llm.BuildContext(ctx, policy.Models.ResolveModel(config.RoleReview))
+			if err != nil {
+				return learnings.Entry{}, err
+			}
+			client.SetLogger(log)
+			return learnDrafter(client)(ctx, text)
 		}
-		client.SetLogger(log)
-		if err := runLearn(ctx, gh, policy, ref, ev, text, mention, learnDrafter(client), log); err != nil {
+		drafted, err := runLearn(ctx, gh, policy, ref, ev, text, mention, generate, log)
+		if err != nil {
 			_ = gh.React(ctx, ref, ev.CommentID, ev.Inline, "confused")
 			return err
+		}
+		if !drafted {
+			// Refused, and the reply in the thread says why. A thumbs up would read as done.
+			return nil
 		}
 		return gh.React(ctx, ref, ev.CommentID, ev.Inline, "+1")
 

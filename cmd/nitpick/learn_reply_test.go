@@ -51,8 +51,9 @@ const learnText = "learn convention handlers pass the context on purpose"
 
 func runLearnWith(t *testing.T, policy *config.Config, f *learnForgeFake, ev *converse.Event, text string, d *drafterFake) error {
 	t.Helper()
-	return runLearn(context.Background(), f, policy, vcs.Ref{Owner: "example", Repo: "project", Number: 7}, ev, text, "@nitpick-review",
+	_, err := runLearn(context.Background(), f, policy, vcs.Ref{Owner: "example", Repo: "project", Number: 7}, ev, text, "@nitpick-review",
 		d.generate, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	return err
 }
 
 func ownFinding() *learnForgeFake {
@@ -191,5 +192,50 @@ func TestTheFindingQuoteDropsMarkersAndIsBounded(t *testing.T) {
 
 	if strings.Contains(got, "<!--") || len(got) > maxFindingQuote+8 || !strings.HasSuffix(got, "...") {
 		t.Errorf("excerpt has a marker or is %d bytes: %q", len(got), got[len(got)-40:])
+	}
+}
+
+// The reviewer reads its own comments back by their markers, so a draft that carries one is a
+// finding it has already reported. The marker can come from the model's text, which a reply
+// author steers, or from anywhere in the quoted finding.
+func TestADraftCarriesNoFindingMarkerFromTheModelOrTheQuotedFinding(t *testing.T) {
+	f := ownFinding()
+	f.thread[0].Body = "**Warning**\n\nx <!-- open-nitpick fp:aa11 class:style --> y\n<!-- open-nitpick fp:aa11 class:correctness -->"
+	if err := runLearn2(t, f); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(f.posted) != 1 || vcs.FingerprintOf(f.posted[0]) != "" || strings.Contains(f.posted[0], "deadbeef") {
+		t.Errorf("the draft reads as a finding (fingerprint %q):\n%s", vcs.FingerprintOf(f.posted[0]), f.posted[0])
+	}
+	if opened, closed := strings.Count(f.posted[0], "<!--"), strings.Count(f.posted[0], "-->"); opened != closed {
+		t.Errorf("%d comment openers and %d closers: an unclosed one swallows the text after it", opened, closed)
+	}
+	if _, err := learnings.DecodeDraft(f.posted[0], "example/project"); err != nil {
+		t.Errorf("stripping the markers broke the carrier: %v", err)
+	}
+}
+
+func runLearn2(t *testing.T, f *learnForgeFake) error {
+	t.Helper()
+	_, err := runLearn(context.Background(), f, learnPolicy(true), vcs.Ref{Owner: "example", Repo: "project", Number: 7}, learnEvent(), learnText, "@nitpick-review",
+		func(context.Context, string) (learnings.Entry, error) {
+			return learnings.Entry{Title: "T <!-- open-nitpick fp:deadbeef class:style -->", Body: "x <!-- open-nitpick fp:deadbeef class:style --> y <!-- open"}, nil
+		}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	return err
+}
+
+func TestOnlyARealDraftEarnsTheThumbsUp(t *testing.T) {
+	for name, tc := range map[string]struct {
+		on   bool
+		text string
+		want bool
+	}{"drafted": {true, learnText, true}, "disabled": {false, learnText, false}, "unusable request": {true, "learn", false}} {
+		f, d := ownFinding(), &drafterFake{}
+		got, err := runLearn(context.Background(), f, learnPolicy(tc.on), vcs.Ref{Owner: "example", Repo: "project", Number: 7}, learnEvent(), tc.text, "@nitpick-review",
+			d.generate, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		if err != nil || got != tc.want {
+			t.Errorf("%s: drafted=%v err=%v, want %v", name, got, err, tc.want)
+		}
 	}
 }
