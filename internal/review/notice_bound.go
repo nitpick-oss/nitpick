@@ -54,19 +54,39 @@ func clipText(s string, n int) string {
 	return s[:cut] + mark
 }
 
-// The three helpers below clip the raw value first and escape it second. Cutting escaped text
-// can land inside an entity, a backslash pair or a code fence, and the cut then leaves markup
-// that was never typed. The price is that the published length is a little over n; every
-// ceiling here is a bound on a notice that is itself cut whole, so the margin is covered.
+// The three helpers below bound the published text to n bytes and escape it, in that order of
+// authority: the raw value is cut first, so the cut never lands inside an entity, a backslash
+// pair or a code fence, and the longest raw prefix whose escaped form fits n is the one kept.
+// Escaping can make text five times longer, so cutting the raw value to n and escaping after
+// would publish up to 5n, and every per-notice ceiling would stop meaning anything.
+
+// fitEscaped returns esc of the longest prefix of s that, with the cut mark, fits n bytes.
+func fitEscaped(s string, n int, esc func(string) string) string {
+	s = md.Flat(s)
+	if out := esc(s); len(out) <= n {
+		return out
+	}
+	r := []rune(s)
+	lo, hi := 0, len(r)
+	for lo < hi {
+		mid := (lo + hi + 1) / 2
+		if len(esc(string(r[:mid])+"…")) <= n {
+			lo = mid
+		} else {
+			hi = mid - 1
+		}
+	}
+	return esc(string(r[:lo]) + "…")
+}
 
 // textClipped is md.Text for prose that has to stay short.
-func textClipped(s string, n int) string { return md.Text(clipText(md.Flat(s), n)) }
+func textClipped(s string, n int) string { return fitEscaped(s, n, md.Text) }
 
 // literalClipped is md.Literal for text a diff supplied that has to stay short.
-func literalClipped(s string, n int) string { return md.Literal(clipText(md.Flat(s), n)) }
+func literalClipped(s string, n int) string { return fitEscaped(s, n, md.Literal) }
 
 // codeClipped is md.Code for a path or a name that has to stay short.
-func codeClipped(s string, n int) string { return md.Code(clipText(md.Flat(s), n)) }
+func codeClipped(s string, n int) string { return fitEscaped(s, n, md.Code) }
 
 // cutLines keeps the whole lines of text that fit in limit bytes and returns how many it left
 // out. When even the first line does not fit it keeps the start of that line instead, so a

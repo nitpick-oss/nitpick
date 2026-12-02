@@ -1450,7 +1450,7 @@ func designEvidenceLocation(report *Report, finding Finding) string {
 // sourceLink links a line of the reviewed revision, or returns the label alone
 // when the forge gave no browse URL or the path or URL is not one to trust.
 func sourceLink(report *Report, file string, line int, text string) string {
-	label := fmt.Sprintf("<code>%s</code>", md.Text(text))
+	label := fmt.Sprintf("<code>%s</code>", fitEscaped(text, maxPathText+12, md.Text))
 	if report.PullRequest == nil || report.PullRequest.SourceBaseURL == "" {
 		return label
 	}

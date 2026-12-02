@@ -15,10 +15,29 @@ import (
 // as a notice many times its ceiling, whatever the backstop in fitSummary would have cut later.
 var huge = strings.Repeat("y", 3000)
 
+// hostileField is as long as huge and grows under every escaper: a quote and an ampersand
+// become entities, a backtick lengthens a code fence, and a backslash and a bracket are
+// doubled. A bound that cuts the raw text and escapes after publishes several times its limit.
+const hostileField = "\"&<@`\\[|*"
+
 // Each notice is rendered by itself, so a source bound that is removed cannot be hidden by the
 // shared cut. The ceilings sit just above what the bounded notice measures with 3,000-byte fields, and an
 // unbounded one is over them by tens of kilobytes.
 func TestEachNoticeStopsGrowingWhereItIsWrittenWithoutHelpFromTheSharedCut(t *testing.T) {
+	for name, field := range map[string]string{
+		"plain":   strings.Repeat("y", 3000),
+		"hostile": strings.Repeat(hostileField, 3000/len(hostileField)+1)[:3000],
+	} {
+		t.Run(name, func(t *testing.T) {
+			huge = field
+			t.Cleanup(func() { huge = strings.Repeat("y", 3000) })
+			eachNoticeStopsGrowing(t)
+		})
+	}
+}
+
+func eachNoticeStopsGrowing(t *testing.T) {
+	t.Helper()
 	cases := []struct {
 		name    string
 		ceiling int
