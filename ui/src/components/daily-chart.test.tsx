@@ -2,7 +2,7 @@ import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it } from 'vitest'
 import type { DayPoint } from '@/lib/types'
-import { DailyChart, stack } from './daily-chart'
+import { DailyChart, stack, stackPlace } from './daily-chart'
 
 // The server's order: least severe first.
 const SEVERITIES = ['nit', 'info', 'warning', 'error', 'critical']
@@ -74,5 +74,20 @@ describe('the findings per day chart', () => {
     const { shown, data } = stack([day('2026-12-01', { error: 1 })], SEVERITIES)
     expect(shown).toEqual(['error'])
     expect(Object.keys(data[0]).sort()).toEqual(['day', 'error', 'reviews'])
+  })
+
+  // Recharts sorts a legend and a tooltip by name unless given a sorter, which put warning after nit.
+  it('puts the legend and the tooltip in the order of the stack', () => {
+    const place = stackPlace(['critical', 'error', 'warning', 'info', 'nit'])
+    const alphabetical = ['critical', 'error', 'info', 'nit', 'warning']
+    expect([...alphabetical].sort((a, b) => place({ dataKey: a }) - place({ dataKey: b }))).toEqual(['critical', 'error', 'warning', 'info', 'nit'])
+    expect(place({ value: 'info' })).toBe(3)
+  })
+
+  it('draws its legend in the order of the stack, and lets it wrap on a narrow card', () => {
+    render(<DailyChart series={[day('2026-12-01', { critical: 1, error: 2, warning: 3, info: 4, nit: 5 })]} severities={SEVERITIES} />)
+    const items = screen.getAllByText(/^(Critical|Error|Warning|Info|Nit)$/)
+    expect(items.map((i) => i.textContent)).toEqual(['Critical', 'Error', 'Warning', 'Info', 'Nit'])
+    expect(items[0].parentElement).toHaveClass('flex-wrap')
   })
 })

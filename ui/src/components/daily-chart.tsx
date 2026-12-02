@@ -10,6 +10,15 @@ import type { DayPoint } from '@/lib/types'
 const label = (s: string) => `${s[0].toUpperCase()}${s.slice(1)}`
 
 /**
+ * Where a legend or tooltip entry sits: its place in the stack, base first. Recharts sorts both
+ * by name unless told otherwise, which put warning after nit and broke "the same order everywhere".
+ */
+export const stackPlace = (shown: string[]) => (item: { dataKey?: unknown; value?: unknown }) => {
+  const at = shown.indexOf(String(item.dataKey ?? item.value))
+  return at < 0 ? shown.length : at
+}
+
+/**
  * The series a chart stacks and the rows it draws. The server lists severities least severe
  * first and the stack reads most severe first, so the order is reversed here, once, and a
  * severity with no finding in the period is left out. Each row has one key per shown severity.
@@ -42,11 +51,12 @@ export function DailyChart({ series, severities }: { series: DayPoint[]; severit
           <CartesianGrid vertical={false} />
           <XAxis dataKey="day" tickLine={false} axisLine={false} tickMargin={8} minTickGap={24} tickFormatter={formatDay} />
           <YAxis tickLine={false} axisLine={false} width={32} allowDecimals={false} />
-          <ChartTooltip cursor={{ fillOpacity: 0.08 }} content={<ChartTooltipContent labelFormatter={(_, p) => (p[0] ? formatDay(String(p[0].payload.day)) : '')} />} />
-          <ChartLegend content={<ChartLegendContent />} />
-          {shown.map((s, i) => (
+          <ChartTooltip cursor={{ fillOpacity: 0.08 }} itemSorter={stackPlace(shown)} content={<ChartTooltipContent labelFormatter={(_, p) => (p[0] ? formatDay(String(p[0].payload.day)) : '')} />} />
+          <ChartLegend itemSorter={stackPlace(shown)} content={<ChartLegendContent className="flex-wrap" />} />
+          {shown.map((s) => (
             // A thin gap in the card's colour between segments, so two neighbours never merge into one block.
-            <Bar key={s} dataKey={s} stackId="a" fill={`var(--color-${s})`} stroke="var(--card)" strokeWidth={1} radius={i === 0 ? [0, 0, 2, 2] : i === shown.length - 1 ? [2, 2, 0, 0] : 0} />
+            // The corners are square: a radius is per series, so it rounds the top of a day only when its top series is not zero.
+            <Bar key={s} dataKey={s} stackId="a" fill={`var(--color-${s})`} stroke="var(--card)" strokeWidth={1} />
           ))}
         </BarChart>
       </ChartContainer>

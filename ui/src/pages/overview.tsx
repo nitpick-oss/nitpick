@@ -91,7 +91,7 @@ export default function Overview() {
       <Card>
         <CardHeader>
           <CardTitle>Findings per day</CardTitle>
-          <CardDescription>Error or critical findings at the base of each bar, everything else above.</CardDescription>
+          <CardDescription>One block per severity in each bar, most severe at the base. The table lists every count.</CardDescription>
         </CardHeader>
         <CardContent>{ov.data ? <DailyChart series={ov.data.series} severities={ov.data.severities} /> : <Skeleton className="h-64 w-full" />}</CardContent>
       </Card>
