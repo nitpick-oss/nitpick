@@ -59,6 +59,41 @@ func settleRequest(body string, fromFile bool, mention, policyMention string, ki
 	return kind, text, mention, skipNone
 }
 
+// capForge is what enforceAnswerCap needs of a forge.
+type capForge interface {
+	CountAnswers(ctx context.Context, ref vcs.Ref) (int, error)
+	ReplyToReviewComment(ctx context.Context, ref vcs.Ref, commentID int64, body string) error
+}
+
+// enforceAnswerCap reports whether review.respond.max_per_pull_request is spent. A spent cap
+// stays silent for every kind but an accept, because a person who typed a hash expects an
+// outcome and would otherwise see nothing happen. That one notice carries no AnswerMarker, so it
+// does not count toward the cap it reports.
+func enforceAnswerCap(ctx context.Context, gh capForge, policy *config.Config, ref vcs.Ref, ev *converse.Event, kind converse.Kind, log *slog.Logger) (bool, error) {
+	cap := policy.Review.Respond.MaxPerPullRequest
+	if cap <= 0 {
+		return false, nil
+	}
+	answered, err := gh.CountAnswers(ctx, ref)
+	switch {
+	case err != nil:
+		// Not fatal, and not a silent pass either: the cap exists to bound
+		// spending, so a run that cannot count what it has already answered
+		// says so rather than answering anyway without mentioning it.
+		log.Warn("could not count prior answers, so the per-pull-request cap "+
+			"is not being enforced on this comment", "error", err, "cap", cap)
+		return false, nil
+	case answered < cap:
+		return false, nil
+	}
+	log.Info("this pull request has had its answers", "answered", answered, "cap", cap)
+	if kind == converse.KindAcceptLearning && ev.Inline {
+		notice := fmt.Sprintf("@%s Nothing was proposed: this pull request has used its %d answers (`review.respond.max_per_pull_request`).", ev.Author, cap)
+		return true, gh.ReplyToReviewComment(ctx, ref, ev.RootID, notice)
+	}
+	return true, nil
+}
+
 func runRespond(ctx context.Context, args []string) error {
 	var (
 		f         reviewFlags
@@ -181,19 +216,8 @@ func runRespond(ctx context.Context, args []string) error {
 		return nil
 	}
 
-	if cap := policy.Review.Respond.MaxPerPullRequest; cap > 0 {
-		answered, err := gh.CountAnswers(ctx, ref)
-		switch {
-		case err != nil:
-			// Not fatal, and not a silent pass either: the cap exists to bound
-			// spending, so a run that cannot count what it has already answered
-			// says so rather than answering anyway without mentioning it.
-			log.Warn("could not count prior answers, so the per-pull-request cap "+
-				"is not being enforced on this comment", "error", err, "cap", cap)
-		case answered >= cap:
-			log.Info("this pull request has had its answers", "answered", answered, "cap", cap)
-			return nil
-		}
+	if stop, err := enforceAnswerCap(ctx, gh, policy, ref, ev, kind, log); stop || err != nil {
+		return err
 	}
 
 	// Before the acknowledgement, for the reason the association check is:
