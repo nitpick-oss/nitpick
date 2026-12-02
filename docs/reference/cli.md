@@ -77,6 +77,23 @@ or activate policy.
 | `-repository` | Explicit target owner/repository; must match the draft. |
 | `-local-operator` | Attribute acceptance to the authenticated OS user. Without it, current GitHub write, maintain, or admin permission is required. |
 
+### `learn list`
+
+```sh
+nitpick learn list -repository acme/service
+```
+
+Print the entries of a manifest through the loader a review uses, so a manifest that
+would fail a review fails here with the same message. It reads the file it is given,
+by default `.nitpick/learnings/manifest.json` in the checkout. A review reads only the
+manifest at the trusted base revision, so what this prints is active once the change
+that holds it is merged.
+
+| Flag | Meaning |
+| --- | --- |
+| `-repository` | Owner/repository the entries must be bound to. Required. |
+| `-manifest` | Manifest file to read. |
+
 ## `review`
 
 ```sh
