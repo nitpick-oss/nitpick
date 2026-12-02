@@ -7,10 +7,44 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
+
+// renderGap spaces the requests of the whole package. GitHub caps what one token may create per
+// minute and answers a secondary rate limit with a 403 that says to wait minutes, and the live
+// suite asks for a render per awkward value, a few hundred in all. At this gap the rate stays well
+// under the cap, and the cost is about a minute and a half of a leg that already runs minutes.
+const renderGap = 600 * time.Millisecond
+
+var pace struct {
+	sync.Mutex
+	last time.Time
+}
+
+func waitForTurn() {
+	pace.Lock()
+	defer pace.Unlock()
+	if d := renderGap - time.Since(pace.last); d > 0 {
+		time.Sleep(d)
+	}
+	pace.last = time.Now()
+}
+
+// secondaryLimit is how long to wait when GitHub answers that a secondary limit was exceeded.
+// It names no time, so the header is taken when there is one and a minute and a bit otherwise.
+func secondaryLimit(resp *http.Response, raw []byte) (time.Duration, bool) {
+	if !strings.Contains(strings.ToLower(string(raw)), "secondary rate limit") {
+		return 0, false
+	}
+	if n, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && n > 0 {
+		return time.Duration(n) * time.Second, true
+	}
+	return 65 * time.Second, true
+}
 
 // What a reader sees is whatever GitHub's renderer makes of the text, so these tests ask it. They
 // run when MD_GITHUB_RENDER holds a token, because they need the network. Without one they skip
@@ -33,10 +67,13 @@ func renderOnGitHub(t *testing.T, markdown string) string {
 	// answer is the answer, and a test that fails on one reports what GitHub said.
 	var lastStatus int
 	var last string
+	wait := time.Duration(0)
 	for attempt := 0; attempt < 4; attempt++ {
 		if attempt > 0 {
-			time.Sleep(time.Duration(attempt*attempt) * 2 * time.Second)
+			time.Sleep(wait)
 		}
+		wait = time.Duration((attempt+1)*(attempt+1)) * 2 * time.Second
+		waitForTurn()
 		req, err := http.NewRequest(http.MethodPost, "https://api.github.com/markdown", strings.NewReader(string(body)))
 		if err != nil {
 			t.Fatal(err)
@@ -54,8 +91,11 @@ func renderOnGitHub(t *testing.T, markdown string) string {
 			last, lastStatus = err.Error(), resp.StatusCode
 			continue
 		}
-		if retryable(resp) {
+		if retryable(resp, raw) {
 			last, lastStatus = string(raw), resp.StatusCode
+			if d, ok := secondaryLimit(resp, raw); ok {
+				wait = d
+			}
 			continue
 		}
 		if resp.StatusCode != http.StatusOK {
@@ -68,12 +108,13 @@ func renderOnGitHub(t *testing.T, markdown string) string {
 }
 
 // retryable says whether an answer is a rate limit or a server fault and not a verdict on the text.
-func retryable(resp *http.Response) bool {
+func retryable(resp *http.Response, raw []byte) bool {
 	switch {
 	case resp.StatusCode == http.StatusTooManyRequests, resp.StatusCode >= 500:
 		return true
 	case resp.StatusCode == http.StatusForbidden:
-		return resp.Header.Get("X-RateLimit-Remaining") == "0" || resp.Header.Get("Retry-After") != ""
+		_, secondary := secondaryLimit(resp, raw)
+		return secondary || resp.Header.Get("X-RateLimit-Remaining") == "0" || resp.Header.Get("Retry-After") != ""
 	}
 	return false
 }
@@ -314,6 +355,42 @@ func TestOnGitHubHTMLInASummaryShowsAsTypedWhereLiteralWouldPrintBackslashes(t *
 		}
 		if got, want := shown(out), "Flow around "+Flat(in); got != want {
 			t.Errorf("%q is shown as %q", in, got)
+		}
+	}
+}
+
+// A rate limit is waited out and a verdict on the text is not. Retrying a real answer would hide a
+// wrong escape behind four attempts, and failing on a limit would make CI depend on the hour.
+func TestARateLimitIsRetriedAndARealAnswerIsNot(t *testing.T) {
+	secondary := []byte(`{"message":"You have exceeded a secondary rate limit. Please wait a few minutes"}`)
+	for name, tc := range map[string]struct {
+		status int
+		header http.Header
+		body   []byte
+		retry  bool
+		wait   time.Duration
+	}{
+		"too many requests":           {http.StatusTooManyRequests, nil, nil, true, 0},
+		"server error":                {http.StatusBadGateway, nil, nil, true, 0},
+		"secondary limit, no header":  {http.StatusForbidden, nil, secondary, true, 65 * time.Second},
+		"secondary limit with a wait": {http.StatusForbidden, http.Header{"Retry-After": {"90"}}, secondary, true, 90 * time.Second},
+		"primary limit exhausted":     {http.StatusForbidden, http.Header{"X-Ratelimit-Remaining": {"0"}}, nil, true, 0},
+		"bad credentials":             {http.StatusForbidden, nil, []byte(`{"message":"Bad credentials"}`), false, 0},
+		"a render":                    {http.StatusOK, nil, []byte("<p>x</p>"), false, 0},
+		"not found":                   {http.StatusNotFound, nil, nil, false, 0},
+		"unprocessable text":          {http.StatusUnprocessableEntity, nil, []byte(`{"message":"bad"}`), false, 0},
+	} {
+		resp := &http.Response{StatusCode: tc.status, Header: tc.header}
+		if resp.Header == nil {
+			resp.Header = http.Header{}
+		}
+		if got := retryable(resp, tc.body); got != tc.retry {
+			t.Errorf("%s: retryable = %v, want %v", name, got, tc.retry)
+		}
+		if d, ok := secondaryLimit(resp, tc.body); tc.wait > 0 && (!ok || d != tc.wait) {
+			t.Errorf("%s: wait = %v, %v, want %v", name, d, ok, tc.wait)
+		} else if tc.wait == 0 && ok {
+			t.Errorf("%s: read as a secondary limit", name)
 		}
 	}
 }

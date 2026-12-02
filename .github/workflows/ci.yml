@@ -88,9 +88,10 @@ jobs:
       # and mutates a shared client's structured-output mode.
       #
       # internal/md checks its escaping rules against GitHub's own
-      # renderer, about ninety requests a run, so one engine leg asks
-      # it and the other skips. The leg that asks fails rather than
-      # skips when the token is missing, so a green run means it asked.
+      # renderer: a few hundred requests, paced under the secondary
+      # rate limit, so one engine leg asks it and the other skips. The
+      # leg that asks fails rather than skips when the token is
+      # missing, so a green run means it asked.
       - name: Test
         env:
           MD_GITHUB_RENDER: >-
