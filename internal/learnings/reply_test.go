@@ -438,3 +438,16 @@ func TestAConventionAboutSecurityCodeAndASuppressionOfAnotherClassStillLoad(t *t
 		}
 	}
 }
+
+// The CLI and the accept handler must write the same bytes, so the layout is pinned.
+func TestCanonicalBytesUseTwoSpaceIndentAndEndWithOneNewline(t *testing.T) {
+	raw, err := Manifest{Version: 1}.Canonical()
+
+	if want := "{\n  \"version\": 1,\n  \"entries\": []\n}\n"; err != nil || string(raw) != want {
+		t.Errorf("canonical empty manifest = %q, %v, want %q", raw, err, want)
+	}
+	full, err := Manifest{Version: 1, Entries: []Entry{acceptedFor(t, replyFacts())}}.Canonical()
+	if err != nil || !strings.Contains(string(full), "\n    {\n      \"") {
+		t.Errorf("entries are not indented two spaces a level: %v\n%s", err, full)
+	}
+}
