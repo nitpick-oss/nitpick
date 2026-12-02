@@ -251,3 +251,18 @@ func TestEveryFieldOfContextIsDefanged(t *testing.T) {
 		t.Errorf("the question reaches the prompt undefanged:\n%s", msg)
 	}
 }
+
+// "learn" writes a draft, so it is a verb of its own and a sentence that merely contains the word
+// is still a question.
+func TestLearnIsAVerbOnlyWhenItIsTheFirstWord(t *testing.T) {
+	for body, want := range map[string]Kind{
+		"@nitpick-review learn convention x because y": KindLearn,
+		"/nitpick learn false-positive because y":      KindLearn,
+		"@nitpick-review learning from this is useful": KindAsk,
+		"@nitpick-review what did you learn here":      KindAsk,
+	} {
+		if got, _, ok := Command(body, "@nitpick-review"); !ok || got != want {
+			t.Errorf("%q = %q, want %q", body, got, want)
+		}
+	}
+}

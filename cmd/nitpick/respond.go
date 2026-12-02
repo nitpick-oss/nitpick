@@ -212,6 +212,18 @@ func runRespond(ctx context.Context, args []string) error {
 		}
 		return resolveOnRequest(ctx, gh, policy, ref, ev, log)
 
+	case converse.KindLearn:
+		client, err := llm.BuildContext(ctx, policy.Models.ResolveModel(config.RoleReview))
+		if err != nil {
+			return err
+		}
+		client.SetLogger(log)
+		if err := runLearn(ctx, gh, policy, ref, ev, text, mention, learnDrafter(client), log); err != nil {
+			_ = gh.React(ctx, ref, ev.CommentID, ev.Inline, "confused")
+			return err
+		}
+		return gh.React(ctx, ref, ev.CommentID, ev.Inline, "+1")
+
 	case converse.KindFix:
 		return runFix(ctx, gh, policy, ref, ev, converse.FixesAll(text), log)
 

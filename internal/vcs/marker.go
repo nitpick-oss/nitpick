@@ -102,6 +102,14 @@ func FingerprintOf(body string) string {
 	return fp
 }
 
+// ClassOf is the class the review recorded in a finding's marker, or "" when the comment has
+// none. It reads the same last marker FingerprintOf does, so text earlier in the body cannot
+// name a class for the comment.
+func ClassOf(body string) string {
+	_, class, _ := parseFingerprint(body)
+	return class
+}
+
 // parseFingerprint reads a comment's fingerprint marker back.
 //
 // The last marker is the one read. Markers are appended after the comment's

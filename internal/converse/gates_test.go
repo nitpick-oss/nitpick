@@ -71,7 +71,7 @@ func TestTheWorkflowGatesStartTheRunnerForEveryCommandTheParserReads(t *testing.
 	triggers := []string{config.DefaultMention, config.LegacyMention, SlashCommand, "@NITPICK-REVIEW"}
 	verbs := []string{
 		"review", "restart-review", "rereview", "resolve", "fixed in the last push",
-		"fix", "fix all", "apply this", "improve", "polish this",
+		"fix", "fix all", "apply this", "improve", "polish this", "learn convention x", "learn false-positive y",
 		"why does this fail?", "what does this do",
 	}
 	checked := 0

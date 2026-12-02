@@ -133,6 +133,10 @@ const (
 	// measured worse at both, so the wider scope is reachable only by asking
 	// for it, and only here.
 	KindImprove Kind = "improve"
+	// KindLearn asks for a learning to be drafted from the thread it was written in. It is the
+	// only verb that is not a question, and it is refused unless the operator enabled
+	// review.learnings.learn_from_replies.
+	KindLearn Kind = "learn"
 	// KindReply is a reply under one of the reviewer's own findings that did
 	// not mention it. Command never returns it: it is decided from where the
 	// comment sits, not from what it says.
@@ -325,6 +329,8 @@ func classify(rest, gap string) (Kind, string, bool) {
 		return KindFix, rest, true
 	case "improve", "polish":
 		return KindImprove, rest, true
+	case "learn":
+		return KindLearn, rest, true
 	}
 	return KindAsk, rest, true
 }

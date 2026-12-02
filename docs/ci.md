@@ -105,7 +105,14 @@ writes nothing.
 `@nitpick-review restart-review` reviews the whole PR afresh. The older `re-review`
 and `rereview` aliases also restart.
 `@nitpick-review resolve` on an inline thread resolves it with a reply naming who
-asked. `@nitpick-review improve` runs the wider pass, below. Anything else is a
+asked. `@nitpick-review improve` runs the wider pass, below.
+`@nitpick-review learn convention <reason>` or `learn false-positive <reason>`, written
+in a thread under one of the reviewer's findings, drafts a repository reference from
+the reason and posts it with the finding it applies to. It is off unless the operator
+sets `review.learnings.learn_from_replies`, it writes nothing to the repository, and
+the draft is not active. The entry's path, language and class come from the thread and
+the finding, never from the reply, and findings of the security and data-loss classes
+are not learned from. Anything else is a
 question, answered in the same thread by the
 review model with the diff, the lines around the thread, and the thread
 so far as its context; forge-authored text is fenced as untrusted, so a

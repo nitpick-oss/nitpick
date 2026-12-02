@@ -1820,6 +1820,11 @@ KnowledgeTokens bounds the retrieved section, counted with its own framing. Zero
 boolean, default `false`.
 Enabled includes accepted repository references in review prompts.
 
+### `review.learnings.learn_from_replies`
+
+boolean, default `false`.
+LearnFromReplies lets a person ask for a learning to be drafted from a reply under one of the reviewer's findings.
+
 ### `review.learnings.max_tokens`
 
 integer, default `0`.

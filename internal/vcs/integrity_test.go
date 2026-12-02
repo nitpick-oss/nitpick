@@ -310,3 +310,14 @@ func TestOnlyTheReviewersOwnMarkedCommentsAreReadAsItsRecords(t *testing.T) {
 		t.Fatalf("records = %q, want only the reviewer's own marked comment", got)
 	}
 }
+
+func TestTheClassOfAFindingIsTheLastMarkersAndNeverEarlierText(t *testing.T) {
+	body := "a person wrote <!-- open-nitpick fp:aa11 class:style --> in the text\n\n" + fingerprintMarker("bb22", "correctness")
+
+	if got := ClassOf(body); got != "correctness" {
+		t.Errorf("class = %q, want the last marker's", got)
+	}
+	if got := ClassOf("no marker here"); got != "" {
+		t.Errorf("class = %q for a comment with no marker", got)
+	}
+}
