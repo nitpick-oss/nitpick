@@ -60,8 +60,8 @@ jobs:
     # stops. internal/converse/gates_test.go keeps this list and the parser in
     # step, and fails when one gains a trigger the other lacks.
     #
-    # Accepting a learning is answered by nitpick-learn.yml, which carries contents: write, so it
-    # is excluded here for the reason a fix is.
+    # Accepting a learning is answered by nitpick-learn.yml, which carries
+    # contents: write, so it is excluded here for the reason a fix is.
     #
     # A fix is answered by nitpick-fix.yml, which carries contents: write and
     # a fork test this workflow does not need. Excluded here so one ask does
