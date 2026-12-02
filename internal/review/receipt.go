@@ -208,6 +208,12 @@ func EscalationNotice(report *Report) string {
 		pairs = append(pairs, fmt.Sprintf("%d batch(es) %s", n, pair))
 	}
 	sort.Strings(pairs)
+	if rest := len(pairs) - maxNoticeItems/2; rest > 0 {
+		pairs = append(pairs[:maxNoticeItems/2], moreItems(rest, "pair(s) of models"))
+	}
+	for i, pair := range pairs {
+		pairs[i] = clipText(oneLine(pair), 2*maxNoticeText)
+	}
 
 	return fmt.Sprintf("\n%d file(s) were reviewed by a fallback model after the primary could not answer: %s.\n",
 		files, strings.Join(pairs, "; "))

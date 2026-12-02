@@ -3423,3 +3423,37 @@ file path on real data is unconfirmed.
 Not measured: how often the greedy ordering leaves out the one caller that matters, and
 the cost of the checkpoint now storing each file twice. The `partial` and `left_out` log
 fields are there to count the first.
+
+
+## Sizing every notice the review summary keeps whole (2026-12-02)
+
+The summary keeps its notices whole because each explains something that makes silence mean
+less than it looks. That is safe only if each stops growing, and several did not (#350). Each
+notice was rendered alone at 3,000 entries with paths of 110 bytes, first as it was and then as it is:
+
+| Notice | Before | After |
+|---|---|---|
+| analyzer roster | 2,003,128 bytes | 3,314 |
+| stages that did not complete | 889,929 | 2,538 |
+| analyzer findings not published | 704,491 | 1,878 |
+| flow diagram | 398,091 | 7,352 |
+| model walkthrough | 260,000 | 7,858 |
+| unknown config keys | 203,134 | 1,316 |
+| fallback-model escalations | 129,864 | 399 |
+| files an analyzer did not cover | 29,089 | 16,249 |
+
+All of them together, beside a practices report at its own bound, stay inside the 59,000
+bytes the forge keeps and each headline is still present. A list names its first entries and
+counts the rest, a free-text field is cut where it is written, and what is still too large is
+cut to a share of the room that leaves the practices block whole. A small notice keeps all of
+its room.
+
+The largest notice left is the uncovered-files list, at about 16 KB when six reasons each list
+20 files. It was left because the count per reason is what keeps a lone platform-specific file
+on the page, and the share bounds it when the room is short.
+
+Not measured: how often a real review reaches a share cut. None of the notices was near its
+bound on the reviews of this repository that were looked at.
+
+A first line of the practices report longer than its bound was dropped whole, leaving an empty
+block that read as a clean check. It is now shortened and says it was cut.
