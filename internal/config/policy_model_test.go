@@ -124,3 +124,38 @@ func TestALocalRunThatLeavesTheConfigAloneReadsTheCheckoutAsWritten(t *testing.T
 		t.Fatalf("modified %v, cfg %v, err %v: a change that leaves the config alone needs no substitution", modified, got, err)
 	}
 }
+
+// The engineering profile reads the config at -base, or at HEAD when none is given, whatever the
+// diff holds, so a working-tree edit is never what reviews. docs/trust-model.md says to pass -base
+// on a runner, where HEAD is the pull request's own merge commit.
+func TestTheEngineeringProfileReadsTheConfigAtTheBaseAndAtHEADWhenNoneIsGiven(t *testing.T) {
+	root := t.TempDir()
+	practiceGit(t, root, "init", "-q")
+	path := filepath.Join(root, FileName)
+	write := func(body string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(acceptedModels)
+	practiceGit(t, root, "add", ".")
+	practiceGit(t, root, "commit", "-qm", "chore: accepted")
+	accepted := practiceGit(t, root, "rev-parse", "HEAD")
+	write(changedModels)
+	practiceGit(t, root, "commit", "-qam", "chore: changed")
+	write("models:\n  default: {provider: openai, model: uncommitted-model}\n")
+
+	for name, tc := range map[string]struct{ base, want string }{
+		"no base reads HEAD, which is the change's own commit": {"", "openrouter/changed-model"},
+		"a base reads that revision":                           {accepted, "openai/accepted-model"},
+	} {
+		got, err := LoadPracticeModels(context.Background(), root, "", tc.base)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if modelOf(got) != tc.want {
+			t.Errorf("%s: reviewed by %s, want %s", name, modelOf(got), tc.want)
+		}
+	}
+}

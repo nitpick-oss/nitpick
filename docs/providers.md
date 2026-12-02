@@ -456,9 +456,9 @@ own configuration can pin a model to specific upstreams when its ordinary
 route stalls or returns invalid structured output. `curl
 https://openrouter.ai/api/v1/models/<model>/endpoints` lists a model's
 upstreams with their tags and which support structured output. It is also a
-trust decision: a pull request that edits `.nitpick.yaml` can change it,
+trust decision: a merged change to `.nitpick.yaml` can change it,
 which chooses which third party reads the code, exactly as `model` already
-can. Rates differ by upstream, so the eval runner prices a pinned run only
+can (see [the trust model](trust-model.md#provider-and-model-are-not-stripped-and-a-merged-change-chooses-them)). Rates differ by upstream, so the eval runner prices a pinned run only
 when the pin is the endpoint the price table recorded.
 
 ## When a request never finishes
