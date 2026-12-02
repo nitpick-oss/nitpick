@@ -1,6 +1,7 @@
 package fix
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 
@@ -290,5 +291,25 @@ func TestAPathWithSpacesOrBackticksIsShownWholeInTheBody(t *testing.T) {
 		if !strings.Contains(body, want) {
 			t.Errorf("the body does not show %q whole:\n%s", want, body)
 		}
+	}
+}
+
+// A span that begins and ends with a space would lose one space from each end when read, so a
+// file named with them would be shown as another file. A name of nothing but spaces has nothing to
+// show, and the bullet must not hold an empty span.
+func TestASpacePaddedOrBlankPathIsShownWholeOrNotAtAllInTheBody(t *testing.T) {
+	r := Request{Findings: []Finding{{Path: " pad.go ", Line: 1, Body: "x", Fingerprint: "fp"}}, Files: map[string]string{" pad.go ": "package a\n"}}
+	res := Result{
+		Edits:   map[string]string{" pad.go ": "package a // fixed\n"},
+		Skipped: map[string]string{"   ": "no"},
+	}
+
+	body := Body(r, res, "head01", "someone", 7)
+
+	if !strings.Contains(body, "- `  pad.go  `\n") {
+		t.Errorf("a path that begins and ends with a space was not padded to survive the parser:\n%s", body)
+	}
+	if regexp.MustCompile("`\\s*`").MatchString(body) {
+		t.Errorf("a blank path produced a span with nothing in it:\n%s", body)
 	}
 }
