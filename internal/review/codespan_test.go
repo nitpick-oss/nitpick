@@ -87,7 +87,7 @@ func TestTheCodeSpanScannerSeesMarkupOutsideASpanAndLetsGoOfWhatIsInside(t *test
 func unescaped(s string) string { return escapedPunctuation.ReplaceAllString(s, "$1") }
 
 var (
-	escapedPunctuation = regexp.MustCompile("\\\\([\\\\`*_~\\[\\]|])")
+	escapedPunctuation = regexp.MustCompile("\\\\([\\\\`*_~\\[\\]|#+=.)-])")
 	liveLink           = regexp.MustCompile(`(^|[^\\])\[[^\]]*\]\(`)
 	liveMention        = regexp.MustCompile(`@[A-Za-z]`)
 )
@@ -150,13 +150,36 @@ func TestTextFromADiffCannotGoLiveInTheNoticesThatPrintIt(t *testing.T) {
 // The scanner for what a reader sees has to take an escape off and leave a lone backslash alone.
 func TestUnescapedTakesOffEscapesAndNothingElse(t *testing.T) {
 	for in, want := range map[string]string{
-		`set LLM\_PROVIDER`: "set LLM_PROVIDER",
-		`a\\b`:              `a\b`,
-		`C:\dir`:            `C:\dir`,
-		`\[x\]\|`:           "[x]|",
+		`set LLM\_PROVIDER`:           "set LLM_PROVIDER",
+		`a\\b`:                        `a\b`,
+		`C:\dir`:                      `C:\dir`,
+		`\[x\]\|`:                     "[x]|",
+		`\- a \# b 1\. c 2\) d \+ \=`: "- a # b 1. c 2) d + =",
 	} {
 		if got := unescaped(in); got != want {
 			t.Errorf("unescaped(%q) = %q, want %q", in, got, want)
 		}
 	}
 }
+
+// An error that begins with a block marker would turn its line of the notice into a bullet or a
+// heading and lose the marker. The cause of a policy failure comes from a revision the change
+// can influence and is the first thing on its own line, so it is the site that can be hit.
+func TestAPolicyFailureCauseCannotStartABlockOfItsOwn(t *testing.T) {
+	for _, cause := range []string{"- injected", "# heading", "+ plus", "1. one", "12) twelve"} {
+		notice := policyFailureNotice(errors.New(cause))
+
+		var last string
+		for _, line := range strings.Split(strings.TrimRight(notice, "\n"), "\n") {
+			last = strings.TrimPrefix(line, "> ")
+		}
+		if blockMarker.MatchString(last) {
+			t.Errorf("%q starts a block in the notice: %q", cause, last)
+		}
+		if got := unescaped(last); got != cause {
+			t.Errorf("%q is shown as %q", cause, got)
+		}
+	}
+}
+
+var blockMarker = regexp.MustCompile(`^(#|[-+]\s|\d+[.)]\s)`)

@@ -43,9 +43,32 @@ var literalEscapes = strings.NewReplacer(
 
 // Literal writes text that must be shown exactly as typed and must not become markup, in link
 // text, a table cell or prose. HTML is escaped first, so the replacements never meet an entity.
-// An @ gets a zero-width space so a diff cannot notify a user in this tool's name.
+// An @ gets a zero-width space so a diff cannot notify a user in this tool's name. A marker that
+// would start a heading, a list or a quote is escaped where the text begins, since the text is
+// one line and begins the line it is put on in a notice block; anywhere else those characters
+// mean nothing, and escaping them would only clutter the source.
 func Literal(s string) string {
-	return strings.ReplaceAll(literalEscapes.Replace(html.EscapeString(Flat(s))), "@", "@\u200b")
+	out := literalEscapes.Replace(html.EscapeString(Flat(s)))
+	return strings.ReplaceAll(escapeBlockStart(out), "@", "@\u200b")
+}
+
+// escapeBlockStart puts a backslash before the character that would make the line a heading, a
+// bullet or a numbered item. A greater-than sign is already an entity by now, so it is not one.
+func escapeBlockStart(s string) string {
+	if s == "" {
+		return s
+	}
+	if strings.ContainsRune("#-+=", rune(s[0])) {
+		return `\` + s
+	}
+	i := 0
+	for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+		i++
+	}
+	if i > 0 && i < len(s) && (s[i] == '.' || s[i] == ')') {
+		return s[:i] + `\` + s[i:]
+	}
+	return s
 }
 
 // lineBreaks turn into one space each. A line break would end a table row or a list item, and

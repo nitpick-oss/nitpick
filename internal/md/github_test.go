@@ -114,6 +114,14 @@ var awkward = []string{
 	"@octocat and @org/team",
 	"see https://evil.example/path now",
 	"#123 and GH-4",
+	"- old call",
+	"# heading",
+	"+ plus",
+	"=== rule",
+	"1. one",
+	"12) twelve",
+	"> quote",
+	"---",
 }
 
 func TestOnGitHubLiteralInLinkTextShowsAsTypedWithNoLinkOfItsOwn(t *testing.T) {
@@ -240,5 +248,40 @@ func TestOnGitHubAMentionDoesNotNotifyFromLiteralOrCode(t *testing.T) {
 		if notifies {
 			t.Errorf("%s notified:\n%s", name, out)
 		}
+	}
+}
+
+// Text that begins a line must not turn the line into a block. A heading, a bullet or a numbered
+// item would eat its marker and change what the reader sees, and this checks the page rather than
+// the source: a block element holding the text, or text that does not match, fails.
+func TestOnGitHubLiteralAtTheStartOfALineStaysAParagraphShownAsTyped(t *testing.T) {
+	blocks := regexp.MustCompile(`(?i)<(ul|ol|li|h[1-6]|blockquote|hr|pre|table)[ >/]`)
+	for _, in := range awkward {
+		if strings.TrimSpace(in) == "" {
+			continue
+		}
+		out := renderOnGitHub(t, "before\n\n"+Literal(in)+"\n\nafter")
+		if blocks.MatchString(out) {
+			t.Errorf("%q made a block of its own:\n%s", in, out)
+			continue
+		}
+		paras := regexp.MustCompile(`(?s)<p[^>]*>(.*?)</p>`).FindAllStringSubmatch(out, -1)
+		if len(paras) != 3 {
+			t.Errorf("%q made %d paragraphs, want 3:\n%s", in, len(paras), out)
+			continue
+		}
+		if got, want := shown(paras[1][1]), Flat(in); got != want {
+			t.Errorf("%q is shown as %q", in, got)
+		}
+	}
+	// The control: the same values unescaped do make blocks, so the check above can tell.
+	made := 0
+	for _, in := range []string{"- old call", "# heading", "1. one"} {
+		if blocks.MatchString(renderOnGitHub(t, "before\n\n"+in+"\n\nafter")) {
+			made++
+		}
+	}
+	if made != 3 {
+		t.Errorf("only %d of 3 unescaped block markers made a block, so this test cannot tell", made)
 	}
 }

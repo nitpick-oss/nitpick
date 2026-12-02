@@ -127,3 +127,28 @@ func TestNoHelperLetsMarkupThroughUnescaped(t *testing.T) {
 		}
 	}
 }
+
+// A marker at the start of the text would turn the line it is put on into a heading, a bullet or
+// a numbered item, and the marker would be eaten. Only the start matters: in the middle of a line
+// the same characters are text, and escaping them there would clutter every value for nothing.
+func TestLiteralEscapesABlockMarkerAtTheStartAndNowhereElse(t *testing.T) {
+	for in, want := range map[string]string{
+		"- old call":     `\- old call`,
+		"# heading":      `\# heading`,
+		"+ plus":         `\+ plus`,
+		"=== rule":       `\=== rule`,
+		"1. one":         `1\. one`,
+		"12) twelve":     `12\) twelve`,
+		"> quote":        "&gt; quote", // an entity is not a quote marker
+		"-":              `\-`,
+		"a - b # c 1. d": "a - b # c 1. d",
+		"2024-01-01":     "2024-01-01",
+		"5 apples":       "5 apples",
+		"1.5 seconds":    `1\.5 seconds`, // begins like a numbered item, so it is escaped, and shown the same
+		"  - indented":   `\- indented`,  // flattening takes the indent, so the dash begins the line
+	} {
+		if got := Literal(in); got != want {
+			t.Errorf("Literal(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
