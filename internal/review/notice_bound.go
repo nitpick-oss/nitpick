@@ -62,7 +62,6 @@ func clipText(s string, n int) string {
 
 // fitEscaped returns esc of the longest prefix of s that, with the cut mark, fits n bytes.
 func fitEscaped(s string, n int, esc func(string) string) string {
-	s = md.Flat(s)
 	if out := esc(s); len(out) <= n {
 		return out
 	}

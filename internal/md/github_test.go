@@ -109,6 +109,8 @@ var awkward = []string{
 	"100% of a_b_c",
 	"ünï/ö.go",
 	"a  b\tc",
+	" leading and trailing ",
+	"two  spaces.go",
 	"@octocat and @org/team",
 	"see https://evil.example/path now",
 	"#123 and GH-4",
@@ -148,9 +150,12 @@ func TestOnGitHubLiteralInATableCellShowsAsTypedAndKeepsTheRowWhole(t *testing.T
 	}
 }
 
+// inCode is what a code span shows for a value: line breaks are spaces and nothing else changes.
+func inCode(in string) string { return lineBreaks.Replace(in) }
+
 func TestOnGitHubCodeShowsAPathAsWrittenNotAsAnEntity(t *testing.T) {
 	for _, in := range awkward {
-		if Flat(in) == "" {
+		if strings.TrimSpace(in) == "" {
 			continue
 		}
 		out := renderOnGitHub(t, "see "+Code(in)+" now")
@@ -159,7 +164,7 @@ func TestOnGitHubCodeShowsAPathAsWrittenNotAsAnEntity(t *testing.T) {
 			t.Errorf("%q made %d code spans, want 1:\n%s", in, len(spans), out)
 			continue
 		}
-		if got, want := shown(spans[0][1]), Flat(in); got != want {
+		if got, want := shown(spans[0][1]), inCode(in); got != want {
 			t.Errorf("%q is shown as %q", in, got)
 		}
 	}
@@ -178,7 +183,7 @@ func TestOnGitHubCodeInATableCellShowsTheTextAndKeepsTheRowWhole(t *testing.T) {
 			t.Errorf("%q made %d code spans in its cell:\n%s", in, len(spans), out)
 			continue
 		}
-		if got, want := shown(spans[0][1]), Flat(in); got != want {
+		if got, want := shown(spans[0][1]), inCode(in); got != want {
 			t.Errorf("%q is shown as %q", in, got)
 		}
 	}

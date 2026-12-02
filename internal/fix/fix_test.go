@@ -274,3 +274,21 @@ func TestAFirstAttemptCarriesNoCheckOutputAndARetryCarriesTheTailOfIt(t *testing
 		t.Errorf("the message is %d bytes: the output was not bounded", len(msg))
 	}
 }
+
+// A path is shown as it is on disk, and nothing a path holds can leave the span around it.
+func TestAPathWithSpacesOrBackticksIsShownWholeInTheBody(t *testing.T) {
+	path := "my dir/a  b`c.go"
+	r := Request{Findings: []Finding{{Path: path, Line: 5, Body: "x", Fingerprint: "fp`x"}}, Files: map[string]string{path: "package a\n"}}
+	res := Result{
+		Edits:   map[string]string{path: "package a // fixed\n"},
+		Skipped: map[string]string{"s  k`ip.go": "no"},
+	}
+
+	body := Body(r, res, "head01", "someone", 7)
+
+	for _, want := range []string{"- ``my dir/a  b`c.go``\n", "- ``s  k`ip.go``: no", "``my dir/a  b`c.go:5`` (``fp`x``)"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the body does not show %q whole:\n%s", want, body)
+		}
+	}
+}

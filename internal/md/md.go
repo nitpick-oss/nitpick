@@ -48,19 +48,24 @@ func Literal(s string) string {
 	return strings.ReplaceAll(literalEscapes.Replace(html.EscapeString(Flat(s))), "@", "@\u200b")
 }
 
+// lineBreaks turn into one space each. A line break would end a table row or a list item, and
+// a code span reads it as a space anyway. Every other space and every tab is kept: GitHub shows
+// them in a span, and a path with two spaces in it is a different path with one.
+var lineBreaks = strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ")
+
 // Code writes text as an inline code span. A code span shows its content as written, so
 // nothing is HTML-escaped, and a backtick inside is kept by opening the span with more
-// backticks than the longest run in the text. It is empty for empty text, since a span
-// with nothing in it is not one.
+// backticks than the longest run in the text. It is empty when there is nothing to show, since
+// a span with nothing in it is not one.
 func Code(s string) string {
-	s = Flat(s)
-	if s == "" {
+	s = lineBreaks.Replace(s)
+	if strings.TrimSpace(s) == "" {
 		return ""
 	}
 	fence := strings.Repeat("`", longestRun(s)+1)
 	// One space is stripped from each end of a span that has a space at both, which is what
-	// lets a span begin or end with a backtick.
-	if s[0] == '`' || s[len(s)-1] == '`' {
+	// lets a span begin or end with a backtick, and a span begin and end with a space.
+	if s[0] == '`' || s[len(s)-1] == '`' || (s[0] == ' ' && s[len(s)-1] == ' ') {
 		s = " " + s + " "
 	}
 	return fence + s + fence

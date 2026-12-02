@@ -110,3 +110,19 @@ func TestTheBodyShowsHowTheChangeWasValidatedAndKeepsEveryTrailLineOnOneLine(t *
 		t.Error("a fix with no roles claims a validation trail")
 	}
 }
+
+// A path is shown as it is on disk. Two spaces in a filename make a different file from one, and
+// a backtick in it must not close the span that holds it and leave the rest as the bot's own prose.
+func TestAPathWithSpacesOrBackticksIsShownWholeInsideItsSpan(t *testing.T) {
+	path := "my dir/a  b`c.go"
+	rep := Report{Fixed: []Item{item(path, 3, "fp`x", "model")},
+		Unfixed: []Item{{Candidate: Candidate{Finding: fix.Finding{Path: path, Line: 4}}, Reason: "no"}}}
+
+	body := Body(rep, 1, "s", "")
+
+	for _, want := range []string{"``my dir/a  b`c.go:3``", "``my dir/a  b`c.go:4``", "``fp`x``"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the body does not show %q whole:\n%s", want, body)
+		}
+	}
+}

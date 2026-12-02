@@ -59,11 +59,16 @@ func TestCodeShowsTextAsWrittenAndKeepsABacktickByOpeningWithMore(t *testing.T) 
 		"`x`":             "`` `x` ``", // begins and ends with one, so it is padded
 		"`x":              "`` `x ``",
 		"x`":              "`` x` ``",
-		"my dir/a  b.go":  "`my dir/a b.go`",
+		"my dir/a  b.go":  "`my dir/a  b.go`", // two spaces are two spaces: it is a different file
+		"tab\there":       "`tab\there`",
 		"two\nlines":      "`two lines`",
-		"ünï/ö.go":        "`ünï/ö.go`",
-		"  ":              "", // nothing to show is not a span
-		"":                "",
+		"x\r\ny":          "`x y`", // one line break is one space
+		" lead":           "` lead`",
+		" both ":          "`  both  `", // a span that begins and ends with a space would lose one of each
+
+		"ünï/ö.go": "`ünï/ö.go`",
+		"  ":       "", // nothing to show is not a span
+		"":         "",
 	} {
 		if got := Code(in); got != want {
 			t.Errorf("Code(%q) = %q, want %q", in, got, want)
