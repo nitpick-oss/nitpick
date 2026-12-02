@@ -201,3 +201,11 @@ func (o *Overlay) ForPaths(paths []string, classes map[config.Class]bool) []Entr
 func suppresses(classification string) bool {
 	return classification == "false_positive" || classification == "accepted_risk"
 }
+
+// Entries is every entry the overlay holds, in id order, as a copy.
+func (o *Overlay) Entries() []Entry {
+	if o == nil {
+		return nil
+	}
+	return slices.Clone(o.entries)
+}

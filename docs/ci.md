@@ -123,7 +123,9 @@ request may accept by default; an operator who wants a second person sets
 it writes, it checks that the draft comment is the one the reviewer posted and that the finding's
 class, the file and the reply's classification are the thread's. The entry is active when a
 person merges that pull request, so the default branch should require a review the App cannot
-give (see [Trust model](trust-model.md)). Anything else is a
+give (see [Trust model](trust-model.md)). A manifest holds at most 100 entries; an accept
+that would pass that adds nothing and the thread is not told, so prune the manifest before then.
+`nitpick learn list -repository owner/repo` prints what a checkout's manifest holds. Anything else is a
 question, answered in the same thread by the
 review model with the diff, the lines around the thread, and the thread
 so far as its context; forge-authored text is fenced as untrusted, so a
