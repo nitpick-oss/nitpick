@@ -13,6 +13,13 @@ const get = (mock: ReturnType<typeof createMock>, target: string) => {
   return reply.body
 }
 
+/**
+ * True when there is at least one row and every row satisfies the test. A bare `every` is true
+ * of an empty list, so a filter that matched nothing would pass it. Every assertion that rows
+ * were narrowed to something goes through this, so the narrowing cannot be an empty answer.
+ */
+const allOf = <T>(rows: T[], test: (row: T) => boolean) => rows.length > 0 && rows.every(test)
+
 /** The source files of the app, tests aside: what the pages ask for. */
 function sources(dir = path.resolve(import.meta.dirname, '../src')): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
@@ -76,23 +83,20 @@ describe('the numbered lists', () => {
 
   it('narrow by the filters the pages send', () => {
     const rows = (q: string) => (get(mock, `/v1/insights/findings?page_size=100&${q}`) as Paged<FindingRow>).items
-    expect(rows('min_severity=error').every((r) => ['critical', 'error'].includes(r.severity))).toBe(true)
-    expect(rows('min_severity=error').length).toBeGreaterThan(0)
-    expect(rows('class=race').every((r) => r.class === 'race')).toBe(true)
-    expect(rows('repo=acme/web').every((r) => r.repo === 'acme/web')).toBe(true)
-    expect(rows('path=pkg/a.go').every((r) => r.path === 'pkg/a.go')).toBe(true)
-    expect(rows('q=nil%20dereference').every((r) => r.title.toLowerCase().includes('nil dereference'))).toBe(true)
-    expect(rows('q=nil%20dereference').length).toBeGreaterThan(0)
+    expect(allOf(rows('min_severity=error'), (r) => ['critical', 'error'].includes(r.severity))).toBe(true)
+    expect(allOf(rows('class=race'), (r) => r.class === 'race')).toBe(true)
+    expect(allOf(rows('repo=acme/web'), (r) => r.repo === 'acme/web')).toBe(true)
+    expect(allOf(rows('path=pkg/a.go'), (r) => r.path === 'pkg/a.go')).toBe(true)
+    expect(allOf(rows('q=nil%20dereference'), (r) => r.title.toLowerCase().includes('nil dereference'))).toBe(true)
     expect(rows('q=nothing-matches-this')).toEqual([]) // Rule 10: an empty answer, for the right reason
   })
 
   it('split reviews by whether they finished, and hotspots by trend', () => {
     const reviews = (c: string) => (get(mock, `/v1/reviews?page_size=100&complete=${c}`) as Paged<ReviewRow>).items
     expect(reviews('true').length + reviews('false').length).toBe(12)
-    expect(reviews('false').every((r) => !r.complete) && reviews('false').length > 0).toBe(true)
+    expect(allOf(reviews('false'), (r) => !r.complete)).toBe(true)
     const up = get(mock, '/v1/insights/hotspots?page_size=100&trend=up') as Paged<{ trend: string }>
-    expect(up.items.length).toBeGreaterThan(0)
-    expect(up.items.every((h) => h.trend === 'up')).toBe(true)
+    expect(allOf(up.items, (h) => h.trend === 'up')).toBe(true)
   })
 })
 
@@ -132,8 +136,8 @@ describe('the notary', () => {
   it('applies the filters before it pages, so the pages of a filter are that filter all through', () => {
     const one = walk('limit=5&model=google/gemini-3.8-flash')
     expect(one.length).toBeGreaterThan(5) // more than one page of it, so the cursor was needed
-    expect(one.every((r) => r.model === 'google/gemini-3.8-flash')).toBe(true)
-    expect(walk('limit=5&version=2.9.1').every((r) => r.tool === '2.9.1')).toBe(true)
+    expect(allOf(one, (r) => r.model === 'google/gemini-3.8-flash')).toBe(true)
+    expect(allOf(walk('limit=5&version=2.9.1'), (r) => r.tool === '2.9.1')).toBe(true)
   })
 
   it('answers one record by its hash, and says so for one that is not there', () => {
@@ -176,8 +180,8 @@ describe('the audit log', () => {
   it('filters by who and by what, exactly', () => {
     const who = walk('limit=7&actor=jdziat')
     expect(who.length).toBeGreaterThan(7)
-    expect(who.every((e) => e.actor === 'jdziat')).toBe(true)
-    expect(walk('limit=50&action=sign_out').every((e) => e.action === 'sign_out')).toBe(true)
+    expect(allOf(who, (e) => e.actor === 'jdziat')).toBe(true)
+    expect(allOf(walk('limit=50&action=sign_out'), (e) => e.action === 'sign_out')).toBe(true)
     expect(walk('limit=50&actor=nobody')).toEqual([]) // Rule 10: no events, for the right reason
   })
 })
@@ -399,9 +403,9 @@ describe('reviews that dropped findings', () => {
     const byPath = withheld(id, '?sort=path&order=asc&page_size=100').items.map((w) => w.path)
     expect(byPath).toEqual([...byPath].sort())
     // The path, the title and the check's name are searched, and the reason is not.
-    expect(withheld(id, '?q=security%20reviewer&page_size=100').items.every((w) => w.by === 'Security reviewer')).toBe(true)
-    expect(withheld(id, '?q=PART07').items.every((w) => w.path.toLowerCase().includes('part07'))).toBe(true)
-    expect(withheld(id, '?q=PART07').total).toBeGreaterThan(0)
+    const byCheck = withheld(id, '?q=security%20reviewer&page_size=100')
+    expect(allOf(byCheck.items, (w) => w.by === 'Security reviewer')).toBe(true)
+    expect(allOf(withheld(id, '?q=PART07').items, (w) => w.path.toLowerCase().includes('part07'))).toBe(true)
     expect(withheld(id, '?q=hardening%20note').total).toBe(0) // that text is in a reason only
     expect(withheld(id, '?q=nothing-matches-this')).toMatchObject({ total: 0, items: [] })
   })
@@ -414,8 +418,7 @@ describe('reviews that dropped findings', () => {
   // makes every title look different from a real one.
   it('names a pull request the way the client posts it', () => {
     const refs = (get(mock, '/v1/reviews?page_size=100') as Paged<ReviewRow>).items.map((r) => r.ref)
-    expect(refs.length).toBeGreaterThan(0)
-    expect(refs.every((r) => /^pull\/\d+$/.test(r ?? ''))).toBe(true)
+    expect(allOf(refs, (r) => /^pull\/\d+$/.test(r ?? ''))).toBe(true)
   })
 })
 
