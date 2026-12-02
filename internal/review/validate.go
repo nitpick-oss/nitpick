@@ -168,12 +168,26 @@ func (v *Validator) validateWithCoverage(ctx context.Context, findings []Finding
 			}
 		}
 	}
+	if unusable := countMalformed(outcomes); unusable > 0 {
+		v.log().Warn("expert answers could not be used; the findings are kept and marked not resolved",
+			"answers", fmt.Sprintf("%d of %d expert answers could not be used", unusable, len(outcomes)))
+	}
 	var failures []StageStatus
 	if failed > 0 {
 		failures = []StageStatus{{Stage: "validation", Reason: fmt.Sprintf("%d findings could not be validated; first failure: %s", failed, firstFailure)}}
 	}
 	kept, overruled := applyOutcomes(outcomes)
 	return kept, overruled, failures
+}
+
+func countMalformed(outcomes []outcome) int {
+	n := 0
+	for _, o := range outcomes {
+		if o.malformed {
+			n++
+		}
+	}
+	return n
 }
 
 // applyOutcomes turns each expert's verdict into the finding that is published
@@ -277,6 +291,10 @@ type outcome struct {
 	// ran and came back undecided.
 	unresolved string
 	failure    string
+
+	// malformed marks an answer that could not be used. It is counted in the log; the finding
+	// itself carries the reason in unresolved.
+	malformed bool
 	// abstained is why no expert was asked. It is a limit of the input and not a fault:
 	// the finding stands, says it was not checked, and the stage is still complete. A
 	// fault that would recur on a rerun is failure, and fails the stage.
@@ -427,8 +445,7 @@ func (v *Validator) check(ctx context.Context, f Finding, code string) outcome {
 			// An expert that cannot say why is expressing doubt.
 			v.log().Warn("refutation carried no reason; keeping the finding",
 				"expert", expert.Key, "path", f.Path, "title", f.Title)
-			keep.failure = "refutation omitted its reason"
-			return keep
+			return unusable(keep, expert, "a refutation that omitted its reason")
 		}
 
 		if invented() {
@@ -447,7 +464,7 @@ func (v *Validator) check(ctx context.Context, f Finding, code string) outcome {
 		revised, reason := v.revise(f, expert, result)
 		if revised == "" {
 			if _, valid := config.Severity(result.RevisedSeverity).Normalize(); !valid || strings.TrimSpace(result.Reason) == "" {
-				keep.failure = "invalid severity verdict"
+				return unusable(keep, expert, "a severity verdict with no usable level or reason")
 			}
 			return keep
 		}
@@ -470,8 +487,7 @@ func (v *Validator) check(ctx context.Context, f Finding, code string) outcome {
 	case verdictUnresolved:
 		reason := strings.TrimSpace(result.Reason)
 		if reason == "" {
-			keep.failure = "unresolved verdict omitted its reason"
-			return keep
+			return unusable(keep, expert, "an unresolved verdict that omitted its reason")
 		}
 
 		v.log().Info("expert could not resolve a finding",
@@ -484,9 +500,18 @@ func (v *Validator) check(ctx context.Context, f Finding, code string) outcome {
 		// a disappeared one.
 		v.log().Warn("unrecognized validation verdict; keeping the finding",
 			"verdict", result.Verdict, "expert", expert.Key, "path", f.Path, "title", f.Title)
-		keep.failure = "unrecognized validation verdict"
-		return keep
+		return unusable(keep, expert, "a verdict this tool does not recognize")
 	}
+}
+
+// unusable is the outcome for an expert that answered in a form this tool cannot act on. The
+// stage ran, so it is not a failure; the finding is kept and marked not resolved, the record
+// autofix reads to refuse it. An expert that could not be reached is a failure elsewhere.
+func unusable(keep outcome, expert prompt.Expert, what string) outcome {
+	keep.unresolved = "the expert's answer could not be used (" + what + "), so this was not resolved"
+	keep.expert = expertLabel(expert)
+	keep.malformed = true
+	return keep
 }
 
 // revise decides the level a severity verdict moves a finding to, with the

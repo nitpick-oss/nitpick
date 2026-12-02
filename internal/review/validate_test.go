@@ -1059,6 +1059,9 @@ func TestUnresolvedPublishesTheFindingWithItsDoubt(t *testing.T) {
 	}
 }
 
+// An unresolved verdict with no reason is doubt that cannot be explained. It must not read as a
+// completed validation, so the finding is marked not resolved; it is no longer a failed stage,
+// because the expert answered (#314). validate_malformed_test.go covers the stage.
 func TestUnresolvedWithoutAReasonCannotClaimCompletedValidation(t *testing.T) {
 	for name, response := range map[string]string{
 		"empty reason":     `{"verdict":"unresolved","reason":""}`,
@@ -1069,7 +1072,7 @@ func TestUnresolvedWithoutAReasonCannotClaimCompletedValidation(t *testing.T) {
 			model := &scriptedLLM{fallback: response}
 			v := newValidator(model, config.Validation{Enabled: true})
 
-			kept, overruled, failures := v.validateWithCoverage(context.Background(), []Finding{claimed}, claimedCode)
+			kept, overruled, _ := v.validateWithCoverage(context.Background(), []Finding{claimed}, claimedCode)
 
 			if model.callCount() != 1 {
 				t.Fatalf("expert calls = %d, want 1: nothing below proves anything unless it ran",
@@ -1081,8 +1084,8 @@ func TestUnresolvedWithoutAReasonCannotClaimCompletedValidation(t *testing.T) {
 			if len(overruled) != 0 {
 				t.Errorf("overruled = %d records, want 0", len(overruled))
 			}
-			if kept[0].Unresolved == "" || len(failures) != 1 || failures[0].Stage != "validation" {
-				t.Fatalf("unexplained doubt became completed validation: %+v %+v", kept, failures)
+			if kept[0].Unresolved == "" {
+				t.Fatalf("unexplained doubt became completed validation: %+v", kept)
 			}
 		})
 	}

@@ -238,8 +238,13 @@ func TestAPartialViewOnlyBecomesDoubtWhenItsVerdictWouldHaveActed(t *testing.T) 
 		if len(kept) != 1 || strings.Contains(kept[0].Unresolved, "part of the evidence") {
 			t.Errorf("%s: stamped as doubt from a partial view, but it would not have acted: %+v", name, kept)
 		}
-		if len(failures) == 0 && name != "a re-rating to the same level" {
-			t.Errorf("%s: the malformed verdict was no longer reported as a failure", name)
+		// A malformed answer is its own record (#314): not a stage failure, and not the partial
+		// view's wording either.
+		if len(failures) != 0 {
+			t.Errorf("%s: a malformed answer failed the stage: %+v", name, failures)
+		}
+		if malformed := name != "a re-rating to the same level"; malformed && !strings.Contains(kept[0].Unresolved, "answer could not be used") {
+			t.Errorf("%s: the malformed verdict is not recorded as one: %q", name, kept[0].Unresolved)
 		}
 	}
 }
