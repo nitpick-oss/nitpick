@@ -54,7 +54,7 @@ func clipText(s string, n int) string {
 	return s[:cut] + mark
 }
 
-// The three helpers below bound the published text to n bytes and escape it, in that order of
+// The helpers below bound the published text to n bytes and escape it, in that order of
 // authority: the raw value is cut first, so the cut never lands inside an entity, a backslash
 // pair or a code fence, and the longest raw prefix whose escaped form fits n is the one kept.
 // Escaping can make text five times longer, so cutting the raw value to n and escaping after

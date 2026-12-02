@@ -64,7 +64,10 @@ func TestCodeShowsTextAsWrittenAndKeepsABacktickByOpeningWithMore(t *testing.T) 
 		"two\nlines":      "`two lines`",
 		"x\r\ny":          "`x y`", // one line break is one space
 		" lead":           "` lead`",
-		" both ":          "`  both  `", // a span that begins and ends with a space would lose one of each
+		" both ":          "`  both  `",
+		" x`":             "``  x` ``", // a leading space and a trailing backtick: one pad each end, one stripped each end, so both survive
+		"` x":             "`` ` x ``",
+		" `x` ":           "``  `x`  ``", // a span that begins and ends with a space would lose one of each
 
 		"ünï/ö.go": "`ünï/ö.go`",
 		"  ":       "", // nothing to show is not a span
