@@ -73,7 +73,7 @@ export function build(now: number) {
   }))
   // A finding names the review it came from, so its repository, pull request and commit are that review's.
   const findings: FindingRow[] = Array.from({ length: 23 }, (_, i) => {
-    const review = reviews[i % 8]
+    const review = reviews[i % reviews.length]
     return {
       path: files[i % files.length],
       line: 5 + ((i * 7) % 90),

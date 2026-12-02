@@ -323,6 +323,16 @@ describe('a finding and the review it came from', () => {
     }
   })
 
+  // A finding is drawn from every review, so a page built on the mock can open the drawer of
+  // any review's finding and not only the first few.
+  it('come from every review that has findings, and not a subset of them', () => {
+    const mock = createMock(NOW)
+    const rows = (get(mock, '/v1/insights/findings?page_size=100') as Paged<FindingRow>).items
+    const reviews = (get(mock, '/v1/reviews?page_size=100') as Paged<ReviewRow>).items
+    expect(reviews.length).toBeGreaterThan(8)
+    expect(new Set(rows.map((f) => f.review_id)).size).toBe(reviews.length)
+  })
+
   it('name a pull request the way the client posts it, for the links built from it', () => {
     const rows = (get(createMock(NOW), '/v1/insights/findings?page_size=100') as Paged<FindingRow>).items
     expect(rows.every((f) => /^pull\/\d+$/.test(f.ref ?? ''))).toBe(true)
