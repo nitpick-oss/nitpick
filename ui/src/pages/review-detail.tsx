@@ -225,7 +225,7 @@ function NotPosted({ id }: { id: string }) {
         onRetry={reload}
         caption="Findings that were not posted"
         columnsMenu={false}
-        empty={<EmptyState title="Nothing is listed">The details of what was dropped were not kept for this review.</EmptyState>}
+        empty={<EmptyState title="Nothing on this page">The page asked for is past the last one. Go back to an earlier page.</EmptyState>}
         pager={
           data &&
           ((position) => (

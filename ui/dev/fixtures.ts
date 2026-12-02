@@ -69,7 +69,7 @@ export function build(now: number) {
     findings: (i * 3) % 9,
     errors: i % 3,
     worst: severities[i % severities.length],
-    withheld: i % 4 === 0 ? 1 : 0,
+    withheld: i % 4 === 0 ? 1 : 0, // only says which reviews dropped something; the count is set below
   }))
   // A finding names the review it came from, so its repository, pull request and commit are that review's.
   const findings: FindingRow[] = Array.from({ length: 23 }, (_, i) => {
@@ -113,11 +113,15 @@ export function build(now: number) {
     const nth = withheldReviews.indexOf(id)
     return nth === 0 ? templates : nth === 2 ? many : []
   }
+  /** How many a review dropped. The list and the page of one review must say the same number. */
+  const withheldCount = (id: string): number => {
+    const nth = withheldReviews.indexOf(id)
+    return nth === 2 ? withheldOf(id).length + 7 : nth === 1 ? 3 : withheldOf(id).length
+  }
+  for (const r of reviews) r.withheld = withheldCount(r.id)
   const reviewView = (r: ReviewRow): Review => {
-    const nth = withheldReviews.indexOf(r.id)
     const listed = withheldOf(r.id).length
-    const count = nth === 2 ? listed + 7 : nth === 1 ? 3 : listed || r.withheld
-    return { id: r.id, repo: r.repo, ref: r.ref, commit: r.commit, at: r.at, result: r.result, complete: r.complete, findings: findings.slice(0, r.findings), truncated: 0, withheld: count, withheld_listed: listed || undefined, source: 'github-action' }
+    return { id: r.id, repo: r.repo, ref: r.ref, commit: r.commit, at: r.at, result: r.result, complete: r.complete, findings: findings.slice(0, r.findings), truncated: 0, withheld: r.withheld, withheld_listed: listed || undefined, source: 'github-action' }
   }
 
   const hotspots: Hotspot[] = files.map((path, i) => ({

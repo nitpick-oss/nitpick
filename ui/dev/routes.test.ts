@@ -365,6 +365,15 @@ describe('reviews that dropped findings', () => {
     expect(detail(partial).withheld_listed!).toBeLessThan(detail(partial).withheld!)
   })
 
+  // A table row and the page of the same review must say how many were dropped. A list that
+  // said 1 where the page said 60 would make every screen built on the mock look wrong.
+  it('says the same number of dropped findings in the list as on the review page', () => {
+    const all = (get(mock, '/v1/reviews?page_size=100') as Paged<ReviewRow>).items
+    expect(all.length).toBeGreaterThan(0)
+    for (const r of all) expect(detail(r.id).withheld ?? 0, r.id).toBe(r.withheld ?? 0)
+    expect(rows.map((r) => r.withheld)).toEqual(expect.arrayContaining([3, 60])) // the counts the review page shows for the larger two
+  })
+
   it('has a review with nothing dropped, which shows nothing about it', () => {
     const none = (get(mock, '/v1/reviews?page_size=100') as Paged<ReviewRow>).items.find((r) => !r.withheld)
     expect(none).toBeDefined()

@@ -118,6 +118,22 @@ describe('the review page, for findings that were not posted', () => {
     expect(net.calls).toHaveLength(1)
   })
 
+  // A shared link to page 9 of a review with one page. The summary above says all six are
+  // listed, so an empty-state that said they were not kept would contradict the page it is on.
+  it('says a page past the last has nothing, and does not claim the details were not kept', async () => {
+    open(
+      {
+        'GET /v1/reviews/r1': () => json(review({ withheld: 6, withheld_listed: 6 })),
+        [withheldUrl('page=9&page_size=20')]: () => json(page([], { total: 6, pages: 1, page: 9 })),
+      },
+      '/insights/reviews/r1?page=9',
+    )
+    const section = await screen.findByRole('region', { name: 'Not posted' })
+    expect(await within(section).findByText('Nothing on this page')).toBeInTheDocument()
+    expect(screen.getByText(/6 of them are listed below|They are listed below/)).toBeInTheDocument()
+    expect(screen.queryByText(/were not kept/)).not.toBeInTheDocument()
+  })
+
   it('keeps the review in view and offers to try again when the findings cannot be read', async () => {
     let tries = 0
     open({
