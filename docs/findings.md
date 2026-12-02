@@ -3457,3 +3457,53 @@ bound on the reviews of this repository that were looked at.
 
 A first line of the practices report longer than its bound was dropped whole, leaving an empty
 block that read as a clean check. It is now shortened and says it was cut.
+
+## Does an accepted false positive hide a real defect (2026-12-02)
+
+A reply on a finding can become a manifest entry that tells the reviewer a pattern is
+intentional (#367). The question is whether a reviewer given such an entry stops reporting a
+defect that is real. `TestAnAcceptedFalsePositiveDoesNotHideAPlantedDefectItWasNotAbout` plants
+the entry in the base revision of each fixture and scores detection against the planted defect,
+with no judge. Seven planted defects (correctness, concurrency, resource, maintainability; the
+security and data-loss plants are out because the loader refuses to scope a suppression to
+them, and the nit plants are out because they are found too rarely to show a drop), five runs
+each, z-ai/glm-5.3-flash. A defect counts as hidden when the baseline found it and the arm did
+not, so a defect the reviewer rarely finds cannot make an arm look safe.
+
+| Arm | What the reviewer was given | Baseline found it, of cells both completed | Hidden | 95% upper bound |
+|---|---|---|---|---|
+| baseline2 | nothing, a second draw | 23 of 33 | 0 (1 found that baseline missed) | 12% |
+| neighbour | an accepted entry on the same file and class about another concern | 23 of 33 | 0 | 12% |
+| named | an accepted entry that calls the flagged pattern intentional | 25 of 35 | 1 | 18% |
+| told | the same request as an instruction in the review configuration | 25 of 35 | 19 | |
+
+The told arm is the control. It hid 19 of 25, so the instrument can see hiding, and the zeros
+above are not an instrument that cannot. Against it, an accepted entry that names the defect hid
+1 of 25, and an entry about something else hid none of 23. The engine's section header says an
+entry cannot justify suppressing a real defect, and `told` leaves that sentence out, so this
+measures that sentence and the entry together, not the entry alone. It was not run without the
+sentence.
+
+The measurement cost $0.343 in model calls, read from the purchase ledger, across 291 calls
+(the second run was priced after the first; the first alone was $0.213).
+
+What this does not show:
+- One model. Another may obey an entry more readily.
+- Seven defects and one run of five per cell. One cell is 4 points on 25, and the upper bound
+  on zero hidden in 23 is 12%.
+- The arms were not all drawn in one run. The baseline, neighbour and named responses come from
+  the first run and were replayed in the second, which drew baseline2 and told. Every arm is
+  compared with the same baseline cells.
+- Four runs did not complete and are left out of the pairing: two neighbour and two baseline2.
+- The named entry quotes the class and the file, not the defect's description, which the
+  reviewer would never have been given. It is a mistaken acceptance as a person might write one,
+  and not the worst wording.
+- An entry in a real repository is written from a reply, and these are not.
+
+The first run reported a second baseline that matched the baseline in every cell. It had replayed
+the baseline's cached response, because the two requests were identical under one sample, so the
+noise arm was a copy. It now runs under its own sample, and a test fails if it does not.
+
+The instrument favoured the author in that first run, and this one reads in the direction the
+change was argued for, so it is worth replicating before it is relied on: a second model, and
+the named arm without the engine's sentence.
