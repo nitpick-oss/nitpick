@@ -9,9 +9,10 @@ permissions:
   contents: read
 
 jobs:
-  # The suite runs once on each engine the server supports, against real servers.
-  # NITPICK_REQUIRE_DATABASES turns a database test that cannot find its server into
-  # a failure: skipped, it would be a test that did not run, reported as a pass.
+  # The suite runs once on each engine the server supports, against real
+  # servers. NITPICK_REQUIRE_DATABASES turns a database test that cannot find
+  # its server into a failure: skipped, it would be a test that did not run,
+  # reported as a pass.
   databases:
     runs-on: ubuntu-latest
     strategy:
@@ -39,10 +40,12 @@ jobs:
     env:
       NITPICK_REQUIRE_DATABASES: '1'
       NITPICK_TEST_ENGINE: ${{ matrix.engine }}
-      NITPICK_TEST_POSTGRES_URL: postgres://postgres:dev@127.0.0.1:5432/postgres?sslmode=disable
+      NITPICK_TEST_POSTGRES_URL: >-
+        postgres://postgres:dev@127.0.0.1:5432/postgres?sslmode=disable
       NITPICK_TEST_MYSQL_URL: mysql://root:dev@127.0.0.1:3306/mysql
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # yamllint disable-line rule:line-length
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
       # The toolchain go.mod declares, not the newest one. golangci-lint is
       # pinned in tools/go.mod and its type checker refuses export data from a
@@ -52,7 +55,8 @@ jobs:
       # toolchain moves the floating part rather than removing it. The build
       # job below stays on `stable`, so a Go release that breaks this module
       # is still caught, just not by the job that measures analyzer output.
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      # yamllint disable-line rule:line-length
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
           go-version-file: go.mod
 
@@ -107,8 +111,8 @@ jobs:
       - name: Build
         run: go build ./...
 
-  # The branch ruleset requires a check named `test`. The matrix reports one check
-  # per engine, so this one passes only when every engine did.
+  # The branch ruleset requires a check named `test`. The matrix reports one
+  # check per engine, so this one passes only when every engine did.
   test:
     needs: databases
     if: always()
@@ -125,7 +129,8 @@ jobs:
   helm:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # yamllint disable-line rule:line-length
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       # yamllint disable-line rule:line-length
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e  # v5.1.0
       - name: Lint and render each database
@@ -133,17 +138,48 @@ jobs:
           chart=deploy/helm/nitpick-server
           for bundled in postgres mysql; do
             for replicas in 1 3; do
-              helm lint "$chart" --set "database.bundled=$bundled" --set "replicaCount=$replicas"
-              helm template r "$chart" --set "database.bundled=$bundled" --set "replicaCount=$replicas" > "$RUNNER_TEMP/$bundled-$replicas.yaml"
-              grep -q "replicas: $replicas" "$RUNNER_TEMP/$bundled-$replicas.yaml"
-              grep -q "kind: StatefulSet" "$RUNNER_TEMP/$bundled-$replicas.yaml"
+              set=(--set "database.bundled=$bundled"
+                   --set "replicaCount=$replicas")
+              out="$RUNNER_TEMP/$bundled-$replicas.yaml"
+              helm lint "$chart" "${set[@]}"
+              helm template r "$chart" "${set[@]}" > "$out"
+              grep -q "replicas: $replicas" "$out"
+              grep -q "kind: StatefulSet" "$out"
             done
           done
-          ext=(--set database.bundled=none --set externalDatabase.url=postgres://u:p@db.example:5432/nitpick)
+          url=postgres://u:p@db.example:5432/nitpick
+          ext=(--set database.bundled=none --set "externalDatabase.url=$url")
           helm lint "$chart" "${ext[@]}"
           helm template r "$chart" "${ext[@]}" > "$RUNNER_TEMP/none.yaml"
           if grep -q "kind: StatefulSet" "$RUNNER_TEMP/none.yaml"; then
             echo "database.bundled=none still renders a database" >&2
+            exit 1
+          fi
+      # A changed database password restarts the server pods only if the
+      # Deployment carries a checksum of the Secret the chart generated.
+      - name: Restart pods when the generated database password changes
+        run: |
+          chart=deploy/helm/nitpick-server
+          key=checksum/database-password
+          url=postgres://u:p@db.example:5432/nitpick
+          render() { helm template r "$chart" "$@"; }
+          # The password is new at every render, so a checksum that follows
+          # it differs between two renders. One that hashed something fixed,
+          # such as the Secret's name, would not.
+          first=$(render | grep "$key")
+          second=$(render | grep "$key")
+          if [ -z "$first" ] || [ "$first" = "$second" ]; then
+            echo "$key is missing or does not follow the password" >&2
+            exit 1
+          fi
+          # A Secret the operator keeps is not the chart's to hash.
+          if render --set database.existingSecret=mine | grep -q "$key"; then
+            echo "$key hashes a Secret the chart does not render" >&2
+            exit 1
+          fi
+          none=(--set database.bundled=none --set "externalDatabase.url=$url")
+          if render "${none[@]}" | grep -q "$key"; then
+            echo "$key is set with no bundled database" >&2
             exit 1
           fi
       # Each refusal must be a refusal: a chart that renders for a setting that
@@ -180,23 +216,27 @@ jobs:
           --health-interval 5s --health-timeout 5s --health-retries 12
     env:
       NITPICK_REQUIRE_DATABASES: '1'
-      NITPICK_TEST_POSTGRES_URL: postgres://postgres:dev@127.0.0.1:5432/postgres?sslmode=disable
+      NITPICK_TEST_POSTGRES_URL: >-
+        postgres://postgres:dev@127.0.0.1:5432/postgres?sslmode=disable
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      # yamllint disable-line rule:line-length
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      # yamllint disable-line rule:line-length
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
         with:
           node-version: '24'
           cache: npm
           cache-dependency-path: ui/package-lock.json
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      # yamllint disable-line rule:line-length
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
           go-version-file: go.mod
       # --ignore-scripts: no package's install script runs on the runner.
       - name: Install
         run: npm ci --ignore-scripts --no-audit --no-fund
         working-directory: ui
-      # What ships to the browser. .npmrc turns the audit off for a plain install,
-      # which would otherwise add a network call to every build.
+      # What ships to the browser. .npmrc turns the audit off for a plain
+      # install, which would otherwise add a network call to every build.
       - name: Audit what the browser runs
         run: npm audit --omit=dev --audit-level=high
         working-directory: ui
@@ -215,7 +255,8 @@ jobs:
       - name: Embed the build and serve it
         run: |
           go run ./internal/server/uibuild
-          go test -race -run 'TestTheBuiltUI' ./internal/server/ -v | tee "$RUNNER_TEMP/ui-test.log"
+          go test -race -run 'TestTheBuiltUI' ./internal/server/ -v \
+            | tee "$RUNNER_TEMP/ui-test.log"
           if grep -q -- '--- SKIP' "$RUNNER_TEMP/ui-test.log"; then
             echo "a UI test skipped although the build exists" >&2
             exit 1
@@ -226,15 +267,18 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # yamllint disable-line rule:line-length
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           fetch-depth: 0
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      # yamllint disable-line rule:line-length
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
           go-version: stable
       - name: Build binaries
         run: make dist
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      # yamllint disable-line rule:line-length
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: nitpick-binaries
           path: dist/
@@ -243,12 +287,14 @@ jobs:
   lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # yamllint disable-line rule:line-length
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           fetch-depth: 0
       # go.mod's toolchain, for the reason the test job pins it: golangci-lint
       # 2.8.0 cannot read a newer Go's export data.
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      # yamllint disable-line rule:line-length
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
           go-version-file: go.mod
       # Built with the repository's own toolchain: a prebuilt golangci-lint
@@ -265,12 +311,14 @@ jobs:
       # shells.
       - name: Shellcheck the install script
         run: shellcheck -s sh website/install.sh
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      # yamllint disable-line rule:line-length
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
         with:
           node-version: '24'
       - name: Install ESLint
         run: |
-          npm install --prefix "$RUNNER_TEMP/nitpick-node" --no-audit --no-fund eslint@10.8.0
+          npm install --prefix "$RUNNER_TEMP/nitpick-node" \
+            --no-audit --no-fund eslint@10.8.0
           echo "$RUNNER_TEMP/nitpick-node/node_modules/.bin" >> "$GITHUB_PATH"
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
@@ -284,39 +332,54 @@ jobs:
         run: go run ./cmd/nitpick repo-standards -check
       - name: Report engineering coverage
         env:
-          POLICY_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: go run ./cmd/nitpick repo-standards -profile engineering -no-model -base "$POLICY_BASE"
+          POLICY_BASE: >-
+            ${{ github.event.pull_request.base.sha ||
+            github.event.before }}
+        run: >-
+          go run ./cmd/nitpick repo-standards -profile engineering -no-model
+          -base "$POLICY_BASE"
 
   language-standards:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      # yamllint disable-line rule:line-length
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      # yamllint disable-line rule:line-length
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
           go-version-file: go.mod
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      # yamllint disable-line rule:line-length
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
         with:
           node-version: '24'
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v6.3.0
+      # yamllint disable-line rule:line-length
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v6.3.0
         with:
           python-version: "3.12"
       - name: Install language linters
-        run: ./scripts/install-language-linters.sh "$RUNNER_TEMP/nitpick-language-tools"
+        run: >-
+          ./scripts/install-language-linters.sh
+          "$RUNNER_TEMP/nitpick-language-tools"
       - name: Verify conventions with real linters
         env:
           NITPICK_REQUIRE_LANGUAGE_LINTERS: '1'
-        run: go test ./internal/linters -run '^TestLanguageConvention' -count=1 -v
+        run: >-
+          go test ./internal/linters -run '^TestLanguageConvention' -count=1
+          -v
 
   # The documentation site builds in strict mode, so a broken link in the
   # README or docs/ fails the pull request rather than the deploy.
   docs:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      # yamllint disable-line rule:line-length
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      # yamllint disable-line rule:line-length
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.12"
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      # yamllint disable-line rule:line-length
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
           go-version-file: go.mod
       - run: pip install mkdocs-material==9.7.6

@@ -1,6 +1,6 @@
 ---
-# A nitpick server, with the notary, on this machine, and the Postgres it keeps its
-# state in. From this directory:
+# A nitpick server, with the notary, on this machine, and the Postgres it keeps
+# its state in. From this directory:
 #
 #   cp .env.example .env     # then put token hashes in it (see the file)
 #   docker compose up -d --build
@@ -41,7 +41,8 @@ services:
     ports:
       - "127.0.0.1:${NOTARY_PORT:-8484}:8484"
     environment:
-      NITPICK_DATABASE_URL: postgres://nitpick:${NITPICK_DB_PASSWORD}@database:5432/nitpick?sslmode=disable
+      NITPICK_DATABASE_URL: >-
+        postgres://nitpick:${NITPICK_DB_PASSWORD}@database:5432/nitpick?sslmode=disable
       NITPICK_NOTARY_TOKENS: ${NITPICK_NOTARY_TOKENS:?set it in .env}
       # NITPICK_SERVER_CONFIG: /etc/nitpick/server.yaml
     # Optional: sign-in for the hub. Create server.yaml next to this file (see

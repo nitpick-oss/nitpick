@@ -38,6 +38,9 @@ spec:
         {{- if and (not .Values.scimExistingSecret) .Values.scimTokens }}
         checksum/scim-tokens: {{ include (print $.Template.BasePath "/scim-secret.yaml") . | sha256sum }}
         {{- end }}
+        {{- if and (ne .Values.database.bundled "none") (not .Values.database.existingSecret) }}
+        checksum/database-password: {{ include (print $.Template.BasePath "/database-secret.yaml") . | sha256sum }}
+        {{- end }}
         {{- if and .Values.externalDatabase.url (not .Values.externalDatabase.existingSecret) }}
         checksum/database-url: {{ include (print $.Template.BasePath "/database-url-secret.yaml") . | sha256sum }}
         {{- end }}
