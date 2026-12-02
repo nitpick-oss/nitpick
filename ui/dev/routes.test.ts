@@ -66,11 +66,15 @@ describe('the numbered lists', () => {
   const mock = createMock(NOW)
 
   it('page the rows and say how many there are', () => {
-    const third = get(mock, '/v1/insights/findings?page=3&page_size=10') as Paged<FindingRow>
-    expect(third).toMatchObject({ total: 23, page: 3, page_size: 10, pages: 3 })
-    expect(third.items).toHaveLength(3)
-    const all = [1, 2, 3].flatMap((n) => (get(mock, `/v1/insights/findings?page=${n}&page_size=10`) as Paged<FindingRow>).items)
-    expect(new Set(all.map((r) => `${r.path}:${r.line}:${r.at}`)).size).toBe(23) // each row once
+    const total = (get(mock, '/v1/insights/findings?page_size=100') as Paged<FindingRow>).total
+    const pages = Math.ceil(total / 10)
+    expect(pages).toBeGreaterThan(2) // more than two pages, so the last is a real page
+    const last = get(mock, `/v1/insights/findings?page=${pages}&page_size=10`) as Paged<FindingRow>
+    expect(last).toMatchObject({ total, page: pages, page_size: 10, pages })
+    expect(last.items).toHaveLength(total - (pages - 1) * 10)
+    const all = Array.from({ length: pages }, (_, k) => (get(mock, `/v1/insights/findings?page=${k + 1}&page_size=10`) as Paged<FindingRow>).items).flat()
+    expect(all).toHaveLength(total)
+    expect(new Set(all.map((r) => `${r.path}:${r.line}:${r.at}`)).size).toBe(total) // each row once
   })
 
   it('order by the field named, worst first for severity, and leave a field it does not know alone', () => {
@@ -333,8 +337,10 @@ describe('a finding and the review it came from', () => {
     const mock = createMock(NOW)
     const rows = (get(mock, '/v1/insights/findings?page_size=100') as Paged<FindingRow>).items
     const reviews = (get(mock, '/v1/reviews?page_size=100') as Paged<ReviewRow>).items
-    expect(reviews.length).toBeGreaterThan(8)
-    expect(new Set(rows.map((f) => f.review_id)).size).toBe(reviews.length)
+    const withFindings = reviews.filter((r) => r.findings > 0)
+    expect(withFindings.length).toBeGreaterThan(5)
+    expect(withFindings.length).toBeLessThan(reviews.length) // a review with none is in the set, and must not be named by one
+    expect(new Set(rows.map((f) => f.review_id))).toEqual(new Set(withFindings.map((r) => r.id)))
   })
 
   it('name a pull request the way the client posts it, for the links built from it', () => {
@@ -434,5 +440,21 @@ describe('a review row and its detail', () => {
       expect(view.findings, r.id).toHaveLength(r.findings)
       if (view.result === 'clean') expect(view.findings, `${r.id} is clean`).toHaveLength(0)
     }
+  })
+
+  // The count is not enough. A review whose page holds the right number of another review's
+  // findings would show links to the wrong pull request on every row.
+  it('hold only findings that belong to the review, with its repository, pull request and commit', () => {
+    const mock = createMock(NOW)
+    const rows = (get(mock, '/v1/reviews?page_size=100') as Paged<ReviewRow>).items
+    let checked = 0
+    for (const r of rows) {
+      const view = get(mock, `/v1/reviews/${r.id}`) as { findings: (FindingRow | { path: string })[] }
+      for (const f of view.findings as FindingRow[]) {
+        checked++
+        expect([f.review_id, f.repo, f.ref, f.commit], `${r.id}: ${f.path}`).toEqual([r.id, r.repo, r.ref, r.commit])
+      }
+    }
+    expect(checked).toBeGreaterThan(0) // Rule 10: a loop over nothing proves nothing
   })
 })

@@ -71,24 +71,29 @@ export function build(now: number) {
     worst: severities[i % severities.length],
     withheld: i % 4 === 0 ? 1 : 0, // only says which reviews dropped something; the count is set below
   }))
-  // A finding names the review it came from, so its repository, pull request and commit are that review's.
-  const findings: FindingRow[] = Array.from({ length: 23 }, (_, i) => {
-    const review = reviews[i % reviews.length]
-    return {
-      path: files[i % files.length],
-      line: 5 + ((i * 7) % 90),
-      severity: severities[i % severities.length],
-      class: classes[i % classes.length],
-      category: ['correctness', 'security', 'design', 'style'][i % 4],
-      title: titles[i % titles.length],
-      rationale: 'The value is written without a lock, so two goroutines can corrupt it.',
-      repo: review.repo,
-      review_id: review.id,
-      ref: review.ref,
-      commit: review.commit,
-      at: ago(i * 5 * HOUR),
-    }
-  })
+  // A review's findings are generated from its own count, so each belongs to the review it names and
+  // the count in the list is the number the review's page holds. A finding takes its repository, pull
+  // request and commit from that review, which is what the links built from it need.
+  let n = 0
+  const findings: FindingRow[] = reviews.flatMap((review) =>
+    Array.from({ length: review.findings }, () => {
+      const i = n++
+      return {
+        path: files[i % files.length],
+        line: 5 + ((i * 7) % 90),
+        severity: severities[i % severities.length],
+        class: classes[i % classes.length],
+        category: ['correctness', 'security', 'design', 'style'][i % 4],
+        title: titles[i % titles.length],
+        rationale: 'The value is written without a lock, so two goroutines can corrupt it.',
+        repo: review.repo,
+        review_id: review.id,
+        ref: review.ref,
+        commit: review.commit,
+        at: ago(i * 5 * HOUR),
+      }
+    }),
+  )
 
   // Findings a later check dropped, and the three ways a review can have them. The first that
   // dropped any lists a few, with one the check agreed was real and re-rated. The second has a
@@ -121,7 +126,7 @@ export function build(now: number) {
   for (const r of reviews) r.withheld = withheldCount(r.id)
   const reviewView = (r: ReviewRow): Review => {
     const listed = withheldOf(r.id).length
-    return { id: r.id, repo: r.repo, ref: r.ref, commit: r.commit, at: r.at, result: r.result, complete: r.complete, findings: findings.slice(0, r.findings), truncated: 0, withheld: r.withheld, withheld_listed: listed || undefined, source: 'github-action' }
+    return { id: r.id, repo: r.repo, ref: r.ref, commit: r.commit, at: r.at, result: r.result, complete: r.complete, findings: findings.filter((x) => x.review_id === r.id), truncated: 0, withheld: r.withheld, withheld_listed: listed || undefined, source: 'github-action' }
   }
 
   const hotspots: Hotspot[] = files.map((path, i) => ({
