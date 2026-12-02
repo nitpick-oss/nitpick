@@ -414,3 +414,38 @@ func TestAnAcceptThatIsQuotedOrFencedIsADraftRequestAndNeverAnAcceptance(t *test
 		}
 	}
 }
+
+// The learn workflow holds contents: write, and the binary is the gate that holds: a missing or
+// misspelled variable leaves it answering every kind with nothing failing, so the step that
+// runs it is checked for the value the parser's own kind carries.
+func TestTheLearnWorkflowRestrictsTheBinaryToAcceptingALearning(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", "nitpick-learn.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wf struct {
+		Jobs map[string]struct {
+			Steps []struct {
+				Uses string            `yaml:"uses"`
+				Env  map[string]string `yaml:"env"`
+			} `yaml:"steps"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal(raw, &wf); err != nil {
+		t.Fatal(err)
+	}
+
+	runs := 0
+	for _, step := range wf.Jobs["learn"].Steps {
+		if step.Uses != "./" {
+			continue
+		}
+		runs++
+		if got := step.Env["NITPICK_RESPOND_ONLY"]; got != string(KindAcceptLearning) {
+			t.Errorf("NITPICK_RESPOND_ONLY = %q, want %q on the step that runs the binary", got, KindAcceptLearning)
+		}
+	}
+	if runs != 1 {
+		t.Errorf("%d steps run the binary, want 1: the check has nothing to hold", runs)
+	}
+}
