@@ -176,11 +176,30 @@ func Command(body, mention string) (Kind, string, bool) {
 	case mentionOK && slashOK && spans.contain(mentionAt):
 		return classify(slashRest, gapOf(slashRest))
 	case mentionOK && (!slashOK || mentionAt <= slashAt):
-		return classify(mentionRest, mentionGap)
+		kind, text, ok := classify(mentionRest, mentionGap)
+		if kind == KindAcceptLearning && quotedOrFenced(body, len(body)-len(mentionRest), spans) {
+			// Someone replying to a maintainer's accept quotes it. A mention on a quoted line
+			// is the quoter repeating the words, and accepting writes to the repository, so it
+			// is read as a draft request, which writes nothing.
+			kind = KindLearn
+		}
+		return kind, text, ok
 	case slashOK:
 		return classify(slashRest, gapOf(slashRest))
 	}
 	return "", "", false
+}
+
+// quotedOrFenced reports whether the mention that ends at end sits on a quoted line or inside a
+// fenced block.
+func quotedOrFenced(body string, end int, spans fenceSpans) bool {
+	// The last byte of the mention. The match starts at the whitespace before it, which is the
+	// line break after a fence that closed on the line above.
+	if spans.contain(end - 1) {
+		return true
+	}
+	start := strings.LastIndexByte(body[:end], '\n') + 1
+	return strings.HasPrefix(strings.TrimLeft(body[start:], " \t"), ">")
 }
 
 // gapOf is the whitespace between a trigger and the word after it.

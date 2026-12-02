@@ -12,6 +12,7 @@ import (
 	"github.com/nitpick-oss/nitpick/internal/config"
 	"github.com/nitpick-oss/nitpick/internal/converse"
 	"github.com/nitpick-oss/nitpick/internal/learnings"
+	"github.com/nitpick-oss/nitpick/internal/security"
 	"github.com/nitpick-oss/nitpick/internal/vcs"
 )
 
@@ -82,9 +83,9 @@ func runAcceptLearning(ctx context.Context, gh acceptForge, policy *config.Confi
 	if err != nil {
 		return false, err
 	}
-	if !learn.AllowSelfAccept && strings.EqualFold(pr.Author, ev.Author) {
+	if learn.RequireOtherAccepter && strings.EqualFold(pr.Author, ev.Author) {
 		return say(fmt.Sprintf("@%s a learning drafted on your own change is accepted by someone else, "+
-			"since it changes what I say about later changes. An operator can allow it with `review.learnings.allow_self_accept`.", ev.Author))
+			"in this repository. `review.learnings.require_other_accepter` is on.", ev.Author))
 	}
 
 	repository := ref.Owner + "/" + ref.Repo
@@ -95,9 +96,14 @@ func runAcceptLearning(ctx context.Context, gh acceptForge, policy *config.Confi
 	if !found {
 		return say("No draft in this thread has that hash. Copy it from the draft you read.")
 	}
-	if err := verifyDraftAgainstForge(draft, target, ev, mention); err != nil {
+	replier, err := verifyDraftAgainstForge(draft, target, ev, ref, mention)
+	if err != nil {
 		log.Info("a draft did not match the forge", "comment", ev.CommentID, "error", err)
 		return say("Nothing was proposed: " + err.Error() + ". Ask for a new draft.")
+	}
+	if learn.RequireOtherAccepter && strings.EqualFold(replier, ev.Author) {
+		return say(fmt.Sprintf("@%s someone other than the person who asked for this learning accepts it "+
+			"in this repository. `review.learnings.require_other_accepter` is on.", ev.Author))
 	}
 
 	entry, err := learnings.Accept(ctx, draft, typed, func(context.Context, string) (string, error) {
@@ -207,40 +213,49 @@ func isThatComment(body, rendered, bot string) bool {
 	return strings.TrimSpace(rest) == ""
 }
 
-// verifyDraftAgainstForge compares what the draft claims with what the thread says.
-func verifyDraftAgainstForge(d learnings.Draft, target *replyTarget, ev *converse.Event, mention string) error {
+// verifyDraftAgainstForge compares what the draft claims with what the thread says, and returns
+// the login of the person whose reply it was drafted from. The hidden fields a person cannot read
+// off the comment, the citation and the rationale, are rebuilt and compared too. The evidence
+// date and the revision cannot be rebuilt, and the pull request that adds the entry shows them.
+func verifyDraftAgainstForge(d learnings.Draft, target *replyTarget, ev *converse.Event, ref vcs.Ref, mention string) (string, error) {
 	e := d.Entry
 	if got := config.Class(vcs.ClassOf(target.root.Body)); got == "" || e.Classes[0] != got {
-		return errors.New("the finding's class is not the draft's")
+		return "", errors.New("the finding's class is not the draft's")
 	}
 	if ev.Path == "" || e.Paths[0] != ev.Path {
-		return errors.New("the thread's file is not the draft's")
+		return "", errors.New("the thread's file is not the draft's")
 	}
 	m := replySourcePattern.FindStringSubmatch(e.SourceURL)
 	if m == nil {
-		return errors.New("the draft does not cite the reply it came from")
+		return "", errors.New("the draft does not cite the reply it came from")
 	}
 	id, err := strconv.ParseInt(m[1], 10, 64)
 	if err != nil {
-		return errors.New("the draft does not cite the reply it came from")
+		return "", errors.New("the draft does not cite the reply it came from")
+	}
+	if e.SourceURL != replySourceURL(ref, id) {
+		return "", errors.New("the draft's citation is not this pull request's")
 	}
 	for _, c := range target.thread {
 		if c.ID != id {
 			continue
 		}
 		if c.Own {
-			return errors.New("the reply the draft cites is not a person's")
+			return "", errors.New("the reply the draft cites is not a person's")
 		}
 		// A comment with no command has no text, and parseLearn accepts only a "learn
 		// convention" or "learn false-positive" request, so any other cited comment fails there.
 		_, text, _ := converse.Command(c.Body, mention)
 		request, err := parseLearn(text)
 		if err != nil || request.classification != e.Classification {
-			return errors.New("the reply the draft cites does not ask for the draft's classification")
+			return "", errors.New("the reply the draft cites does not ask for the draft's classification")
 		}
-		return nil
+		if e.Rationale != security.RedactSecrets(request.reason) {
+			return "", errors.New("the draft's rationale is not the reply's")
+		}
+		return c.Author, nil
 	}
-	return errors.New("the reply the draft cites is not in this thread")
+	return "", errors.New("the reply the draft cites is not in this thread")
 }
 
 // manifestPullRequestBody says what the pull request does, for whom, and from what.

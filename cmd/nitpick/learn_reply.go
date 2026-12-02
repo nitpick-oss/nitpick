@@ -33,6 +33,12 @@ func plain(text string) string {
 // has to see what the entry would quiet, and the finding is the reviewer's own text.
 const maxFindingQuote = 1200
 
+// replySourceURL is the citation for a reply. The accept step builds it again and compares, so it
+// is one function.
+func replySourceURL(ref vcs.Ref, replyID int64) string {
+	return fmt.Sprintf("https://github.com/%s/%s/pull/%d#discussion_r%d", ref.Owner, ref.Repo, ref.Number, replyID)
+}
+
 // learnRequest is what a person typed after the verb: a classification and the reason.
 type learnRequest struct {
 	classification string
@@ -109,7 +115,7 @@ func runLearn(ctx context.Context, gh learnForge, policy *config.Config, ref vcs
 		Repository:     ref.Owner + "/" + ref.Repo,
 		Path:           ev.Path,
 		Class:          class,
-		SourceURL:      fmt.Sprintf("https://github.com/%s/%s/pull/%d#discussion_r%d", ref.Owner, ref.Repo, ref.Number, ev.CommentID),
+		SourceURL:      replySourceURL(ref, ev.CommentID),
 		SourceRevision: pr.HeadSHA,
 		EvidenceDate:   time.Now().UTC().Format("2006-01-02"),
 		ReplyID:        ev.CommentID,
@@ -121,12 +127,30 @@ func runLearn(ctx context.Context, gh learnForge, policy *config.Config, ref vcs
 		log.Info("a learning was not drafted", "comment", ev.CommentID, "error", err)
 		return say("Nothing was drafted: " + err.Error() + ".")
 	}
+	if alreadyDrafted(target, draft.Entry.ID, ref) {
+		return say("A draft for this reply is already in this thread.")
+	}
 	carrier, err := learnings.EncodeDraft(draft)
 	if err != nil {
 		return say("Nothing was drafted: " + err.Error() + ".")
 	}
 	_, err = say(draftComment(draft, target.root.Body, carrier))
 	return err == nil, err
+}
+
+// alreadyDrafted reports whether the reviewer already posted a draft with this id in the thread.
+// The id comes from the reply, so asking twice would post two drafts with one hash, and accept
+// refuses to choose between them.
+func alreadyDrafted(target *replyTarget, id string, ref vcs.Ref) bool {
+	for _, c := range target.thread {
+		if !c.Own {
+			continue
+		}
+		if d, err := learnings.DecodeDraft(c.Body, ref.Owner+"/"+ref.Repo); err == nil && d.Entry.ID == id {
+			return true
+		}
+	}
+	return false
 }
 
 // draftComment shows a person everything the entry would do before they accept it: what it

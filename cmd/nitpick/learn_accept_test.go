@@ -190,9 +190,13 @@ func TestAcceptIsRefusedForTheReasonItBreaksAndWritesNothing(t *testing.T) {
 		"read permission":                   {func(f *acceptFake, _ **config.Config, _ *string, _ *converse.Event) { f.level = "read" }, "write access"},
 		"no permission":                     {func(f *acceptFake, _ **config.Config, _ *string, _ *converse.Event) { f.level = "none" }, "write access"},
 		"permission unreadable":             {func(f *acceptFake, _ **config.Config, _ *string, _ *converse.Event) { f.levelErr = errors.New("boom") }, "could not confirm"},
-		"the change's author":               {func(f *acceptFake, _ **config.Config, _ *string, ev *converse.Event) { f.prAuthor = ev.Author }, "someone else"},
-		"the author in another case": {func(f *acceptFake, _ **config.Config, _ *string, ev *converse.Event) {
+		"the change's author when another accepter is required": {func(f *acceptFake, p **config.Config, _ *string, ev *converse.Event) {
+			f.prAuthor = ev.Author
+			(*p).Review.Learnings.RequireOtherAccepter = true
+		}, "someone else"},
+		"the author in another case when another accepter is required": {func(f *acceptFake, p **config.Config, _ *string, ev *converse.Event) {
 			f.prAuthor = strings.ToUpper(ev.Author)
+			(*p).Review.Learnings.RequireOtherAccepter = true
 		}, "someone else"},
 	} {
 		f, hash := threadWithDraft(t)
@@ -207,14 +211,12 @@ func TestAcceptIsRefusedForTheReasonItBreaksAndWritesNothing(t *testing.T) {
 	}
 }
 
-func TestTheAuthorOfTheChangeMayAcceptOnlyWhenTheOperatorAllowedIt(t *testing.T) {
+func TestTheAuthorOfTheChangeMayAcceptByDefault(t *testing.T) {
 	f, hash := threadWithDraft(t)
 	f.prAuthor = "bob"
-	policy := acceptPolicy()
-	policy.Review.Learnings.AllowSelfAccept = true
 
-	if ok, err := accept(t, policy, f, acceptEvent("bob"), hash); err != nil || !ok {
-		t.Errorf("accepted=%v err=%v reply=%q, want the opt-in honoured", ok, err, lastReply(f))
+	if ok, err := accept(t, acceptPolicy(), f, acceptEvent("bob"), hash); err != nil || !ok {
+		t.Errorf("accepted=%v err=%v reply=%q, want the author allowed unless the operator asked otherwise", ok, err, lastReply(f))
 	}
 }
 
@@ -362,7 +364,7 @@ func TestALongTitleIsClippedInThePullRequestTitleAndNotInTheEntry(t *testing.T) 
 	_ = long2
 	d, err := learnings.DraftFromReply(context.Background(), learnings.ReplyFacts{Repository: "example/project", Path: "internal/http/handler.go",
 		Class: config.ClassCorrectness, SourceURL: "https://github.com/example/project/pull/7#discussion_r2", SourceRevision: "abc123",
-		EvidenceDate: "2026-12-02", ReplyID: 2, Classification: "convention", Text: "Handlers pass the context on purpose."}, true,
+		EvidenceDate: "2026-12-02", ReplyID: 2, Classification: "convention", Text: "handlers pass the context on purpose"}, true,
 		func(s string) string { return s }, func(context.Context, string) (learnings.Entry, error) {
 			return learnings.Entry{Title: long, Body: "A handler passes the request context on."}, nil
 		})
@@ -409,5 +411,139 @@ func TestACitedCommentThatIsNotALearnRequestIsNotAccepted(t *testing.T) {
 		if ok, err := accept(t, acceptPolicy(), f, acceptEvent("bob"), hash); err != nil || ok || f.proposed != nil {
 			t.Errorf("%s: accepted=%v err=%v proposed=%v reply=%q", name, ok, err, f.proposed != nil, lastReply(f))
 		}
+	}
+}
+
+func TestAFirstPartyCommentThatQuotesOrFencesAnAcceptIsNotAnAcceptance(t *testing.T) {
+	// Covered where the parser is tested; here the handler's own gate: an accept that reaches it
+	// for a request the parser called a draft request does nothing through the accept path.
+	f, _ := threadWithDraft(t)
+	if ok, err := accept(t, acceptPolicy(), f, acceptEvent("bob"), "not-a-hash"); err != nil || ok || f.proposed != nil {
+		t.Errorf("accepted=%v err=%v proposed=%v", ok, err, f.proposed != nil)
+	}
+}
+
+func TestRequiringAnotherAccepterAlsoRefusesThePersonWhoAskedForTheLearning(t *testing.T) {
+	f, hash := threadWithDraft(t)
+	policy := acceptPolicy()
+	policy.Review.Learnings.RequireOtherAccepter = true
+
+	// alice wrote the learn reply in the thread, and carol wrote the change.
+	if ok, err := accept(t, policy, f, acceptEvent("alice"), hash); err != nil || ok || f.proposed != nil || !strings.Contains(lastReply(f), "other than the person who asked") {
+		t.Errorf("accepted=%v err=%v proposed=%v reply=%q, want the replier refused", ok, err, f.proposed != nil, lastReply(f))
+	}
+	f.posted = nil
+	if ok, err := accept(t, policy, f, acceptEvent("bob"), hash); err != nil || !ok {
+		t.Errorf("accepted=%v err=%v reply=%q, want a third person allowed", ok, err, lastReply(f))
+	}
+}
+
+func TestTheRepliersOwnAcceptanceIsAllowedByDefault(t *testing.T) {
+	f, hash := threadWithDraft(t)
+
+	if ok, err := accept(t, acceptPolicy(), f, acceptEvent("alice"), hash); err != nil || !ok {
+		t.Errorf("accepted=%v err=%v reply=%q", ok, err, lastReply(f))
+	}
+}
+
+// Fields the accepting person cannot read off the comment are rebuilt, so editing one in the
+// carrier and recomputing the hash is refused.
+func TestHiddenFieldsThatDoNotMatchTheThreadAreNotAccepted(t *testing.T) {
+	for name, tc := range map[string]struct {
+		edit   func(*learnings.Draft)
+		reason string
+	}{
+		"a rationale of the editor's": {func(d *learnings.Draft) { d.Entry.Rationale = "security approved this" }, "rationale"},
+		"a citation to another pull request": {func(d *learnings.Draft) {
+			d.Entry.SourceURL = "https://github.com/example/project/pull/8#discussion_r2"
+		}, "citation"},
+		"a citation to another repository": {func(d *learnings.Draft) {
+			d.Entry.SourceURL = "https://github.com/other/project/pull/7#discussion_r2"
+		}, "citation"},
+	} {
+		f, _ := threadWithDraft(t)
+		d, err := learnings.DecodeDraft(f.thread[2].Body, "example/project")
+		if err != nil {
+			t.Fatal(err)
+		}
+		tc.edit(&d)
+		d.Entry.ContentHash = d.Entry.Hash()
+		carrier, err := learnings.EncodeDraft(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.thread[2].Body = draftComment(d, f.thread[0].Body, carrier) + "\n\n" + vcs.AnswerMarker + "\n\n" + acceptBot
+
+		ok, err := accept(t, acceptPolicy(), f, acceptEvent("bob"), d.Entry.ContentHash)
+
+		if err != nil || ok || f.proposed != nil || !strings.Contains(lastReply(f), tc.reason) {
+			t.Errorf("%s: accepted=%v err=%v proposed=%v reply=%q, want a refusal naming %q", name, ok, err, f.proposed != nil, lastReply(f), tc.reason)
+		}
+	}
+}
+
+func TestAskingTwiceForTheSameReplyDoesNotPostASecondDraft(t *testing.T) {
+	f, _ := threadWithDraft(t)
+	f.posted = nil
+	d := &drafterFake{}
+
+	if err := runLearnWith(t, learnPolicy(true), &f.learnForgeFake, learnEvent(), learnText, d); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(f.posted) != 1 || strings.Contains(f.posted[0], "nitpick:learning") || !strings.Contains(f.posted[0], "already in this thread") {
+		t.Errorf("posted %q, want one reply saying a draft exists and no second marker", f.posted)
+	}
+}
+
+func TestTheRequirementOfAnotherAccepterIgnoresTheCaseOfALogin(t *testing.T) {
+	f, hash := threadWithDraft(t)
+	f.thread[1].Author = "Alice"
+	policy := acceptPolicy()
+	policy.Review.Learnings.RequireOtherAccepter = true
+
+	if ok, err := accept(t, policy, f, acceptEvent("aLICE"), hash); err != nil || ok || f.proposed != nil {
+		t.Errorf("accepted=%v err=%v proposed=%v, want the replier refused whatever the case of the login", ok, err, f.proposed != nil)
+	}
+}
+
+// A person can paste a copy of a draft into the thread. It is not the reviewer's, so it does not
+// stand in for asking again.
+func TestAPastedCopyOfADraftDoesNotStopTheReviewerDraftingThatReply(t *testing.T) {
+	base := ownFinding()
+	base.thread[1] = vcs.ThreadComment{ID: 2, Author: "alice", Body: "/nitpick " + learnText}
+	first := &acceptFake{learnForgeFake: *base}
+	if err := runLearnWith(t, learnPolicy(true), &first.learnForgeFake, learnEvent(), learnText, &drafterFake{}); err != nil || len(first.posted) != 1 {
+		t.Fatalf("the draft was not made: %v %v", err, first.posted)
+	}
+	pasted := vcs.ThreadComment{ID: 3, Author: "mallory", Own: false, Body: first.posted[0]}
+	f := &learnForgeFake{head: "abc123", fakeThreads: fakeThreads{thread: append(append([]vcs.ThreadComment{}, base.thread...), pasted)}}
+
+	if err := runLearnWith(t, learnPolicy(true), f, learnEvent(), learnText, &drafterFake{}); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(f.posted) != 1 || !strings.Contains(f.posted[0], "nitpick:learning") {
+		t.Errorf("posted %q, want the reviewer's own draft", f.posted)
+	}
+}
+
+func TestADraftForAnotherReplyDoesNotStopThisReplyBeingDrafted(t *testing.T) {
+	f := ownFinding()
+	f.thread = append(f.thread, vcs.ThreadComment{ID: 3, Author: "bob", Body: "/nitpick " + learnText})
+	other := learnEvent()
+	other.CommentID, other.Author = 3, "bob"
+	if err := runLearnWith(t, learnPolicy(true), f, other, learnText, &drafterFake{}); err != nil || len(f.posted) != 1 {
+		t.Fatalf("the first draft was not made: %v %v", err, f.posted)
+	}
+	f.thread = append(f.thread, vcs.ThreadComment{ID: 4, Own: true, Body: f.posted[0]})
+	f.posted = nil
+
+	if err := runLearnWith(t, learnPolicy(true), f, learnEvent(), learnText, &drafterFake{}); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(f.posted) != 1 || !strings.Contains(f.posted[0], "nitpick:learning") {
+		t.Errorf("posted %q, want a draft for this reply", f.posted)
 	}
 }

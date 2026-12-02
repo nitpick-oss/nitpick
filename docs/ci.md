@@ -117,8 +117,9 @@ are not learned from.
 `@nitpick-review learn accept <hash>`, written in the thread of that draft by someone with
 write access, opens a draft pull request that adds the entry to
 `.nitpick/learnings/manifest.json`, with the accepter as its approver. It runs in
-`nitpick-learn.yml`, the only workflow here that can write for this, and it is refused for the
-author of the pull request unless the operator sets `review.learnings.allow_self_accept`. Before
+`nitpick-learn.yml`, the only workflow here that can write for this. The author of the pull
+request may accept by default; an operator who wants a second person sets
+`review.learnings.require_other_accepter`. Before
 it writes, it checks that the draft comment is the one the reviewer posted and that the finding's
 class, the file and the reply's classification are the thread's. The entry is active when a
 person merges that pull request, so the default branch should require a review the App cannot

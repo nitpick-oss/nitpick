@@ -384,3 +384,33 @@ func TestTheLearnGateRefusesWhatItIsMeantToRefuse(t *testing.T) {
 		t.Error("an owner's acceptance was refused")
 	}
 }
+
+func TestAnAcceptThatIsQuotedOrFencedIsADraftRequestAndNeverAnAcceptance(t *testing.T) {
+	hash := strings.Repeat("a", 64)
+	for name, tc := range map[string]struct {
+		body string
+		want Kind
+	}{
+		"a quoted accept":              {"> " + config.DefaultMention + " learn accept " + hash + "\n\nno, do not", KindLearn},
+		"a quote with no space before": {">" + config.DefaultMention + " learn accept " + hash, ""},
+		"an indented quote":            {"  > " + config.DefaultMention + " learn accept " + hash, KindLearn},
+		"a quote on a later line":      {"I disagree.\n> " + config.DefaultMention + " learn accept " + hash, KindLearn},
+		"a fenced accept":              {"```\n" + config.DefaultMention + " learn accept " + hash + "\n```", KindLearn},
+		"a plain accept":               {config.DefaultMention + " learn accept " + hash, KindAcceptLearning},
+		"an accept after a quote":      {"> earlier text\n" + config.DefaultMention + " learn accept " + hash, KindAcceptLearning},
+		"an accept after a fence":      {"```\nlog\n```\n" + config.DefaultMention + " learn accept " + hash, KindAcceptLearning},
+		"an accept mid-sentence":       {"ok, " + config.DefaultMention + " learn accept " + hash, KindAcceptLearning},
+		"a quoted slash accept":        {"> /nitpick learn accept " + hash, ""},
+	} {
+		got, _, ok := Command(tc.body, config.DefaultMention)
+		if tc.want == "" {
+			if ok {
+				t.Errorf("%s: read as %q, want no command", name, got)
+			}
+			continue
+		}
+		if !ok || got != tc.want {
+			t.Errorf("%s: got (%q, %v), want %q", name, got, ok, tc.want)
+		}
+	}
+}

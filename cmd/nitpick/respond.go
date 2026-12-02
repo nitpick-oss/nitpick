@@ -24,6 +24,41 @@ import (
 // -event), works out what was asked, and either reviews the pull request
 // again, resolves the thread, or answers the question in the thread with
 // the change and the thread as context.
+// envRespondOnly names the one kind of request a workflow answers. The learn workflow sets it,
+// because it can write and its gate is looser than the parser.
+const envRespondOnly = "NITPICK_RESPOND_ONLY"
+
+// What settleRequest decided about a comment.
+const (
+	skipNone         = ""
+	skipNotAddressed = "not addressed"
+	skipOtherKind    = "other kind"
+)
+
+// settleRequest reads the request again against the mention the accepted policy names, and holds
+// a workflow that answers only one kind to that kind.
+//
+// The mention is the parser's origin, not a yes-or-no gate: the verb is read relative to it, so a
+// change setting `mention: please` turns a maintainer's "please fix all of these" into a fix that
+// writes to the repository. The first parse is a pre-filter that may over-match and now cannot
+// over-act. The restriction is checked on what this returns, so a mention the change chose cannot
+// turn an acceptance into another kind after the check.
+//
+// Unset, NITPICK_RESPOND_ONLY restricts nothing, as in the read-only workflows.
+func settleRequest(body string, fromFile bool, mention, policyMention string, kind converse.Kind, text string) (converse.Kind, string, string, string) {
+	if fromFile && policyMention != mention {
+		k, t, ok := converse.Command(body, policyMention)
+		if !ok {
+			return kind, text, mention, skipNotAddressed
+		}
+		kind, text, mention = k, t, policyMention
+	}
+	if only := os.Getenv(envRespondOnly); only != "" && string(kind) != only {
+		return kind, text, mention, skipOtherKind
+	}
+	return kind, text, mention, skipNone
+}
+
 func runRespond(ctx context.Context, args []string) error {
 	var (
 		f         reviewFlags
@@ -119,17 +154,19 @@ func runRespond(ctx context.Context, args []string) error {
 	// repository. The first parse above is a pre-filter that may over-match
 	// and now cannot over-act, and this costs no forge call, since the policy
 	// is already in hand.
-	if fromFile && policy.Review.Mention != mention {
-		kind, text, ok = converse.Command(ev.Body, policy.Review.Mention)
-		if !ok {
-			log.Info("the comment addresses the mention this change names, not the accepted one; nothing to do",
-				"comment", ev.CommentID)
-			return nil
-		}
-		// And the handle every message below quotes back. Telling somebody to
-		// retype the checkout's mention is telling them to retype the one this
-		// parser has just stopped accepting.
-		mention = policy.Review.Mention
+	// The mention comes back too: every message below quotes it, and telling somebody to retype
+	// the checkout's mention is telling them to retype the one this parser has just stopped
+	// accepting.
+	kind, text, mention, skip := settleRequest(ev.Body, fromFile, mention, policy.Review.Mention, kind, text)
+	switch skip {
+	case skipNotAddressed:
+		log.Info("the comment addresses the mention this change names, not the accepted one; nothing to do",
+			"comment", ev.CommentID)
+		return nil
+	case skipOtherKind:
+		log.Info("this workflow answers only one kind of request; nothing to do",
+			"kind", kind, "only", os.Getenv(envRespondOnly), "comment", ev.CommentID)
+		return nil
 	}
 
 	// Who is allowed to spend the repository's money by talking to the

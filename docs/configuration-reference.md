@@ -1815,11 +1815,6 @@ KnowledgeQuery is what gets embedded to retrieve against: "batch", the changed l
 integer, default `0`.
 KnowledgeTokens bounds the retrieved section, counted with its own framing. Zero is unbounded, which is what shipped: the section carries at most five entries and the ceiling below is what a measurement would tighten.
 
-### `review.learnings.allow_self_accept`
-
-boolean, default `false`.
-AllowSelfAccept lets the author of a pull request accept a learning drafted on it.
-
 ### `review.learnings.enabled`
 
 boolean, default `false`.
@@ -1839,6 +1834,11 @@ MaxTokens caps the complete rendered section. Zero selects the built-in cap of 2
 
 string, default `none`.
 Repository is the operator-authorized repository identity bound to each reference.
+
+### `review.learnings.require_other_accepter`
+
+boolean, default `false`.
+RequireOtherAccepter refuses an acceptance from the author of the pull request the learning was drafted on.
 
 ### `review.max_design_tasks`
 

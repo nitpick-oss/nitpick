@@ -5,9 +5,9 @@
 # The write is one file, the learnings manifest, opened as a draft pull request that a person
 # merges. internal/converse/gates_test.go keeps this condition and the parser in step.
 #
-# The respond workflow leaves out "learn accept" as it leaves out "fix", so a near miss such as
-# "learn accepted" starts this workflow and not that one. Its binary reads the comment again and
-# writes nothing for a comment that is not an acceptance.
+# The gate below is a substring match and sees less than the parser does, so it lets through a
+# comment that is a review, a fix or a draft request and mentions "learn accept". The binary is
+# the gate that holds: NITPICK_RESPOND_ONLY makes it do nothing for any kind but an acceptance.
 name: Learn
 
 on:
@@ -65,6 +65,8 @@ jobs:
           private-key: ${{ secrets.NITPICK_APP_PRIVATE_KEY }}
 
       - uses: ./
+        env:
+          NITPICK_RESPOND_ONLY: accept-learning
         with:
           app-installation-id: ${{ steps.app.outputs.installation-id }}
           app-private-key: ${{ secrets.NITPICK_APP_PRIVATE_KEY }}
