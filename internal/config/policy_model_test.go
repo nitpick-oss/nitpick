@@ -112,8 +112,8 @@ func TestALocalRunThatEditsTheConfigIsReviewedUnderTheCommittedModel(t *testing.
 	}
 }
 
-// Rule 10: a local run that does not touch the config is not substituted, and reads the file as
-// it is on disk, uncommitted edits to other files included.
+// Rule 10: a local run whose diff leaves the config alone returns no substitute, so the loaded
+// configuration stays in force.
 func TestALocalRunThatLeavesTheConfigAloneReadsTheCheckoutAsWritten(t *testing.T) {
 	root, cfg := loadAt(t, FileName, acceptedModels)
 	practiceGit(t, root, "init", "-q")
