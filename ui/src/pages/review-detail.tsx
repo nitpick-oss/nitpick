@@ -11,15 +11,17 @@ import { Badge } from '@/components/ui/badge'
 import { LinkButton } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
+import { ClearFilters, FilterSelect, SearchInput } from '@/components/data-table/toolbar'
 import { DataTable, type Column } from '@/components/data-table/data-table'
 import { Pagination, PAGE_SIZES } from '@/components/data-table/pagination'
 import { useApi } from '@/hooks/use-api'
+import { useListState } from '@/hooks/use-list-state'
 import { useSearchState } from '@/hooks/use-search-state'
 import { ApiError, type Paged } from '@/lib/api'
 import { formatDateTime } from '@/lib/format'
 import { carry } from '@/lib/scope'
-import { severityRank } from '@/lib/severity'
-import type { Review, WithheldFinding } from '@/lib/types'
+import { SEVERITIES } from '@/lib/severity'
+import type { Finding, FindingsPage, Review, WithheldFinding } from '@/lib/types'
 import { notPostedSummary, whyNotPosted } from '@/lib/withheld'
 
 export function reviewTitle(r: Review) {
@@ -67,7 +69,6 @@ export default function ReviewDetail() {
     )
   }
 
-  const findings = [...data.findings].sort((a, b) => severityRank(b.severity) - severityRank(a.severity))
   const listed = data.withheld_listed ?? 0
   return (
     <>
@@ -81,7 +82,7 @@ export default function ReviewDetail() {
       {!data.complete && (
         <Alert variant="destructive">
           <AlertTitle>This review stopped early</AlertTitle>
-          <AlertDescription>Its findings may be incomplete. {data.findings.length === 0 && 'No findings were reported before it stopped, which is not a clean result.'}</AlertDescription>
+          <AlertDescription>Its findings may be incomplete. {data.findings_total === 0 && 'No findings were reported before it stopped, which is not a clean result.'}</AlertDescription>
         </Alert>
       )}
       <Card size="sm">
@@ -97,7 +98,7 @@ export default function ReviewDetail() {
               </Fact>
             )}
             <Fact label="Findings">
-              {data.findings.length}
+              {data.findings_total}
               {data.truncated ? <span className="text-muted-foreground"> (and {data.truncated} more that were not kept)</span> : null}
             </Fact>
             {data.source && <Fact label="Posted by">{data.source}</Fact>}
@@ -110,33 +111,7 @@ export default function ReviewDetail() {
         </CardContent>
       </Card>
 
-      <h2 className="text-lg font-semibold tracking-tight">Findings</h2>
-      {findings.length === 0 ? (
-        <Card>
-          <EmptyState title={data.complete ? 'The review finished and reported no findings' : 'No findings were reported before the review stopped'} />
-        </Card>
-      ) : (
-        <ul className="space-y-3">
-          {findings.map((f, i) => (
-            <li key={`${f.path}:${f.line}:${i}`}>
-              <Card size="sm">
-                <CardContent className="space-y-2">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <SeverityBadge severity={f.severity} />
-                    {f.class && <Badge variant="outline" className="font-normal">{f.class}</Badge>}
-                    <code className="text-muted-foreground text-xs break-all">
-                      {f.path}
-                      {f.line ? `:${f.line}` : ''}
-                    </code>
-                  </div>
-                  <p className="font-medium">{f.title}</p>
-                  {f.rationale && <p className="text-muted-foreground max-w-3xl text-sm leading-relaxed whitespace-pre-wrap">{f.rationale}</p>}
-                </CardContent>
-              </Card>
-            </li>
-          ))}
-        </ul>
-      )}
+      <RaisedFindings review={data} />
 
       {listed > 0 && <NotPosted id={data.id} />}
     </>
@@ -154,17 +129,18 @@ function Fact({ label, children }: { label: string; children: React.ReactNode })
 
 type Dropped = WithheldFinding & { n: number }
 
-// The page is kept in the address, so a reload and a link to page 3 land where they should.
-const PAGING = { page_size: '20' }
+// The page is kept in the address, so a reload and a link to page 3 land where they should. It has
+// its own keys because the findings above it have the page and page_size of every other list.
+const PAGING = { np_page_size: '20' }
 
 /**
  * The findings the reviewer raised and a check dropped, a page at a time. There can be
  * many, so they are not part of the review the page loads, and each page is a request.
  */
 function NotPosted({ id }: { id: string }) {
-  const { get, set } = useSearchState(PAGING)
-  const page = Math.max(1, Math.floor(Number(get('page'))) || 1)
-  const size = PAGE_SIZES.includes(get('page_size')) ? Number(get('page_size')) : 20
+  const { get, set } = useSearchState(PAGING, 'np_page')
+  const page = Math.max(1, Math.floor(Number(get('np_page'))) || 1)
+  const size = PAGE_SIZES.includes(get('np_page_size')) ? Number(get('np_page_size')) : 20
   const { data, error, loading, reload } = useApi<Paged<WithheldFinding>>(`/v1/reviews/${encodeURIComponent(id)}/withheld`, { page, page_size: size })
 
   // A finding can be dropped twice and nothing in one says which is which, so a row is named
@@ -234,13 +210,155 @@ function NotPosted({ id }: { id: string }) {
               pageSize={data.page_size}
               pages={data.pages}
               total={data.total}
-              onPage={(p) => set({ page: String(p) }, { keepPage: true })}
-              onPageSize={(n) => set({ page_size: String(n) })}
+              onPage={(p) => set({ np_page: String(p) }, { keepPage: true })}
+              onPageSize={(n) => set({ np_page_size: String(n) })}
               position={position}
             />
           ))
         }
       />
+    </section>
+  )
+}
+
+const SORTS = ['severity', 'path', 'class']
+const ASC = ['path', 'class']
+const SETTLED = [
+  { value: 'true', label: 'Settled' },
+  { value: 'false', label: 'Not settled' },
+]
+
+/**
+ * The findings the review posted, a page at a time, narrowed and ordered by the address. A
+ * review can hold hundreds, so the page asks for twenty and says how many matched and how
+ * many exist, and each way of showing none says which one it is.
+ */
+function RaisedFindings({ review }: { review: Review }) {
+  const list = useListState('severity', 'desc', ASC, SORTS)
+  const severity = list.get('severity')
+  const cls = list.get('class')
+  const settled = list.get('settled')
+  const path = list.get('path')
+  const filtered = Boolean(list.q || severity || cls || settled || path)
+  // A review that reported nothing has nothing to ask for. The page says so from the count it
+  // already has, and does not draw a table over an answer it knows.
+  const none = review.findings_total === 0
+  const { data, error, loading, reload } = useApi<FindingsPage>(none ? null : `/v1/reviews/${encodeURIComponent(review.id)}/findings`, {
+    page: list.page,
+    page_size: list.pageSize,
+    sort: list.sort,
+    order: list.order,
+    q: list.q,
+    severity,
+    class: cls,
+    settled,
+    path,
+  })
+
+  const columns: Column<Finding & { n: number }>[] = [
+    { id: 'severity', header: 'Severity', sort: 'severity', required: true, cell: (f) => <SeverityBadge severity={f.severity} /> },
+    {
+      id: 'finding',
+      header: 'Finding',
+      required: true,
+      className: 'min-w-64 whitespace-normal',
+      cell: (f) => (
+        <div className="min-w-0 space-y-1">
+          <p className="font-medium">{f.title}</p>
+          {f.rationale && <p className="text-muted-foreground max-w-3xl text-sm leading-relaxed whitespace-pre-wrap">{f.rationale}</p>}
+          {f.unresolved && (
+            <p className="text-xs">
+              <Badge variant="outline" className="mr-1.5 font-normal">
+                Not settled
+              </Badge>
+              <span className="text-muted-foreground">{f.unresolved}</span>
+            </p>
+          )}
+        </div>
+      ),
+    },
+    {
+      id: 'path',
+      header: 'File',
+      sort: 'path',
+      className: 'max-w-64',
+      cell: (f) => (
+        <code className="text-muted-foreground text-xs break-all whitespace-normal">
+          {f.path}
+          {f.line ? `:${f.line}` : ''}
+        </code>
+      ),
+    },
+    {
+      id: 'class',
+      header: 'Class',
+      sort: 'class',
+      cell: (f) =>
+        f.class ? (
+          <Badge variant="outline" className="font-normal">
+            {f.class}
+          </Badge>
+        ) : null,
+    },
+  ]
+  const rows = (data?.items ?? []).map((f, n) => ({ ...f, n }))
+
+  return (
+    <section aria-labelledby="raised" className="space-y-3">
+      <div>
+        <h2 id="raised" className="text-lg font-semibold tracking-tight">
+          Findings
+        </h2>
+        {data && !none && (
+          <p className="text-muted-foreground text-sm">{filtered ? `${data.total} of ${data.all} findings match these filters.` : `${data.all} ${data.all === 1 ? 'finding' : 'findings'}.`}</p>
+        )}
+      </div>
+      {none ? (
+        <Card>
+          <EmptyState title={review.complete ? 'The review finished and reported no findings' : 'No findings were reported before the review stopped'}>
+            {review.complete ? 'Nothing was raised, so there is nothing to filter.' : 'That is not a clean result. The review did not finish, so the code may still have problems it did not get to.'}
+          </EmptyState>
+        </Card>
+      ) : (
+        <DataTable
+          columns={columns}
+          rows={rows}
+          rowKey={(f) => `${list.page}:${f.n}`}
+          loading={loading}
+          error={error}
+          onRetry={reload}
+          sort={list.sort}
+          order={list.order}
+          onSort={list.onSort}
+          caption="Findings of this review"
+          columnsMenu={false}
+          toolbar={
+            <>
+              <SearchInput value={list.q} onChange={list.onSearch} placeholder="Search title, reason and file" label="Search findings" />
+              <FilterSelect label="Severity" any="Any severity" value={severity} onChange={(v) => list.set({ severity: v })} options={[...SEVERITIES].reverse().map((s) => ({ value: s, label: `${s[0].toUpperCase()}${s.slice(1)}` }))} className="w-36" />
+              <FilterSelect label="Class" any="Any class" value={cls} onChange={(v) => list.set({ class: v })} options={(data?.classes ?? []).map((c) => ({ value: c, label: c }))} className="w-36" />
+              <FilterSelect label="Settled" any="Settled or not" value={settled} onChange={(v) => list.set({ settled: v })} options={SETTLED} className="w-40" />
+              <SearchInput value={path} onChange={(v) => list.set({ path: v })} placeholder="File path" label="Filter by file" />
+              <ClearFilters show={filtered} onClear={() => list.set({ q: '', severity: '', class: '', settled: '', path: '' })} />
+            </>
+          }
+          empty={
+            data && data.total > 0 ? (
+              <EmptyState title="Nothing on this page">The page asked for is past the last one. Go back to an earlier page.</EmptyState>
+            ) : (
+              <EmptyState title="No finding matches these filters">
+                The review has {data?.all ?? 'some'} findings, so this is a result and not a gap. Reset the filters to see them.
+              </EmptyState>
+            )
+          }
+          pager={
+            data &&
+            ((position) => (
+              <Pagination page={data.page} pageSize={data.page_size} pages={data.pages} total={data.total} onPage={list.onPage} onPageSize={list.onPageSize} position={position} />
+            ))
+          }
+        />
+      )}
     </section>
   )
 }

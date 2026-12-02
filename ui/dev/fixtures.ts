@@ -2,7 +2,7 @@
 // routes answer with (src/lib/types.ts), so a renamed or removed field is a compile
 // error here and not a page that quietly shows nothing.
 import type { Paged } from '../src/lib/api.ts'
-import type { AdminOptions, AuditEvent, Binding, FindingRow, Hotspot, MachineToken, Overview, OverviewTotals, RecordSummary, RecordView, RepoRow, Review, ReviewRow, WithheldFinding } from '../src/lib/types.ts'
+import type { AdminOptions, AuditEvent, Binding, Finding, FindingRow, Hotspot, MachineToken, Overview, OverviewTotals, RecordSummary, RecordView, RepoRow, Review, ReviewRow, WithheldFinding } from '../src/lib/types.ts'
 
 export const HOUR = 3_600_000
 export const DAY = 24 * HOUR
@@ -66,7 +66,7 @@ export function build(now: number) {
     result: i % 5 === 4 ? 'incomplete' : i % 3 === 0 ? 'clean' : 'findings',
     at: ago(i * 7 * HOUR),
     complete: i % 5 !== 4,
-    findings: (i * 3) % 9,
+    findings: i === 2 ? 47 : (i * 3) % 9, // one review holds more than a page
     errors: i % 3,
     worst: severities[i % severities.length],
     withheld: i % 4 === 0 ? 1 : 0, // only says which reviews dropped something; the count is set below
@@ -86,6 +86,8 @@ export function build(now: number) {
         category: ['correctness', 'security', 'design', 'style'][i % 4],
         title: titles[i % titles.length],
         rationale: 'The value is written without a lock, so two goroutines can corrupt it.',
+        // Some are not settled, as a review with a check that did not run has.
+        ...(i % 4 === 0 ? { unresolved: 'The expert could not decide: the evidence did not fit its prompt.' } : {}),
         repo: review.repo,
         review_id: review.id,
         ref: review.ref,
@@ -124,9 +126,11 @@ export function build(now: number) {
     return nth === 2 ? withheldOf(id).length + 7 : nth === 1 ? 3 : withheldOf(id).length
   }
   for (const r of reviews) r.withheld = withheldCount(r.id)
+  /** What a review published, in the order the client sent it. */
+  const findingsOf = (id: string): Finding[] => findings.filter((x) => x.review_id === id)
   const reviewView = (r: ReviewRow): Review => {
     const listed = withheldOf(r.id).length
-    return { id: r.id, repo: r.repo, ref: r.ref, commit: r.commit, at: r.at, result: r.result, complete: r.complete, findings: findings.filter((x) => x.review_id === r.id), truncated: 0, withheld: r.withheld, withheld_listed: listed || undefined, source: 'github-action' }
+    return { id: r.id, repo: r.repo, ref: r.ref, commit: r.commit, at: r.at, result: r.result, complete: r.complete, findings_total: findingsOf(r.id).length, truncated: 0, withheld: r.withheld, withheld_listed: listed || undefined, source: 'github-action' }
   }
 
   const hotspots: Hotspot[] = files.map((path, i) => ({
@@ -173,7 +177,7 @@ export function build(now: number) {
     target: i % 4 === 0 ? 'github:jdziat' : 'github:user:octocat', outcome: i % 7 === 0 ? 'denied' : 'ok', detail: i % 7 === 0 ? 'no matching rule' : '',
   }))
 
-  return { records, recordView, findings, reviews, reviewView, withheldOf, hotspots, repoRows, overview, bindings, tokens, audit, repos, classes }
+  return { records, recordView, findings, reviews, reviewView, findingsOf, withheldOf, hotspots, repoRows, overview, bindings, tokens, audit, repos, classes }
 }
 
 export type Fixtures = ReturnType<typeof build>

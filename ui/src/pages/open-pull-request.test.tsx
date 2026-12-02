@@ -54,7 +54,7 @@ describe('the reviews table', () => {
 })
 
 describe('the review page', () => {
-  const review = (over: Partial<Review> = {}): Review => ({ id: 'r1', repo: 'nitpick-oss/nitpick', ref: 'pull/337', commit: 'a1b2c3d', at: '2026-12-01T10:56:00Z', result: 'clean', complete: true, findings: [], ...over })
+  const review = (over: Partial<Review> = {}): Review => ({ id: 'r1', repo: 'nitpick-oss/nitpick', ref: 'pull/337', commit: 'a1b2c3d', at: '2026-12-01T10:56:00Z', result: 'clean', complete: true, findings_total: 0, ...over })
   const open = (r: Review) => {
     stubFetch({ 'GET /v1/reviews/r1': () => json(r) })
     at('/insights/reviews/r1', <ReviewDetail />, '/insights/reviews/:id')

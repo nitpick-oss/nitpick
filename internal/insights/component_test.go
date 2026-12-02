@@ -96,8 +96,17 @@ func TestPostedReviewIsReadableBackWithItsFindingAndWithheldCount(t *testing.T) 
 	if code != 200 || json.Unmarshal([]byte(got), &rv) != nil {
 		t.Fatalf("%d %s", code, got)
 	}
-	if rv.Repo != "acme/api" || len(rv.Findings) != 1 || rv.Findings[0].Path != "pkg/a.go" || rv.Withheld != 1 || rv.Source != "ci" {
+	if rv.Repo != "acme/api" || rv.Withheld != 1 || rv.Source != "ci" {
 		t.Fatalf("review = %+v", rv)
+	}
+	// The review says how many findings it has and leaves them to their own route.
+	if len(rv.Findings) != 0 || !strings.Contains(got, `"findings_total":1`) || strings.Contains(got, "nil deref") {
+		t.Fatalf("the review carries its findings: %s", got)
+	}
+	_, list := do(t, "GET", ts.URL+"/v1/reviews/"+made.ID+"/findings", readSecret, "")
+	var page FindingsPage
+	if json.Unmarshal([]byte(list), &page) != nil || len(page.Items) != 1 || page.Items[0].Path != "pkg/a.go" || page.All != 1 {
+		t.Fatalf("findings = %s", list)
 	}
 	if code, _ := do(t, "GET", ts.URL+"/v1/reviews/"+strings.Repeat("0", 64), readSecret, ""); code != 404 {
 		t.Fatalf("an unknown id answered %d", code)

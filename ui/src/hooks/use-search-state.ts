@@ -5,8 +5,11 @@ import { useSearchParams } from 'react-router'
  * The page's state lives in the address: filters, search, sort and page survive a
  * reload and can be sent to a colleague. A change to anything but the page resets the
  * page to the first, since the page the reader was on may not exist any more.
+ *
+ * A page with two tables gives each its own pageKey, so that turning one does not send the
+ * other back to its first page.
  */
-export function useSearchState(defaults: Record<string, string> = {}) {
+export function useSearchState(defaults: Record<string, string> = {}, pageKey = 'page') {
   const [params, setParams] = useSearchParams()
 
   const get = useCallback((key: string) => params.get(key) ?? defaults[key] ?? '', [params, defaults])
@@ -20,13 +23,13 @@ export function useSearchState(defaults: Record<string, string> = {}) {
             if (v === undefined || v === '' || v === defaults[k]) next.delete(k)
             else next.set(k, v)
           }
-          if (!opts.keepPage && !('page' in changes)) next.delete('page')
+          if (!opts.keepPage && !(pageKey in changes)) next.delete(pageKey)
           return next
         },
         { replace: false },
       )
     },
-    [setParams, defaults],
+    [setParams, defaults, pageKey],
   )
 
   return { params, get, set }

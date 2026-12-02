@@ -108,6 +108,7 @@ func (c *Component) Routes() []server.Route {
 		{Pattern: "POST /v1/reviews", Handler: h(c.post)},
 		{Pattern: "GET /v1/reviews", Handler: h(c.list)},
 		{Pattern: "GET /v1/reviews/{id}", Handler: h(c.one)},
+		{Pattern: "GET /v1/reviews/{id}/findings", Handler: h(c.reviewFindings)},
 		{Pattern: "GET /v1/reviews/{id}/withheld", Handler: h(c.withheld)},
 		{Pattern: "GET /v1/insights/overview", Handler: h(c.overview)},
 		{Pattern: "GET /v1/insights/hotspots", Handler: h(c.hotspots)},
@@ -386,7 +387,45 @@ func (c *Component) one(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "no such review", http.StatusNotFound)
 		return
 	}
-	writeJSON(w, http.StatusOK, rv)
+	writeJSON(w, http.StatusOK, detailOf(rv))
+}
+
+// reviewDetail is a review as the page of one review reads it: the counts and no findings.
+// A review can hold hundreds, and they are read a page at a time with reviewFindings, so
+// the payload does not grow with the review.
+type reviewDetail struct {
+	Review
+	// Findings shadows the review's, which is always sent; this one is left out.
+	Findings      []Finding `json:"findings,omitempty"`
+	FindingsTotal int       `json:"findings_total"`
+}
+
+func detailOf(rv Review) reviewDetail {
+	return reviewDetail{Review: rv, FindingsTotal: len(rv.Findings)}
+}
+
+// reviewFindings answers one page of the findings a review published, narrowed and ordered
+// by the query.
+func (c *Component) reviewFindings(w http.ResponseWriter, r *http.Request) {
+	if _, ok := c.need(w, r, false); !ok {
+		return
+	}
+	p, err := parseFindings(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	page, ok, err := c.store.Findings(r.Context(), r.PathValue("id"), p)
+	if err != nil {
+		c.log.Error("insights: read the findings of a review", "error", err)
+		http.Error(w, "the findings could not be read", http.StatusInternalServerError)
+		return
+	}
+	if !ok {
+		http.Error(w, "no such review", http.StatusNotFound)
+		return
+	}
+	writeJSON(w, http.StatusOK, page)
 }
 
 // withheld answers one page of the findings a review raised and a later check dropped.

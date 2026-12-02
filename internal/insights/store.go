@@ -71,6 +71,9 @@ type Finding struct {
 	Category  string `json:"category,omitempty"`
 	Title     string `json:"title"`
 	Rationale string `json:"rationale,omitempty"`
+	// Unresolved is why no check settled the finding, and is empty for one that was. A
+	// complete review can still hold a finding no expert decided about.
+	Unresolved string `json:"unresolved,omitempty"`
 }
 
 // WithheldFinding is a finding the reviewer raised and a later check dropped before it
@@ -153,7 +156,7 @@ type storedWithheld struct {
 func (storedWithheld) TableName() string { return "insights_withheld" }
 
 // Models are the tables the insights component keeps, for the migration.
-func Models() []any { return []any{&storedReview{}, &storedWithheld{}} }
+func Models() []any { return []any{&storedReview{}, &storedWithheld{}, &storedFinding{}} }
 
 // Store holds reviews in a SQL database that any number of servers may write.
 type Store struct{ db *database.DB }
@@ -183,6 +186,7 @@ func (s *Store) Add(ctx context.Context, r Review) (Review, error) {
 		return Review{}, err
 	}
 	row := storedReview{ID: r.ID, Repo: r.Repo, At: r.At, Complete: r.Complete, Body: body}
+	findings := findingRows(r.ID, r.Findings)
 
 	// The review and what it dropped go in together. A review with a count and no
 	// details, from a write that stopped between the two, would read as one stored before
@@ -197,6 +201,11 @@ func (s *Store) Add(ctx context.Context, r Review) (Review, error) {
 			return nil
 		}
 		created = true
+		if len(findings) > 0 {
+			if err := tx.CreateInBatches(findings, findingBatch).Error; err != nil {
+				return err
+			}
+		}
 		if len(rows) == 0 {
 			return nil
 		}
@@ -419,6 +428,7 @@ func cleanFinding(f Finding) (Finding, error) {
 	f.Class, f.Category = limit(f.Class, 60), limit(f.Category, 60)
 	f.Title = redact.Secrets(limit(f.Title, 300))
 	f.Rationale = redact.Secrets(limit(f.Rationale, maxText))
+	f.Unresolved = redact.Secrets(limit(strings.TrimSpace(f.Unresolved), 300))
 	return f, nil
 }
 

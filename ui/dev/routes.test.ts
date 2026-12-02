@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { Paged } from '../src/lib/api.ts'
-import type { AuditEvent, Binding, FindingRow, MachineToken, RecordSummary, ReviewRow, WithheldFinding } from '../src/lib/types.ts'
+import type { AuditEvent, Binding, Finding, FindingRow, MachineToken, RecordSummary, ReviewRow, WithheldFinding } from '../src/lib/types.ts'
 import { forge, session } from './fixtures.ts'
 import { createMock, forgeMeta, parseBody, sessionMeta } from './routes.ts'
 
@@ -436,9 +436,12 @@ describe('a review row and its detail', () => {
     const rows = (get(mock, '/v1/reviews?page_size=100') as Paged<ReviewRow>).items
     expect(rows.length).toBeGreaterThan(0)
     for (const r of rows) {
-      const view = get(mock, `/v1/reviews/${r.id}`) as { findings: unknown[]; result: string }
-      expect(view.findings, r.id).toHaveLength(r.findings)
-      if (view.result === 'clean') expect(view.findings, `${r.id} is clean`).toHaveLength(0)
+      const view = get(mock, `/v1/reviews/${r.id}`) as { findings_total: number; result: string }
+      const page = get(mock, `/v1/reviews/${r.id}/findings?page_size=100`) as Paged<unknown> & { all: number }
+      expect(view.findings_total, r.id).toBe(r.findings)
+      expect(page.items, r.id).toHaveLength(r.findings)
+      expect(page.all, r.id).toBe(r.findings)
+      if (view.result === 'clean') expect(page.items, `${r.id} is clean`).toHaveLength(0)
     }
   })
 
@@ -449,12 +452,68 @@ describe('a review row and its detail', () => {
     const rows = (get(mock, '/v1/reviews?page_size=100') as Paged<ReviewRow>).items
     let checked = 0
     for (const r of rows) {
-      const view = get(mock, `/v1/reviews/${r.id}`) as { findings: (FindingRow | { path: string })[] }
-      for (const f of view.findings as FindingRow[]) {
+      const page = get(mock, `/v1/reviews/${r.id}/findings?page_size=100`) as Paged<FindingRow>
+      for (const f of page.items) {
         checked++
         expect([f.review_id, f.repo, f.ref, f.commit], `${r.id}: ${f.path}`).toEqual([r.id, r.repo, r.ref, r.commit])
       }
     }
     expect(checked).toBeGreaterThan(0) // Rule 10: a loop over nothing proves nothing
+  })
+})
+
+describe('what a review published', () => {
+  const mock = createMock(NOW)
+  const reviews = (get(mock, '/v1/reviews?page_size=100') as Paged<ReviewRow>).items
+  const big = reviews.find((r) => r.findings > 40)!
+  const findings = (id: string, q = '') => get(mock, `/v1/reviews/${id}/findings${q}`) as Paged<Finding> & { all: number; classes: string[] }
+
+  it('has a review of more than a page, one with none that finished and one with none that stopped', () => {
+    expect(big).toBeDefined()
+    expect(reviews.some((r) => r.findings === 0 && r.complete)).toBe(true)
+    expect(reviews.some((r) => r.findings === 0 && !r.complete)).toBe(true)
+  })
+
+  it('leaves the findings out of the review and says how many it has, as the real one does', () => {
+    const detail = get(mock, `/v1/reviews/${big.id}`) as { findings?: unknown; findings_total: number }
+    expect(detail.findings).toBeUndefined()
+    expect(detail.findings_total).toBe(big.findings)
+    expect(findings(big.id).all).toBe(big.findings)
+  })
+
+  it('reaches every finding once across pages, and the total is what the pages hold', () => {
+    const first = findings(big.id, '?page_size=10')
+    const seen: Finding[] = []
+    for (let page = 1; page <= first.pages; page++) seen.push(...findings(big.id, `?page_size=10&page=${page}`).items)
+    expect(seen).toHaveLength(first.total)
+    // Fixture titles cycle, so a finding is told from another by the object the route returned.
+    expect(new Set(seen).size).toBe(first.total)
+    expect(findings(big.id, '?page=99')).toMatchObject({ items: [], total: first.total })
+  })
+
+  it('narrows by each filter, and all stays what the review has', () => {
+    const settled = findings(big.id, '?settled=true&page_size=100')
+    const unsettled = findings(big.id, '?settled=false&page_size=100')
+    expect(settled.total + unsettled.total).toBe(big.findings)
+    expect(allOf(unsettled.items, (f) => !!f.unresolved)).toBe(true)
+    expect(allOf(settled.items, (f) => !f.unresolved)).toBe(true)
+    expect(settled.all).toBe(big.findings)
+    const cls = findings(big.id).classes[0]
+    expect(allOf(findings(big.id, `?class=${cls}&page_size=100`).items, (f) => f.class === cls)).toBe(true)
+    expect(allOf(findings(big.id, '?severity=error,critical&page_size=100').items, (f) => ['error', 'critical'].includes(f.severity))).toBe(true)
+    expect(findings(big.id, '?q=nothing-matches-this')).toMatchObject({ total: 0, items: [], all: big.findings })
+    expect(findings(big.id, '?severity=error').classes).toEqual(findings(big.id).classes)
+  })
+
+  it('orders most severe first by default and by file when asked', () => {
+    const rank = ['nit', 'info', 'warning', 'error', 'critical']
+    const items = findings(big.id, '?page_size=100').items
+    expect(items.map((f) => rank.indexOf(f.severity))).toEqual(items.map((f) => rank.indexOf(f.severity)).sort((a, b) => b - a))
+    const paths = findings(big.id, '?sort=path&order=asc&page_size=100').items.map((f) => f.path)
+    expect(paths).toEqual([...paths].sort())
+  })
+
+  it('says a review that is not there is not there', () => {
+    expect(createMock(NOW).answer('GET', new URL('/v1/reviews/nope/findings', 'http://mock'), undefined)?.status).toBe(404)
   })
 })

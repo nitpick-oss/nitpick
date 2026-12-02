@@ -1,5 +1,7 @@
 // The shapes the insights and notary routes answer with. They mirror the Go
 // structs' JSON tags; the server is the source of truth.
+import type { Paged } from './api'
+
 export type Finding = {
   path: string
   line: number
@@ -9,6 +11,8 @@ export type Finding = {
   category?: string
   title: string
   rationale?: string
+  /** Why no check settled the finding. Empty for one that was settled. */
+  unresolved?: string
 }
 
 /** A finding the reviewer raised and a later check dropped, with the check and its reason. */
@@ -44,13 +48,21 @@ export type Review = {
   at: string
   result: string
   complete: boolean
-  findings: Finding[]
+  /** How many findings the review has. They are read a page at a time, not carried here. */
+  findings_total: number
   truncated?: number
   /** How many findings were dropped before posting. */
   withheld?: number
   /** How many of them have their details kept, read a page at a time. Fewer than withheld for a review kept before the details were, or one with an entry that could not be read. */
   withheld_listed?: number
   source?: string
+}
+
+/** One page of a review's findings. total is what matched and all is what the review has. */
+export type FindingsPage = Paged<Finding> & {
+  all: number
+  /** The classes of the whole review, so choosing one does not empty the choices. */
+  classes: string[]
 }
 
 export type RepoRow = { repo: string; reviews: number; findings: number; errors: number; last: string }

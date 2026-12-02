@@ -119,6 +119,34 @@ export function createMock(now = Date.now()) {
       // What a review dropped, a page at a time, as the real route answers: most severe first
       // unless asked otherwise, and what the client sent breaks a tie. A review that dropped
       // nothing is an empty page, and one that is not there is a 404.
+      // What a review published, a page at a time, as the real route answers: most severe first
+      // unless asked otherwise, with the position a finding arrived in breaking a tie. The count
+      // of what matched and of what the review has are separate, so a filter that matches
+      // nothing is not mistaken for a review with nothing.
+      if (p.startsWith('/v1/reviews/') && p.endsWith('/findings')) {
+        const id = decodeURIComponent(p.slice('/v1/reviews/'.length, -'/findings'.length))
+        if (!f.reviews.some((r) => r.id === id)) return { status: 404, body: { error: `no review ${id}` } }
+        const all = f.findingsOf(id)
+        const severities = (q.get('severity') ?? '').split(',').filter(Boolean)
+        const settled = q.get('settled')
+        const needle = (q.get('q') ?? '').trim().toLowerCase()
+        const path = (q.get('path') ?? '').toLowerCase()
+        const rows = all.filter(
+          (x) =>
+            (!severities.length || severities.includes(x.severity)) &&
+            (!q.get('class') || x.class === q.get('class')) &&
+            (!path || x.path.toLowerCase().includes(path)) &&
+            (!settled || (settled === 'true') === !x.unresolved) &&
+            // The real route finds text in the path, the title and the rationale, and in no other field.
+            (!needle || [x.path, x.title, x.rationale ?? ''].some((v) => v.toLowerCase().includes(needle))),
+        )
+        const sort = q.get('sort') ?? 'severity'
+        const order = new URLSearchParams(q)
+        order.set('sort', sort)
+        if (!order.get('order')) order.set('order', sort === 'severity' ? 'desc' : 'asc')
+        const classes = [...new Set(all.map((x) => x.class).filter(Boolean))].sort()
+        return ok({ ...paged(ordered(rows, order), q), all: all.length, classes })
+      }
       if (p.startsWith('/v1/reviews/') && p.endsWith('/withheld')) {
         const id = decodeURIComponent(p.slice('/v1/reviews/'.length, -'/withheld'.length))
         if (!f.reviews.some((r) => r.id === id)) return { status: 404, body: { error: `no review ${id}` } }
