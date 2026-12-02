@@ -382,10 +382,10 @@ func (e *Engine) generateDeep(ctx context.Context, client *llm.Client, msgs []ll
 	if client.OmitsTemperature() {
 		opts = llm.WithoutTemperature(opts)
 	}
-	resp, err := generateBounded(ctx, client.LLM, msgs, opts, timeout)
+	resp, err := generateAdapting(ctx, client, msgs, opts, timeout)
 	if client.RejectsTemperature(err, opts) {
 		e.log().Warn("the model accepts no temperature; sending again without it", "model", client.String())
-		resp, err = generateBounded(ctx, client.LLM, msgs, llm.WithoutTemperature(opts), timeout)
+		resp, err = generateAdapting(ctx, client, msgs, llm.WithoutTemperature(opts), timeout)
 		if err == nil {
 			client.NoteNoTemperature()
 		}

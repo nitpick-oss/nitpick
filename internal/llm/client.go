@@ -116,7 +116,10 @@ func WithToolChatObserver(ctx context.Context, observe func(context.Context, Too
 	return context.WithValue(ctx, toolChatObserverKey{}, observe)
 }
 
-// ToolChat makes one attempt, retaining replay and metering but bypassing retries.
+// ToolChat makes one attempt, retaining replay and metering but bypassing retries. The one
+// exception is a model that refuses to turn reasoning off: that request is answered with its
+// lowest effort, and once learned every later call is sent that way, since a tool loop would
+// otherwise be refused on every step.
 func (c *Client) ToolChat(ctx context.Context, msgs []llms.Message, opts ...llms.CallOption) (*llms.Response, error) {
 	inner := c.LLM
 	if c.replay != nil {
@@ -130,7 +133,14 @@ func (c *Client) ToolChat(ctx context.Context, msgs []llms.Message, opts ...llms
 	if c.ledgered != nil && inner != llms.LLM(c.ledgered) {
 		inner = c.ledgered.over(inner)
 	}
+	opts = c.ReasoningOptions(opts)
 	resp, err := inner.GenerateContent(ctx, msgs, opts...)
+	// Refused before any token was produced, so sending it again is not a second attempt that
+	// the loop's step count or the meter should see; what is observed is the request that ran.
+	if next, ok := c.RetryReasoning(err, opts); ok {
+		opts = next
+		resp, err = inner.GenerateContent(ctx, msgs, opts...)
+	}
 	if observe, ok := ctx.Value(toolChatObserverKey{}).(func(context.Context, ToolChatObservation) error); ok {
 		err = errors.Join(err, observe(ctx, ToolChatObservation{Client: c, Messages: msgs, Options: opts, Response: resp, Err: err}))
 	}
@@ -528,6 +538,29 @@ func (c *Client) NoteNoTemperature() { c.noTemperature.Store(true) }
 // request is refused every time.
 func RefusesReasoningOff(err error) bool {
 	return err != nil && strings.Contains(strings.ToLower(err.Error()), "reasoning is mandatory for this endpoint")
+}
+
+// ReasoningOptions is call, with reasoning at the model's lowest effort in place of off when
+// this client has learned the model cannot be told to stop and call asks for it off. A caller
+// that talks to the model without Client's own retries uses it so a tool loop is not refused
+// on every step.
+func (c *Client) ReasoningOptions(call []llms.CallOption) []llms.CallOption {
+	if c.reasoningMandatory.Load() && askedReasoningOff(call) {
+		return c.mandatoryRetryOptions(call)
+	}
+	return call
+}
+
+// RetryReasoning decides whether a request that was refused is sent again. It is when err is
+// a provider's refusal to turn reasoning off and call asked for it; the refusal is learned,
+// and the options returned ask for the lowest effort instead.
+func (c *Client) RetryReasoning(err error, call []llms.CallOption) ([]llms.CallOption, bool) {
+	if !RefusesReasoningOff(err) || !askedReasoningOff(call) {
+		return nil, false
+	}
+	c.reasoningMandatory.Store(true)
+	c.logger().Warn("the model cannot turn reasoning off; sending again at its lowest effort", "model", c.String())
+	return c.mandatoryRetryOptions(call), true
 }
 
 // ReasoningIsMandatory reports whether this client has learned that its model

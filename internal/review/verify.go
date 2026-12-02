@@ -84,6 +84,18 @@ func generateBounded(ctx context.Context, llm interface {
 	return nil, err
 }
 
+// generateAdapting is generateBounded for a client whose model may refuse to stop reasoning.
+// Both the checker and the deep-review agents ask for reasoning off and talk to the model
+// directly, so without this a model that cannot comply refused every request (#274).
+func generateAdapting(ctx context.Context, client *llm.Client, msgs []llms.Message, opts []llms.CallOption, timeout time.Duration) (*llms.Response, error) {
+	opts = client.ReasoningOptions(opts)
+	resp, err := generateBounded(ctx, client.LLM, msgs, opts, timeout)
+	if next, ok := client.RetryReasoning(err, opts); ok {
+		resp, err = generateBounded(ctx, client.LLM, msgs, next, timeout)
+	}
+	return resp, err
+}
+
 // networkTimeout reports an error the network stack marks as a timeout. A host
 // that does not resolve is not one, and resending it would change nothing.
 func networkTimeout(err error) bool {
@@ -399,7 +411,7 @@ func (e *Engine) verifyOne(ctx context.Context, system string, tools *repoTools,
 		return o
 	}
 	for range verifyMaxLookups + 3 {
-		resp, err := generateBounded(ctx, client.LLM, msgs, opts, verifyCallTimeout)
+		resp, err := generateAdapting(ctx, client, msgs, opts, verifyCallTimeout)
 		if err != nil {
 			e.log().Warn("verification failed; keeping the finding", "path", f.Path, "line", f.Line, "error", err)
 			return found(verifyOutcome{failed: errorKind(err)})

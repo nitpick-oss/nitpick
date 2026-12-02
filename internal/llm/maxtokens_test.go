@@ -342,3 +342,78 @@ func TestAModelThatAllowsReasoningOffStillGetsTheRetry(t *testing.T) {
 		t.Errorf("no reasoning-off retry was ever sent: %v", inner.offSet)
 	}
 }
+
+// The verification stage asks a tool loop to answer with reasoning off, and a model that cannot
+// do that refuses with a 400 on every step. ToolChat makes one attempt and bypasses the retry
+// that the structured path has, so the refusal ended the call and every finding was kept
+// unchecked (#274).
+func TestAToolCallToAModelThatCannotStopReasoningIsRetriedOnceAtLowEffort(t *testing.T) {
+	inner := &mandatoryLLM{answersAt: 1}
+	c := NewClientForTest(inner, config.ModelSpec{Provider: "openrouter", Model: "z-ai/glm-5.3-flash"})
+
+	resp, err := c.ToolChat(context.Background(), []llms.Message{{Role: llms.RoleUser, Content: "hi"}}, c.NoReasoningOptions()...)
+
+	if err != nil || resp == nil || resp.Content == "" {
+		t.Fatalf("response = %+v, err = %v, want the answer to the retry", resp, err)
+	}
+	if inner.refused != 1 || !c.ReasoningIsMandatory() {
+		t.Errorf("refused = %d, mandatory = %v, want one refusal, learned", inner.refused, c.ReasoningIsMandatory())
+	}
+	if len(inner.efforts) != 1 || inner.efforts[0] != llms.ReasoningEffortLow {
+		t.Errorf("efforts = %v, want the one answered request to be at low effort", inner.efforts)
+	}
+}
+
+// The next step of the same loop, and every later one, must not pay the refusal again.
+func TestAToolCallAfterTheRefusalWasLearnedIsSentAtLowEffortWithoutBeingRefusedAgain(t *testing.T) {
+	inner := &mandatoryLLM{answersAt: 1}
+	c := NewClientForTest(inner, config.ModelSpec{Provider: "openrouter", Model: "z-ai/glm-5.3-flash"})
+	msgs := []llms.Message{{Role: llms.RoleUser, Content: "hi"}}
+	if _, err := c.ToolChat(context.Background(), msgs, c.NoReasoningOptions()...); err != nil {
+		t.Fatal(err)
+	}
+
+	for step := range 3 {
+		if _, err := c.ToolChat(context.Background(), msgs, c.NoReasoningOptions()...); err != nil {
+			t.Fatalf("step %d: %v", step, err)
+		}
+	}
+
+	if inner.refused != 1 {
+		t.Errorf("refused = %d, want the refusal paid for once", inner.refused)
+	}
+}
+
+// A refusal that is not about reasoning is the caller's error, and a request that did not ask
+// for reasoning off has nothing to retry.
+func TestAToolCallThatFailsForAnotherReasonOrNeverAskedForReasoningOffIsNotRetried(t *testing.T) {
+	c := NewClientForTest(&failingLLM{err: errors.New("API error (status 500): upstream down")}, config.ModelSpec{Provider: "openrouter", Model: "m"})
+	_, err := c.ToolChat(context.Background(), []llms.Message{{Role: llms.RoleUser, Content: "hi"}}, c.NoReasoningOptions()...)
+	if err == nil || c.ReasoningIsMandatory() {
+		t.Errorf("err = %v, mandatory = %v, want the 500 returned and nothing learned", err, c.ReasoningIsMandatory())
+	}
+
+	refuses := &failingLLM{err: errors.New("API error (status 400, code 400): Reasoning is mandatory for this endpoint and cannot be disabled")}
+	c = NewClientForTest(refuses, config.ModelSpec{Provider: "openrouter", Model: "m"})
+	if _, err := c.ToolChat(context.Background(), []llms.Message{{Role: llms.RoleUser, Content: "hi"}}, c.CallOptions()...); err == nil {
+		t.Error("a request that never asked for reasoning off was retried into success")
+	}
+	if refuses.calls != 1 {
+		t.Errorf("calls = %d, want 1: there was no reasoning-off request to retry", refuses.calls)
+	}
+}
+
+type failingLLM struct {
+	err   error
+	calls int
+}
+
+func (f *failingLLM) GenerateContent(context.Context, []llms.Message, ...llms.CallOption) (*llms.Response, error) {
+	f.calls++
+	return nil, f.err
+}
+func (f *failingLLM) Stream(context.Context, []llms.Message, ...llms.CallOption) (<-chan llms.StreamChunk, error) {
+	return nil, errors.New("not supported")
+}
+func (f *failingLLM) Provider() llms.Provider { return "failing" }
+func (f *failingLLM) Model() string           { return "failing" }

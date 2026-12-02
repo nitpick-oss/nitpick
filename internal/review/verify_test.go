@@ -580,3 +580,80 @@ func TestTheToolsRefuseAFileWhenGitCannotSayWhetherItIsIgnored(t *testing.T) {
 		t.Errorf("read = %q, want a file refused when git cannot answer", got)
 	}
 }
+
+// reasoningMandatoryLLM refuses a request that turns reasoning off. It copies z-ai/glm-5.3-flash.
+type reasoningMandatoryLLM struct {
+	inner   *toolLLM
+	mu      sync.Mutex
+	refused int
+}
+
+func (r *reasoningMandatoryLLM) GenerateContent(ctx context.Context, msgs []llms.Message, opts ...llms.CallOption) (*llms.Response, error) {
+	co := llms.ApplyOptions(opts...)
+	// OpenRouter reads its own body field. The neutral switch never reaches the upstream.
+	if body, _ := co.ExtraBody["reasoning"].(map[string]any); body["enabled"] == false {
+		r.mu.Lock()
+		r.refused++
+		r.mu.Unlock()
+		return nil, errors.New("API error (status 400, code 400): Reasoning is mandatory for this endpoint and cannot be disabled")
+	}
+	return r.inner.GenerateContent(ctx, msgs, opts...)
+}
+func (r *reasoningMandatoryLLM) Stream(context.Context, []llms.Message, ...llms.CallOption) (<-chan llms.StreamChunk, error) {
+	return nil, errors.New("not supported")
+}
+func (r *reasoningMandatoryLLM) Provider() llms.Provider { return "tool" }
+func (r *reasoningMandatoryLLM) Model() string           { return "tool" }
+
+// Before #274 each verification request to such a model failed. The findings stayed unchecked.
+// The test sends two findings through one checker and counts the refusals the model gave.
+func TestAVerifyCheckerThatCannotStopReasoningStillReturnsItsVerdicts(t *testing.T) {
+	checker := &toolLLM{script: map[string][]llms.Response{
+		"Ignored error from http.Get": {verdict(verdictRefuted, "the error is checked on line 3")},
+		"Close error is dropped":      {verdict(verdictConfirmed, "Body.Close's error is never read")},
+	}}
+	model := &reasoningMandatoryLLM{inner: checker}
+	e, _ := verifyEngine(t, checker, config.VerifyNotRefuted)
+	e.Roles.Validate = llm.NewClientForTest(model, config.ModelSpec{Provider: "openrouter", Model: "z-ai/glm-5.3-flash"})
+	// One at a time. Two requests in flight would both meet the refusal before either learned it.
+	e.Config.Review.Concurrency = 1
+
+	kept, withheld, _, stages := e.verifyFindings(context.Background(), vcs.Ref{}, twoFindings(), nil)
+
+	// The stage must finish with no incomplete entry.
+	if len(stages) != 0 {
+		t.Errorf("stages = %+v, want the stage to complete", stages)
+	}
+	// One finding is refuted and one is confirmed.
+	// A lost verdict would show here as both findings kept.
+	if len(withheld) != 1 || len(kept) != 1 {
+		t.Errorf("kept %d withheld %d, want the refuted finding withheld and the confirmed one kept: the checker's verdicts were lost", len(kept), len(withheld))
+	}
+	// The client learned the refusal on the first request.
+	// Nothing after it may be sent with reasoning off again.
+	if model.refused != 1 {
+		t.Errorf("refused = %d, want the refusal paid for once across both findings", model.refused)
+	}
+}
+
+// Deep review asks for reasoning off too, through generateDeep. It needs the same retry.
+// The test makes two calls and expects the second one to go out already adapted.
+func TestADeepReviewCallToAModelThatCannotStopReasoningIsRetriedAndLaterCallsAreNotRefused(t *testing.T) {
+	checker := &toolLLM{script: map[string][]llms.Response{"": {verdict(verdictConfirmed, "ok")}}}
+	model := &reasoningMandatoryLLM{inner: checker}
+	client := llm.NewClientForTest(model, config.ModelSpec{Provider: "openrouter", Model: "z-ai/glm-5.3-flash"})
+	e := &Engine{Config: config.Defaults()}
+	msgs := []llms.Message{{Role: llms.RoleSystem, Content: "s"}, {Role: llms.RoleUser, Content: "Title: x"}}
+
+	// Three turns stand in for one agent's loop.
+	// Only the first turn may meet the refusal.
+	for step := range 3 {
+		if _, err := e.generateDeep(context.Background(), client, msgs, client.NoReasoningOptions(), time.Minute); err != nil {
+			t.Fatalf("step %d: %v", step, err)
+		}
+	}
+
+	if model.refused != 1 {
+		t.Errorf("refused = %d, want the refusal paid for once across three agent turns", model.refused)
+	}
+}
