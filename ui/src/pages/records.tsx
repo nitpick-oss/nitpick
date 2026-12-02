@@ -7,6 +7,7 @@ import { When } from '@/components/columns'
 import { PageHeader } from '@/components/page-header'
 import { EmptyState } from '@/components/state'
 import { Badge } from '@/components/ui/badge'
+import { ExternalLinkButton } from '@/components/ui/button'
 import { useApi } from '@/hooks/use-api'
 import { useCursorPager, useUrlCursorStore } from '@/hooks/use-cursor-pager'
 import { useSearchState } from '@/hooks/use-search-state'
@@ -107,9 +108,33 @@ export default function Records() {
             <ClearFilters show={filtered} onClear={reset} />
           </>
         }
-        empty={<EmptyState title={filtered ? 'No record matches this filter' : 'The notary holds no records'}>{filtered ? 'Reset the filter to see every record.' : 'A review run with -notary leaves one.'}</EmptyState>}
+        empty={filtered ? <FilteredEmpty /> : <NoRecordsYet />}
         pager={(position) => <CursorPagination {...pager.controls(data?.next_cursor, rows.length)} position={position} />}
       />
     </>
+  )
+}
+
+// The two empty states say different things and must not stand in for each other: a filter that
+// matches nothing is fixed by resetting it, and an empty store is fixed by running a review.
+function FilteredEmpty() {
+  return <EmptyState title="No record matches this filter">Reset the filter to see every record.</EmptyState>
+}
+
+const notaryDocs = 'https://github.com/nitpick-oss/nitpick/blob/main/docs/notary.md#using-one'
+
+function NoRecordsYet() {
+  return (
+    <EmptyState
+      title="No records yet"
+      action={
+        <ExternalLinkButton variant="outline" size="sm" href={notaryDocs}>
+          How a review saves a record
+        </ExternalLinkButton>
+      }
+    >
+      A record is the model answers from one review, kept so the same review can run again without calling the model. A review saves one here when it runs with{' '}
+      <code className="text-xs">-notary</code> set to this server&apos;s address.
+    </EmptyState>
   )
 }

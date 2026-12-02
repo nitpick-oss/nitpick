@@ -136,4 +136,27 @@ describe('the records page', () => {
     await screen.findByText('vendor/model-2')
     expect(net.calls.at(-1)?.url).toBe('/v1/records/view?limit=20&cursor=a2') // a2, which the first list handed out
   })
+
+  // Rule 10: an empty store and an empty filter both render no rows, so each is pinned to its own
+  // words. Without this the page could show either message for either cause and stay green.
+  it('says how to get a record when the server holds none, and links to how', async () => {
+    stubFetch({ 'GET /v1/records/view?limit=20': () => json({ records: [], next_cursor: '' }) })
+    open()
+    expect(await screen.findByText('No records yet')).toBeInTheDocument()
+    expect(screen.getByText(/A record is the model answers from one review/)).toBeInTheDocument()
+    expect(screen.getByText('-notary')).toBeInTheDocument()
+    const link = screen.getByRole('link', { name: 'How a review saves a record' })
+    expect(link).toHaveAttribute('href', 'https://github.com/nitpick-oss/nitpick/blob/main/docs/notary.md#using-one')
+    expect(link).toHaveAttribute('rel', expect.stringContaining('noopener'))
+    expect(screen.queryByText('No record matches this filter')).not.toBeInTheDocument()
+  })
+
+  it('says to reset the filter when a filter matches nothing, and does not explain records', async () => {
+    stubFetch({ 'GET /v1/records/view?limit=20&model=none': () => json({ records: [], next_cursor: '' }) })
+    open('/notary?model=none')
+    expect(await screen.findByText('No record matches this filter')).toBeInTheDocument()
+    expect(screen.getByText('Reset the filter to see every record.')).toBeInTheDocument()
+    expect(screen.queryByText('No records yet')).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'How a review saves a record' })).not.toBeInTheDocument()
+  })
 })
