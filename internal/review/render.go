@@ -562,19 +562,36 @@ func boundPracticesText(text string, limit int) string {
 	if len(text) <= limit {
 		return text
 	}
-	lines := strings.SplitAfter(text, "\n")
-	if lines[len(lines)-1] == "" {
-		lines = lines[:len(lines)-1]
+	kept, hidden := cutLines(text, limit)
+	if !strings.HasSuffix(kept, "\n") {
+		kept += "\n"
 	}
-	used, shown := 0, 0
-	for _, l := range lines {
-		if used+len(l) > limit {
-			break
+	if hidden == 0 {
+		return kept + "... the last line of this report is cut short. The review log lists each finding that blocked.\n"
+	}
+	return kept + fmt.Sprintf("... %d more line(s) of this report are not shown. The review log lists each finding that blocked.\n", hidden)
+}
+
+// shareRoom cuts the parts that are not optional so that together they fit in capacity. Each is
+// still kept, with its headline and its first lines, and says how much it left out; a part under
+// its share is untouched. It is the last bound, behind the one each notice has where it is
+// written, so a notice that forgot its own cannot remove the block this function protects.
+func shareRoom(parts []summaryPart, capacity int) []summaryPart {
+	var sizes []int
+	for _, p := range parts {
+		if !p.optional {
+			sizes = append(sizes, len(p.text))
 		}
-		used += len(l)
-		shown++
 	}
-	return strings.Join(lines[:shown], "") + fmt.Sprintf("... %d more line(s) of this report are not shown. The review log lists each finding that blocked.\n", len(lines)-shown)
+	limit := noticeShare(sizes, capacity)
+	out := make([]summaryPart, len(parts))
+	for i, p := range parts {
+		if !p.optional {
+			p.text = boundNotice(p.text, limit)
+		}
+		out[i] = p
+	}
+	return out
 }
 
 // omissionNoteReserve is the room kept for the note that says sections were left out, so
@@ -589,13 +606,13 @@ const omissionNoteReserve = 200
 // failed, and a cut in the middle of a <details> block swallowed what followed it. A part
 // is therefore kept whole or left out whole, in the order written, and the block's size is
 // taken off the room before any optional part is placed, and the block is itself bounded
-// (see maxPracticesBytes). Parts that are not optional are kept whatever their size: they are
-// the notices that make silence mean something, and each is bounded where it is written, so a
-// summary too large to hold them is the old behaviour, not a new one. With no block to protect
-// nothing is left out.
+// (see maxPracticesBytes). Parts that are not optional are never left out: they are
+// the notices that make silence mean something. Each is bounded where it is written, and shareRoom
+// cuts what is still too big. With no block to protect no optional part is left out.
 func fitSummary(parts []summaryPart, block string, room int) string {
 	var b strings.Builder
 	used := len(block) + omissionNoteReserve
+	parts = shareRoom(parts, room-used)
 	for _, p := range parts {
 		if !p.optional {
 			used += len(p.text)
@@ -738,7 +755,7 @@ func nothingReviewedNotice(report *Report) string {
 		"Every changed file was set aside before the review began, so the absence of\n" +
 		"findings below says nothing about this change:\n")
 	for _, reason := range order[:min(len(order), maxReasonLines)] {
-		fmt.Fprintf(&b, "- %s: %d file(s)\n", inline(reason), counts[reason])
+		fmt.Fprintf(&b, "- %s: %d file(s)\n", inlineClipped(reason, 2*maxNoticeText), counts[reason])
 	}
 	if len(order) > maxReasonLines {
 		rest := 0
@@ -782,7 +799,7 @@ func policyNotice(report *Report) string {
 			"Those settings govern changes that do not edit them, so this file takes effect\n"+
 			"for reviews after it lands. To try it out first, pass `-config` a copy kept\n"+
 			"outside the repository.",
-		inline(report.Policy.Modified), report.Policy.Source()))
+		inlineClipped(report.Policy.Modified, maxPathText), inlineClipped(report.Policy.Source(), maxPathText)))
 }
 
 // unknownKeyNotice states, on the pull request, which config keys this build
@@ -807,9 +824,12 @@ func unknownKeyNotice(report *Report) string {
 	// markdown, a link included, in a comment posted under this tool's name.
 	// The key is bytes the change under review chose. A config key never
 	// contains one, so replacing it costs a reader nothing and closes the span.
-	keys := make([]string, 0, len(cfg.Unknown))
-	for _, k := range cfg.Unknown {
-		keys = append(keys, "`"+inline(strings.ReplaceAll(k, "`", "'"))+"`")
+	keys := make([]string, 0, min(len(cfg.Unknown), maxNoticeItems)+1)
+	for _, k := range cfg.Unknown[:min(len(cfg.Unknown), maxNoticeItems)] {
+		keys = append(keys, "`"+inlineClipped(strings.ReplaceAll(k, "`", "'"), maxNoticeText)+"`")
+	}
+	if rest := len(cfg.Unknown) - maxNoticeItems; rest > 0 {
+		keys = append(keys, moreItems(rest, "key(s)"))
 	}
 	return blockquote(fmt.Sprintf(
 		"**This nitpick does not have %s.**\n"+
@@ -848,8 +868,11 @@ func linterNotice(report *Report) string {
 	// quote the tree under review, golangci-lint's typechecking errors name paths
 	// from it. A reason spanning two lines, or carrying markup, would be text the
 	// change wrote rendering as markup in a comment posted under this bot's name.
-	for _, s := range report.Linters {
-		fmt.Fprintf(&b, "- %s — %s: %s\n", inline(s.Linter), s.Outcome, inline(s.State))
+	for _, s := range report.Linters[:min(len(report.Linters), maxRosterListed)] {
+		fmt.Fprintf(&b, "- %s — %s: %s\n", inlineClipped(s.Linter, maxNoticeText), s.Outcome, inlineClipped(s.State, maxNoticeText))
+	}
+	if rest := len(report.Linters) - maxRosterListed; rest > 0 {
+		fmt.Fprintf(&b, "- %s, counted in the line above\n", moreItems(rest, "analyzer(s) not listed"))
 	}
 
 	b.WriteString("\n</details>\n")
@@ -927,11 +950,17 @@ func discardNotice(report *Report) string {
 		// this branch is that the change chose it. It is wrapped in a code span
 		// for the same reason every other path here is, and that span is why
 		// this text can still carry markdown; see inline.
+		listed := 0
 		for _, d := range report.Discarded {
 			if d.Reason != reason {
 				continue
 			}
-			fmt.Fprintf(&b, "  - `%s` said `%s:%d`\n", inline(d.Rule), inline(d.Path), d.Line)
+			if listed == maxNoticeItems {
+				fmt.Fprintf(&b, "  - %s\n", moreItems(counts[reason]-maxNoticeItems, "not listed"))
+				break
+			}
+			listed++
+			fmt.Fprintf(&b, "  - `%s` said `%s:%d`\n", inlineClipped(d.Rule, maxNoticeText), inlineClipped(d.Path, maxPathText), d.Line)
 		}
 		b.WriteString("\n  Nothing in a healthy tree reports a path that is not in the checkout. " +
 			"A Go line directive does, and the same directive aimed at a file that DOES exist moves a " +
@@ -1016,10 +1045,10 @@ func uncoveredNotice(report *Report) string {
 
 		for _, u := range entries[:min(len(entries), maxUncoveredPerReason)] {
 			if u.Line > 0 {
-				fmt.Fprintf(&b, "  - `%s:%d` (`%s`)\n", inline(u.Path), u.Line, inline(u.Linter))
+				fmt.Fprintf(&b, "  - `%s:%d` (`%s`)\n", inlineClipped(u.Path, maxPathText), u.Line, inlineClipped(u.Linter, maxNoticeText))
 				continue
 			}
-			fmt.Fprintf(&b, "  - `%s` (`%s`)\n", inline(u.Path), inline(u.Linter))
+			fmt.Fprintf(&b, "  - `%s` (`%s`)\n", inlineClipped(u.Path, maxPathText), inlineClipped(u.Linter, maxNoticeText))
 		}
 		if rest := len(entries) - maxUncoveredPerReason; rest > 0 {
 			fmt.Fprintf(&b, "  - …and %d more\n", rest)
@@ -1103,7 +1132,7 @@ func walkthrough(report *Report, cfg *config.Config) string {
 			b.WriteString("<div align=\"center\">\n\n" + r + "\n\n</div>\n")
 		}
 	} else if s := strings.TrimSpace(report.Summary); s != "" {
-		b.WriteString(s)
+		b.WriteString(boundNotice(s, maxProseBytes))
 		b.WriteString("\n")
 	}
 
@@ -1123,7 +1152,7 @@ func walkthrough(report *Report, cfg *config.Config) string {
 			// Flattened for the same reason a finding's title is: this list can
 			// carry a path taken from the diff, and a name containing a newline
 			// breaks out of the bullet and continues at top level.
-			fmt.Fprintf(&b, "> - `%s`\n", inline(path))
+			fmt.Fprintf(&b, "> - `%s`\n", inlineClipped(path, maxPathText))
 		}
 		if rest := len(report.Incomplete) - maxIncompleteListed; rest > 0 {
 			fmt.Fprintf(&b, "> - and %d more\n", rest)
@@ -1283,13 +1312,13 @@ func groupByReason(skips []bundle.Skip, omit string) string {
 		}
 		paths := make([]string, len(shown))
 		for i, p := range shown {
-			paths[i] = inline(p)
+			paths[i] = inlineClipped(p, maxPathText)
 		}
 		line := strings.Join(paths, ", ")
 		if more := len(all) - len(shown); more > 0 {
 			line += fmt.Sprintf(", and %d more (%d in all)", more, len(all))
 		}
-		fmt.Fprintf(&b, "- %s: %s\n", inline(reason), line)
+		fmt.Fprintf(&b, "- %s: %s\n", inlineClipped(reason, 2*maxNoticeText), line)
 	}
 	if len(order) > maxReasonLines {
 		rest := 0
@@ -1378,8 +1407,11 @@ func stageNotice(report *Report) string {
 	}
 	var b strings.Builder
 	b.WriteString("\n> **This review did not complete.**\n>\n")
-	for _, st := range report.Stages {
-		fmt.Fprintf(&b, "> - %s\n", inline(stageSentence(st)))
+	for _, st := range report.Stages[:min(len(report.Stages), maxNoticeItems)] {
+		fmt.Fprintf(&b, "> - %s\n", inlineClipped(stageSentence(st), 2*maxNoticeText))
+	}
+	if rest := len(report.Stages) - maxNoticeItems; rest > 0 {
+		fmt.Fprintf(&b, "> - %s\n", moreItems(rest, "stage(s) that did not complete"))
 	}
 	return b.String()
 }

@@ -113,7 +113,7 @@ func TestAReviewThatLostThousandsOfFilesStillSaysItIsIncompleteAndKeepsThePracti
 
 // A part the review does not depend on is left out whole; a notice that makes silence mean
 // something is kept at any size.
-func TestAPartThatIsNotOptionalIsKeptWhateverItsSizeAndAnOptionalOneIsNot(t *testing.T) {
+func TestAPartThatIsNotOptionalIsNeverLeftOutAndAnOptionalOneIs(t *testing.T) {
 	big := strings.Repeat("e", 500)
 	parts := []summaryPart{{text: big}, {text: "optional", optional: true}}
 

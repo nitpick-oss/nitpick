@@ -121,7 +121,7 @@ func (s LearningsStatus) notice() string {
 	var text strings.Builder
 	fmt.Fprintf(&text, "Repository learnings: %s; %d applicable and %d retrieved across review batches.", s.State, s.Applicable, s.Retrieved)
 	if s.Revision != "" {
-		fmt.Fprintf(&text, " Policy revision: `%s`.", s.Revision)
+		fmt.Fprintf(&text, " Policy revision: `%s`.", inlineClipped(s.Revision, 64))
 	}
 	return text.String()
 }

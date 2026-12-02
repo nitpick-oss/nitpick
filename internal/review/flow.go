@@ -15,7 +15,7 @@ import (
 // flowListMax bounds each list under the diagram. The diagram holds at most
 // 30 nodes, but a dense one has several times that many arrows, and the
 // walkthrough shares a comment with every finding.
-const flowListMax = 40
+const flowListMax = 20
 
 // flowDiagram builds the call-flow diagram for review.flow. The engineering
 // profile has already frozen the repository's Go source, so it is reused; any
@@ -61,7 +61,12 @@ func flowNotice(report *Report) string {
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "\n<details>\n<summary>Flow around %s</summary>\n\n", flowHeadline(d.Changed))
-	b.WriteString("```mermaid\n" + d.Mermaid + "```\n\n")
+	if len(d.Mermaid) > maxMermaidBytes {
+		// Cut in the middle a diagram does not render, so it is left out whole.
+		fmt.Fprintf(&b, "The diagram is %d bytes, over the %d this summary shows, so it is not drawn. The lists below describe it.\n\n", len(d.Mermaid), maxMermaidBytes)
+	} else {
+		b.WriteString("```mermaid\n" + d.Mermaid + "```\n\n")
+	}
 	b.WriteString("Solid arrows are calls by name or through an import. Dashed arrows labelled *inferred* match a method by name alone, so they can point at another type's method; those labelled *unresolved* match several methods and are not guessed. A green box is a registered route; the numbers on its arrows are the order its handlers run in. Pink boxes are calls that write to a database or the filesystem.\n\n")
 	if len(d.Calls) > 0 {
 		b.WriteString("Calls:\n\n")
@@ -70,7 +75,7 @@ func flowNotice(report *Report) string {
 				fmt.Fprintf(&b, "- and %d more\n", len(d.Calls)-flowListMax)
 				break
 			}
-			fmt.Fprintf(&b, "- %s to %s (%s), %s\n", inline(c.From), inline(c.To), c.Kind, sourceLink(report, c.Path, c.Line, fmt.Sprintf("%s:%d", c.Path, c.Line)))
+			fmt.Fprintf(&b, "- %s to %s (%s), %s\n", inlineClipped(c.From, maxNoticeText), inlineClipped(c.To, maxNoticeText), c.Kind, sourceLink(report, c.Path, c.Line, fmt.Sprintf("%s:%d", clipText(c.Path, maxPathText), c.Line)))
 		}
 		b.WriteString("\n")
 	}
@@ -81,7 +86,7 @@ func flowNotice(report *Report) string {
 				fmt.Fprintf(&b, "- and %d more\n", len(d.Locations)-flowListMax)
 				break
 			}
-			fmt.Fprintf(&b, "- %s, %s\n", inline(l.Label), sourceLink(report, l.Path, l.Line, fmt.Sprintf("%s:%d", l.Path, l.Line)))
+			fmt.Fprintf(&b, "- %s, %s\n", inlineClipped(l.Label, maxNoticeText), sourceLink(report, l.Path, l.Line, fmt.Sprintf("%s:%d", clipText(l.Path, maxPathText), l.Line)))
 		}
 		b.WriteString("\n")
 	}
@@ -89,8 +94,11 @@ func flowNotice(report *Report) string {
 	if d.Truncated {
 		fmt.Fprintf(&b, " The diagram stops at %d nodes.", d.Nodes)
 	}
-	for _, limit := range d.Limits {
-		b.WriteString(" " + inline(limit))
+	for _, limit := range d.Limits[:min(len(d.Limits), maxNoticeItems)] {
+		b.WriteString(" " + inlineClipped(limit, 2*maxNoticeText))
+	}
+	if rest := len(d.Limits) - maxNoticeItems; rest > 0 {
+		b.WriteString(" " + moreItems(rest, "other limit(s)") + ".")
 	}
 	b.WriteString("\n\n</details>\n")
 	return b.String()
@@ -99,7 +107,7 @@ func flowNotice(report *Report) string {
 func flowHeadline(changed []string) string {
 	const shown = 3
 	if len(changed) <= shown {
-		return inline(strings.Join(changed, ", "))
+		return inlineClipped(strings.Join(changed, ", "), 2*maxNoticeText)
 	}
-	return fmt.Sprintf("%s and %d more", inline(strings.Join(changed[:shown], ", ")), len(changed)-shown)
+	return fmt.Sprintf("%s and %d more", inlineClipped(strings.Join(changed[:shown], ", "), 2*maxNoticeText), len(changed)-shown)
 }
