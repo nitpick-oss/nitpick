@@ -19,6 +19,7 @@ type capFake struct {
 	counted   int
 	replies   []string
 	repliedTo []int64
+	replyErr  error
 }
 
 func (f *capFake) CountAnswers(context.Context, vcs.Ref) (int, error) {
@@ -29,7 +30,7 @@ func (f *capFake) CountAnswers(context.Context, vcs.Ref) (int, error) {
 func (f *capFake) ReplyToReviewComment(_ context.Context, _ vcs.Ref, id int64, body string) error {
 	f.repliedTo = append(f.repliedTo, id)
 	f.replies = append(f.replies, body)
-	return nil
+	return f.replyErr
 }
 
 func capPolicy(cap int) *config.Config {
@@ -115,5 +116,15 @@ func TestACountThatFailsDoesNotStopTheAnswer(t *testing.T) {
 
 	if err != nil || stop || len(f.replies) != 0 {
 		t.Errorf("stop=%v err=%v replies=%q, want to carry on when the count is unavailable", stop, err, f.replies)
+	}
+}
+
+func TestANoticeThatCannotBePostedIsAnErrorAndStillStopsTheRun(t *testing.T) {
+	f := &capFake{answered: 3, replyErr: errors.New("forge refused")}
+
+	stop, err := capCheck(t, f, 3, converse.KindAcceptLearning, true)
+
+	if err == nil || !stop {
+		t.Errorf("stop=%v err=%v, want the failure reported and the run stopped", stop, err)
 	}
 }
