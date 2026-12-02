@@ -86,8 +86,9 @@ jobs:
 
       # The race detector matters here: the engine reviews batches concurrently
       # and mutates a shared client's structured-output mode.
-      # internal/md checks its escaping rules against GitHub's own renderer, and fails rather than
-      # skips when this token is missing, so a green run means the renderer was asked.
+      # internal/md checks its escaping rules against GitHub's own
+      # renderer. It fails rather than skips when this token is missing,
+      # so a green run means the renderer was asked.
       - name: Test
         env:
           MD_GITHUB_RENDER: ${{ secrets.GITHUB_TOKEN }}
