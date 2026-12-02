@@ -190,6 +190,10 @@ jobs:
             echo "$key hashes a Secret the chart does not render" >&2
             exit 1
           fi
+          if ! printf '%s\n' "$kept" | grep -q 'secretKeyRef: {name: mine'; then
+            echo "the operator's Secret is not the one the pods read" >&2
+            exit 1
+          fi
           none=(--set database.bundled=none --set "externalDatabase.url=$url")
           external=$(render "${none[@]}")
           if printf '%s\n' "$external" | grep -q "$key"; then
