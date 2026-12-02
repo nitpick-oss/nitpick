@@ -85,6 +85,8 @@ func TestCodeCellEscapesAPipeAndOnlyAPipe(t *testing.T) {
 		`a\|b.go`:       "`a\\\\|b.go`", // the backslash is the path's own, and the pipe still needs its escape
 		"a&b.go":        "`a&b.go`",
 		"a`b|c":         "``a`b\\|c``",
+		`a\b|c.go`:      "`a\\b\\|c.go`", // a backslash that is not next to the pipe is left alone
+		`a\\|b`:         "`a\\\\\\|b`",   // two backslashes then a pipe: the pipe gets its own escape, the path keeps both
 		"plain/path.go": "`plain/path.go`",
 		"":              "",
 	} {

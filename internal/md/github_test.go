@@ -155,6 +155,8 @@ var awkward = []string{
 	"`trail ",
 	" both` ",
 	"` ",
+	`a\b|c.go`,
+	`a\\|b`,
 	" `x` ",
 	"two  spaces.go",
 	"@octocat and @org/team",
