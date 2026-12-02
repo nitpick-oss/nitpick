@@ -122,11 +122,15 @@ func like(s string) string { return "%" + likeEscaper.Replace(strings.ToLower(s)
 // that is not there.
 func (s *Store) Findings(ctx context.Context, id string, p FindingParams) (FindingsPage, bool, error) {
 	out := FindingsPage{Paged: Paged[Finding]{Items: []Finding{}, Page: p.Page, PageSize: p.PageSize}, Classes: []string{}}
-	rv, ok, err := s.Review(ctx, id)
-	if err != nil || !ok {
-		return out, false, err
+	// The review's body holds every finding, so it is read only when the rows are missing.
+	var exists int64
+	if err := s.db.WithContext(ctx).Model(&storedReview{}).Where("id = ?", id).Count(&exists).Error; err != nil {
+		return out, false, fmt.Errorf("read the review: %w", err)
 	}
-	if err := s.backfillFindings(ctx, rv); err != nil {
+	if exists == 0 {
+		return out, false, nil
+	}
+	if err := s.backfillFindings(ctx, id); err != nil {
 		return out, true, err
 	}
 
@@ -199,21 +203,23 @@ func findingOrder(p ListParams) string {
 }
 
 // backfillFindings gives a review stored before the findings had rows its rows, from the
-// body, once. It does nothing for a review that has them, and the insert ignores a row that
-// is already there, so two servers doing it at the same time agree.
-func (s *Store) backfillFindings(ctx context.Context, rv Review) error {
-	if len(rv.Findings) == 0 {
-		return nil
-	}
+// body, once. It does nothing for a review that has them, without reading the body, and the
+// insert ignores a row that is already there, so two servers doing it at the same time agree.
+// A review whose body has no findings reads the body each time, which is empty.
+func (s *Store) backfillFindings(ctx context.Context, id string) error {
 	var have int64
-	if err := s.db.WithContext(ctx).Model(&storedFinding{}).Where("review_id = ?", rv.ID).Limit(1).Count(&have).Error; err != nil {
+	if err := s.db.WithContext(ctx).Model(&storedFinding{}).Where("review_id = ?", id).Limit(1).Count(&have).Error; err != nil {
 		return fmt.Errorf("check the findings of the review: %w", err)
 	}
 	if have > 0 {
 		return nil
 	}
+	rv, ok, err := s.Review(ctx, id)
+	if err != nil || !ok || len(rv.Findings) == 0 {
+		return err
+	}
 	rows := findingRows(rv.ID, rv.Findings)
-	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		return tx.Clauses(clause.OnConflict{DoNothing: true}).CreateInBatches(rows, findingBatch).Error
 	})
 	if err != nil {

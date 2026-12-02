@@ -287,3 +287,18 @@ func TestTheFindingsRouteTakesTheListParametersAndRefusesWhatItDoesNotKnow(t *te
 		t.Errorf("a missing review answered %d", code)
 	}
 }
+
+// A page of one review must not decode the review's body, which holds all its findings. A body
+// that cannot be decoded still serves its rows, which only a read that skips it can do.
+func TestAPageOfFindingsDoesNotReadTheReviewBody(t *testing.T) {
+	databasetest.Each(t, Models(), func(t *databasetest.Sub) {
+		s := NewStore(t.DB)
+		kept, _ := s.Add(context.Background(), mixed())
+		if err := s.db.Model(&storedReview{}).Where("id = ?", kept.ID).Update("body", []byte("not json")).Error; err != nil {
+			t.Fatal(err)
+		}
+		if got := findingsPage(t.T, s, kept.ID, FindingParams{}); got.Total != 25 {
+			t.Fatalf("total %d", got.Total)
+		}
+	})
+}

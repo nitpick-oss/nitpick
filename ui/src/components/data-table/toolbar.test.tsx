@@ -33,7 +33,7 @@ describe('SearchInput', () => {
     const onChange = vi.fn()
     render(<SearchInput value="auth" onChange={onChange} placeholder="Search" label="Search things" />)
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
-    await user.click(screen.getByRole('button', { name: 'Clear search' }))
+    await user.click(screen.getByRole('button', { name: 'Clear search things' }))
     expect(onChange).toHaveBeenCalledWith('')
     expect(input()).toHaveValue('')
   })

@@ -25,7 +25,7 @@ export function SearchInput({ value, onChange, placeholder, label }: { value: st
       <SearchIcon className="text-muted-foreground pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2" aria-hidden />
       <Input type="search" value={text} onChange={(e) => setText(e.target.value)} placeholder={placeholder} aria-label={label} className="h-8 pr-8 pl-8 [&::-webkit-search-cancel-button]:hidden" />
       {text && (
-        <button type="button" onClick={() => { setText(''); onChange('') }} aria-label="Clear search" className="text-muted-foreground hover:text-foreground absolute top-1/2 right-1.5 grid size-6 -translate-y-1/2 place-items-center rounded-md">
+        <button type="button" onClick={() => { setText(''); onChange('') }} aria-label={`Clear ${label.toLowerCase()}`} className="text-muted-foreground hover:text-foreground absolute top-1/2 right-1.5 grid size-6 -translate-y-1/2 place-items-center rounded-md">
           <XIcon className="size-3.5" />
         </button>
       )}

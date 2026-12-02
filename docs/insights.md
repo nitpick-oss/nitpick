@@ -109,6 +109,13 @@ findings arrived in, so a finding does not move between pages. The rows are in
 `insights_findings`, written with the review in one transaction. A review kept before
 that table existed has its rows made from its body the first time its page is read.
 
+The review's stored body still holds its findings and is the source of truth, as the
+analytics read them there; the rows are a copy made for paging. `GET /v1/reviews/{id}` used
+to return a `findings` array and no longer does: read `findings_total` and the route above,
+or the MCP `get_review` tool, which still returns the whole review. A review kept before
+`unresolved` existed has none, so every finding of it reads as settled. The page of what was
+not posted keeps its page in `np_page` and `np_page_size`, since `page` is the findings'.
+
 ## Size and retention
 
 There is no retention yet: every review stays in the table. A request reads the
