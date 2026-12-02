@@ -10,6 +10,7 @@ import (
 	"github.com/nitpick-oss/nitpick/internal/config"
 	"github.com/nitpick-oss/nitpick/internal/converse"
 	"github.com/nitpick-oss/nitpick/internal/llm"
+	"github.com/nitpick-oss/nitpick/internal/md"
 	"github.com/nitpick-oss/nitpick/internal/review"
 	"github.com/nitpick-oss/nitpick/internal/vcs"
 )
@@ -185,7 +186,7 @@ func improveComment(findings []review.Finding, ev *converse.Event, generated int
 
 	scope := "this change"
 	if ev.Inline && ev.Path != "" {
-		scope = "`" + ev.Path + "`"
+		scope = md.Code(ev.Path)
 	}
 
 	fmt.Fprintf(&b, "@%s here is the wider pass over %s: naming, documentation, structure, idiom and slop, ", ev.Author, scope)
@@ -212,7 +213,7 @@ func improveComment(findings []review.Finding, ev *converse.Event, generated int
 		listed = listed[:improveMaxListed]
 	}
 	for _, f := range listed {
-		fmt.Fprintf(&b, "- `%s:%d` **%s** (%s, %s)\n", f.Path, f.Line, f.Title, f.Severity, f.Class)
+		fmt.Fprintf(&b, "- %s **%s** (%s, %s)\n", md.Code(fmt.Sprintf("%s:%d", f.Path, f.Line)), md.Literal(f.Title), f.Severity, f.Class)
 	}
 	if omitted := len(findings) - len(listed); omitted > 0 {
 		fmt.Fprintf(&b, "\n%d more not listed.\n", omitted)

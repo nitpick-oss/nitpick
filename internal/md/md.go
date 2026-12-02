@@ -6,8 +6,15 @@
 //
 //   - In prose, link text and a table cell, `&lt;` is shown as `<`, so a character that
 //     could start markup is written as an entity, once.
+//
 //   - In a code span, an entity is shown as written, so nothing in it is an entity.
+//
 //   - Only a pipe needs a backslash in a table cell, in prose and in a code span alike.
+//
+//   - A bare URL becomes a link even from Literal, and no Markdown escape stops that without
+//     breaking the address for anyone who copies it. A path goes in Code, where it does not.
+//
+//   - Inside an inline <code> element Markdown is shown as typed and entities are decoded.
 //
 // Text is for words that keep the markdown their author gave them. Literal and Code are for
 // values that must not: a title in a link, a path, a reason that came from a diff.
@@ -21,7 +28,8 @@ import (
 // Flat puts text on one line. A newline would end a table row, a link text or a list item.
 func Flat(s string) string { return strings.Join(strings.Fields(s), " ") }
 
-// Text writes prose, or text inside HTML. It is flattened and HTML-escaped once, and keeps
+// Text writes prose, or text inside HTML. Inside an inline <code> element GitHub shows
+// Markdown as typed and decodes entities, so Text is also the right escape there. It is flattened and HTML-escaped once, and keeps
 // the Markdown it was given, so `code` in a title is shown as code. Use it for text the
 // reviewer wrote and nothing else controls. Text that came from a diff and must be inert is
 // Literal.
@@ -33,11 +41,12 @@ var literalEscapes = strings.NewReplacer(
 	`\`, `\\`, "`", "\\`", "*", `\*`, "_", `\_`, "~", `\~`, "[", `\[`, "]", `\]`, "|", `\|`,
 )
 
-// Literal writes text that must be shown exactly as typed and must not become markup, in
-// link text, a table cell or prose. A bracket cannot start a link, a backtick cannot start
-// a code span, and `<` and `&` are shown as themselves. HTML is escaped first, so the
-// replacements below never meet an entity of their own.
-func Literal(s string) string { return literalEscapes.Replace(html.EscapeString(Flat(s))) }
+// Literal writes text that must be shown exactly as typed and must not become markup, in link
+// text, a table cell or prose. HTML is escaped first, so the replacements never meet an entity.
+// An @ gets a zero-width space so a diff cannot notify a user in this tool's name.
+func Literal(s string) string {
+	return strings.ReplaceAll(literalEscapes.Replace(html.EscapeString(Flat(s))), "@", "@\u200b")
+}
 
 // Code writes text as an inline code span. A code span shows its content as written, so
 // nothing is HTML-escaped, and a backtick inside is kept by opening the span with more

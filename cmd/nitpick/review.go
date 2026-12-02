@@ -18,6 +18,7 @@ import (
 	"github.com/nitpick-oss/nitpick/internal/config"
 	"github.com/nitpick-oss/nitpick/internal/linters"
 	"github.com/nitpick-oss/nitpick/internal/llm"
+	"github.com/nitpick-oss/nitpick/internal/md"
 	"github.com/nitpick-oss/nitpick/internal/practices"
 	"github.com/nitpick-oss/nitpick/internal/prompt"
 	"github.com/nitpick-oss/nitpick/internal/review"
@@ -1228,7 +1229,7 @@ func roundLimitNote(st *review.RoundState) string {
 		if sev == "" {
 			sev = "unknown severity"
 		}
-		fmt.Fprintf(&b, "\n> - `%s:%d` (%s, %s)", c.Path, c.Line, sev, c.Class)
+		fmt.Fprintf(&b, "\n> - %s (%s, %s)", md.Code(fmt.Sprintf("%s:%d", c.Path, c.Line)), sev, c.Class)
 	}
 	return b.String()
 }

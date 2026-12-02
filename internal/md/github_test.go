@@ -13,11 +13,16 @@ import (
 )
 
 // What a reader sees is whatever GitHub's renderer makes of the text, so these tests ask it. They
-// run only when MD_GITHUB_RENDER is set, because they need the network and a token, and a skipped
-// run says so. CI sets it, so the rules cannot drift from what GitHub does.
+// run when MD_GITHUB_RENDER holds a token, because they need the network. Without one they skip
+// and say so, except under CI, where the workflow supplies the token and a missing one fails.
 func renderOnGitHub(t *testing.T, markdown string) string {
 	t.Helper()
 	token := os.Getenv("MD_GITHUB_RENDER")
+	if token == "" && os.Getenv("CI") == "true" {
+		// Silence has to be proved. A skipped run in CI is the same green as a passing one, and
+		// these are the only tests that check the rules against what GitHub does.
+		t.Fatal("MD_GITHUB_RENDER is not set in CI, so nothing here checked GitHub's renderer")
+	}
 	if token == "" {
 		t.Skip("MD_GITHUB_RENDER is not set; these check the helpers against GitHub's own renderer")
 	}
@@ -80,7 +85,7 @@ var (
 )
 
 func shown(fragment string) string {
-	return html.UnescapeString(tagPattern.ReplaceAllString(fragment, ""))
+	return strings.ReplaceAll(html.UnescapeString(tagPattern.ReplaceAllString(fragment, "")), "\u200b", "")
 }
 
 // Every value is a hostile or awkward one a diff can contain.
@@ -102,6 +107,9 @@ var awkward = []string{
 	"100% of a_b_c",
 	"ünï/ö.go",
 	"a  b\tc",
+	"@octocat and @org/team",
+	"see https://evil.example/path now",
+	"#123 and GH-4",
 }
 
 func TestOnGitHubLiteralInLinkTextShowsAsTypedWithNoLinkOfItsOwn(t *testing.T) {
@@ -185,6 +193,45 @@ func TestOnGitHubTextShowsAsTypedAndKeepsInlineCode(t *testing.T) {
 	for _, in := range []string{"<script>alert(1)</script>", `"><img src=x onerror=y>`, "<b>x</b>"} {
 		if out := renderOnGitHub(t, Text(in)); liveTags.MatchString(out) {
 			t.Errorf("%q let markup through:\n%s", in, out)
+		}
+	}
+}
+
+// Inside an inline <code> element GitHub parses no Markdown and decodes entities, which is why
+// Text is the right escape there and Literal would show its own backslashes.
+func TestOnGitHubTextInsideInlineCodeHtmlShowsAsTypedWithNoMarkdown(t *testing.T) {
+	for _, in := range awkward {
+		out := renderOnGitHub(t, "<p><code>"+Text(in)+"</code>: after</p>")
+		spans := codePattern.FindAllStringSubmatch(out, -1)
+		if len(spans) != 1 {
+			t.Errorf("%q made %d code elements, want 1:\n%s", in, len(spans), out)
+			continue
+		}
+		if got, want := shown(spans[0][1]), Flat(in); got != want {
+			t.Errorf("%q is shown as %q", in, got)
+		}
+	}
+}
+
+// A mention in a table cell notifies, so Literal breaks it, and a code span does not need to.
+// GitHub marks a notifying mention as a link with the user-mention class.
+func TestOnGitHubAMentionDoesNotNotifyFromLiteralOrCode(t *testing.T) {
+	for name, src := range map[string]string{
+		"bare text":         "@octocat",
+		"literal":           Literal("@octocat"),
+		"literal in a cell": "| a |\n|---|\n| " + Literal("@octocat") + " |",
+		"code":              Code("@octocat"),
+	} {
+		out := renderOnGitHub(t, src)
+		notifies := strings.Contains(out, "user-mention") || strings.Contains(out, `href="https://github.com/octocat"`)
+		if name == "bare text" {
+			if !notifies {
+				t.Errorf("the positive control did not notify, so this test cannot tell:\n%s", out)
+			}
+			continue
+		}
+		if notifies {
+			t.Errorf("%s notified:\n%s", name, out)
 		}
 	}
 }

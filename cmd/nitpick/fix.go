@@ -13,6 +13,7 @@ import (
 	"github.com/nitpick-oss/nitpick/internal/converse"
 	"github.com/nitpick-oss/nitpick/internal/fix"
 	"github.com/nitpick-oss/nitpick/internal/llm"
+	"github.com/nitpick-oss/nitpick/internal/md"
 	"github.com/nitpick-oss/nitpick/internal/review"
 	"github.com/nitpick-oss/nitpick/internal/vcs"
 )
@@ -153,7 +154,7 @@ func runFix(ctx context.Context, gh *vcs.GitHub, cfg *config.Config, ref vcs.Ref
 	switch {
 	case errors.Is(err, vcs.ErrRefExists):
 		return reply(ctx, gh, ref, ev, fmt.Sprintf(
-			"@%s I have already opened `%s` for this. Nothing new was written.", ev.Author, branch))
+			"@%s I have already opened %s for this. Nothing new was written.", ev.Author, md.Code(branch)))
 	case errors.Is(err, vcs.ErrHeadMoved):
 		return reply(ctx, gh, ref, ev, fmt.Sprintf(
 			"@%s this pull request moved while I was writing, so I stopped rather than revert the push. Ask again.", ev.Author))
@@ -286,7 +287,7 @@ func skippedNote(res fix.Result) string {
 	var b strings.Builder
 	b.WriteString("Reasons:")
 	for path, why := range res.Skipped {
-		fmt.Fprintf(&b, "\n- `%s`: %s", path, why)
+		fmt.Fprintf(&b, "\n- %s: %s", md.Code(path), md.Literal(why))
 	}
 	return b.String()
 }

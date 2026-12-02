@@ -365,7 +365,7 @@ func TestPolicyResolutionFailureFailsTheRun(t *testing.T) {
 			len(provider.published.Comments))
 	}
 	for _, want := range []string{"not reviewed", "base revision unreachable"} {
-		if !strings.Contains(provider.published.Summary, want) {
+		if !strings.Contains(unescaped(provider.published.Summary), want) {
 			t.Errorf("published summary never says %q:\n%s", want, provider.published.Summary)
 		}
 	}
@@ -780,7 +780,7 @@ func TestTheAdoptionPullRequestIsToldWhyNothingRan(t *testing.T) {
 	}
 	// The maintainer needs the way out, not just the diagnosis.
 	for _, want := range []string{"not reviewed", config.EnvProvider, "-config"} {
-		if !strings.Contains(provider.published.Summary, want) {
+		if !strings.Contains(unescaped(provider.published.Summary), want) {
 			t.Errorf("published summary never says %q:\n%s", want, provider.published.Summary)
 		}
 	}

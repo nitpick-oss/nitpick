@@ -24,6 +24,7 @@ import (
 	"github.com/nitpick-oss/nitpick/internal/bundle"
 	"github.com/nitpick-oss/nitpick/internal/fence"
 	"github.com/nitpick-oss/nitpick/internal/llm"
+	"github.com/nitpick-oss/nitpick/internal/md"
 	"github.com/nitpick-oss/nitpick/internal/prompt"
 	"github.com/nitpick-oss/nitpick/internal/vcs"
 )
@@ -250,27 +251,27 @@ func bodyWithChecks(r Request, res Result, base string, asked string, number int
 		b.WriteString("\nFormatting, linting and semantic repair have not been established.\n\n")
 	}
 
-	fmt.Fprintf(&b, "Written against `%s`. Whole files were replaced, so anything pushed to #%d after that revision is reverted here, and the whole diff wants reading rather than the lines near each finding.\n\n",
-		base, number)
+	fmt.Fprintf(&b, "Written against %s. Whole files were replaced, so anything pushed to #%d after that revision is reverted here, and the whole diff wants reading rather than the lines near each finding.\n\n",
+		md.Code(base), number)
 
 	if len(res.Edits) > 0 {
 		b.WriteString("Changed:\n")
 		for _, p := range sortedKeys(res.Edits) {
-			fmt.Fprintf(&b, "- `%s`\n", p)
+			fmt.Fprintf(&b, "- %s\n", md.Code(p))
 		}
 		b.WriteString("\n")
 	}
 	if len(res.Skipped) > 0 {
 		b.WriteString("Not applied:\n")
 		for _, p := range sortedKeys(res.Skipped) {
-			fmt.Fprintf(&b, "- `%s`: %s\n", p, res.Skipped[p])
+			fmt.Fprintf(&b, "- %s: %s\n", md.Code(p), md.Literal(res.Skipped[p]))
 		}
 		b.WriteString("\n")
 	}
 
 	b.WriteString("Findings:\n")
 	for _, f := range r.Findings {
-		fmt.Fprintf(&b, "- `%s:%d` (`%s`)\n", f.Path, f.Line, f.Fingerprint)
+		fmt.Fprintf(&b, "- %s (%s)\n", md.Code(fmt.Sprintf("%s:%d", f.Path, f.Line)), md.Code(f.Fingerprint))
 	}
 	return b.String()
 }

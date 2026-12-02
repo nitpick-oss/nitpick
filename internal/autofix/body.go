@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	"github.com/nitpick-oss/nitpick/internal/md"
 )
 
 // BranchKey names the set of findings a pass fixed, for the branch. The same findings
@@ -37,17 +39,17 @@ func Body(rep Report, number int, base, checks string) string {
 	} else {
 		b.WriteString("**Not run against any check.** `review.autofix.require_checks` is off, so this change was proposed without one. The checks on this pull request are the only verification.\n\n")
 	}
-	fmt.Fprintf(&b, "Written against `%s`. Whole files were replaced, so anything pushed to #%d after that revision is reverted here, and the whole diff wants reading.\n\n", base, number)
+	fmt.Fprintf(&b, "Written against %s. Whole files were replaced, so anything pushed to #%d after that revision is reverted here, and the whole diff wants reading.\n\n", md.Code(base), number)
 
 	b.WriteString("Fixed:\n")
 	for _, it := range rep.Fixed {
-		fmt.Fprintf(&b, "- `%s:%d` (`%s`), by %s\n", oneLine(it.Candidate.Finding.Path), it.Candidate.Finding.Line, oneLine(it.Candidate.Finding.Fingerprint), it.By)
+		fmt.Fprintf(&b, "- %s (%s), by %s\n", md.Code(fmt.Sprintf("%s:%d", it.Candidate.Finding.Path, it.Candidate.Finding.Line)), md.Code(it.Candidate.Finding.Fingerprint), it.By)
 	}
 	b.WriteString("\n")
 	if len(rep.Unfixed) > 0 {
 		b.WriteString("Not fixed:\n")
 		for _, it := range rep.Unfixed {
-			fmt.Fprintf(&b, "- `%s:%d`: %s\n", oneLine(it.Candidate.Finding.Path), it.Candidate.Finding.Line, oneLine(it.Reason))
+			fmt.Fprintf(&b, "- %s: %s\n", md.Code(fmt.Sprintf("%s:%d", it.Candidate.Finding.Path, it.Candidate.Finding.Line)), oneLine(it.Reason))
 		}
 		b.WriteString("\n")
 	}

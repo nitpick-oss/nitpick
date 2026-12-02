@@ -1,8 +1,12 @@
 package review
 
 import (
+	"errors"
+	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/nitpick-oss/nitpick/internal/config"
 )
 
 // outsideCodeSpans returns s with every inline code span removed, by the CommonMark rule: a run of
@@ -73,6 +77,86 @@ func TestTheCodeSpanScannerSeesMarkupOutsideASpanAndLetsGoOfWhatIsInside(t *test
 		}
 		if tc.outsideAbsent != "" && strings.Contains(got, tc.outsideAbsent) {
 			t.Errorf("%s: %q left %q, which should not hold %q", name, tc.in, got, tc.outsideAbsent)
+		}
+	}
+}
+
+// unescaped is the text a reader sees once GitHub has taken the backslash off each escaped
+// punctuation mark, so a test can ask whether a message says LLM_PROVIDER without caring whether the
+// source wrote LLM\_PROVIDER.
+func unescaped(s string) string { return escapedPunctuation.ReplaceAllString(s, "$1") }
+
+var (
+	escapedPunctuation = regexp.MustCompile("\\\\([\\\\`*_~\\[\\]|])")
+	liveLink           = regexp.MustCompile(`(^|[^\\])\[[^\]]*\]\(`)
+	liveMention        = regexp.MustCompile(`@[A-Za-z]`)
+)
+
+// liveMarkup names what a reader's browser would act on in text a diff supplied: a tag, a link, a
+// mention. Code spans are removed first, because inside one none of it fires.
+func liveMarkup(s string) string {
+	out := outsideCodeSpans(s)
+	switch {
+	case strings.Contains(out, "<img") || strings.Contains(out, "<b>"):
+		return "a tag"
+	case liveLink.MatchString(out):
+		return "a link"
+	case liveMention.MatchString(out):
+		return "a mention"
+	}
+	return ""
+}
+
+const hostile = "x [click](https://evil.example) <b>y</b> @octocat <img src=x>"
+
+// Rule 9 for the scanner behind the call-site tests: it must see each thing it claims to, and
+// let the escaped and code-span forms go.
+func TestLiveMarkupSeesATagALinkAndAMentionAndNothingEscaped(t *testing.T) {
+	for in, want := range map[string]string{
+		"a <b>y</b>":                  "a tag",
+		"a [x](https://e.example)":    "a link",
+		"hi @octocat":                 "a mention",
+		"a `<b>` `[x](y)` `@octocat`": "",
+		`a \[x\]\(y\) &lt;b&gt;`:      "",
+		"hi @\u200boctocat":           "",
+	} {
+		if got := liveMarkup(in); got != want {
+			t.Errorf("liveMarkup(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// Text a diff supplied cannot go live in any notice that prints it. Each case names the notice,
+// because a notice that stopped escaping is a different bug in a different place.
+func TestTextFromADiffCannotGoLiveInTheNoticesThatPrintIt(t *testing.T) {
+	cfg := config.Defaults()
+	for name, notice := range map[string]string{
+		"linter state":   linterNotice(&Report{Linters: []LinterStatus{{Linter: "golangci-lint", Outcome: LinterRan, State: hostile}}}),
+		"policy failure": policyFailureNotice(errors.New(hostile)),
+		"policy edit":    policyNotice(&Report{Policy: Policy{Config: cfg, Replaced: true, Modified: hostile}}),
+		"flow headline":  flowHeadline([]string{hostile, "b.go"}),
+		"uncovered path": uncoveredNotice(&Report{Uncovered: []LinterUncovered{{Linter: "golangci-lint", Path: hostile, Reason: UncoveredBuildExcluded}}}),
+	} {
+		if strings.TrimSpace(notice) == "" {
+			t.Errorf("%s printed nothing, so this case proves nothing", name)
+			continue
+		}
+		if got := liveMarkup(notice); got != "" {
+			t.Errorf("%s: %s is live:\n%s", name, got, notice)
+		}
+	}
+}
+
+// The scanner for what a reader sees has to take an escape off and leave a lone backslash alone.
+func TestUnescapedTakesOffEscapesAndNothingElse(t *testing.T) {
+	for in, want := range map[string]string{
+		`set LLM\_PROVIDER`: "set LLM_PROVIDER",
+		`a\\b`:              `a\b`,
+		`C:\dir`:            `C:\dir`,
+		`\[x\]\|`:           "[x]|",
+	} {
+		if got := unescaped(in); got != want {
+			t.Errorf("unescaped(%q) = %q, want %q", in, got, want)
 		}
 	}
 }

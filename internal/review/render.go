@@ -671,15 +671,15 @@ func incrementalNotice(report *Report) string {
 		case inc.Recheck && since == "":
 			b.WriteString("**Rechecked the whole change because earlier findings remain.**\n")
 		case inc.Recheck && len(inc.Unchanged) == 0:
-			fmt.Fprintf(&b, "**Rechecked the whole change because findings from the review at `%s` remain.**\n", since)
+			fmt.Fprintf(&b, "**Rechecked the whole change because findings from the review at %s remain.**\n", md.Code(since))
 		case inc.Recheck:
-			fmt.Fprintf(&b, "**Reviewed the %d file(s) changed since the review at `%s`, or still carrying findings from it.**\n",
-				len(inc.Reviewed), since)
+			fmt.Fprintf(&b, "**Reviewed the %d file(s) changed since the review at %s, or still carrying findings from it.**\n",
+				len(inc.Reviewed), md.Code(since))
 		case len(inc.Reviewed) == 0:
-			fmt.Fprintf(&b, "**Nothing in this change has moved since the review at `%s`.**\n", since)
+			fmt.Fprintf(&b, "**Nothing in this change has moved since the review at %s.**\n", md.Code(since))
 		default:
-			fmt.Fprintf(&b, "**Reviewed the %d file(s) changed since the review at `%s`.**\n",
-				len(inc.Reviewed), since)
+			fmt.Fprintf(&b, "**Reviewed the %d file(s) changed since the review at %s.**\n",
+				len(inc.Reviewed), md.Code(since))
 		}
 		if n := len(inc.Unchanged); n > 0 {
 			fmt.Fprintf(&b, "%d other changed file(s) in this pull request were reviewed on an earlier\n"+
@@ -778,12 +778,12 @@ func policyNotice(report *Report) string {
 	// uncommitted config edit is reviewed under the committed file.
 	return blockquote(fmt.Sprintf(
 		"**The configuration in this change was not applied to this review.**\n"+
-			"This change edits `%s`, and a change may not supply the policy it is reviewed\n"+
+			"This change edits %s, and a change may not supply the policy it is reviewed\n"+
 			"under. This review ran under %s.\n"+
 			"Those settings govern changes that do not edit them, so this file takes effect\n"+
 			"for reviews after it lands. To try it out first, pass `-config` a copy kept\n"+
 			"outside the repository.",
-		md.Text(report.Policy.Modified), report.Policy.Source()))
+		md.Code(report.Policy.Modified), report.Policy.Source()))
 }
 
 // unknownKeyNotice states, on the pull request, which config keys this build
@@ -850,7 +850,7 @@ func linterNotice(report *Report) string {
 	// from it. A reason spanning two lines, or carrying markup, would be text the
 	// change wrote rendering as markup in a comment posted under this bot's name.
 	for _, s := range report.Linters {
-		fmt.Fprintf(&b, "- %s — %s: %s\n", md.Text(s.Linter), s.Outcome, md.Text(s.State))
+		fmt.Fprintf(&b, "- %s — %s: %s\n", md.Text(s.Linter), s.Outcome, md.Literal(s.State))
 	}
 
 	b.WriteString("\n</details>\n")
@@ -1064,7 +1064,7 @@ func policyFailureNotice(cause error) string {
 			"A change may not supply the policy it is reviewed under, so the policy for this\n"+
 			"review has to come from a revision the change did not write, or from built-in\n"+
 			"defaults. Neither could produce a usable one:\n"+
-			"%s", md.Text(cause.Error())))
+			"%s", md.Literal(cause.Error())))
 }
 
 // blockquote prefixes every line so that nothing spliced into a notice can
@@ -1272,7 +1272,7 @@ func groupByReason(skips []bundle.Skip, omit string) string {
 		}
 		paths := make([]string, len(shown))
 		for i, p := range shown {
-			paths[i] = md.Text(p)
+			paths[i] = md.Literal(p)
 		}
 		line := strings.Join(paths, ", ")
 		if more := len(all) - len(shown); more > 0 {
