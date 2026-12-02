@@ -112,8 +112,27 @@ func (v *Validator) Validate(ctx context.Context, findings []Finding, code map[s
 }
 
 func (v *Validator) validateWithCoverage(ctx context.Context, findings []Finding, code map[string]string) ([]Finding, []Overruled, []StageStatus) {
+	kept, overruled, failures, _ := v.validateCounted(ctx, findings, code)
+	return kept, overruled, failures
+}
+
+// ExpertAnswers counts what the experts returned for one review. It is a count and not a stage
+// failure: one finding whose answer could not be used is 1 of 1, and that finding is kept and
+// marked not settled on its own comment.
+type ExpertAnswers struct {
+	// Answered is how many findings an expert replied about, in a usable form or not. A finding
+	// that was never put to one (its class is not validated, its file was not shown, the call
+	// failed, or the evidence did not fit) is not counted, so the figure is the denominator the
+	// unusable count is read against.
+	Answered int
+	// Unusable is how many of those came back in a form this tool cannot act on.
+	Unusable int
+}
+
+// validateCounted is validateWithCoverage with the answer count the summary reports.
+func (v *Validator) validateCounted(ctx context.Context, findings []Finding, code map[string]string) ([]Finding, []Overruled, []StageStatus, ExpertAnswers) {
 	if v == nil || v.Client == nil || len(findings) == 0 {
-		return findings, nil, nil
+		return findings, nil, nil, ExpertAnswers{}
 	}
 
 	// One slot per finding, written only by that finding's own goroutine. This
@@ -121,6 +140,7 @@ func (v *Validator) validateWithCoverage(ctx context.Context, findings []Finding
 	// here: two runs over the same diff have to be diffable against each other
 	// for any of this to be measurable.
 	outcomes := make([]outcome, len(findings))
+	answered := make([]bool, len(findings))
 
 	var (
 		wg  sync.WaitGroup
@@ -153,7 +173,11 @@ func (v *Validator) validateWithCoverage(ctx context.Context, findings []Finding
 			if f.TaskContext != nil {
 				source = f.TaskContext.Text
 			}
-			outcomes[i] = v.check(ctx, f, source)
+			o := v.check(ctx, f, source)
+			outcomes[i] = o
+			// Neither a failure nor an abstention is a reply, and nothing else leaves check
+			// without one.
+			answered[i] = o.failure == "" && o.abstained == ""
 		}(i, f)
 	}
 
@@ -168,16 +192,22 @@ func (v *Validator) validateWithCoverage(ctx context.Context, findings []Finding
 			}
 		}
 	}
-	if unusable := countMalformed(outcomes); unusable > 0 {
+	answers := ExpertAnswers{Unusable: countMalformed(outcomes)}
+	for _, ok := range answered {
+		if ok {
+			answers.Answered++
+		}
+	}
+	if answers.Unusable > 0 {
 		v.log().Warn("expert answers could not be used; the findings are kept and marked not resolved",
-			"answers", fmt.Sprintf("%d of %d expert answers could not be used", unusable, len(outcomes)))
+			"answers", fmt.Sprintf("%d of %d expert answers could not be used", answers.Unusable, answers.Answered))
 	}
 	var failures []StageStatus
 	if failed > 0 {
 		failures = []StageStatus{{Stage: "validation", Reason: fmt.Sprintf("%d findings could not be validated; first failure: %s", failed, firstFailure)}}
 	}
 	kept, overruled := applyOutcomes(outcomes)
-	return kept, overruled, failures
+	return kept, overruled, failures, answers
 }
 
 func countMalformed(outcomes []outcome) int {

@@ -435,7 +435,10 @@ What a pass does, in order:
    same way. The finding is kept as the reviewer wrote it and marked not settled with
    that reason. It also blocks a residual approval. The validation stage is not
    reported as failed, since the expert did answer; only an expert that could not be
-   reached fails the stage. A finding on a function with so many callers that the
+   reached fails the stage. The summary says how many answers this happened to, as
+   "3 of 7 expert answers could not be used", beside the notice for a stage that did not
+   complete. The 7 counts the findings an expert replied about, so a finding that was never
+   put to one is not in it. A finding on a function with so many callers that the
    evidence does not fit the expert's prompt is checked on part of it: the finding's own file and whatever
    else fits whole, with the expert told how many files were left out (not their names).
    That view can corroborate the finding and cannot delete or lower it, and it is never

@@ -486,6 +486,10 @@ type Report struct {
 	// ReusedRequests counts completed model results recovered from an earlier review.
 	ReusedRequests int
 
+	// ExpertAnswers counts what the domain experts replied, so a review whose validator
+	// answered badly on every finding cannot read as a validated one.
+	ExpertAnswers ExpertAnswers
+
 	// Notary says what the notary did for this review. Its zero value is "no
 	// notary was configured", so a report that never reached the notary cannot
 	// read as a replay.
@@ -1251,8 +1255,9 @@ func (e *Engine) Review(ctx context.Context, ref vcs.Ref) (*Report, error) {
 	// unplaceable finding is ever paid for. It runs before the gate because a
 	// severity verdict has to be able to move a finding across the gate's
 	// threshold in either direction.
-	findings, overruled, validationFailures := e.validateFindings(ctx, findings, plan)
+	findings, overruled, validationFailures, expertAnswers := e.validateFindings(ctx, findings, plan)
 	report.Stages = append(report.Stages, validationFailures...)
+	report.ExpertAnswers = expertAnswers
 	e.snapshot(Snapshot{Stage: "validation", Findings: findings, Withheld: overruled})
 	// Repository verification follows validation and sees what survives it.
 	// Its withheld findings join the expert ones, so a reader sees one list of
@@ -2762,9 +2767,9 @@ func FilterWith(findings []Finding, level config.NitpickLevel, minimum config.Se
 // be published, and its effect on RECALL (how many real defects an expert
 // talks itself out of) is unmeasured. Until the eval harness has measured it,
 // the honest default is not to run it.
-func (e *Engine) validateFindings(ctx context.Context, findings []Finding, plan *bundle.Plan) ([]Finding, []Overruled, []StageStatus) {
+func (e *Engine) validateFindings(ctx context.Context, findings []Finding, plan *bundle.Plan) ([]Finding, []Overruled, []StageStatus, ExpertAnswers) {
 	if !e.Config.Validation.Enabled || len(findings) == 0 {
-		return findings, nil, nil
+		return findings, nil, nil, ExpertAnswers{}
 	}
 	e.log().Info("validating with domain experts", "findings", len(findings))
 
@@ -2782,13 +2787,13 @@ func (e *Engine) validateFindings(ctx context.Context, findings []Finding, plan 
 	if e.Config.Practices.Profile == "engineering" {
 		v.PromptTokenLimit = e.Config.Review.TokenBudgetPerRequest
 	}
-	kept, overruled, failures := v.validateWithCoverage(ctx, findings, renderedFiles(plan))
+	kept, overruled, failures, answers := v.validateCounted(ctx, findings, renderedFiles(plan))
 	if len(overruled) > 0 {
 		e.log().Info("experts overruled findings",
 			"overruled", len(overruled), "kept", len(kept), "of", len(findings))
 	}
 
-	return kept, overruled, failures
+	return kept, overruled, failures, answers
 }
 
 // gateOverruled keeps only the expert decisions a reader would otherwise have

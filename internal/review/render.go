@@ -512,6 +512,7 @@ func summaryParts(report *Report, cfg *config.Config) []summaryPart {
 	// the findings below have been through, and review.summary is a setting
 	// about prose.
 	must(stageNotice(report))
+	must(expertAnswerNotice(report))
 	must(EscalationNotice(report))
 
 	if cfg == nil || cfg.Review.Summary {
@@ -1440,6 +1441,20 @@ func stageNotice(report *Report) string {
 		fmt.Fprintf(&b, "> - %s\n", moreItems(rest, "stage(s) that did not complete"))
 	}
 	return b.String()
+}
+
+// expertAnswerNotice says when domain experts replied in a form this tool could not use.
+//
+// It is a line and not a failed stage: the findings are kept and marked not settled on their own
+// comments, and one unusable answer is 1 of 1, which a threshold would turn into a failed run.
+// Ungated beside stageNotice for its reason, since review.summary is a setting about prose and a
+// reader who turned it off has not asked to stop being told the check did not decide.
+func expertAnswerNotice(report *Report) string {
+	a := report.ExpertAnswers
+	if a.Unusable <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("\n> %d of %d expert answers could not be used, so those findings are kept and marked not settled.\n", a.Unusable, a.Answered)
 }
 
 // citedNote names the reference entry an expert said decided its verdict.
