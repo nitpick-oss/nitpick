@@ -148,7 +148,16 @@ export function build(now: number) {
   const overview: Overview = {
     overview: totals(2),
     prior: totals(1),
-    series: Array.from({ length: 14 }, (_, i) => ({ day: new Date(now - (13 - i) * DAY).toISOString().slice(0, 10), reviews: 2 + (i % 4), findings: 3 + ((i * 5) % 11), errors: i % 3 })),
+    // Every day splits its findings over all five severities, so the counts sum to the day's total.
+    // Day 3 holds none of one severity and day 6 holds one severity only, which the chart must draw.
+    series: Array.from({ length: 14 }, (_, i) => {
+      const findings = i === 6 ? 4 : 3 + ((i * 5) % 11)
+      const by: Record<string, number> = { critical: 0, error: 0, warning: 0, info: 0, nit: 0 }
+      const order = i === 6 ? ['warning'] : [...severities].reverse().filter((_, k) => i !== 3 || k !== 1)
+      for (let n = 0; n < findings; n++) by[order[(n + i) % order.length]]++
+      return { day: new Date(now - (13 - i) * DAY).toISOString().slice(0, 10), reviews: 2 + (i % 4), findings, errors: by.critical + by.error, by_severity: by }
+    }),
+    severities: [...severities].reverse(), // least severe first, as the server lists them
   }
 
   const bindings: Binding[] = [

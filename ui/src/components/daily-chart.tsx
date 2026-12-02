@@ -5,32 +5,49 @@ import { Button } from '@/components/ui/button'
 import { ChartContainer, ChartLegend, ChartLegendContent, ChartTooltip, ChartTooltipContent, type ChartConfig } from '@/components/ui/chart'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { formatDay } from '@/lib/format'
+import type { DayPoint } from '@/lib/types'
 
-type Day = { day: string; reviews: number; findings: number; errors: number }
+const label = (s: string) => `${s[0].toUpperCase()}${s.slice(1)}`
 
-// Two series, told apart by color and by the legend and tooltip that name them:
-// error or critical findings at the base, everything else above. The pair passes
-// the colour-vision and contrast checks in both themes.
-const config = {
-  errors: { label: 'Error or critical', color: 'var(--chart-2)' },
-  other: { label: 'Other findings', color: 'var(--chart-1)' },
-} satisfies ChartConfig
+/**
+ * The series a chart stacks and the rows it draws. The server lists severities least severe
+ * first and the stack reads most severe first, so the order is reversed here, once, and a
+ * severity with no finding in the period is left out. Each row has one key per shown severity.
+ */
+export function stack(series: DayPoint[], severities: string[]) {
+  const shown = [...severities].reverse().filter((s) => series.some((d) => (d.by_severity[s] ?? 0) > 0))
+  const data = series.map((d) => ({ day: d.day, reviews: d.reviews, ...Object.fromEntries(shown.map((s) => [s, d.by_severity[s] ?? 0])) }))
+  return { shown, data }
+}
 
-export function DailyChart({ series }: { series: Day[] }) {
+/**
+ * Findings per day, one stacked series per severity with the most severe at the base. Five
+ * colours cannot all be told apart by hue alone, so the order is fixed and the same in the
+ * stack, the legend, the tooltip and the table; the ramp in index.css also rises in lightness
+ * from the base, and every number is in the tooltip and the table. A severity with no finding
+ * in the whole period has no series, no legend entry and no table column, so a period of
+ * warnings only does not carry four empty names.
+ */
+export function DailyChart({ series, severities }: { series: DayPoint[]; severities: string[] }) {
   const [table, setTable] = useState(false)
-  const data = series.map((d) => ({ day: d.day, errors: d.errors, other: d.findings - d.errors, reviews: d.reviews }))
+  // The server lists them least severe first. The stack and every list read most severe first.
+  const { shown, data } = stack(series, severities)
+  const config: ChartConfig = Object.fromEntries(shown.map((s) => [s, { label: label(s), color: `var(--color-${s})` }]))
   const most = Math.max(...series.map((d) => d.findings), 0)
+  const split = shown.length ? `, split by ${shown.join(', ')}` : ', none in the period'
   return (
     <div className="space-y-3">
-      <ChartContainer config={config} className="chart-findings aspect-auto h-64 w-full" role="img" aria-label={`Findings per day, ${series.length} days, at most ${most} a day`}>
+      <ChartContainer config={config} className="chart-findings aspect-auto h-64 w-full" role="img" aria-label={`Findings per day, ${series.length} days, at most ${most} a day${split}`}>
         <BarChart data={data} margin={{ left: 0, right: 8, top: 8 }} barCategoryGap="18%">
           <CartesianGrid vertical={false} />
           <XAxis dataKey="day" tickLine={false} axisLine={false} tickMargin={8} minTickGap={24} tickFormatter={formatDay} />
           <YAxis tickLine={false} axisLine={false} width={32} allowDecimals={false} />
           <ChartTooltip cursor={{ fillOpacity: 0.08 }} content={<ChartTooltipContent labelFormatter={(_, p) => (p[0] ? formatDay(String(p[0].payload.day)) : '')} />} />
           <ChartLegend content={<ChartLegendContent />} />
-          <Bar dataKey="errors" stackId="a" fill="var(--color-errors)" radius={[0, 0, 2, 2]} />
-          <Bar dataKey="other" stackId="a" fill="var(--color-other)" radius={[2, 2, 0, 0]} />
+          {shown.map((s, i) => (
+            // A thin gap in the card's colour between segments, so two neighbours never merge into one block.
+            <Bar key={s} dataKey={s} stackId="a" fill={`var(--color-${s})`} stroke="var(--card)" strokeWidth={1} radius={i === 0 ? [0, 0, 2, 2] : i === shown.length - 1 ? [2, 2, 0, 0] : 0} />
+          ))}
         </BarChart>
       </ChartContainer>
       <Button variant="ghost" size="sm" onClick={() => setTable((t) => !t)} aria-expanded={table}>
@@ -45,7 +62,11 @@ export function DailyChart({ series }: { series: Day[] }) {
                 <TableHead>Day</TableHead>
                 <TableHead className="text-right">Reviews</TableHead>
                 <TableHead className="text-right">Findings</TableHead>
-                <TableHead className="text-right">Error or critical</TableHead>
+                {shown.map((s) => (
+                  <TableHead key={s} className="text-right">
+                    {label(s)}
+                  </TableHead>
+                ))}
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -54,7 +75,11 @@ export function DailyChart({ series }: { series: Day[] }) {
                   <TableCell>{formatDay(d.day)}</TableCell>
                   <TableCell className="text-right tabular-nums">{d.reviews}</TableCell>
                   <TableCell className="text-right tabular-nums">{d.findings}</TableCell>
-                  <TableCell className="text-right tabular-nums">{d.errors}</TableCell>
+                  {shown.map((s) => (
+                    <TableCell key={s} className="text-right tabular-nums">
+                      {d.by_severity[s] ?? 0}
+                    </TableCell>
+                  ))}
                 </TableRow>
               ))}
             </TableBody>

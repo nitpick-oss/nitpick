@@ -110,6 +110,16 @@
     --ring: oklch(0.708 0 0);
     --chart-1: #257de0;
     --chart-2: #d9531e;
+    /* One color per severity for the stacked daily chart. Lightness rises from critical at the
+       base to warning, so the order reads without the hue, and each neighbouring pair stays at
+       least 16 apart in OKLab (x100) under protan, deutan and tritan simulation, with 3:1
+       contrast on the card. The --sev-*-solid colors are not used here: error and warning are
+       0.5 apart for a deuteranope. */
+    --chart-sev-critical: oklch(0.321 0.119 27);
+    --chart-sev-error: oklch(0.492 0.101 50);
+    --chart-sev-warning: oklch(0.661 0.103 85);
+    --chart-sev-info: oklch(0.637 0.178 250);
+    --chart-sev-nit: oklch(0.442 0 0);
     --chart-3: oklch(0.556 0 0);
     --chart-4: oklch(0.439 0 0);
     --chart-5: oklch(0.371 0 0);
@@ -163,6 +173,14 @@
     --ring: oklch(0.556 0 0);
     --chart-1: #338ced;
     --chart-2: #e76624;
+    /* Lightness falls from critical at the base to warning, which keeps the order visible on a
+       dark card. Neighbours are at least 10 apart in OKLab (x100) under every simulation, with
+       4:1 contrast on the card. */
+    --chart-sev-critical: oklch(0.805 0.108 27);
+    --chart-sev-error: oklch(0.683 0.1 50);
+    --chart-sev-warning: oklch(0.579 0.12 85);
+    --chart-sev-info: oklch(0.602 0.172 250);
+    --chart-sev-nit: oklch(0.801 0 0);
     --chart-3: oklch(0.708 0 0);
     --chart-4: oklch(0.556 0 0);
     --chart-5: oklch(0.439 0 0);
@@ -195,8 +213,11 @@
 /* The chart's series colors. shadcn's chart writes these in an inline <style>, which the
    page's policy forbids, so they are declared here and the ChartStyle component is empty. */
 .chart-findings {
-  --color-errors: var(--chart-2);
-  --color-other: var(--chart-1);
+  --color-critical: var(--chart-sev-critical);
+  --color-error: var(--chart-sev-error);
+  --color-warning: var(--chart-sev-warning);
+  --color-info: var(--chart-sev-info);
+  --color-nit: var(--chart-sev-nit);
 }
 
 /* What Base UI's inline <style> would have said (see CSPProvider in main.tsx). */

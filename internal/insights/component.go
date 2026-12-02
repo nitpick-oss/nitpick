@@ -468,6 +468,8 @@ func (c *Component) overview(w http.ResponseWriter, r *http.Request) {
 		"overview": v.Overview(q),
 		"prior":    v.PriorOverview(q),
 		"series":   v.Series(q),
+		// The severities, least severe first, so a chart does not keep its own list.
+		"severities": Severities,
 	})
 }
 

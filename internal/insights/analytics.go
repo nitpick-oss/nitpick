@@ -161,6 +161,18 @@ type Point struct {
 	Reviews  int       `json:"reviews"`
 	Findings int       `json:"findings"`
 	Errors   int       `json:"errors"` // findings of error or critical severity
+	// BySeverity counts the day's findings of each severity. Every severity the product
+	// reports is a key, zero included, so a reader does not keep a second list of them and a
+	// day with none of one is a zero and not a missing key. The counts sum to Findings.
+	BySeverity map[string]int `json:"by_severity"`
+}
+
+func zeroSeverities() map[string]int {
+	m := make(map[string]int, len(severityScale))
+	for _, s := range severityScale {
+		m[s.name] = 0
+	}
+	return m
 }
 
 // Series has one point per day for the window, quiet days included as zeros, so
@@ -171,6 +183,7 @@ func (s *View) Series(q Query) []Point {
 	pts := make([]Point, days)
 	for i := range pts {
 		pts[i].Day = end.AddDate(0, 0, -(days - 1 - i))
+		pts[i].BySeverity = zeroSeverities()
 	}
 	for _, r := range s.reviews {
 		if q.Repo != "" && r.Repo != q.Repo || r.At.After(q.Now) {
@@ -183,6 +196,7 @@ func (s *View) Series(q Query) []Point {
 		pts[i].Reviews++
 		pts[i].Findings += len(r.Findings)
 		for _, f := range r.Findings {
+			pts[i].BySeverity[f.Severity]++
 			if rank(f.Severity) >= rank("error") {
 				pts[i].Errors++
 			}

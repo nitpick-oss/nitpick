@@ -330,6 +330,18 @@ func TestTheChartAndTheCardsCountTheSameDays(t *testing.T) {
 	if o := viewAt(t, s, q).Overview(q); o.Findings != sum || sum != 2 {
 		t.Fatalf("cards say %d findings, chart sums to %d, want both 2: the review before the first day is in neither", o.Findings, sum)
 	}
+	// The "By severity" card and the chart's stack must say the same per severity.
+	stacked := map[string]int{}
+	for _, p := range viewAt(t, s, q).Series(q) {
+		for name, n := range p.BySeverity {
+			stacked[name] += n
+		}
+	}
+	for name, n := range viewAt(t, s, q).Overview(q).BySeverity {
+		if stacked[name] != n {
+			t.Errorf("%s: the card says %d and the chart stacks %d", name, n, stacked[name])
+		}
+	}
 }
 
 func TestOneRuleDecidesATrendEverywhere(t *testing.T) {
@@ -349,5 +361,60 @@ func TestOneRuleDecidesATrendEverywhere(t *testing.T) {
 		if got := trendOf(tc.recent, tc.prior, tc.baseline); got != tc.want {
 			t.Errorf("%s: trendOf(%d, %d, %v) = %s, want %s", name, tc.recent, tc.prior, tc.baseline, got, tc.want)
 		}
+	}
+}
+
+// A day's findings are counted by severity, each in its own key, and the keys sum to the day.
+// A series that folded two severities into one key would fail the per-severity expectations.
+func TestEachDayCountsItsFindingsBySeverityAndTheCountsSumToTheDay(t *testing.T) {
+	s := openStore(t)
+	day := t0.Add(-time.Hour)
+	fs := []Finding{finding("a.go", "critical"), finding("b.go", "error"), finding("c.go", "error"), finding("d.go", "warning"), finding("e.go", "info"), finding("f.go", "info"), finding("g.go", "info"), finding("h.go", "nit")}
+	if _, err := s.Add(context.Background(), review("acme/api", day, fs...)); err != nil {
+		t.Fatal(err)
+	}
+	q := Query{Now: t0, Days: 3}
+	pts := viewAt(t, s, q).Series(q)
+	today := pts[len(pts)-1]
+	want := map[string]int{"critical": 1, "error": 2, "warning": 1, "info": 3, "nit": 1}
+	for name, n := range want {
+		if today.BySeverity[name] != n {
+			t.Errorf("%s = %d, want %d: %+v", name, today.BySeverity[name], n, today.BySeverity)
+		}
+	}
+	for _, p := range pts {
+		sum := 0
+		for _, n := range p.BySeverity {
+			sum += n
+		}
+		if sum != p.Findings || len(p.BySeverity) != len(Severities) {
+			t.Errorf("%s: severities sum to %d of %d findings, with %d keys", p.Day.Format("01-02"), sum, p.Findings, len(p.BySeverity))
+		}
+	}
+}
+
+// Rule 10: a quiet day and an empty window both list every severity at zero, so the chart
+// can tell nothing happened from a series that was not sent.
+func TestAnEmptyWindowListsEverySeverityAtZero(t *testing.T) {
+	s := openStore(t)
+	q := Query{Now: t0, Days: 2}
+	for _, p := range viewAt(t, s, q).Series(q) {
+		if len(p.BySeverity) != len(Severities) || p.Findings != 0 {
+			t.Fatalf("an empty day = %+v", p)
+		}
+	}
+}
+
+func TestTheOverviewNamesTheSeveritiesInOrderForTheChart(t *testing.T) {
+	ts, _ := newHub(t)
+	_, body := do(t, "GET", ts.URL+"/v1/insights/overview", readSecret, "")
+	var got struct {
+		Severities []string `json:"severities"`
+		Series     []struct {
+			BySeverity map[string]int `json:"by_severity"`
+		} `json:"series"`
+	}
+	if json.Unmarshal([]byte(body), &got) != nil || strings.Join(got.Severities, ",") != "nit,info,warning,error,critical" || len(got.Series) == 0 || len(got.Series[0].BySeverity) != 5 {
+		t.Fatalf("overview = %s", body)
 	}
 }

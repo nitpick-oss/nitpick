@@ -97,8 +97,13 @@ export type OverviewTotals = {
 export type Overview = {
   overview: OverviewTotals
   prior: OverviewTotals
-  series: { day: string; reviews: number; findings: number; errors: number }[]
+  series: DayPoint[]
+  /** The severities the server reports, least severe first. The chart takes its series from this. */
+  severities: string[]
 }
+
+/** One day of the overview. by_severity has every severity as a key, and sums to findings. */
+export type DayPoint = { day: string; reviews: number; findings: number; errors: number; by_severity: Record<string, number> }
 
 export type Facets = { repos: string[]; classes: string[]; severities: string[] }
 
