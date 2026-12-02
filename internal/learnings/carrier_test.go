@@ -56,6 +56,17 @@ func TestAnEditedMarkerIsRefusedForTheRuleItBreaks(t *testing.T) {
 			d.Entry.Paths = []string{"**"}
 			d.Entry.ContentHash = d.Entry.Hash()
 		}},
+		{"a second class", "class", func(d *Draft) {
+			d.Entry.Classes = []config.Class{config.ClassCorrectness, config.ClassSecurity}
+			d.Entry.ContentHash = d.Entry.Hash()
+		}},
+		{"a second language", "language", func(d *Draft) {
+			d.Entry.Languages = []string{"go", "python"}
+			d.Entry.ContentHash = d.Entry.Hash()
+		}},
+		{"a source hash one character short", "source hash", func(d *Draft) { d.SourceExcerptHash = d.SourceExcerptHash[:63] }},
+		{"a source hash that is valid hex and too long", "source hash", func(d *Draft) { d.SourceExcerptHash = strings.Repeat("a", 66) }},
+		{"a source hash that is not hex", "source hash", func(d *Draft) { d.SourceExcerptHash = strings.Repeat("g", 64) }},
 		{"two paths", "exactly one file", func(d *Draft) {
 			d.Entry.Paths = []string{"a.go", "b.go"}
 			d.Entry.ContentHash = d.Entry.Hash()

@@ -40,9 +40,12 @@ func EncodeDraft(d Draft) (string, error) {
 }
 
 // DecodeDraft reads the one marker in body and returns the draft it holds, or an error naming
-// why the marker cannot be acted on. The hash is recomputed from the decoded fields and a
-// carried hash that differs is refused, and the scope is checked against the rules a draft is
-// made under, so a hand-edited marker cannot reach accept with a wider scope or an approver.
+// why the marker cannot be acted on. It checks that the marker is well formed and that its scope
+// is one a draft can have: one file, one class, one language, no approver. The hash is a
+// consistency check and not proof of origin, since whoever edits the comment can recompute it.
+// The caller must therefore rebuild the thread's path, class, classification and reply id from
+// the forge, require them to equal the carried entry, and take the reviewed hash from the
+// accepting person, never from the comment.
 func DecodeDraft(body, repository string) (Draft, error) {
 	found := carrierMarker.FindAllStringSubmatch(body, -1)
 	// Every opening must be a well-formed marker, so a broken one beside a good one is refused
