@@ -339,7 +339,7 @@ describe('a finding and the review it came from', () => {
 
   it('name a pull request the way the client posts it, for the links built from it', () => {
     const rows = (get(createMock(NOW), '/v1/insights/findings?page_size=100') as Paged<FindingRow>).items
-    expect(rows.every((f) => /^pull\/\d+$/.test(f.ref ?? ''))).toBe(true)
+    expect(allOf(rows, (f) => /^pull\/\d+$/.test(f.ref ?? ''))).toBe(true)
   })
 })
 
