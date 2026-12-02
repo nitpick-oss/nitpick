@@ -557,7 +557,10 @@ Go import boundaries inspect direct imports in every selected Go source, includi
 files behind build constraints. They use full module import paths and `path.Match`
 patterns: `*` does not cross `/`, and an exact package does not imply its subpackages.
 Exclude scratch sources through accepted ignore policy when they are outside the
-intended boundary. Configured
+intended boundary. On an incremental review the check reads the Go files of the whole
+change, and not only the ones the run re-reads, so a push of documentation to a change
+that holds Go is still judged against the boundaries. It parses imports and sends nothing
+to a model. A Go file it cannot read leaves the check partial. Configured
 boundaries require a completed check. Missing or malformed module metadata is
 reported rather than treated as an empty import graph. The inventory distinguishes
 available local packages, unresolved local imports and external dependencies.

@@ -439,19 +439,25 @@ func TestReviewBoundaryApplicabilityKeepsMissingGoInputsIncomplete(t *testing.T)
 		file         *diff.File
 		inapplicable bool
 		reRead       bool
+		examined     bool
 	}{
-		{"empty diff", nil, false, true},
-		{"documentation", &diff.File{Path: "README.md"}, true, true},
+		{"empty diff", nil, false, true, false},
+		{"documentation", &diff.File{Path: "README.md"}, true, true, false},
 		// An incremental run that moved nothing re-reads no file, so Files is
 		// empty while the change is still the documentation edit.
-		{"documentation not re-read", &diff.File{Path: "README.md"}, true, false},
-		{"source not re-read", &diff.File{Path: "api.go"}, false, false},
-		{"configuration", &diff.File{Path: ".nitpick.yaml"}, true, true},
-		{"missing source", &diff.File{Path: "missing.go"}, false, true},
-		{"deleted source", &diff.File{Path: "api.go", Kind: diff.ChangeDeleted}, false, true},
-		{"renamed source", &diff.File{Path: "api.txt", OldPath: "api.go", Kind: diff.ChangeRenamed}, false, true},
-		{"module", &diff.File{Path: "go.mod"}, false, true},
-		{"workspace", &diff.File{Path: "go.work"}, false, true},
+		{"documentation not re-read", &diff.File{Path: "README.md"}, true, false, false},
+		// A Go source the run did not re-read is read for this check anyway, so it is
+		// judged and not set aside as not applicable.
+		{"source not re-read", &diff.File{Path: "api.go"}, false, false, true},
+		// One the run cannot read is what this test is named for: the check is not set
+		// aside as not applicable, and nothing is examined.
+		{"source not re-read and unreadable", &diff.File{Path: "missing.go"}, false, false, false},
+		{"configuration", &diff.File{Path: ".nitpick.yaml"}, true, true, false},
+		{"missing source", &diff.File{Path: "missing.go"}, false, true, false},
+		{"deleted source", &diff.File{Path: "api.go", Kind: diff.ChangeDeleted}, false, true, false},
+		{"renamed source", &diff.File{Path: "api.txt", OldPath: "api.go", Kind: diff.ChangeRenamed}, false, true, false},
+		{"module", &diff.File{Path: "go.mod"}, false, true, false},
+		{"workspace", &diff.File{Path: "go.work"}, false, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			report := &review.Report{Head: "HEAD", Plan: &bundle.Plan{}}
@@ -468,7 +474,7 @@ func TestReviewBoundaryApplicabilityKeepsMissingGoInputsIncomplete(t *testing.T)
 				if check.ID != "design-boundaries" {
 					continue
 				}
-				if (check.State == practices.NotApplicable) != tc.inapplicable || len(check.Examined) != 0 {
+				if (check.State == practices.NotApplicable) != tc.inapplicable || (len(check.Examined) != 0) != tc.examined {
 					t.Fatalf("incorrect boundary applicability: %+v", check)
 				}
 				return

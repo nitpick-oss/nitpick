@@ -185,7 +185,20 @@ func assessReviewPractices(ctx context.Context, root string, cfg *config.Config,
 	if execution := reviewReport.DesignExecution; execution != nil {
 		inventoryFiles, metadataErrors = frozenDesignContext(files, execution)
 	} else {
-		inventoryFiles, metadataErrors = designContextFiles(ctx, provider, ref, files)
+		// The boundary check reads the Go of the whole change and not only what this run
+		// re-read. An incremental run re-reads the files that moved since its baseline, so
+		// a push of documentation to a change that holds Go would otherwise leave the
+		// required check with no Go to inspect and fail the run. The extra files go to this
+		// check alone: the measurements above describe only what was reviewed.
+		design := slices.Clone(files)
+		var unread []string
+		if len(cfg.Practices.Boundaries) > 0 {
+			var extra []standards.File
+			extra, unread = unreadGoSources(ctx, cfg, provider, ref, reviewReport.Change, files)
+			design = append(design, extra...)
+		}
+		inventoryFiles, metadataErrors = designContextFiles(ctx, provider, ref, design)
+		metadataErrors = append(metadataErrors, unread...)
 	}
 	inventory, boundaries := practices.InspectDesign(inventoryFiles, cfg.Practices.Boundaries)
 	relaxBoundaries(&boundaries, reviewReport.Change)
@@ -345,6 +358,35 @@ func designContextFiles(ctx context.Context, provider vcs.Provider, ref vcs.Ref,
 				break
 			}
 		}
+	}
+	return out, problems
+}
+
+// unreadGoSources fetches the Go files of the change that this run did not re-read, for the
+// boundary check. A deleted file has no source and no edges, and an ignored one is outside
+// the policy, so neither is fetched. A file that cannot be read is named in the problems
+// and not skipped, which leaves the check partial: the run could not see that file.
+func unreadGoSources(ctx context.Context, cfg *config.Config, provider vcs.Provider, ref vcs.Ref, change diff.Files, have []standards.File) ([]standards.File, []string) {
+	seen := map[string]bool{}
+	for _, file := range have {
+		seen[file.Path] = true
+	}
+	var out []standards.File
+	var problems []string
+	for _, file := range change {
+		if path.Ext(file.Path) != ".go" || file.Kind == diff.ChangeDeleted || cfg.Ignored(file.Path) || seen[file.Path] {
+			continue
+		}
+		seen[file.Path] = true
+		if err := ctx.Err(); err != nil {
+			return out, append(problems, file.Path+": "+err.Error())
+		}
+		body, err := provider.FileContent(ctx, ref, file.Path)
+		if err != nil {
+			problems = append(problems, file.Path+": source unavailable for the boundary check")
+			continue
+		}
+		out = append(out, standards.File{Path: file.Path, Src: body})
 	}
 	return out, problems
 }
