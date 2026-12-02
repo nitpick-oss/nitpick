@@ -36,6 +36,11 @@ acceptance prints one accepted entry to stdout for a normal reviewed policy chan
 Only the trusted base revision can activate it. Repository configuration cannot
 enable `review.learnings` or redirect its repository identity.
 
+An entry classified `false_positive` or `accepted_risk` cannot cover `security` or
+`data-loss` findings. A manifest that holds one is refused when a review loads it, and
+a draft is refused when it is made, so a learned entry cannot tell the reviewer to stop
+raising those classes.
+
 ### `learn draft`
 
 ```sh

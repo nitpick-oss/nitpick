@@ -134,6 +134,13 @@ func validateEntry(e Entry, repository string) error {
 	if !slices.Contains([]string{"convention", "false_positive", "accepted_risk", "fixed", "no_longer_relevant"}, e.Classification) {
 		return errors.New("explicit feedback classification is required")
 	}
+	if suppresses(e.Classification) {
+		for _, class := range e.Classes {
+			if slices.Contains(sensitiveClasses, class) {
+				return fmt.Errorf("an entry classified %s cannot cover %s findings", e.Classification, class)
+			}
+		}
+	}
 	if _, err := time.Parse("2006-01-02", e.EvidenceDate); err != nil {
 		return errors.New("evidence date must be YYYY-MM-DD")
 	}
@@ -188,4 +195,9 @@ func (o *Overlay) ForPaths(paths []string, classes map[config.Class]bool) []Entr
 		}
 	}
 	return out
+}
+
+// suppresses reports a classification that tells the reviewer to stop raising something.
+func suppresses(classification string) bool {
+	return classification == "false_positive" || classification == "accepted_risk"
 }
