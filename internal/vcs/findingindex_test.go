@@ -311,3 +311,23 @@ func TestACellEscapesPipesButNeverDoublesBackslashes(t *testing.T) {
 		}
 	}
 }
+
+// A title shows as the author typed it.
+//
+// The index put titles through an escaper that wrote &lt; and &amp;, and the review comment
+// above it had escaped them already, so a reader saw "x &lt; y" or worse, "&amp;lt;". GitHub
+// shows an entity as the character in link text, so what the reader must see in the source is the
+// entity exactly once, never twice.
+func TestAFindingTitleIsEscapedOnceInTheIndex(t *testing.T) {
+	got, _ := publishCapturing(t, Review{
+		Summary:  "s",
+		Comments: []Comment{{Path: "a.go", Line: 1, Body: "b", Title: "x < y && z > w"}},
+	})
+
+	if !strings.Contains(got.Body, "x &lt; y &amp;&amp; z &gt; w") {
+		t.Errorf("the title is not escaped exactly once:\n%s", got.Body)
+	}
+	if strings.Contains(got.Body, "&amp;lt;") || strings.Contains(got.Body, "&amp;amp;") {
+		t.Errorf("the title was escaped twice:\n%s", got.Body)
+	}
+}

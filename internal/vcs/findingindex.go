@@ -4,10 +4,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"html"
 	"net/url"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/nitpick-oss/nitpick/internal/md"
 )
 
 // maxIndexTitleRunes keeps one finding to one readable line of the index.
@@ -82,9 +83,9 @@ func (g *GitHub) findingIndex(ref Ref, comments []Comment) string {
 				mark = strings.ToUpper(mark[:1]) + mark[1:]
 			}
 		}
-		fmt.Fprintf(&b, "| %s | [%s](%s#%s) | `%s:%d` |\n",
+		fmt.Fprintf(&b, "| %s | [%s](%s#%s) | %s |\n",
 			cell(mark), title, base, diffAnchor(c.Path, c.Side, c.Line),
-			cell(strings.ReplaceAll(c.Path, "`", "")), c.Line)
+			md.CodeCell(fmt.Sprintf("%s:%d", c.Path, c.Line)))
 	}
 	if collapse {
 		b.WriteString("\n</details>\n")
@@ -93,34 +94,21 @@ func (g *GitHub) findingIndex(ref Ref, comments []Comment) string {
 	return b.String()
 }
 
-// cell keeps text inside one table cell: a pipe would end it and a newline
-// would end the row.
-//
-// It escapes the pipe and leaves backslashes alone, which is the opposite of
-// indexTitle, and on purpose. A cell is read for its pipes first: GitHub's
-// table parser keeps `\|` as an escaped pipe whatever backslashes precede it,
-// so the row cannot split. What is left is shown inside a code span, which
-// does not process escapes, so a doubled backslash would be printed doubled.
-// Checked against GitHub's renderer: `a\|b.go` shows as `a\|b.go` here and as
-// `a\\|b.go` if the backslash is doubled. A link's text is different, because
-// there a backslash does cancel the escape after it. See indexTitle.
+// cell keeps a severity mark inside one table cell. The mark is built by the renderer, an
+// emoji chip or an image tag, and never holds text from a diff, so a pipe is all that could end
+// the cell. A path or a title goes through md, which knows its own context.
 func cell(s string) string {
-	s = strings.Join(strings.Fields(s), " ")
-	return strings.ReplaceAll(s, "|", `\|`)
+	return strings.ReplaceAll(md.Flat(s), "|", `\|`)
 }
 
-// indexTitle makes a finding title safe to be the text of a markdown link on
-// one line.
+// indexTitle makes a finding title the text of a link in a table cell: on one line, cut to
+// a readable length, and shown exactly as it was typed. It is cut before it is escaped, so the
+// cut never lands inside an escape.
 func indexTitle(s string) string {
-	s = strings.Join(strings.Fields(s), " ")
+	s = md.Flat(s)
 	if utf8.RuneCountInString(s) > maxIndexTitleRunes {
 		r := []rune(s)
 		s = string(r[:maxIndexTitleRunes-1]) + "…"
 	}
-	s = html.EscapeString(s)
-	// The backslash is escaped too. Left alone, a title ending in one cancels
-	// the escape on the character after it: `a\](https://x)` closes the link
-	// text at the "]" and makes the rest a link of the title author's choosing.
-	// One pass, so the backslashes this adds are not themselves rescanned.
-	return strings.NewReplacer(`\`, `\\`, "[", `\[`, "]", `\]`, "`", "'", "|", `\|`).Replace(s)
+	return md.Literal(s)
 }

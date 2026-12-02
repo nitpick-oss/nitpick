@@ -8,6 +8,7 @@ import (
 	"github.com/nitpick-oss/nitpick/internal/bundle"
 	"github.com/nitpick-oss/nitpick/internal/diff"
 	"github.com/nitpick-oss/nitpick/internal/flow"
+	"github.com/nitpick-oss/nitpick/internal/md"
 	"github.com/nitpick-oss/nitpick/internal/standards"
 	"github.com/nitpick-oss/nitpick/internal/vcs"
 )
@@ -70,7 +71,7 @@ func flowNotice(report *Report) string {
 				fmt.Fprintf(&b, "- and %d more\n", len(d.Calls)-flowListMax)
 				break
 			}
-			fmt.Fprintf(&b, "- %s to %s (%s), %s\n", inline(c.From), inline(c.To), c.Kind, sourceLink(report, c.Path, c.Line, fmt.Sprintf("%s:%d", c.Path, c.Line)))
+			fmt.Fprintf(&b, "- %s to %s (%s), %s\n", md.Text(c.From), md.Text(c.To), c.Kind, sourceLink(report, c.Path, c.Line, fmt.Sprintf("%s:%d", c.Path, c.Line)))
 		}
 		b.WriteString("\n")
 	}
@@ -81,7 +82,7 @@ func flowNotice(report *Report) string {
 				fmt.Fprintf(&b, "- and %d more\n", len(d.Locations)-flowListMax)
 				break
 			}
-			fmt.Fprintf(&b, "- %s, %s\n", inline(l.Label), sourceLink(report, l.Path, l.Line, fmt.Sprintf("%s:%d", l.Path, l.Line)))
+			fmt.Fprintf(&b, "- %s, %s\n", md.Text(l.Label), sourceLink(report, l.Path, l.Line, fmt.Sprintf("%s:%d", l.Path, l.Line)))
 		}
 		b.WriteString("\n")
 	}
@@ -90,7 +91,7 @@ func flowNotice(report *Report) string {
 		fmt.Fprintf(&b, " The diagram stops at %d nodes.", d.Nodes)
 	}
 	for _, limit := range d.Limits {
-		b.WriteString(" " + inline(limit))
+		b.WriteString(" " + md.Text(limit))
 	}
 	b.WriteString("\n\n</details>\n")
 	return b.String()
@@ -99,7 +100,7 @@ func flowNotice(report *Report) string {
 func flowHeadline(changed []string) string {
 	const shown = 3
 	if len(changed) <= shown {
-		return inline(strings.Join(changed, ", "))
+		return md.Text(strings.Join(changed, ", "))
 	}
-	return fmt.Sprintf("%s and %d more", inline(strings.Join(changed[:shown], ", ")), len(changed)-shown)
+	return fmt.Sprintf("%s and %d more", md.Text(strings.Join(changed[:shown], ", ")), len(changed)-shown)
 }

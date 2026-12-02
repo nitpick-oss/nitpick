@@ -69,23 +69,21 @@ func TestAnUnknownKeyCannotEscapeItsNotice(t *testing.T) {
 
 	notice := unknownKeyNotice(&Report{Plan: &bundle.Plan{}, Policy: Policy{Config: cfg}})
 
-	if strings.Contains(notice, "<img") {
-		t.Errorf("the key opened a tag:\n%s", notice)
+	outside := outsideCodeSpans(notice)
+	if strings.Contains(outside, "<img") || strings.Contains(outside, "</blockquote>") {
+		t.Errorf("the key opened a tag outside its code span:\n%s", notice)
 	}
-	if !strings.Contains(notice, "&lt;img") {
-		t.Errorf("the markup was not escaped:\n%s", notice)
+	if !strings.Contains(notice, "<img src=x onerror=alert(1)>") {
+		t.Errorf("the key was not shown to the reader:\n%s", notice)
 	}
-	// The link text may survive; inside a closed span it renders as text. What
-	// must not survive is the backtick that would close the span around it and
-	// leave the link live.
-	if strings.Contains(notice, "a`[CLICK ME]") {
+	// The link text and its address stay inside the span, where they render as text. What must not
+	// happen is the key's backtick closing the span and leaving them live.
+	if strings.Contains(outside, "CLICK ME") || strings.Contains(outside, "evil.example") {
 		t.Errorf("the key's backtick closed its code span:\n%s", notice)
 	}
-
-	// Every backtick in the rendered notice is one this function wrote, so the
-	// spans it opens are the spans it closes.
-	if n := strings.Count(notice, "`"); n%2 != 0 {
-		t.Errorf("odd number of backticks (%d), so a span is left open:\n%s", n, notice)
+	// A backtick left over once the spans are removed is one that opened a span nothing closed.
+	if strings.Contains(outside, "`") {
+		t.Errorf("a span is left open:\n%s", notice)
 	}
 }
 

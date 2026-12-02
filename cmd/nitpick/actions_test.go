@@ -281,3 +281,67 @@ func TestAForgivenTriageFailureCanStillSettleTheSeries(t *testing.T) {
 		t.Errorf("without the allowance classify = %q, want error: a failed triage is never settled", got)
 	}
 }
+
+// A path or a title from the change under review cannot leave its cell of the summary table.
+//
+// The path is bytes the author chose. A pipe ends a cell, a newline ends the row, and a tag that
+// is not inside a code span is live in a comment posted under this tool's name.
+func TestAHostilePathCannotSplitARowOfTheStepSummary(t *testing.T) {
+	dir := t.TempDir()
+	a := actionsEnv{outputs: filepath.Join(dir, "out"), summary: filepath.Join(dir, "summary")}
+	report := &review.Report{Findings: []review.Finding{{
+		Path: "a|b.go\n| error | x | <img src=x onerror=alert(1)> |", Line: 3, Severity: "error",
+		Title: "t | <b>bold</b>\n| injected row",
+	}}}
+	a.writeSummary(resultFindings, report, nil, vcs.Ref{Owner: "o", Repo: "r", Number: 7}, "")
+
+	out, err := os.ReadFile(a.summary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := 0
+	for _, line := range strings.Split(string(out), "\n") {
+		if strings.HasPrefix(line, "|") {
+			rows++
+		}
+	}
+	if rows != 3 {
+		t.Errorf("the summary table has %d rows, want header, rule and one finding:\n%s", rows, out)
+	}
+	// The path is shown, in a code span, where a tag is text. Outside the span there is none.
+	row := ""
+	for _, line := range strings.Split(string(out), "\n") {
+		if strings.HasPrefix(line, "| error") {
+			row = line
+		}
+	}
+	if !strings.Contains(row, "`a\\|b.go") || !strings.Contains(row, "<img src=x onerror=alert(1)> \\|:3`") {
+		t.Errorf("the path is not whole inside one code span:\n%s", row)
+	}
+	if rest := row[strings.LastIndex(row, "`")+1:]; strings.Contains(rest, "<") {
+		t.Errorf("a tag outside the code span is live:\n%s", row)
+	}
+}
+
+// The same cell with no pull request to link to is a different branch of the code, and a path
+// that splits it there splits the table just as well.
+func TestAHostilePathCannotSplitAnUnlinkedRowOfTheStepSummary(t *testing.T) {
+	dir := t.TempDir()
+	a := actionsEnv{outputs: filepath.Join(dir, "out"), summary: filepath.Join(dir, "summary")}
+	report := &review.Report{Findings: []review.Finding{{Path: "a|b.go\n| error | x | y |", Line: 3, Severity: "error", Title: "t"}}}
+	a.writeSummary(resultFindings, report, nil, vcs.Ref{}, "")
+
+	out, err := os.ReadFile(a.summary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := 0
+	for _, line := range strings.Split(string(out), "\n") {
+		if strings.HasPrefix(line, "|") {
+			rows++
+		}
+	}
+	if rows != 3 || !strings.Contains(string(out), "`a\\|b.go") {
+		t.Errorf("the unlinked row split or lost its path (%d rows):\n%s", rows, out)
+	}
+}

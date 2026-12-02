@@ -1,0 +1,190 @@
+package md
+
+import (
+	"encoding/json"
+	"html"
+	"io"
+	"net/http"
+	"os"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+)
+
+// What a reader sees is whatever GitHub's renderer makes of the text, so these tests ask it. They
+// run only when MD_GITHUB_RENDER is set, because they need the network and a token, and a skipped
+// run says so. CI sets it, so the rules cannot drift from what GitHub does.
+func renderOnGitHub(t *testing.T, markdown string) string {
+	t.Helper()
+	token := os.Getenv("MD_GITHUB_RENDER")
+	if token == "" {
+		t.Skip("MD_GITHUB_RENDER is not set; these check the helpers against GitHub's own renderer")
+	}
+	body, _ := json.Marshal(map[string]string{"text": markdown, "mode": "gfm"})
+	// A rate limit or a server error says nothing about the text, so it is retried. Any other
+	// answer is the answer, and a test that fails on one reports what GitHub said.
+	var lastStatus int
+	var last string
+	for attempt := 0; attempt < 4; attempt++ {
+		if attempt > 0 {
+			time.Sleep(time.Duration(attempt*attempt) * 2 * time.Second)
+		}
+		req, err := http.NewRequest(http.MethodPost, "https://api.github.com/markdown", strings.NewReader(string(body)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Accept", "application/vnd.github+json")
+		resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
+		if err != nil {
+			last, lastStatus = err.Error(), 0
+			continue
+		}
+		raw, err := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if err != nil {
+			last, lastStatus = err.Error(), resp.StatusCode
+			continue
+		}
+		if retryable(resp) {
+			last, lastStatus = string(raw), resp.StatusCode
+			continue
+		}
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GitHub answered %d: %s", resp.StatusCode, raw)
+		}
+		return string(raw)
+	}
+	t.Fatalf("GitHub could not render after 4 attempts; last status %d: %s", lastStatus, last)
+	return ""
+}
+
+// retryable says whether an answer is a rate limit or a server fault and not a verdict on the text.
+func retryable(resp *http.Response) bool {
+	switch {
+	case resp.StatusCode == http.StatusTooManyRequests, resp.StatusCode >= 500:
+		return true
+	case resp.StatusCode == http.StatusForbidden:
+		return resp.Header.Get("X-RateLimit-Remaining") == "0" || resp.Header.Get("Retry-After") != ""
+	}
+	return false
+}
+
+var (
+	tagPattern  = regexp.MustCompile(`<[^>]+>`)
+	liveTags    = regexp.MustCompile(`(?i)<(script|img|iframe|svg|b|i|u|style|details|summary|a)[ >/]`)
+	cellPattern = regexp.MustCompile(`(?s)<td[^>]*>(.*?)</td>`)
+	codePattern = regexp.MustCompile(`(?s)<code[^>]*>(.*?)</code>`)
+	linkPattern = regexp.MustCompile(`(?s)<a [^>]*>(.*?)</a>`)
+)
+
+func shown(fragment string) string {
+	return html.UnescapeString(tagPattern.ReplaceAllString(fragment, ""))
+}
+
+// Every value is a hostile or awkward one a diff can contain.
+var awkward = []string{
+	"plain words",
+	"x < y && z > w",
+	"a&b.go",
+	`dir\sub\f.go`,
+	"a|b",
+	`a\|b`,
+	"`tick`",
+	"*star* _under_ ~~strike~~",
+	"[text](https://evil.example/x)",
+	`x](https://evil.example/x) click`,
+	`ends with a slash\`,
+	"<b>bold</b> <script>alert(1)</script>",
+	`"><img src=x onerror=y>`,
+	"&amp; &lt; &#35; &copy;",
+	"100% of a_b_c",
+	"ünï/ö.go",
+	"a  b\tc",
+}
+
+func TestOnGitHubLiteralInLinkTextShowsAsTypedWithNoLinkOfItsOwn(t *testing.T) {
+	for _, in := range awkward {
+		out := renderOnGitHub(t, "["+Literal(in)+"](https://example.com/files)")
+		links := linkPattern.FindAllStringSubmatch(out, -1)
+		if len(links) != 1 {
+			t.Errorf("%q made %d links, want 1:\n%s", in, len(links), out)
+			continue
+		}
+		if got, want := shown(links[0][1]), Flat(in); got != want {
+			t.Errorf("%q is shown as %q", in, got)
+		}
+		if strings.Contains(out, "evil.example") && !strings.Contains(shown(links[0][1]), "evil.example") {
+			t.Errorf("%q put a link to another host on the page:\n%s", in, out)
+		}
+	}
+}
+
+func TestOnGitHubLiteralInATableCellShowsAsTypedAndKeepsTheRowWhole(t *testing.T) {
+	for _, in := range awkward {
+		out := renderOnGitHub(t, "| a | b |\n|---|---|\n| "+Literal(in)+" | after |\n")
+		cells := cellPattern.FindAllStringSubmatch(out, -1)
+		if len(cells) != 2 {
+			t.Errorf("%q made %d cells, want 2:\n%s", in, len(cells), out)
+			continue
+		}
+		if got, want := shown(cells[0][1]), Flat(in); got != want {
+			t.Errorf("%q is shown as %q", in, got)
+		}
+		if liveTags.MatchString(strings.ReplaceAll(out, "<td", "")) && strings.Contains(in, "<") {
+			t.Errorf("%q let markup through:\n%s", in, out)
+		}
+	}
+}
+
+func TestOnGitHubCodeShowsAPathAsWrittenNotAsAnEntity(t *testing.T) {
+	for _, in := range awkward {
+		if Flat(in) == "" {
+			continue
+		}
+		out := renderOnGitHub(t, "see "+Code(in)+" now")
+		spans := codePattern.FindAllStringSubmatch(out, -1)
+		if len(spans) != 1 {
+			t.Errorf("%q made %d code spans, want 1:\n%s", in, len(spans), out)
+			continue
+		}
+		if got, want := shown(spans[0][1]), Flat(in); got != want {
+			t.Errorf("%q is shown as %q", in, got)
+		}
+	}
+}
+
+func TestOnGitHubCodeInATableCellShowsTheTextAndKeepsTheRowWhole(t *testing.T) {
+	for _, in := range awkward {
+		out := renderOnGitHub(t, "| a | b |\n|---|---|\n| "+CodeCell(in)+" | after |\n")
+		cells := cellPattern.FindAllStringSubmatch(out, -1)
+		if len(cells) != 2 {
+			t.Errorf("%q made %d cells, want 2:\n%s", in, len(cells), out)
+			continue
+		}
+		spans := codePattern.FindAllStringSubmatch(cells[0][1], -1)
+		if len(spans) != 1 {
+			t.Errorf("%q made %d code spans in its cell:\n%s", in, len(spans), out)
+			continue
+		}
+		if got, want := shown(spans[0][1]), Flat(in); got != want {
+			t.Errorf("%q is shown as %q", in, got)
+		}
+	}
+}
+
+func TestOnGitHubTextShowsAsTypedAndKeepsInlineCode(t *testing.T) {
+	out := renderOnGitHub(t, "**"+Text("x < y && z > w")+"**")
+	if got := shown(out); strings.TrimSpace(got) != "x < y && z > w" {
+		t.Errorf("shown as %q", got)
+	}
+	if !strings.Contains(renderOnGitHub(t, Text("call `f()` now")), "<code") {
+		t.Error("a code span the author wrote was escaped away")
+	}
+	for _, in := range []string{"<script>alert(1)</script>", `"><img src=x onerror=y>`, "<b>x</b>"} {
+		if out := renderOnGitHub(t, Text(in)); liveTags.MatchString(out) {
+			t.Errorf("%q let markup through:\n%s", in, out)
+		}
+	}
+}

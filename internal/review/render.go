@@ -11,6 +11,7 @@ import (
 	"github.com/nitpick-oss/nitpick/internal/bundle"
 	"github.com/nitpick-oss/nitpick/internal/config"
 	"github.com/nitpick-oss/nitpick/internal/diff"
+	"github.com/nitpick-oss/nitpick/internal/md"
 	"github.com/nitpick-oss/nitpick/internal/vcs"
 )
 
@@ -98,7 +99,7 @@ func Render(report *Report, files diff.Files, cfg *config.Config) vcs.Review {
 			Fingerprint: Fingerprint(f),
 			Class:       f.Class,
 			Severity:    f.Sev().String(),
-			Title:       inline(strings.TrimSpace(f.Title)),
+			Title:       md.Flat(strings.TrimSpace(f.Title)),
 			Mark:        severityMark(f.Sev(), emoji, imagesBase),
 		}
 		if f.FixValidated {
@@ -218,11 +219,11 @@ func composeComment(f Finding, emoji bool, read map[string][]string, invite bool
 
 	b.WriteString("**" + severityChip(f.Sev(), emoji) + "**")
 	if f.Category != "" {
-		fmt.Fprintf(&b, " &nbsp;·&nbsp; %s", inline(f.Category))
+		fmt.Fprintf(&b, " &nbsp;·&nbsp; %s", md.Text(f.Category))
 	}
 	b.WriteString("\n\n")
 
-	fmt.Fprintf(&b, "**%s**\n", inline(strings.TrimSpace(f.Title)))
+	fmt.Fprintf(&b, "**%s**\n", md.Text(strings.TrimSpace(f.Title)))
 
 	if r := strings.TrimSpace(f.Rationale); r != "" {
 		fmt.Fprintf(&b, "\n%s\n", r)
@@ -236,16 +237,16 @@ func composeComment(f Finding, emoji bool, read map[string][]string, invite bool
 	// the change's author controls. A newline would put what follows outside
 	// the alert, and markup would render live in a comment posted under this
 	// tool's name.
-	if p := inline(strings.TrimSpace(f.PartialView)); p != "" {
+	if p := md.Text(strings.TrimSpace(f.PartialView)); p != "" {
 		// Checked, but on part of the evidence. It carries the note autofix reads, so a
 		// finding whose unseen callers a fix would change is not fixed without being asked.
 		fmt.Fprintf(&b, "\n> [!NOTE]\n> %s An expert confirmed it against part of the evidence (%s). It is not fixed automatically.\n", NotSettled, p)
 	}
-	if u := inline(strings.TrimSpace(f.Unresolved)); u != "" {
+	if u := md.Text(strings.TrimSpace(f.Unresolved)); u != "" {
 		// The expert's name is set beside the reason on every path that writes
 		// one, so an empty one is a caller that built the finding by hand. It
 		// still must not render "resolved by : ".
-		if by := inline(strings.TrimSpace(f.UnresolvedBy)); by != "" {
+		if by := md.Text(strings.TrimSpace(f.UnresolvedBy)); by != "" {
 			fmt.Fprintf(&b, "\n> [!NOTE]\n> %s The %s check could not decide: %s\n", NotSettled, by, u)
 		} else {
 			fmt.Fprintf(&b, "\n> [!NOTE]\n> %s A check could not decide: %s\n", NotSettled, u)
@@ -285,7 +286,7 @@ func composeComment(f Finding, emoji bool, read map[string][]string, invite bool
 	if len(f.Evidence) > 0 {
 		ids := make([]string, 0, len(f.Evidence))
 		for _, id := range f.Evidence {
-			ids = append(ids, "`"+inline(id)+"`")
+			ids = append(ids, md.Code(id))
 		}
 		fmt.Fprintf(&b, "\n<details><summary>Reference read</summary>\n\nreference read: %s\n\n</details>\n", strings.Join(ids, ", "))
 	}
@@ -518,7 +519,7 @@ func renderSummary(report *Report, cfg *config.Config) string {
 		var b strings.Builder
 		b.WriteString("\n\n<details><summary>Model claims with unsupported source locations</summary>\n\n")
 		for _, finding := range report.UnpublishedModelFindings {
-			fmt.Fprintf(&b, "<p><code>%s:%d</code>: %s — %s</p>\n", inline(finding.Path), finding.Line, inline(finding.Title), inline(finding.Unresolved))
+			fmt.Fprintf(&b, "<p><code>%s:%d</code>: %s — %s</p>\n", md.Text(finding.Path), finding.Line, md.Text(finding.Title), md.Text(finding.Unresolved))
 		}
 		b.WriteString("\n</details>\n")
 		may("claims with unsupported locations", b.String())
@@ -738,7 +739,7 @@ func nothingReviewedNotice(report *Report) string {
 		"Every changed file was set aside before the review began, so the absence of\n" +
 		"findings below says nothing about this change:\n")
 	for _, reason := range order[:min(len(order), maxReasonLines)] {
-		fmt.Fprintf(&b, "- %s: %d file(s)\n", inline(reason), counts[reason])
+		fmt.Fprintf(&b, "- %s: %d file(s)\n", md.Text(reason), counts[reason])
 	}
 	if len(order) > maxReasonLines {
 		rest := 0
@@ -782,7 +783,7 @@ func policyNotice(report *Report) string {
 			"Those settings govern changes that do not edit them, so this file takes effect\n"+
 			"for reviews after it lands. To try it out first, pass `-config` a copy kept\n"+
 			"outside the repository.",
-		inline(report.Policy.Modified), report.Policy.Source()))
+		md.Text(report.Policy.Modified), report.Policy.Source()))
 }
 
 // unknownKeyNotice states, on the pull request, which config keys this build
@@ -809,7 +810,7 @@ func unknownKeyNotice(report *Report) string {
 	// contains one, so replacing it costs a reader nothing and closes the span.
 	keys := make([]string, 0, len(cfg.Unknown))
 	for _, k := range cfg.Unknown {
-		keys = append(keys, "`"+inline(strings.ReplaceAll(k, "`", "'"))+"`")
+		keys = append(keys, md.Code(k))
 	}
 	return blockquote(fmt.Sprintf(
 		"**This nitpick does not have %s.**\n"+
@@ -849,7 +850,7 @@ func linterNotice(report *Report) string {
 	// from it. A reason spanning two lines, or carrying markup, would be text the
 	// change wrote rendering as markup in a comment posted under this bot's name.
 	for _, s := range report.Linters {
-		fmt.Fprintf(&b, "- %s — %s: %s\n", inline(s.Linter), s.Outcome, inline(s.State))
+		fmt.Fprintf(&b, "- %s — %s: %s\n", md.Text(s.Linter), s.Outcome, md.Text(s.State))
 	}
 
 	b.WriteString("\n</details>\n")
@@ -931,7 +932,7 @@ func discardNotice(report *Report) string {
 			if d.Reason != reason {
 				continue
 			}
-			fmt.Fprintf(&b, "  - `%s` said `%s:%d`\n", inline(d.Rule), inline(d.Path), d.Line)
+			fmt.Fprintf(&b, "  - %s said %s\n", md.Code(d.Rule), md.Code(fmt.Sprintf("%s:%d", d.Path, d.Line)))
 		}
 		b.WriteString("\n  Nothing in a healthy tree reports a path that is not in the checkout. " +
 			"A Go line directive does, and the same directive aimed at a file that DOES exist moves a " +
@@ -1016,10 +1017,10 @@ func uncoveredNotice(report *Report) string {
 
 		for _, u := range entries[:min(len(entries), maxUncoveredPerReason)] {
 			if u.Line > 0 {
-				fmt.Fprintf(&b, "  - `%s:%d` (`%s`)\n", inline(u.Path), u.Line, inline(u.Linter))
+				fmt.Fprintf(&b, "  - %s (%s)\n", md.Code(fmt.Sprintf("%s:%d", u.Path, u.Line)), md.Code(u.Linter))
 				continue
 			}
-			fmt.Fprintf(&b, "  - `%s` (`%s`)\n", inline(u.Path), inline(u.Linter))
+			fmt.Fprintf(&b, "  - %s (%s)\n", md.Code(u.Path), md.Code(u.Linter))
 		}
 		if rest := len(entries) - maxUncoveredPerReason; rest > 0 {
 			fmt.Fprintf(&b, "  - …and %d more\n", rest)
@@ -1063,7 +1064,7 @@ func policyFailureNotice(cause error) string {
 			"A change may not supply the policy it is reviewed under, so the policy for this\n"+
 			"review has to come from a revision the change did not write, or from built-in\n"+
 			"defaults. Neither could produce a usable one:\n"+
-			"%s", inline(cause.Error())))
+			"%s", md.Text(cause.Error())))
 }
 
 // blockquote prefixes every line so that nothing spliced into a notice can
@@ -1123,7 +1124,7 @@ func walkthrough(report *Report, cfg *config.Config) string {
 			// Flattened for the same reason a finding's title is: this list can
 			// carry a path taken from the diff, and a name containing a newline
 			// breaks out of the bullet and continues at top level.
-			fmt.Fprintf(&b, "> - `%s`\n", inline(path))
+			fmt.Fprintf(&b, "> - %s\n", md.Code(path))
 		}
 		if rest := len(report.Incomplete) - maxIncompleteListed; rest > 0 {
 			fmt.Fprintf(&b, "> - and %d more\n", rest)
@@ -1174,7 +1175,7 @@ func overruledNotes(report *Report) string {
 	var b strings.Builder
 
 	for _, r := range report.Overruled {
-		fmt.Fprintf(&b, "- %s — %s\n", PathSpan(fmt.Sprintf("%s:%d", r.Finding.Path, r.Finding.Line)), inline(r.Finding.Title))
+		fmt.Fprintf(&b, "- %s — %s\n", md.Code(fmt.Sprintf("%s:%d", r.Finding.Path, r.Finding.Line)), md.Text(r.Finding.Title))
 
 		if r.Revised != "" {
 			// The "from" level is the one published for this finding, after the
@@ -1182,10 +1183,10 @@ func overruledNotes(report *Report) string {
 			// under a warning ceiling) would explain an absence with a level the
 			// reader never saw.
 			fmt.Fprintf(&b, "  - %s re-rated this from %s to %s, below this repository's minimum severity: %s%s\n",
-				inline(r.Expert), r.Finding.Sev(), r.Revised, inline(r.Reason), citedNote(r))
+				md.Text(r.Expert), r.Finding.Sev(), r.Revised, md.Text(r.Reason), citedNote(r))
 			continue
 		}
-		fmt.Fprintf(&b, "  - %s: %s%s\n", inline(r.Expert), inline(r.Reason), citedNote(r))
+		fmt.Fprintf(&b, "  - %s: %s%s\n", md.Text(r.Expert), md.Text(r.Reason), citedNote(r))
 	}
 
 	return b.String()
@@ -1209,19 +1210,7 @@ func (r *Report) WithheldCause() string {
 }
 
 // oneLine collapses text onto a single line.
-func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
-
-// inline flattens text and escapes HTML. Callers must also escape Markdown
-// according to whether the surrounding text is prose or a code span.
-func inline(s string) string { return html.EscapeString(oneLine(s)) }
-
-// PathSpan renders a repository path as an inline code span. The path is bytes
-// the change under review chose, so a backtick, pipe or newline in it must not
-// close the span or the table cell around it.
-func PathSpan(path string) string {
-	flat := strings.ReplaceAll(inline(path), "|", "&#124;")
-	return "`" + strings.ReplaceAll(flat, "`", "'") + "`"
-}
+func oneLine(s string) string { return md.Flat(s) }
 
 // skipNotes lists files that were not reviewed, grouped by reason.
 func skipNotes(report *Report) string {
@@ -1283,13 +1272,13 @@ func groupByReason(skips []bundle.Skip, omit string) string {
 		}
 		paths := make([]string, len(shown))
 		for i, p := range shown {
-			paths[i] = inline(p)
+			paths[i] = md.Text(p)
 		}
 		line := strings.Join(paths, ", ")
 		if more := len(all) - len(shown); more > 0 {
 			line += fmt.Sprintf(", and %d more (%d in all)", more, len(all))
 		}
-		fmt.Fprintf(&b, "- %s: %s\n", inline(reason), line)
+		fmt.Fprintf(&b, "- %s: %s\n", md.Text(reason), line)
 	}
 	if len(order) > maxReasonLines {
 		rest := 0
@@ -1379,7 +1368,7 @@ func stageNotice(report *Report) string {
 	var b strings.Builder
 	b.WriteString("\n> **This review did not complete.**\n>\n")
 	for _, st := range report.Stages {
-		fmt.Fprintf(&b, "> - %s\n", inline(stageSentence(st)))
+		fmt.Fprintf(&b, "> - %s\n", md.Text(stageSentence(st)))
 	}
 	return b.String()
 }
@@ -1393,7 +1382,7 @@ func citedNote(r Overruled) string {
 	if r.Cited == "" {
 		return ""
 	}
-	return fmt.Sprintf(" (citing `%s`)", inline(r.Cited))
+	return fmt.Sprintf(" (citing %s)", md.Code(r.Cited))
 }
 
 func designEvidenceLocation(report *Report, finding Finding) string {
@@ -1403,7 +1392,7 @@ func designEvidenceLocation(report *Report, finding Finding) string {
 // sourceLink links a line of the reviewed revision, or returns the label alone
 // when the forge gave no browse URL or the path or URL is not one to trust.
 func sourceLink(report *Report, file string, line int, text string) string {
-	label := fmt.Sprintf("<code>%s</code>", inline(text))
+	label := fmt.Sprintf("<code>%s</code>", md.Text(text))
 	if report.PullRequest == nil || report.PullRequest.SourceBaseURL == "" {
 		return label
 	}
