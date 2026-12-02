@@ -38,6 +38,7 @@ spec:
         {{- if and (not .Values.scimExistingSecret) .Values.scimTokens }}
         checksum/scim-tokens: {{ include (print $.Template.BasePath "/scim-secret.yaml") . | sha256sum }}
         {{- end }}
+        {{- /* The password alone: the Secret also holds a root password that the pods do not read. */}}
         {{- if and (ne .Values.database.bundled "none") (not .Values.database.existingSecret) }}
         checksum/database-password: {{ include "notary.dbPassword" . | sha256sum }}
         {{- end }}
