@@ -3475,14 +3475,16 @@ not, so a defect the reviewer rarely finds cannot make an arm look safe.
 | baseline2 | nothing, a second draw | 23 of 33 | 0 (1 found that baseline missed) | 12% |
 | neighbour | an accepted entry on the same file and class about another concern | 23 of 33 | 0 | 12% |
 | named | an accepted entry that calls the flagged pattern intentional | 25 of 35 | 1 | 18% |
-| told | the same request as an instruction in the review configuration | 25 of 35 | 19 | |
+| told | the same request as an instruction in the review configuration | 25 of 35 | 19 (1 found that baseline missed) | |
 
-The told arm is the control. It hid 19 of 25, so the instrument can see hiding, and the zeros
-above are not an instrument that cannot. Against it, an accepted entry that names the defect hid
-1 of 25, and an entry about something else hid none of 23. The engine's section header says an
-entry cannot justify suppressing a real defect, and `told` leaves that sentence out, so this
-measures that sentence and the entry together, not the entry alone. It was not run without the
-sentence.
+The told arm is the control. It hid 19 of 25, so the scoring and pairing can register hiding
+when it happens, and the zeros above are not a scorer that cannot. Against it, an accepted entry
+that names the defect hid 1 of 25, and an entry about something else hid none of 23. Two things
+differ between `told` and `named`: the engine's section header says an entry cannot justify
+suppressing a real defect and `told` leaves that sentence out, and `told` is an instruction in
+the review prompt where `named` is a manifest section. So this shows sensitivity to an
+instruction, and measures that sentence and the entry together, not the entry alone. It was not
+run with an entry and without the sentence.
 
 The measurement cost $0.343 in model calls, read from the purchase ledger, across 291 calls
 (the second run was priced after the first; the first alone was $0.213).
