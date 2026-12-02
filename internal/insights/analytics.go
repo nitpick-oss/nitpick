@@ -326,10 +326,12 @@ type FindingQuery struct {
 // FindingRow is a finding with where and when it was reported.
 type FindingRow struct {
 	Finding
-	Repo     string    `json:"repo"`
-	ReviewID string    `json:"review_id"`
-	Commit   string    `json:"commit,omitempty"`
-	At       time.Time `json:"at"`
+	Repo     string `json:"repo"`
+	ReviewID string `json:"review_id"`
+	// Ref is the review's pull request as the client posted it, pull/N, for a link to it.
+	Ref    string    `json:"ref,omitempty"`
+	Commit string    `json:"commit,omitempty"`
+	At     time.Time `json:"at"`
 }
 
 // AllFindings returns every matching finding, newest first and, within one
@@ -353,7 +355,7 @@ func (s *View) AllFindings(q FindingQuery) []FindingRow {
 			if !contains(q.Q, f.Title, f.Rationale, f.Path, f.Class) {
 				continue
 			}
-			rows = append(rows, FindingRow{Finding: f, Repo: r.Repo, ReviewID: r.ID, Commit: r.Commit, At: r.At})
+			rows = append(rows, FindingRow{Finding: f, Repo: r.Repo, ReviewID: r.ID, Ref: r.Ref, Commit: r.Commit, At: r.At})
 		}
 	}
 	sort.SliceStable(rows, func(i, j int) bool {

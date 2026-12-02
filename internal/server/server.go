@@ -44,6 +44,11 @@ type Config struct {
 	Sessions SessionConfig
 	Logger   *slog.Logger
 
+	// ForgeURL is the address of the forge the pages link to, such as
+	// https://github.example.com for a GitHub Enterprise server. Empty is github.com. See
+	// ForgeURL for what is accepted.
+	ForgeURL string
+
 	// Assets is the built UI. Nil uses the assets embedded in the binary, which
 	// are present only when the UI was built.
 	Assets fs.FS
@@ -76,6 +81,7 @@ type Server struct {
 
 	throttleMu sync.Mutex
 	throttle   map[string]*throttled
+	forge      string // where pull request links point, checked by ForgeURL
 }
 
 // New validates the configuration and builds the handler. It refuses what would
@@ -94,6 +100,10 @@ func New(cfg Config) (*Server, error) {
 		}
 		cfg.State = state.New(cfg.DB)
 	}
+	forge, err := ForgeURL(cfg.ForgeURL)
+	if err != nil {
+		return nil, fmt.Errorf("the forge address: %w", err)
+	}
 	csrf, err := NewCSRF(context.Background(), cfg.State)
 	if err != nil {
 		return nil, fmt.Errorf("the CSRF key: %w", err)
@@ -107,6 +117,7 @@ func New(cfg Config) (*Server, error) {
 		sessions:   NewSessions(cfg.State, cfg.Sessions),
 		state:      cfg.State,
 		csrf:       csrf,
+		forge:      forge,
 		log:        cfg.Logger,
 		mux:        http.NewServeMux(),
 		crossSite:  map[string]bool{},

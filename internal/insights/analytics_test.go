@@ -2,7 +2,9 @@ package insights
 
 import (
 	"context"
+	"encoding/json"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -132,6 +134,35 @@ func TestFindingsFilterBySeverityPathAndClassAndNameTheirReview(t *testing.T) {
 	}
 	if rows, _ := viewAt(t, s, Query{Now: t0, Days: 90}).Findings(FindingQuery{Query: Query{Now: t0, Days: 90}, Path: "quiet.go", MinSeverity: "error", Limit: 10}); len(rows) != 0 {
 		t.Fatalf("a nit passed an error floor: %+v", rows)
+	}
+}
+
+// A finding row names its review's pull request, for a link to it. It is empty for a review
+// that has none, and is not written as an empty field.
+func TestAFindingRowCarriesItsReviewsPullRequest(t *testing.T) {
+	s := openStore(t)
+	with := review("acme/api", t0, finding("a.go", "error"))
+	with.Ref = "pull/337"
+	without := review("acme/web", t0.Add(time.Hour), finding("b.go", "error"))
+	for _, r := range []Review{with, without} {
+		if _, err := s.Add(context.Background(), r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	q := Query{Now: t0.Add(24 * time.Hour), Days: 90}
+	rows, _ := viewAt(t, s, q).Findings(FindingQuery{Query: q, Limit: 10})
+	if len(rows) != 2 {
+		t.Fatalf("rows = %+v", rows)
+	}
+	byRepo := map[string]FindingRow{}
+	for _, r := range rows {
+		byRepo[r.Repo] = r
+	}
+	if byRepo["acme/api"].Ref != "pull/337" || byRepo["acme/web"].Ref != "" {
+		t.Fatalf("refs = %q and %q", byRepo["acme/api"].Ref, byRepo["acme/web"].Ref)
+	}
+	if b, _ := json.Marshal(byRepo["acme/web"]); strings.Contains(string(b), `"ref"`) {
+		t.Errorf("an empty ref was written: %s", b)
 	}
 }
 

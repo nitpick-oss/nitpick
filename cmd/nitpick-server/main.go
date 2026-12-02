@@ -137,13 +137,13 @@ func main() {
 // options are the flags. They are a struct so a test can build a server from them
 // without a process.
 type options struct {
-	addr, databaseURL, config, oidcAudience, oidcIssuer, oidcJWKS, secretsDir string
-	allowClear                                                                bool
-	allowInexactTables                                                        bool
-	tokens                                                                    tokenFlags
-	insightsTokens                                                            insightsTokens
-	scimTokens                                                                scimTokens
-	rules                                                                     oidcRules
+	addr, databaseURL, config, oidcAudience, oidcIssuer, oidcJWKS, secretsDir, forgeURL string
+	allowClear                                                                          bool
+	allowInexactTables                                                                  bool
+	tokens                                                                              tokenFlags
+	insightsTokens                                                                      insightsTokens
+	scimTokens                                                                          scimTokens
+	rules                                                                               oidcRules
 }
 
 // parseFlags reads the command line. The notary's flags are the ones its old command
@@ -164,6 +164,7 @@ func parseFlags(args []string, stderr io.Writer) (*options, *flag.FlagSet, error
 	fs.StringVar(&o.oidcIssuer, "oidc-issuer", notary.GitHubIssuer, "issuer the identity tokens must name")
 	fs.StringVar(&o.oidcJWKS, "oidc-jwks-url", "", "where the issuer publishes its keys (default: issuer/.well-known/jwks)")
 	fs.Var(&o.rules, "oidc-allow", "role:subject-pattern, first match wins, * matches any run (repeatable)")
+	fs.StringVar(&o.forgeURL, "forge-url", os.Getenv("NITPICK_FORGE_URL"), "where the UI's pull request links point, such as https://github.example.com for a GitHub Enterprise server (default https://github.com, or $NITPICK_FORGE_URL)")
 	fs.StringVar(&o.config, "config", os.Getenv("NITPICK_SERVER_CONFIG"), "configuration file: components, sign-in providers and roles (default $NITPICK_SERVER_CONFIG)")
 	return o, fs, nil
 }
@@ -445,6 +446,7 @@ func assemble(ctx context.Context, o *options, log *slog.Logger) (server.Config,
 		components = append(components, access.NewComponent(acc, known, ids, roles))
 	}
 	return server.Config{
+		ForgeURL:   o.forgeURL,
 		DB:         db,
 		Components: components, Providers: providers, Roles: roles,
 		Rules: acc, Audit: acc, Directory: directory,

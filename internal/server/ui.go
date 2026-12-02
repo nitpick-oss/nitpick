@@ -32,6 +32,7 @@ type providerEntry struct {
 // pageData is what the login and shell templates are executed with.
 type pageData struct {
 	CSS, JS, Theme, Logo string // the built files, by their hashed names
+	Forge                string // the forge the pages link to
 	Session              string // the shell's session JSON
 	Message              string
 	Providers            []providerEntry
@@ -209,7 +210,7 @@ func (s *Server) componentNames() []string {
 
 // page is the data every page starts from: the built files it loads.
 func (s *Server) page() pageData {
-	return pageData{CSS: s.assets.css, JS: s.assets.js, Theme: s.assets.theme, Logo: s.assets.logo}
+	return pageData{CSS: s.assets.css, JS: s.assets.js, Theme: s.assets.theme, Logo: s.assets.logo, Forge: s.forge}
 }
 
 // write executes a template into a buffer first, so a template error is a 500 and
