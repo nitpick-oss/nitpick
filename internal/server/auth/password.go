@@ -1,6 +1,8 @@
 package auth
 
 import (
+	"context"
+	"github.com/nitpick-oss/nitpick/internal/sem"
 	"log/slog"
 	"net"
 	"net/http"
@@ -83,6 +85,14 @@ func (p *Password) bind(host server.Host) {
 	}
 }
 
+// hashSlot waits for a hashing slot. A request whose client has gone gets none, even when one is free.
+func (p *Password) hashSlot(ctx context.Context) (release func(), err error) {
+	if p.hashing == nil {
+		return func() {}, nil
+	}
+	return sem.Acquire(ctx, p.hashing)
+}
+
 func (p *Password) login(w http.ResponseWriter, r *http.Request, host server.Host) {
 	p.bind(host)
 	// The form's own CSRF check, before anything about the account is touched:
@@ -134,17 +144,12 @@ func (p *Password) login(w http.ResponseWriter, r *http.Request, host server.Hos
 		charged++
 	}
 
-	// One argon2id hash holds 64 MiB. Hashing is bounded so many sources at once
-	// cannot exhaust memory, and a request waits its turn or gives up with its
-	// client.
-	if p.hashing != nil {
-		select {
-		case p.hashing <- struct{}{}:
-			defer func() { <-p.hashing }()
-		case <-r.Context().Done():
-			return
-		}
+	// One argon2id hash holds 64 MiB, so hashing is bounded.
+	release, err := p.hashSlot(r.Context())
+	if err != nil {
+		return
 	}
+	defer release()
 	account, groups, ok := p.Users.Verify(name, password)
 	resolved = true
 	if !ok {

@@ -41,6 +41,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/nitpick-oss/nitpick/internal/sem"
 	"io"
 	"os"
 	"path/filepath"
@@ -712,8 +713,8 @@ func Rejudge(ctx context.Context, judge rejudger, persona config.Persona, groups
 	}
 
 	var (
-		wg  sync.WaitGroup
-		sem = make(chan struct{}, concurrency)
+		wg    sync.WaitGroup
+		slots = make(chan struct{}, concurrency)
 	)
 
 	for i, g := range groups {
@@ -721,10 +722,16 @@ func Rejudge(ctx context.Context, judge rejudger, persona config.Persona, groups
 
 		go func(i int, g RejudgeGroup) {
 			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
-
 			out[i].Group = g
+
+			// A cancelled run stops here and says so in the outcome, so a group
+			// that was never judged is not read as one the judge had no verdicts for.
+			release, err := sem.Acquire(ctx, slots)
+			if err != nil {
+				out[i].Err = err
+				return
+			}
+			defer release()
 
 			// The group's own persona when it has one, the caller's otherwise.
 			// A dump carries none and the report says the voice section of the

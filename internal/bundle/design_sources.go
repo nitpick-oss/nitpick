@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"github.com/nitpick-oss/nitpick/internal/sem"
 	"path"
 	"slices"
 	"strings"
@@ -261,30 +262,22 @@ type pendingListing struct {
 const readConcurrency = 8
 
 // inParallel runs fn for each index below n, at most readConcurrency at once,
-// and returns when all have finished. No fn starts after ctx is done: the loop
-// watches ctx while it waits for a slot and re-checks after taking one, so a
-// cancellation is not overtaken by a slot freeing.
+// and returns when all have finished. No fn starts after ctx is done.
 func inParallel(ctx context.Context, n int, fn func(i int)) {
 	if n == 0 {
 		return
 	}
 	var wg sync.WaitGroup
 	slots := make(chan struct{}, readConcurrency)
-spawn:
 	for i := 0; i < n; i++ {
-		select {
-		case slots <- struct{}{}:
-		case <-ctx.Done():
-			break spawn
-		}
-		if ctx.Err() != nil {
-			<-slots
+		release, err := sem.Acquire(ctx, slots)
+		if err != nil {
 			break
 		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			defer func() { <-slots }()
+			defer release()
 			fn(i)
 		}()
 	}

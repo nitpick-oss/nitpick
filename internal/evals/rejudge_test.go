@@ -2,6 +2,7 @@ package evals
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -929,5 +930,35 @@ func TestRejudgeSubmitsSilentGroups(t *testing.T) {
 	}
 	if outcomes[1].Result == nil {
 		t.Error("the silent group has no result, so it is dropped from the new judge's side only")
+	}
+}
+
+// A cancelled run must not submit the groups still queued. Each one says why it was not
+// judged, so the report drops it as a failure instead of reading it as a judge that had no
+// verdicts for the group.
+func TestARejudgeCancelledBeforeItStartsJudgesNothingAndNamesTheCancellationOnEveryGroup(t *testing.T) {
+	groups := make([]RejudgeGroup, 0, 50)
+	for i := range 50 {
+		groups = append(groups, RejudgeGroup{
+			Model: "m/a", Run: 1, Fixture: fixtureByName(t, "go-nil-deref"),
+			Findings: []review.Finding{{Path: "a.go", Line: 10 + i, Severity: "error", Title: "t"}},
+		})
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	judge := &fakeJudge{}
+
+	outcomes := Rejudge(ctx, judge, config.DefaultPersona(), groups, 4)
+
+	if len(judge.seen) != 0 {
+		t.Errorf("the judge was asked about %d group(s) after the run was cancelled", len(judge.seen))
+	}
+	for i, o := range outcomes {
+		if !errors.Is(o.Err, context.Canceled) || o.Result != nil {
+			t.Fatalf("outcome %d: err = %v, result = %v, want the cancellation and no result", i, o.Err, o.Result)
+		}
+		if o.Group.Fixture.Name == "" {
+			t.Fatalf("outcome %d lost its group, so a report cannot say which one was not judged", i)
+		}
 	}
 }

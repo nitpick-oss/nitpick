@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -424,5 +425,32 @@ func TestALimiterThatCannotReachItsDatabaseAllowsNothing(t *testing.T) {
 	}
 	if len(told) < 2 {
 		t.Errorf("the failures were reported %d times, want each one logged: %v", len(told), told)
+	}
+}
+
+// A sign-in whose client has gone must not start a hash even when a slot is free.
+func TestASignInWhoseClientHasGoneIsNeverGivenAHashingSlot(t *testing.T) {
+	pw := newPassword(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for i := range 2000 {
+		if release, err := pw.hashSlot(ctx); err == nil || release != nil {
+			t.Fatalf("attempt %d: a cancelled request was given a hashing slot", i)
+		}
+		if len(pw.hashing) != 0 {
+			t.Fatalf("attempt %d: a refused request left a slot held", i)
+		}
+	}
+}
+
+func TestASignInWithALiveClientIsGivenAHashingSlotAndReturnsIt(t *testing.T) {
+	pw := newPassword(t)
+	release, err := pw.hashSlot(context.Background())
+	if err != nil || len(pw.hashing) != 1 {
+		t.Fatalf("err = %v, held = %d, want one held slot", err, len(pw.hashing))
+	}
+	release()
+	if len(pw.hashing) != 0 {
+		t.Error("the slot is still held after release")
 	}
 }

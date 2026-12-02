@@ -471,3 +471,17 @@ func TestFetchStreamStopWaitsForWorkersInsideTheFetcher(t *testing.T) {
 		t.Errorf("%d fetches still running after stop returned", n)
 	}
 }
+
+// A walk whose context is already done starts nothing, every time. A select over a free
+// slot and a done context picks at random, so one attempt would pass about half the time.
+func TestInParallelOnACancelledContextStartsNoWork(t *testing.T) {
+	for attempt := range 200 {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		var started atomic.Int32
+		inParallel(ctx, 100, func(int) { started.Add(1) })
+		if n := started.Load(); n != 0 {
+			t.Fatalf("attempt %d: %d callbacks started after the context was done", attempt, n)
+		}
+	}
+}
