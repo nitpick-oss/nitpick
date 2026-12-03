@@ -66,6 +66,13 @@ func (s *StandardsRef) Report() standards.Report {
 	return s.report
 }
 
+// NewStandardsRef wraps a measurement a caller already holds, for a harness that
+// has no git checkout to measure. BuildStandards remains the only path that reads
+// a base revision, which is why a review never calls this.
+func NewStandardsRef(report standards.Report) *StandardsRef {
+	return &StandardsRef{report: report}
+}
+
 // forClasses returns the rules a pass should see, or nothing.
 func (s *StandardsRef) forClasses(allowed map[config.Class]bool) []standards.Result {
 	if s == nil {

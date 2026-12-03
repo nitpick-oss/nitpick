@@ -3545,3 +3545,40 @@ resolver's identity on a fork is still unknown, and a floor on distinct people d
 One of the 60 pull requests had more threads than one page and its later threads were not read.
 Whether a change to the line fixed the finding, or only moved it, is the forge's own statement
 that the line changed, not a judgement that the finding was right.
+
+## Does telling the reviewer a repository's conventions cost detection (2026-12-03)
+
+`review.standards` is off by default because reference material beside a diff can make a model
+report every departure or look past a real defect. Nothing measured either. The eval
+`TestBeingToldARepositorysConventionsDoesNotCostDetectionOrAddNoise` hands the reviewer six rules
+measured over this repository's own Go tree (the base-revision measurement, here taken from the
+working tree) and reviews the planted-defect fixtures with and without them. Scoring is
+`ScoreDetection`, which consults no judge. `off2` is a second run of the plain reviewer under its
+own sample, so identical conditions have a spread of their own.
+
+`z-ai/glm-5.3-flash`, 6 fixtures x 5 runs, 2 runs did not complete:
+
+| Arm | Paired reviews | Defects found with no rules | Lost | Findings that explain no plant (off, here) |
+|---|---|---|---|---|
+| off2 | 28 | 28 | 0 | 16, 11 |
+| on | 30 | 30 | 0 | 18, 14 |
+
+No defect was lost and findings explaining no plant did not rise (14 against 18 for the same
+reviews, where two identical runs differ by 5). Zero of 30 has a 95% upper bound of about 10%.
+
+What this does not show:
+
+- One model. The deepseek replication of the hide study is running on its own ledger, and this eval has not been run on it.
+- The reviewer found every planted defect with no rules, so these fixtures cannot show a loss
+  smaller than they are sensitive to, and there is no positive control: no arm is known to be able
+  to make this reviewer lose a defect, so a zero is not shown to be a zero the instrument could
+  have missed.
+- The rules are this repository's and the code is not, so the reviewer was told conventions the
+  code mostly does not follow. A repository reviewed against its own rules is the common case and
+  was not measured.
+- A convention reported as a defect is counted only as a finding that explains no plant, which is
+  also what a real extra defect looks like. The count did not rise, so it cannot be read as
+  noise caused by the rules.
+
+The default stays off. This is one model, one corpus and no control, and the decision to turn it on
+for everyone needs the replication and a control arm first.

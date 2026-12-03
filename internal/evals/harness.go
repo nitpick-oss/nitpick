@@ -313,6 +313,12 @@ type Options struct {
 	// neighbours, since a cost column silently reading zero is indistinguishable
 	// from a model that charged almost nothing.
 	buildClient func(config.ModelSpec) (*llm.Client, error)
+
+	// Standards, when set, is handed to every review in the run as the measurement
+	// of the base revision, so an arm can compare a reviewer told a repository's
+	// conventions with one that is not. The caller measured it, so the harness has
+	// no checkout to read it from.
+	Standards *review.StandardsRef
 }
 
 // LoadDotEnv reads KEY=VALUE pairs from path into the process environment
@@ -939,6 +945,11 @@ func RunWithPersona(ctx context.Context, model Model, f Fixture, runIndex int, o
 			return out
 		}
 		engine.Knowledge = k
+	}
+
+	if opts.Standards != nil {
+		engine.Standards = opts.Standards
+		engine.StandardsStatus = review.StandardsStatus{State: review.StandardsActive, Standards: len(opts.Standards.Report().Standards())}
 	}
 
 	ctx = llm.WithToolChatObserver(ctx, func(callCtx context.Context, call llm.ToolChatObservation) error {
