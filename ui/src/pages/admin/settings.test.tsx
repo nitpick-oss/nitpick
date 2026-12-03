@@ -16,7 +16,7 @@ describe('the settings page', () => {
         json({
           settings: [
             row({}),
-            row({ key: 'auth.oidc.client_secret', kind: 'secret', source: 'file', secret: true, value: undefined }),
+            row({ key: 'auth.oidc.client_secret', kind: 'secret', source: 'file', secret: true, value: 'file:/run/secrets/leak' }),
             row({ key: 'auth.oidc.issuer', kind: 'url', source: '', set: false, value: undefined }),
             row({ key: 'auth.oidc.scopes', kind: 'list', source: 'file', overridden: true, value: ['openid', 'email'] }),
           ],
@@ -29,6 +29,7 @@ describe('the settings page', () => {
     expect(within(rows[1]).getByText('30m')).toBeInTheDocument()
     expect(within(rows[1]).getByText('the default')).toBeInTheDocument()
     expect(within(rows[2]).getByText('set')).toBeInTheDocument()
+    expect(screen.queryByText(/run\/secrets/)).not.toBeInTheDocument()
     expect(within(rows[2]).getByText('the configuration file')).toBeInTheDocument()
     expect(within(rows[3]).getByText('not set')).toBeInTheDocument()
     expect(within(rows[3]).getByText('nothing')).toBeInTheDocument()

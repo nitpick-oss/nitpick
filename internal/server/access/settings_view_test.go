@@ -96,3 +96,44 @@ func TestAServerStartedWithoutSettingsAnswersNotFoundAndNotAnEmptyList(t *testin
 		t.Errorf("no settings = %d %s, want 404", code, body)
 	}
 }
+
+func TestASettingTheFileHidesIsFlaggedAndTheHiddenDatabaseValueIsNotSent(t *testing.T) {
+	r, err := settings.Resolve(settings.Specs(), settings.DefaultPolicy(),
+		map[string]json.RawMessage{settings.KeyOIDCLabel: json.RawMessage(`"From the file"`)},
+		map[string]settings.Stored{
+			settings.KeyOIDCLabel:       {Raw: json.RawMessage(`"Hidden in the database"`), UpdatedBy: "oidc:alice"},
+			settings.KeyOIDCGroupsClaim: {Raw: json.RawMessage(`"roles"`), UpdatedBy: "oidc:bob"},
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := newSiteWith(t, &r)
+	s.signIn("root", "root")
+	_, body := s.get("/v1/admin/settings")
+	if strings.Contains(body, "Hidden in the database") {
+		t.Errorf("the listing sends the value the file hides: %s", body)
+	}
+	var got struct {
+		Settings []struct {
+			Key        string `json:"key"`
+			Source     string `json:"source"`
+			Overridden bool   `json:"overridden"`
+			UpdatedBy  string `json:"updated_by"`
+		} `json:"settings"`
+	}
+	if err := json.Unmarshal([]byte(body), &got); err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range got.Settings {
+		switch v.Key {
+		case settings.KeyOIDCLabel:
+			if !v.Overridden || v.Source != "file" {
+				t.Errorf("label = %+v, want from the file and flagged as hiding a database value", v)
+			}
+		case settings.KeyOIDCGroupsClaim:
+			if v.Overridden || v.Source != "database" || v.UpdatedBy != "oidc:bob" {
+				t.Errorf("groups claim = %+v, want from the database by oidc:bob and not flagged", v)
+			}
+		}
+	}
+}
