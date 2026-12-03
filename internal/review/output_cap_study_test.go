@@ -145,6 +145,7 @@ func TestOutputCapStudy(t *testing.T) {
 	}
 
 	var spent atomic.Int64
+	var broken atomic.Bool // set by the first check that recorded nothing, so the rest are skipped
 	var mu sync.Mutex
 	var checks []capCheck
 	var rows *os.File
@@ -169,7 +170,7 @@ func TestOutputCapStudy(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for j := range work {
-				if spent.Load() > budget {
+				if spent.Load() > budget || broken.Load() {
 					continue
 				}
 				// A client per check: check sets its own call role, so a role cannot say which check
@@ -191,6 +192,14 @@ func TestOutputCapStudy(t *testing.T) {
 					amu.Unlock()
 				})
 				out := v.check(context.Background(), j.stim.finding, j.code)
+				for _, a := range attempts {
+					if !a.Failed && a.Completion == 0 {
+						broken.Store(true)
+					}
+				}
+				if len(attempts) == 0 {
+					broken.Store(true)
+				}
 				c := capCheck{arm: j.arm.name, prompt: j.stim.name, rep: j.rep, answered: out.failure == "" && out.abstained == "", failure: out.failure, attempts: attempts}
 				mu.Lock()
 				checks = append(checks, c)
@@ -218,7 +227,7 @@ func TestOutputCapStudy(t *testing.T) {
 		t.Errorf("the attempt record is incomplete, so the table and the file disagree: %v", rowErr)
 	}
 
-	report(t, arms, checks, len(checks)/len(arms), spent.Load(), budget)
+	report(t, arms, checks, spent.Load(), budget)
 }
 
 func median(xs []int) int {
@@ -233,7 +242,7 @@ func median(xs []int) int {
 	return s[len(s)/2]
 }
 
-func report(t *testing.T, arms []capArm, checks []capCheck, perArm int, spent, budget int64) {
+func report(t *testing.T, arms []capArm, checks []capCheck, spent, budget int64) {
 	t.Helper()
 	// Rule 10: a table of zeros and a table of nothing ran are the same output. A check that made
 	// no recorded attempt, or recorded none with tokens, means the instrument saw nothing.
@@ -253,7 +262,7 @@ func report(t *testing.T, arms []capArm, checks []capCheck, perArm int, spent, b
 		t.Fatalf("the instrument is broken, not the model: %d of %d checks recorded no attempt and %d returned attempts recorded no tokens", silent, len(checks), noTokens)
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "\nOUTPUT CAP STUDY, %d checks per arm, %d completion tokens spent (budget %d)\n", perArm, spent, budget)
+	fmt.Fprintf(&b, "\nOUTPUT CAP STUDY, %d checks, %d completion tokens spent (budget %d)\n", len(checks), spent, budget)
 	fmt.Fprintf(&b, "%-24s %8s %9s %9s %7s %12s %12s %9s\n", "ARM", "ANSWERED", "FIRST-TRY", "RETRIED", "FAILED", "FIRST REASON", "FIRST MAXRSN", "MED SEC")
 	for _, arm := range arms {
 		var answered, first, retried, failed int
@@ -286,7 +295,19 @@ func report(t *testing.T, arms []capArm, checks []capCheck, perArm int, spent, b
 		fmt.Fprintf(&b, "%-24s %5d/%-2d %6d/%-2d %6d/%-2d %4d/%-2d %12d %12d %9d\n", arm.name, answered, ran, first, ran, retried, ran, failed, ran, median(reasons), maxReason, median(secs))
 	}
 	fmt.Fprintf(&b, "\nFIRST REASON is the reasoning tokens of the first attempt, which counts against the cap. A first attempt\n")
-	fmt.Fprintf(&b, "that ends at its cap with the answer unwritten shows as RETRIED or FAILED. The resolution of each\n")
-	fmt.Fprintf(&b, "rate is 1/%d: one check moves it by %.0f points.\n", perArm, 100/float64(perArm))
+	fmt.Fprintf(&b, "that ends at its cap with the answer unwritten shows as RETRIED or FAILED. What each arm can resolve:\n")
+	for _, arm := range arms {
+		ran := 0
+		for _, c := range checks {
+			if c.arm == arm.name {
+				ran++
+			}
+		}
+		if ran == 0 {
+			fmt.Fprintf(&b, "%-24s ran no checks\n", arm.name)
+			continue
+		}
+		fmt.Fprintf(&b, "%-24s %2d checks, so one moves a rate by %.0f points\n", arm.name, ran, 100/float64(ran))
+	}
 	t.Log(b.String())
 }
