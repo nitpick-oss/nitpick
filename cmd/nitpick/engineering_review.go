@@ -312,12 +312,13 @@ func reviewAnalyzerCheck(files []standards.File, report *review.Report, cfg *con
 	// non-nil), and its Skipped entries are design-task packing limits like
 	// "exceeds review.max_files_per_request": about what the model's design
 	// pass could read, not about golangci-lint or yamllint, which run over
-	// every changed file directly. Reading that packing limit as analyzer
+	// the changed files directly. Reading that packing limit as analyzer
 	// coverage made linters partial on every design task that did not fit a
 	// batch, regardless of whether the file was linted. Analyzer coverage
-	// gaps are already reported precisely through report.Uncovered above. A skip the planner was
-	// right to make (generated, binary, no change to anchor to) says nothing about whether a
-	// linter read the file, so only a skip that left a reviewable change unread counts here.
+	// gaps are already reported precisely through report.Uncovered above. A generated or no-change
+	// skip leaves the file linted or skipped for the same reason the planner skipped it, so it is not
+	// a coverage gap. A binary skip is a known residual: the linters skip a file git marks binary, and
+	// a file with a lintable extension marked so by .gitattributes is neither linted nor flagged (#428).
 	if report.Plan != nil && report.DesignExecution == nil {
 		for _, skip := range report.Plan.Skipped {
 			if !skip.Ordinary() {
