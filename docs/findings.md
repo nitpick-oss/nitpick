@@ -2753,13 +2753,26 @@ of the 48 capped reviews failed. The planted defects the retry path found, 38 of
 separate. The unexplained findings rose from 6 to 13.
 
 What it does not show. The cap is 1500 tokens, not the 16,384 that ships, and the
-fixtures are a few hundred lines, so this is the retry's answer on a small prompt,
-not on the batch of tens of thousands of tokens where the real cap is hit. A retry
-that succeeds on a small prompt can still return truncated JSON on a large one, as
-two runs on the 330 KB prompt did. The gap in unexplained findings (13 against 6) is
-the larger signal here and 3 runs do not say whether it is the retry or a
-smaller output budget on the first call. Cost is not measured: the run tokens were
-413,268 capped and 378,293 uncapped, and the price file has no entry for this model.
+fixtures are a few hundred lines. This run is evidence about one failure: a model
+cut off early and asked again without reasoning. It is not evidence about the one
+the retry exists for, a batch of tens of thousands of tokens where reasoning fills
+16,384. A retry that succeeds on a small prompt can still return truncated JSON on
+a large one, as two runs on the 330 KB prompt did, and in the one-run pass before
+these (not in the table) one retried request was itself cut at the cap and was
+sent a third time at temperature 0.3, the only direct sight of the retry failing.
+
+The two arms ran one after the other on one day in a fixed order, not randomized,
+and no provider was pinned, so which upstream served each arm is unknown. The
+unexplained findings, 13 against 6, are a difference this sample cannot tell from
+run-to-run noise: there is no variance estimate for it, and 3 runs do not say
+whether it comes from the retry or from a smaller output budget on the first
+call. The log shows the second attempt answering, not its request body, so that it
+carried `reasoning.enabled: false` is read from the log line and not observed.
+
+Cost is not measured. The harness counted 413,268 tokens capped and 378,293
+uncapped, but the capped count includes first attempts that were billed and
+returned nothing, and the price file has no entry for this model, so no dollar
+figure follows from them.
 
 ## Review precision against Mira on 25 benchmark pull requests (2026-11-23)
 
