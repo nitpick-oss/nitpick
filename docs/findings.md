@@ -3546,6 +3546,32 @@ One of the 60 pull requests had more threads than one page and its later threads
 Whether a change to the line fixed the finding, or only moved it, is the forge's own statement
 that the line changed, not a judgement that the finding was right.
 
+## A second model for the accepted-false-positive study (2026-12-02)
+
+The first measurement used one model. `deepseek/deepseek-v4.1-flash` (a different family) ran the same
+study, 7 targets x 5 runs, under its own purchase ledger, 9 runs not completed. Every arm clears the
+floor of 10 baseline-found cells. The arms were not drawn in one run: baseline, baseline2 and the others
+share targets and sample indexes but not a single scheduling pass.
+
+| Arm | Paired | Baseline found | Hidden | Revealed |
+|---|---|---|---|---|
+| baseline2 | 33 | 25 | 1 | 3 |
+| neighbour | 30 | 24 | 1 | 4 |
+| named | 32 | 24 | 3 | 3 |
+| told | 30 | 22 | 20 | 0 |
+
+The neighbour entry hid 1 of 24, the same as two identical runs of the plain reviewer (1 of 25). The
+told control, which asks outright for silence, hid 20 of 22, so the instrument can see hiding on this
+model too. The named entry hid 3 of 24 (12.5%, against 1 of 25 on `z-ai/glm-5.3-flash`); with three
+hides and three reveals in the same arm, that is inside the spread two identical runs of this model
+produced, not a measured effect. Pooled over both models the neighbour arm hid 1 of 48 baseline-found
+cells and the named arm 4 of 49. The 95% upper bound for the named arm over both models is about 19%, and
+the bar the design set for `auto` (3 model families, 300 pooled named-arm cells, named hidden at most 3%)
+is far from met: two families and 49 cells.
+
+Still not measured: a third family, the engine's "cannot justify suppressing a real defect" sentence
+removed, a wrongly labelled class, and an entry written by the real accept path.
+
 ## Does telling the reviewer a repository's conventions cost detection (2026-12-02)
 
 `review.standards` is off by default because reference material beside a diff can make a model
