@@ -446,3 +446,66 @@ func TestTheReviewListLeavesOutAReviewDatedAheadThatEveryAnalyticExcludes(t *tes
 		t.Fatalf("overview counts %d reviews, the list %d", ov.Overview.Reviews, out.Total)
 	}
 }
+
+func TestTheOverviewBucketsItsSeriesByTheBucketParameter(t *testing.T) {
+	ts, c := newHub(t)
+	for _, at := range []time.Time{t0, t0.Add(-24 * time.Hour), t0.Add(-8 * 24 * time.Hour)} {
+		if _, err := c.store.Add(context.Background(), review("acme/api", at, finding("a.go", "error"))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(query string) (int, struct {
+		Bucket string `json:"bucket"`
+		Series []struct {
+			Days     int `json:"days"`
+			Findings int `json:"findings"`
+		} `json:"series"`
+	}) {
+		code, body := do(t, "GET", ts.URL+"/v1/insights/overview?days=14"+query, readSecret, "")
+		var out struct {
+			Bucket string `json:"bucket"`
+			Series []struct {
+				Days     int `json:"days"`
+				Findings int `json:"findings"`
+			} `json:"series"`
+		}
+		_ = json.Unmarshal([]byte(body), &out)
+		return code, out
+	}
+
+	_, daily := read("")
+	_, weekly := read("&bucket=week")
+	_, monthly := read("&bucket=month")
+
+	if daily.Bucket != "day" || len(daily.Series) != 14 {
+		t.Errorf("default = %s, %d points; want day, 14", daily.Bucket, len(daily.Series))
+	}
+	if weekly.Bucket != "week" || len(weekly.Series) >= len(daily.Series) || len(weekly.Series) < 2 {
+		t.Errorf("weekly = %s, %d points; want fewer than the 14 days and more than one", weekly.Bucket, len(weekly.Series))
+	}
+	if monthly.Bucket != "month" || len(monthly.Series) != 2 {
+		t.Errorf("monthly = %s, %d points; want October and November", monthly.Bucket, len(monthly.Series))
+	}
+	for name, s := range map[string]int{"weekly": sumFindings(weekly.Series), "monthly": sumFindings(monthly.Series)} {
+		if s != 3 {
+			t.Errorf("%s holds %d findings, want the 3 that were added", name, s)
+		}
+	}
+	if code, _ := read("&bucket=year"); code != http.StatusBadRequest {
+		t.Errorf("an unknown bucket got %d, want 400", code)
+	}
+}
+
+func sumFindings[T ~struct {
+	Days     int `json:"days"`
+	Findings int `json:"findings"`
+}](pts []T) int {
+	n := 0
+	for _, p := range pts {
+		n += struct {
+			Days     int `json:"days"`
+			Findings int `json:"findings"`
+		}(p).Findings
+	}
+	return n
+}

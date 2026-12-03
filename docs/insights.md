@@ -148,7 +148,7 @@ the choices are in the address, so a reload or a shared link shows the same rows
 
 | Page | Question it answers |
 |---|---|
-| Overview | How many reviews and findings, up or down against the period before, by day, severity and class |
+| Overview | How many reviews and findings, up or down against the period before, by day, week or month, severity and class |
 | Repositories | Which repositories are being reviewed, and which have the most findings |
 | Hotspots | Which files keep producing findings, and whether that is getting worse |
 | Findings | The findings themselves, searched and filtered by file, class and severity |
@@ -206,6 +206,15 @@ an earlier request.
 
 The read routes take `days` (1 to 365, default 30) and `repo`. A bad value is a
 400, not a default.
+
+`/v1/insights/overview` also takes `bucket`: `day` (the default), `week` or `month`.
+The answer's `series` then has one point per day, per week from Monday or per
+calendar month, in UTC, and the answer says which in `bucket`. A point carries the
+first day it covers (`day`), the last (`through`) and how many days that is
+(`days`). A week or month cut short by the edge of the period has fewer days than a
+whole one, so a short bar at either end is not a quiet week. The totals of a weekly
+or monthly series equal the totals of the daily one, because it is folded from it.
+Any other `bucket` is a 400.
 
 Every list route (`/v1/reviews`, `/hotspots`, `/findings`, `/repos`) pages, sorts
 and searches the same way and answers in one envelope:

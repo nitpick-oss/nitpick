@@ -2,7 +2,7 @@
 // would give, over the sample data in fixtures.ts. Nothing here touches the network
 // or the clock except through createMock's argument, so tests can run it directly.
 import type { Paged } from '../src/lib/api.ts'
-import type { AdminOptions, AuditEvent, Binding, Effective, MachineToken, WithheldFinding } from '../src/lib/types.ts'
+import type { AdminOptions, AuditEvent, Binding, Bucket, DayPoint, Effective, MachineToken, WithheldFinding } from '../src/lib/types.ts'
 import { adminOptions, build, severities } from './fixtures.ts'
 
 export type Reply = { status: number; body: unknown }
@@ -17,6 +17,33 @@ const textOf = (row: object) =>
     .filter((v) => typeof v === 'string')
     .join(' ')
     .toLowerCase()
+
+/**
+ * Folds daily points into weeks from Monday or into months, as the server does. A bucket that the
+ * period cuts keeps the period's first day and counts only the days it holds.
+ */
+export function fold(days: DayPoint[], bucket: Bucket): DayPoint[] {
+  if (bucket === 'day' || days.length === 0) return days
+  const out: DayPoint[] = []
+  const first = new Date(days[0].day).getTime()
+  for (const d of days) {
+    const at = new Date(d.day)
+    const start = bucket === 'week' ? at.getTime() - ((at.getUTCDay() + 6) % 7) * 86_400_000 : Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), 1)
+    const key = new Date(Math.max(start, first)).toISOString().slice(0, 10)
+    const last = out[out.length - 1]
+    if (last && last.day === key) {
+      last.through = d.through
+      last.days += 1
+      last.reviews += d.reviews
+      last.findings += d.findings
+      last.errors += d.errors
+      for (const [k, v] of Object.entries(d.by_severity)) last.by_severity[k] = (last.by_severity[k] ?? 0) + v
+    } else {
+      out.push({ ...d, day: key, by_severity: { ...d.by_severity } })
+    }
+  }
+  return out
+}
 
 /** The page the request names, with the counts the real list routes answer with. */
 function paged<T>(rows: T[], q: URLSearchParams): Paged<T> {
@@ -98,7 +125,11 @@ export function createMock(now = Date.now()) {
     const q = url.searchParams
 
     if (method === 'GET') {
-      if (p === '/v1/insights/overview') return ok(f.overview)
+      if (p === '/v1/insights/overview') {
+        const asked = q.get('bucket') ?? 'day'
+        if (asked !== 'day' && asked !== 'week' && asked !== 'month') return { status: 400, body: { error: 'bucket must be day, week or month' } }
+        return ok({ ...f.overview, bucket: asked, series: fold(f.overview.series, asked) })
+      }
       if (p === '/v1/insights/facets') return ok({ repos: f.repos, classes: f.classes, severities })
       if (p === '/v1/insights/hotspots') {
         const rows = atLeast(inRepo(hasText(f.hotspots, q), q), q, (r) => r.worst).filter((r) => !q.get('trend') || r.trend === q.get('trend'))

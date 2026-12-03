@@ -2,14 +2,14 @@ import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it } from 'vitest'
 import type { DayPoint } from '@/lib/types'
-import { DailyChart, stack, stackPlace } from './daily-chart'
+import { bucketLabel, DailyChart, stack, stackPlace } from './daily-chart'
 
 // The server's order: least severe first.
 const SEVERITIES = ['nit', 'info', 'warning', 'error', 'critical']
 const day = (d: string, by: Partial<Record<string, number>>): DayPoint => {
   const full = Object.fromEntries(SEVERITIES.map((s) => [s, by[s] ?? 0]))
   const findings = Object.values(full).reduce((a, b) => a + b, 0)
-  return { day: d, reviews: 1, findings, errors: full.error + full.critical, by_severity: full }
+  return { day: d, through: d, days: 1, reviews: 1, findings, errors: full.error + full.critical, by_severity: full }
 }
 const table = async (series: DayPoint[]) => {
   render(<DailyChart series={series} severities={SEVERITIES} />)
@@ -73,7 +73,7 @@ describe('the findings per day chart', () => {
   it('leaves no key for a severity absent from the whole period', () => {
     const { shown, data } = stack([day('2026-12-01', { error: 1 })], SEVERITIES)
     expect(shown).toEqual(['error'])
-    expect(Object.keys(data[0]).sort()).toEqual(['day', 'error', 'reviews'])
+    expect(Object.keys(data[0]).sort()).toEqual(['day', 'days', 'error', 'reviews', 'through'])
   })
 
   // Recharts sorts a legend and a tooltip by name unless given a sorter, which put warning after nit.
@@ -89,5 +89,63 @@ describe('the findings per day chart', () => {
     const items = screen.getAllByText(/^(Critical|Error|Warning|Info|Nit)$/)
     expect(items.map((i) => i.textContent)).toEqual(['Critical', 'Error', 'Warning', 'Info', 'Nit'])
     expect(items[0].parentElement).toHaveClass('flex-wrap')
+  })
+})
+
+// The suite runs in America/Los_Angeles (vite.config.ts). The server sends a bucket's first day as
+// midnight UTC, so a label read in the reader's zone is a day early there.
+describe('what a bucket is called', () => {
+  const at = (d: string, days: number, through = d) => ({ day: `${d}T00:00:00Z`, through: `${through}T00:00:00Z`, days })
+
+  it('names a day by its UTC date, not the reader\'s, so 1 November is not 31 October', () => {
+    expect(bucketLabel(at('2026-11-01', 1), 'day')).toBe('Nov 1')
+  })
+
+  it('names a whole week by the day it starts on and says nothing of its length', () => {
+    expect(bucketLabel(at('2026-10-26', 7, '2026-11-01'), 'week')).toBe('Week of Oct 26')
+  })
+
+  it('says how many days a week covers when the period cuts it short', () => {
+    expect(bucketLabel(at('2026-11-02', 3, '2026-11-04'), 'week')).toBe('Week of Nov 2 (3 days)')
+    expect(bucketLabel(at('2026-11-01', 1), 'week')).toBe('Week of Nov 1 (1 day)')
+    // Six days is one short of a week, and seven is a whole one: the length is pinned from both sides.
+    expect(bucketLabel(at('2026-10-27', 6, '2026-11-01'), 'week')).toBe('Week of Oct 27 (6 days)')
+  })
+
+  it('names a month by the month in UTC and says when the period holds only part of it', () => {
+    expect(bucketLabel(at('2026-10-01', 31, '2026-10-31'), 'month')).toBe('Oct 2026')
+    expect(bucketLabel(at('2026-11-01', 1), 'month')).toBe('Nov 2026 (1 day)')
+    expect(bucketLabel(at('2026-10-12', 20, '2026-10-31'), 'month')).toBe('Oct 2026 (20 days)')
+  })
+
+  it('counts the days of a short month as whole when all of them are covered', () => {
+    expect(bucketLabel(at('2026-02-01', 28, '2026-02-28'), 'month')).toBe('Feb 2026')
+  })
+})
+
+describe('the chart grouped by week or month', () => {
+  const weeks: DayPoint[] = [
+    { ...day('2026-10-26T00:00:00Z', { error: 3, nit: 1 }), through: '2026-11-01T00:00:00Z', days: 7 },
+    { ...day('2026-11-02T00:00:00Z', { warning: 2 }), through: '2026-11-04T00:00:00Z', days: 3 },
+  ]
+
+  it('names its unit in the label of the chart and the first column of the table', async () => {
+    render(<DailyChart series={weeks} severities={SEVERITIES} bucket="week" />)
+    expect(screen.getByRole('img')).toHaveAccessibleName('Findings per week, 2 weeks, at most 4 a week, split by error, warning, nit')
+    await userEvent.click(screen.getByRole('button', { name: 'Show as a table' }))
+    expect(headers(screen.getByRole('table'))[0]).toBe('Week')
+  })
+
+  it('marks the short week in the table, and not the whole one', async () => {
+    render(<DailyChart series={weeks} severities={SEVERITIES} bucket="week" />)
+    await userEvent.click(screen.getByRole('button', { name: 'Show as a table' }))
+    const rows = within(screen.getByRole('table')).getAllByRole('row').slice(1)
+    expect(within(rows[0]).getAllByRole('cell')[0]).toHaveTextContent(/^Week of Oct 26$/)
+    expect(within(rows[1]).getAllByRole('cell')[0]).toHaveTextContent(/^Week of Nov 2 \(3 days\)$/)
+  })
+
+  it('keeps the daily wording when it is not told otherwise', async () => {
+    render(<DailyChart series={[day('2026-12-01', { error: 2 })]} severities={SEVERITIES} />)
+    expect(screen.getByRole('img')).toHaveAccessibleName(/^Findings per day, 1 days/)
   })
 })

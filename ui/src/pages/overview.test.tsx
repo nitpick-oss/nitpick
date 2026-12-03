@@ -1,5 +1,6 @@
 import { render, screen } from '@testing-library/react'
-import { MemoryRouter } from 'react-router'
+import userEvent from '@testing-library/user-event'
+import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { json, stubFetch } from '@/test/fetch'
 import type { Overview as OverviewData, OverviewTotals } from '@/lib/types'
@@ -12,7 +13,7 @@ afterEach(() => vi.unstubAllGlobals())
 const totals = (incomplete: number): OverviewTotals => ({
   reviews: 12, findings: 40, errors: 6, repos: 3, files: 30, incomplete, empty: false, by_severity: { critical: 1, error: 5, warning: 14, info: 12, nit: 8 }, by_class: [],
 })
-const overview = (incomplete: number): OverviewData => ({ overview: totals(incomplete), prior: totals(0), series: [], severities: ['nit', 'info', 'warning', 'error', 'critical'] })
+const overview = (incomplete: number): OverviewData => ({ overview: totals(incomplete), prior: totals(0), series: [], bucket: 'day', severities: ['nit', 'info', 'warning', 'error', 'critical'] })
 
 // The page asks for the default period when the address names none.
 function open(incomplete: number, path = '/insights', query = '?days=30') {
@@ -52,5 +53,59 @@ describe('the overview banner for reviews that did not finish', () => {
     await screen.findByText('Reviews')
     expect(screen.queryByText(/did not finish/)).not.toBeInTheDocument()
     expect(screen.queryByRole('link', { name: /did not finish/ })).not.toBeInTheDocument()
+  })
+})
+
+describe('the chart grouping', () => {
+  // One route per request the page makes for this address, so a request it should not make fails by name.
+  function openAt(path: string, bucket: string | null, days: number) {
+    const base = `?days=${days}`
+    const asked = bucket ? `${base}&bucket=${bucket}` : base
+    const stub = stubFetch({
+      [`GET /v1/insights/overview${asked}`]: () => json({ ...overview(0), bucket: bucket ?? 'day' }),
+      [`GET /v1/insights/hotspots${base}&page_size=5`]: () => json({ items: [], next_cursor: '' }),
+      [`GET /v1/reviews${base}&page_size=5`]: () => json({ items: [], next_cursor: '' }),
+      // After a click the page asks again, and for the same address with the bucket the click chose.
+      [`GET /v1/insights/overview${base}&bucket=week`]: () => json({ ...overview(0), bucket: 'week' }),
+    })
+    const where = { current: '' }
+    function Probe() {
+      where.current = useLocation().search
+      return null
+    }
+    render(
+      <MemoryRouter initialEntries={[path]}>
+        <Overview />
+        <Probe />
+      </MemoryRouter>,
+    )
+    return { stub, where }
+  }
+  const overviewUrls = (s: ReturnType<typeof stubFetch>) => s.calls.filter((c) => c.url.startsWith('/v1/insights/overview')).map((c) => c.url)
+
+  it('asks for the daily series without naming a bucket, so the default request is unchanged', async () => {
+    const { stub } = openAt('/insights?days=30', null, 30)
+    await screen.findByText('Findings per day')
+    expect(overviewUrls(stub)).toEqual(['/v1/insights/overview?days=30'])
+  })
+
+  it('asks for weeks when Weekly is chosen, and the address and the heading say so', async () => {
+    const { stub, where } = openAt('/insights?days=30', null, 30)
+    await userEvent.click(await screen.findByRole('button', { name: 'Weekly' }))
+    expect(await screen.findByText('Findings per week')).toBeInTheDocument()
+    expect(overviewUrls(stub).at(-1)).toBe('/v1/insights/overview?days=30&bucket=week')
+    expect(new URLSearchParams(where.current).get('bucket')).toBe('week')
+  })
+
+  it('reads the bucket from the address, so a link to the weekly chart opens it', async () => {
+    const { stub } = openAt('/insights?days=30&bucket=week', 'week', 30)
+    await screen.findByText('Findings per week')
+    expect(overviewUrls(stub)).toEqual(['/v1/insights/overview?days=30&bucket=week'])
+  })
+
+  it('treats a bucket it does not know as daily and does not send it on', async () => {
+    const { stub } = openAt('/insights?days=30&bucket=year', null, 30)
+    await screen.findByText('Findings per day')
+    expect(overviewUrls(stub)).toEqual(['/v1/insights/overview?days=30'])
   })
 })

@@ -27,7 +27,9 @@ export default defineConfig({
   base: '/ui/assets/',
   plugins: [react(), tailwindcss(), serverLogo()],
   resolve: { alias: { '@': path.resolve(import.meta.dirname, './src') } },
-  test: { environment: 'jsdom', setupFiles: ['./src/test/setup.ts'], css: false },
+  // A zone west of UTC, because the server counts days in UTC and a label read in the reader's own zone is
+  // a day early there. A suite run in UTC passes with that fault in, which the label tests were checked against.
+  test: { environment: 'jsdom', setupFiles: ['./src/test/setup.ts'], css: false, env: { TZ: 'America/Los_Angeles' } },
   build: {
     outDir: 'dist',
     emptyOutDir: true,

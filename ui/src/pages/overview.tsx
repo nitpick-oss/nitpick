@@ -11,12 +11,16 @@ import { EmptyState, ErrorState } from '@/components/state'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { LinkButton } from '@/components/ui/button'
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useApi } from '@/hooks/use-api'
+import { useSearchState } from '@/hooks/use-search-state'
 import type { Paged } from '@/lib/api'
 import { carry } from '@/lib/scope'
 import { SEVERITIES } from '@/lib/severity'
-import type { Hotspot, Overview as OverviewData, ReviewRow } from '@/lib/types'
+import type { Bucket, Hotspot, Overview as OverviewData, ReviewRow } from '@/lib/types'
+
+const BUCKETS: Bucket[] = ['day', 'week', 'month']
 
 const SEV_COLOR: Record<string, string> = { critical: 'text-sev-critical-solid', error: 'text-sev-error-solid', warning: 'text-sev-warning-solid', info: 'text-sev-info-solid', nit: 'text-sev-nit-solid' }
 
@@ -24,7 +28,12 @@ export default function Overview() {
   const { days, repo } = useScope()
   const { search } = useLocation()
   const scope = carry(search)
-  const ov = useApi<OverviewData>('/v1/insights/overview', { days, repo })
+  // The bucket belongs to the chart and not to the period, so it is read here and does not follow the
+  // reader to the other pages. The default is left out of the request and the address.
+  const { get, set } = useSearchState({ bucket: 'day' })
+  const asked = get('bucket')
+  const bucket: Bucket = BUCKETS.includes(asked as Bucket) ? (asked as Bucket) : 'day'
+  const ov = useApi<OverviewData>('/v1/insights/overview', { days, repo, bucket: bucket === 'day' ? undefined : bucket })
   const hot = useApi<Paged<Hotspot>>('/v1/insights/hotspots', { days, repo, page_size: 5 })
   const latest = useApi<Paged<ReviewRow>>('/v1/reviews', { days, repo, page_size: 5 })
 
@@ -95,10 +104,19 @@ export default function Overview() {
 
       <Card>
         <CardHeader>
-          <CardTitle>Findings per day</CardTitle>
+          <CardTitle>Findings per {bucket}</CardTitle>
           <CardDescription>One block per severity in each bar, most severe at the base. The table lists every count.</CardDescription>
+          <CardAction>
+            <ToggleGroup value={[bucket]} onValueChange={(v) => v[0] && set({ bucket: v[0] })} variant="outline" size="sm" spacing={0} aria-label="Group the chart by">
+              {BUCKETS.map((b) => (
+                <ToggleGroupItem key={b} value={b} className="px-3 capitalize">
+                  {b === 'day' ? 'Daily' : b === 'week' ? 'Weekly' : 'Monthly'}
+                </ToggleGroupItem>
+              ))}
+            </ToggleGroup>
+          </CardAction>
         </CardHeader>
-        <CardContent>{ov.data ? <DailyChart series={ov.data.series} severities={ov.data.severities} /> : <Skeleton className="h-64 w-full" />}</CardContent>
+        <CardContent>{ov.data ? <DailyChart series={ov.data.series} severities={ov.data.severities} bucket={ov.data.bucket ?? bucket} /> : <Skeleton className="h-64 w-full" />}</CardContent>
       </Card>
 
       <div className="grid gap-4 lg:grid-cols-2">

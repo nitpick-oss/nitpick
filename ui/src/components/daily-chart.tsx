@@ -4,10 +4,26 @@ import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from 'recharts'
 import { Button } from '@/components/ui/button'
 import { ChartContainer, ChartLegend, ChartLegendContent, ChartTooltip, ChartTooltipContent, type ChartConfig } from '@/components/ui/chart'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { formatDay } from '@/lib/format'
-import type { DayPoint } from '@/lib/types'
+import { formatDay, formatMonth } from '@/lib/format'
+import type { Bucket, DayPoint } from '@/lib/types'
 
 const label = (s: string) => `${s[0].toUpperCase()}${s.slice(1)}`
+
+const UNIT: Record<Bucket, string> = { day: 'day', week: 'week', month: 'month' }
+
+/**
+ * What a point is called on an axis, in a tooltip and in the table. A week is named by the day it
+ * starts on and a month by its name. A bucket that covers fewer days than a whole week or month
+ * says how many, because the edge of the period cuts the first and last one short and a short bar
+ * would otherwise read as a quiet week.
+ */
+export function bucketLabel(p: Pick<DayPoint, 'day' | 'days'>, bucket: Bucket): string {
+  if (bucket === 'day') return formatDay(p.day)
+  const start = new Date(p.day)
+  const whole = bucket === 'week' ? 7 : new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth() + 1, 0)).getUTCDate()
+  const name = bucket === 'week' ? `Week of ${formatDay(p.day)}` : formatMonth(p.day)
+  return p.days < whole ? `${name} (${p.days} ${p.days === 1 ? 'day' : 'days'})` : name
+}
 
 /**
  * Where a legend or tooltip entry sits: its place in the stack, base first. Recharts sorts both
@@ -25,19 +41,19 @@ export const stackPlace = (shown: string[]) => (item: { dataKey?: unknown; value
  */
 export function stack(series: DayPoint[], severities: string[]) {
   const shown = [...severities].reverse().filter((s) => series.some((d) => (d.by_severity[s] ?? 0) > 0))
-  const data = series.map((d) => ({ day: d.day, reviews: d.reviews, ...Object.fromEntries(shown.map((s) => [s, d.by_severity[s] ?? 0])) }))
+  const data = series.map((d) => ({ day: d.day, through: d.through, days: d.days, reviews: d.reviews, ...Object.fromEntries(shown.map((s) => [s, d.by_severity[s] ?? 0])) }))
   return { shown, data }
 }
 
 /**
- * Findings per day, one stacked series per severity with the most severe at the base. Five
+ * Findings per day, week or month, one stacked series per severity with the most severe at the base. Five
  * colours cannot all be told apart by hue alone, so the order is fixed and the same in the
  * stack, the legend, the tooltip and the table; the ramp in index.css also rises in lightness
  * from the base, and every number is in the tooltip and the table. A severity with no finding
  * in the whole period has no series, no legend entry and no table column, so a period of
  * warnings only does not carry four empty names.
  */
-export function DailyChart({ series, severities }: { series: DayPoint[]; severities: string[] }) {
+export function DailyChart({ series, severities, bucket = 'day' }: { series: DayPoint[]; severities: string[]; bucket?: Bucket }) {
   const [table, setTable] = useState(false)
   // The server lists them least severe first. The stack and every list read most severe first.
   const { shown, data } = stack(series, severities)
@@ -46,12 +62,12 @@ export function DailyChart({ series, severities }: { series: DayPoint[]; severit
   const split = shown.length ? `, split by ${shown.join(', ')}` : ', none in the period'
   return (
     <div className="space-y-3">
-      <ChartContainer config={config} className="chart-findings aspect-auto h-64 w-full" role="img" aria-label={`Findings per day, ${series.length} days, at most ${most} a day${split}`}>
+      <ChartContainer config={config} className="chart-findings aspect-auto h-64 w-full" role="img" aria-label={`Findings per ${UNIT[bucket]}, ${series.length} ${UNIT[bucket]}s, at most ${most} a ${UNIT[bucket]}${split}`}>
         <BarChart data={data} margin={{ left: 0, right: 8, top: 8 }} barCategoryGap="18%">
           <CartesianGrid vertical={false} />
-          <XAxis dataKey="day" tickLine={false} axisLine={false} tickMargin={8} minTickGap={24} tickFormatter={formatDay} />
+          <XAxis dataKey="day" tickLine={false} axisLine={false} tickMargin={8} minTickGap={24} tickFormatter={(d: string) => (bucket === 'month' ? formatMonth(d) : formatDay(d))} />
           <YAxis tickLine={false} axisLine={false} width={32} allowDecimals={false} />
-          <ChartTooltip cursor={{ fillOpacity: 0.08 }} itemSorter={stackPlace(shown)} content={<ChartTooltipContent labelFormatter={(_, p) => (p[0] ? formatDay(String(p[0].payload.day)) : '')} />} />
+          <ChartTooltip cursor={{ fillOpacity: 0.08 }} itemSorter={stackPlace(shown)} content={<ChartTooltipContent labelFormatter={(_, p) => (p[0] ? bucketLabel(p[0].payload as DayPoint, bucket) : '')} />} />
           <ChartLegend itemSorter={stackPlace(shown)} content={<ChartLegendContent className="flex-wrap" />} />
           {shown.map((s) => (
             // A thin gap in the card's colour between segments, so two neighbours never merge into one block.
@@ -69,7 +85,7 @@ export function DailyChart({ series, severities }: { series: DayPoint[]; severit
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead>Day</TableHead>
+                <TableHead>{label(UNIT[bucket])}</TableHead>
                 <TableHead className="text-right">Reviews</TableHead>
                 <TableHead className="text-right">Findings</TableHead>
                 {shown.map((s) => (
@@ -82,7 +98,7 @@ export function DailyChart({ series, severities }: { series: DayPoint[]; severit
             <TableBody>
               {series.map((d) => (
                 <TableRow key={d.day}>
-                  <TableCell>{formatDay(d.day)}</TableCell>
+                  <TableCell>{bucketLabel(d, bucket)}</TableCell>
                   <TableCell className="text-right tabular-nums">{d.reviews}</TableCell>
                   <TableCell className="text-right tabular-nums">{d.findings}</TableCell>
                   {shown.map((s) => (

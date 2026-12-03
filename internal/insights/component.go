@@ -464,10 +464,16 @@ func (c *Component) overview(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	bucket, ok := ParseBucket(r.URL.Query().Get("bucket"))
+	if !ok {
+		http.Error(w, "bucket must be day, week or month", http.StatusBadRequest)
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"overview": v.Overview(q),
 		"prior":    v.PriorOverview(q),
-		"series":   v.Series(q),
+		"series":   v.Bucketed(q, bucket),
+		"bucket":   bucket,
 		// The severities, least severe first, so a chart does not keep its own list.
 		"severities": Severities,
 	})

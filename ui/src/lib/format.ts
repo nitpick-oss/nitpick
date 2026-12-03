@@ -1,9 +1,13 @@
 const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
-const day = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' })
+// The server buckets in UTC and sends each bucket's first day as midnight UTC, so a reader west of
+// UTC would see the day before in their own zone. Days of the chart are read in UTC for that reason.
+const day = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' })
+const month = new Intl.DateTimeFormat(undefined, { month: 'short', year: 'numeric', timeZone: 'UTC' })
 const number = new Intl.NumberFormat()
 
 export const formatDateTime = (iso: string) => dateTime.format(new Date(iso))
 export const formatDay = (iso: string) => day.format(new Date(iso))
+export const formatMonth = (iso: string) => month.format(new Date(iso))
 export const formatNumber = (n: number) => number.format(n)
 
 /** "3 hours ago" style, in the reader's language. Falls back to the date past a month. */

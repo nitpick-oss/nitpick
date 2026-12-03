@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 import type { Paged } from '../src/lib/api.ts'
 import type { AuditEvent, Binding, Finding, FindingRow, MachineToken, RecordSummary, ReviewRow, WithheldFinding } from '../src/lib/types.ts'
 import { forge, session } from './fixtures.ts'
-import { createMock, forgeMeta, parseBody, sessionMeta } from './routes.ts'
+import { createMock, fold, forgeMeta, parseBody, sessionMeta } from './routes.ts'
 
 const NOW = Date.UTC(2026, 11, 1)
 const get = (mock: ReturnType<typeof createMock>, target: string) => {
@@ -515,5 +515,47 @@ describe('what a review published', () => {
 
   it('says a review that is not there is not there', () => {
     expect(createMock(NOW).answer('GET', new URL('/v1/reviews/nope/findings', 'http://mock'), undefined)?.status).toBe(404)
+  })
+})
+
+describe('the mock overview grouped by week or month', () => {
+  const overview = (target: string) => get(createMock(NOW), target) as { bucket: string; series: { day: string; days: number; findings: number; reviews: number; by_severity: Record<string, number> }[] }
+  const sum = (rows: { findings: number }[]) => rows.reduce((n, r) => n + r.findings, 0)
+
+  it('answers daily by default and says so', () => {
+    const daily = overview('/v1/insights/overview?days=14')
+    expect(daily.bucket).toBe('day')
+    expect(daily.series).toHaveLength(14)
+  })
+
+  it('folds into fewer points that hold the same findings and cover every day once', () => {
+    const daily = overview('/v1/insights/overview?days=14')
+    for (const bucket of ['week', 'month']) {
+      const folded = overview(`/v1/insights/overview?days=14&bucket=${bucket}`)
+      expect(folded.bucket).toBe(bucket)
+      expect(folded.series.length).toBeLessThan(daily.series.length)
+      expect(sum(folded.series)).toBe(sum(daily.series))
+      expect(folded.series.reduce((n, p) => n + p.days, 0)).toBe(14)
+    }
+  })
+
+  it('starts a week on a Monday, as the server does, and keeps the first bucket at the period start', () => {
+    const point = (day: string) => ({ day, through: day, days: 1, reviews: 1, findings: 1, errors: 0, by_severity: { error: 1 } })
+    // 2026-11-01 is a Sunday: it closes the week of 26 October, and 2 November opens the next.
+    const rows = fold([point('2026-10-29'), point('2026-11-01'), point('2026-11-02')], 'week')
+    expect(rows.map((r) => [r.day, r.days])).toEqual([['2026-10-29', 2], ['2026-11-02', 1]])
+  })
+
+  it('does not write into the points it was given', () => {
+    const original = { day: '2026-10-29', through: '2026-10-29', days: 1, reviews: 1, findings: 1, errors: 0, by_severity: { error: 1 } }
+    const second = { ...original, day: '2026-10-30', through: '2026-10-30', by_severity: { error: 2 } }
+    fold([original, second], 'week')
+    expect(original.by_severity).toEqual({ error: 1 })
+    expect(original.days).toBe(1)
+  })
+
+  it('refuses a bucket it does not know, as the server does', () => {
+    const reply = createMock(NOW).answer('GET', new URL('/v1/insights/overview?bucket=year', 'http://mock'), undefined)
+    expect(reply?.status).toBe(400)
   })
 })

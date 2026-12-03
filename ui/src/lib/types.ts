@@ -98,12 +98,21 @@ export type Overview = {
   overview: OverviewTotals
   prior: OverviewTotals
   series: DayPoint[]
+  /** What one point of the series covers. The server answers with the one that was asked for. */
+  bucket: Bucket
   /** The severities the server reports, least severe first. The chart takes its series from this. */
   severities: string[]
 }
 
-/** One day of the overview. by_severity has every severity as a key, and sums to findings. */
-export type DayPoint = { day: string; reviews: number; findings: number; errors: number; by_severity: Record<string, number> }
+export type Bucket = 'day' | 'week' | 'month'
+
+/**
+ * One point of the overview series: a day, or a week or month folded from days. day is the first
+ * day it covers, through the last, and days how many it covers, so a bucket cut short by the edge
+ * of the period can be told from a whole one. by_severity has every severity as a key, and sums to
+ * findings.
+ */
+export type DayPoint = { day: string; through: string; days: number; reviews: number; findings: number; errors: number; by_severity: Record<string, number> }
 
 export type Facets = { repos: string[]; classes: string[]; severities: string[] }
 

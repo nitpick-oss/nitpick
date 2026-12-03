@@ -418,3 +418,99 @@ func TestTheOverviewNamesTheSeveritiesInOrderForTheChart(t *testing.T) {
 		t.Fatalf("overview = %s", body)
 	}
 }
+
+// bucketFixture holds reviews on known days around the October to November boundary. t0 is Sunday
+// 1 November 2026, so the weeks run Monday 19 October, 26 October and 2 November.
+func bucketFixture(t *testing.T) *Store {
+	t.Helper()
+	s := openStore(t)
+	day := 24 * time.Hour
+	for _, c := range []struct {
+		ago  time.Duration
+		sevs []string
+	}{
+		{0, []string{"error"}},                // Sun 1 Nov, the last day of the week of 26 Oct
+		{1 * day, []string{"nit", "warning"}}, // Sat 31 Oct
+		{6 * day, []string{"error", "error"}}, // Mon 26 Oct, the first day of that week
+		{7 * day, []string{"warning"}},        // Sun 25 Oct, the week of 19 Oct
+		{20 * day, []string{"nit"}},           // Mon 12 Oct, the week before
+	} {
+		var fs []Finding
+		for _, sev := range c.sevs {
+			fs = append(fs, finding("a.go", sev))
+		}
+		if _, err := s.Add(context.Background(), review("acme/api", t0.Add(-c.ago), fs...)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return s
+}
+
+func TestWeeklyBucketsStartOnMondayAndHoldTheirOwnDays(t *testing.T) {
+	q := Query{Now: t0, Days: 21} // Mon 12 Oct through Sun 1 Nov: exactly three whole weeks
+	pts := viewAt(t, bucketFixture(t), q).Bucketed(q, BucketWeek)
+
+	want := []struct {
+		day            string
+		days, findings int
+	}{{"2026-10-12", 7, 1}, {"2026-10-19", 7, 1}, {"2026-10-26", 7, 5}}
+	if len(pts) != len(want) {
+		t.Fatalf("got %d weeks, want %d: %+v", len(pts), len(want), pts)
+	}
+	for i, w := range want {
+		if got := pts[i].Day.Format("2006-01-02"); got != w.day || pts[i].Days != w.days || pts[i].Findings != w.findings {
+			t.Errorf("week %d = %s, %d days, %d findings; want %s, %d days, %d findings", i, got, pts[i].Days, pts[i].Findings, w.day, w.days, w.findings)
+		}
+	}
+	if pts[2].BySeverity["error"] != 3 || pts[2].BySeverity["nit"] != 1 || pts[2].BySeverity["warning"] != 1 || pts[2].Errors != 3 {
+		t.Errorf("the last week's severities = %v, errors %d; want 3 error, 1 nit, 1 warning", pts[2].BySeverity, pts[2].Errors)
+	}
+}
+
+func TestMonthlyBucketsSplitAtTheMonthAndSayWhenAMonthIsCutShort(t *testing.T) {
+	q := Query{Now: t0, Days: 21}
+	pts := viewAt(t, bucketFixture(t), q).Bucketed(q, BucketMonth)
+
+	if len(pts) != 2 {
+		t.Fatalf("got %d months, want October and November: %+v", len(pts), pts)
+	}
+	oct, nov := pts[0], pts[1]
+	if oct.Day.Format("2006-01-02") != "2026-10-12" || oct.Days != 20 || oct.Findings != 6 {
+		t.Errorf("October = %s, %d days, %d findings; want it to start where the window does, cover 20 days and hold 6 findings", oct.Day.Format("2006-01-02"), oct.Days, oct.Findings)
+	}
+	if nov.Day.Format("2006-01-02") != "2026-11-01" || nov.Days != 1 || nov.Findings != 1 {
+		t.Errorf("November = %s, %d days, %d findings; want 1 November, 1 day, 1 finding", nov.Day.Format("2006-01-02"), nov.Days, nov.Findings)
+	}
+}
+
+// The folded series must count what the daily one counts: a bucket is a sum, not a second query.
+func TestEveryBucketingSumsToTheDailyTotals(t *testing.T) {
+	q := Query{Now: t0, Days: 45}
+	v := viewAt(t, bucketFixture(t), q)
+	totals := func(pts []Point) (reviews, findings, errors int) {
+		for _, p := range pts {
+			reviews += p.Reviews
+			findings += p.Findings
+			errors += p.Errors
+		}
+		return
+	}
+	dr, df, de := totals(v.Bucketed(q, BucketDay))
+	for _, b := range []Bucket{BucketWeek, BucketMonth} {
+		r, f, e := totals(v.Bucketed(q, b))
+		if r != dr || f != df || e != de || df == 0 {
+			t.Errorf("%s: %d reviews, %d findings, %d errors; the days hold %d, %d, %d", b, r, f, e, dr, df, de)
+		}
+	}
+}
+
+func TestABucketIsADayUnlessAskedAndAnUnknownOneIsRefused(t *testing.T) {
+	for in, want := range map[string]Bucket{"": BucketDay, "day": BucketDay, "week": BucketWeek, "month": BucketMonth} {
+		if got, ok := ParseBucket(in); !ok || got != want {
+			t.Errorf("ParseBucket(%q) = %q, %v; want %q", in, got, ok, want)
+		}
+	}
+	if _, ok := ParseBucket("year"); ok {
+		t.Error("a year bucket was accepted")
+	}
+}

@@ -155,9 +155,15 @@ func (s *View) Hotspots(q Query) []Hotspot {
 	return out
 }
 
-// Point is one day of the series.
+// Point is one bucket of the series: a day, or a week or month folded from days.
 type Point struct {
+	// Day is the first day the bucket covers. Through is the last day, and is the same day for a
+	// daily point. A weekly or monthly bucket cut short by the window says so by covering fewer
+	// days than a whole one, which Days counts, so a short first or last bar is not read as a
+	// quiet week.
 	Day      time.Time `json:"day"`
+	Through  time.Time `json:"through"`
+	Days     int       `json:"days"`
 	Reviews  int       `json:"reviews"`
 	Findings int       `json:"findings"`
 	Errors   int       `json:"errors"` // findings of error or critical severity
@@ -183,6 +189,8 @@ func (s *View) Series(q Query) []Point {
 	pts := make([]Point, days)
 	for i := range pts {
 		pts[i].Day = end.AddDate(0, 0, -(days - 1 - i))
+		pts[i].Through = pts[i].Day
+		pts[i].Days = 1
 		pts[i].BySeverity = zeroSeverities()
 	}
 	for _, r := range s.reviews {
@@ -203,6 +211,75 @@ func (s *View) Series(q Query) []Point {
 		}
 	}
 	return pts
+}
+
+// Bucket is how many days one point of the series covers.
+type Bucket string
+
+// The buckets. Weeks start on Monday and months on the first, in UTC, as a calendar does.
+const (
+	BucketDay   Bucket = "day"
+	BucketWeek  Bucket = "week"
+	BucketMonth Bucket = "month"
+)
+
+// ParseBucket reads a bucket, and an empty string is a day.
+func ParseBucket(v string) (Bucket, bool) {
+	switch Bucket(v) {
+	case "", BucketDay:
+		return BucketDay, true
+	case BucketWeek, BucketMonth:
+		return Bucket(v), true
+	}
+	return BucketDay, false
+}
+
+// start is the first day of the bucket a day falls in.
+func (b Bucket) start(d time.Time) time.Time {
+	switch b {
+	case BucketWeek:
+		return d.AddDate(0, 0, -((int(d.Weekday()) + 6) % 7))
+	case BucketMonth:
+		return time.Date(d.Year(), d.Month(), 1, 0, 0, 0, 0, time.UTC)
+	}
+	return d
+}
+
+// Bucketed folds the window's daily points into weeks or months. It sums what Series counted and
+// does not count again, so the totals of the folded series equal the totals of the daily one by
+// construction, and a bucket cut by the window's edge covers fewer days than a whole one and says
+// so in Days.
+func (s *View) Bucketed(q Query, b Bucket) []Point {
+	days := s.Series(q)
+	if b == BucketDay || b == "" || len(days) == 0 {
+		return days
+	}
+	var out []Point
+	for _, d := range days {
+		first := b.start(d.Day)
+		if n := len(out); n > 0 && out[n-1].Day.Equal(maxTime(first, days[0].Day)) {
+			p := &out[n-1]
+			p.Through, p.Days = d.Through, p.Days+1
+			p.Reviews += d.Reviews
+			p.Findings += d.Findings
+			p.Errors += d.Errors
+			for k, v := range d.BySeverity {
+				p.BySeverity[k] += v
+			}
+			continue
+		}
+		// d owns its severity map, since Series built it for this call, so the bucket takes it over.
+		d.Day = maxTime(first, days[0].Day)
+		out = append(out, d)
+	}
+	return out
+}
+
+func maxTime(a, b time.Time) time.Time {
+	if a.After(b) {
+		return a
+	}
+	return b
 }
 
 // Overview is the headline numbers of a window.

@@ -155,8 +155,10 @@ export function build(now: number) {
       const by: Record<string, number> = { critical: 0, error: 0, warning: 0, info: 0, nit: 0 }
       const order = i === 6 ? ['warning'] : [...severities].reverse().filter((_, k) => i !== 3 || k !== 1)
       for (let n = 0; n < findings; n++) by[order[(n + i) % order.length]]++
-      return { day: new Date(now - (13 - i) * DAY).toISOString().slice(0, 10), reviews: 2 + (i % 4), findings, errors: by.critical + by.error, by_severity: by }
+      const day = new Date(now - (13 - i) * DAY).toISOString().slice(0, 10)
+      return { day, through: day, days: 1, reviews: 2 + (i % 4), findings, errors: by.critical + by.error, by_severity: by }
     }),
+    bucket: 'day',
     severities: [...severities].reverse(), // least severe first, as the server lists them
   }
 
