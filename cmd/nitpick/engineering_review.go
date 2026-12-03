@@ -315,10 +315,12 @@ func reviewAnalyzerCheck(files []standards.File, report *review.Report, cfg *con
 	// every changed file directly. Reading that packing limit as analyzer
 	// coverage made linters partial on every design task that did not fit a
 	// batch, regardless of whether the file was linted. Analyzer coverage
-	// gaps are already reported precisely through report.Uncovered above.
+	// gaps are already reported precisely through report.Uncovered above. A skip the planner was
+	// right to make (generated, binary, no change to anchor to) says nothing about whether a
+	// linter read the file, so only a skip that left a reviewable change unread counts here.
 	if report.Plan != nil && report.DesignExecution == nil {
 		for _, skip := range report.Plan.Skipped {
-			if skip.Reason != bundle.ReasonIgnored && skip.Reason != bundle.ReasonDeleted {
+			if !skip.Ordinary() {
 				c.State, c.Reason = practices.Partial, skip.Reason
 			}
 		}

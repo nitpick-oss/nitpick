@@ -117,13 +117,11 @@ func TestAnIncrementalRunWithNoReReadFilesStillJudgesTheWholeChange(t *testing.T
 	}
 }
 
-// Three classifiers read the planner's skip reasons: bundle.Skip.Ordinary (nothing reviewable was
-// left unread), classifySkips in the review package (receipt wording), and the analyzer check here.
-// They do not agree, and this table is where the disagreement is written down. Analyzer coverage
-// goes partial for every reason but the two below, so a generated, binary or no-anchor skip does
-// too, although Ordinary calls those routine. #417 asks whether that is intended. Changing any
-// row is a decision about practices evidence, and this test is what makes it one.
-func TestAnalyzerCoverageGoesPartialForEverySkipReasonButIgnoredAndDeleted(t *testing.T) {
+// The analyzer check asks bundle.Skip.Ordinary like the other readers of the planner's skips, so
+// a generated, binary or no-anchor skip no longer marks linters partial: linters run over every
+// changed file, and those skips say nothing about whether one was read (#417). Every reason is
+// pinned, so moving one is a decision about practices evidence.
+func TestAnalyzerCoverageGoesPartialOnlyForASkipThatLeftAChangeUnread(t *testing.T) {
 	cfg := config.Defaults()
 	cfg.Linters.Enabled = []string{"golangci-lint"}
 	files := []standards.File{{Path: "app.go", Src: []byte("package app\n")}}
@@ -132,7 +130,7 @@ func TestAnalyzerCoverageGoesPartialForEverySkipReasonButIgnoredAndDeleted(t *te
 		partial bool
 	}{
 		{bundle.ReasonIgnored, false}, {bundle.ReasonDeleted, false},
-		{bundle.ReasonGenerated, true}, {bundle.ReasonBinary, true}, {bundle.ReasonNoChanges, true},
+		{bundle.ReasonGenerated, false}, {bundle.ReasonBinary, false}, {bundle.ReasonNoChanges, false},
 		{bundle.ReasonFileLimit, true}, {bundle.ReasonUnavailable, true}, {bundle.ReasonTooLarge, true},
 		{bundle.ReasonOverBudget, true}, {bundle.ReasonNotText, true},
 	} {

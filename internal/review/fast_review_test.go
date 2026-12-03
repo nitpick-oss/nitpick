@@ -335,8 +335,9 @@ func TestAFullReviewIsReusableCoverageOnlyWhenEverySkipWasOrdinary(t *testing.T)
 // classifySkips words the receipt, and bundle.Skip.Ordinary decides coverage. They are separate
 // questions, and the one reason they split on is ReasonNotText: a file that is not valid UTF-8 is
 // routine on the receipt (nobody can act on it) but not ordinary for coverage, so a fast review
-// that skipped one still errors. #417 asks whether that is intended. Each row is pinned so moving
-// a reason is a decision and not a side effect of editing one list.
+// that skipped one still errors. That was kept on purpose in #417: a file no reviewer could read is
+// still a file nobody reviewed. Each row is pinned so moving a reason is a decision and not a side
+// effect of editing one list.
 func TestSkipReasonsAreClassifiedForTheReceiptAndForCoverageSeparately(t *testing.T) {
 	for _, tc := range []struct {
 		reason         string
