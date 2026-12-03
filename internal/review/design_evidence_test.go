@@ -140,7 +140,10 @@ func TestADesignClaimIsMarkedReusedOnlyWhenItsAnswerCameFromStoredProgress(t *te
 		t.Fatal("a claim the model made in this run was marked as reused")
 	}
 
-	snapshot, _ := e.progress.snapshot("abcdef")
+	snapshot, reusedFirst := e.progress.snapshot("abcdef")
+	if len(snapshot) == 0 || reusedFirst != 0 {
+		t.Fatalf("setup: the first run stored nothing to reuse, or reused something itself: %d bytes, reused %d", len(snapshot), reusedFirst)
+	}
 	e.startProgress(&vcs.PullRequest{HeadSHA: "abcdef"}, &vcs.PriorReview{Progress: snapshot})
 	before := model.callCount()
 	second, err := e.analyzeBatch(t.Context(), "Review source", "", batch, false)
