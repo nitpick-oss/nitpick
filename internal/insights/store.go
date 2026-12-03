@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"path"
 	"strings"
 	"time"
@@ -534,29 +535,44 @@ func cleanLearnings(in *Learnings) (*Learnings, error) {
 		return nil, invalid("learnings counts must not be negative")
 	}
 	out := *in
-	out.State, out.Revision, out.Digest = limit(in.State, 80), limit(in.Revision, 100), limit(in.Digest, 100)
+	out.State, out.Revision, out.Digest = text(in.State, 80), text(in.Revision, 100), text(in.Digest, 100)
 	// No list stays nil: it is not an empty overlay.
 	if in.Entries != nil {
 		out.Entries = make([]LearningEntry, 0, min(len(in.Entries), MaxLearningEntries))
 	}
 	for _, e := range in.Entries[:min(len(in.Entries), MaxLearningEntries)] {
-		e.ID, e.Title = limit(e.ID, 100), redact.Secrets(limit(e.Title, 300))
-		e.Classification, e.ApprovedBy, e.ContentHash = limit(e.Classification, 60), limit(e.ApprovedBy, 100), limit(e.ContentHash, 100)
-		e.SourceURL = limit(e.SourceURL, 500)
-		e.Classes, e.Languages, e.Paths = limitList(e.Classes, 60, 20), limitList(e.Languages, 40, 20), limitList(e.Paths, maxPath, 20)
+		e.ID, e.Title = text(e.ID, 100), text(e.Title, 300)
+		e.Classification, e.ApprovedBy, e.ContentHash = text(e.Classification, 60), text(e.ApprovedBy, 100), text(e.ContentHash, 100)
+		e.SourceURL = webURL(e.SourceURL)
+		e.Classes, e.Languages, e.Paths = textList(e.Classes, 60, 20), textList(e.Languages, 40, 20), textList(e.Paths, maxPath, 20)
 		out.Entries = append(out.Entries, e)
 	}
 	out.Total = max(out.Total, len(out.Entries))
 	return &out, nil
 }
 
-// limitList keeps the first n strings, each cut to size.
-func limitList(in []string, size, n int) []string {
+// text is a string a poster supplied, made safe to show: no control or direction characters, no
+// secret, and no longer than n.
+func text(s string, n int) string { return limit(redact.Secrets(printable(s)), n) }
+
+// textList keeps the first n strings, each made safe by text.
+func textList(in []string, size, n int) []string {
 	out := make([]string, 0, min(len(in), n))
 	for _, s := range in[:min(len(in), n)] {
-		out = append(out, limit(s, size))
+		out = append(out, text(s, size))
 	}
 	return out
+}
+
+// webURL is the address when it is an absolute http or https one, and "" otherwise. A page links
+// it, so a javascript: or data: address a poster supplied must not survive, and a query string that
+// carries a token is redacted.
+func webURL(s string) string {
+	u, err := url.Parse(strings.TrimSpace(s))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
+		return ""
+	}
+	return text(u.String(), 500)
 }
 
 // cleanFinding checks one finding and returns it in the form that is stored.

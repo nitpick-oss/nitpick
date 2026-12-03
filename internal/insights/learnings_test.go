@@ -135,30 +135,98 @@ func TestEachRepoShowsTheOverlayOfItsNewestReviewThatReportedOne(t *testing.T) {
 	if len(rows) != 2 || rows[0].Repo != "acme/api" || rows[1].Repo != "acme/web" {
 		t.Fatalf("rows = %+v, want acme/api and acme/web only: a repo that reported nothing is absent", rows)
 	}
-	if rows[0].Commit != "new" || rows[0].Learnings.Total != 2 {
-		t.Errorf("acme/api shows %q with %d entries, want the newest that reported (new, 2), not an older one and not the newer silent review", rows[0].Commit, rows[0].Learnings.Total)
+	if rows[0].Commit != "new" || rows[0].Total != 2 {
+		t.Errorf("acme/api shows %q with %d entries, want the newest that reported (new, 2), not an older one and not the newer silent review", rows[0].Commit, rows[0].Total)
 	}
 }
 
 func TestTheLearningsRouteListsThemForAReadTokenAndNotWithoutOne(t *testing.T) {
-	ts, c := newHub(t)
+	ts, _ := newHub(t)
 	for _, repo := range []string{"acme/api", "acme/web"} {
 		sub := `{"repo":"` + repo + `","commit":"abc1234","at":"2026-11-01T10:00:00Z","report":` + overlayReport + `}`
 		if code, body := do(t, "POST", ts.URL+"/v1/reviews", writeSecret, sub); code != http.StatusCreated && code != http.StatusOK {
 			t.Fatalf("post = %d %s", code, body)
 		}
 	}
-	_ = c
+	type page struct {
+		Items []LearningsRow `json:"items"`
+		Total int            `json:"total"`
+	}
+	get := func(query string) (int, page) {
+		code, body := do(t, "GET", ts.URL+"/v1/insights/learnings"+query, readSecret, "")
+		var got page
+		if code == http.StatusOK && json.Unmarshal([]byte(body), &got) != nil {
+			t.Fatalf("learnings = %s", body)
+		}
+		return code, got
+	}
 
 	if code, _ := do(t, "GET", ts.URL+"/v1/insights/learnings", "", ""); code != http.StatusUnauthorized {
 		t.Errorf("no token = %d, want 401", code)
 	}
-	code, body := do(t, "GET", ts.URL+"/v1/insights/learnings?q=web", readSecret, "")
-	var got struct {
-		Items []LearningsRow `json:"items"`
-		Total int            `json:"total"`
+	code, all := get("?q=web")
+	if code != http.StatusOK || all.Total != 1 || all.Items[0].Repo != "acme/web" || all.Items[0].Total != 2 || !all.Items[0].Listed {
+		t.Fatalf("list = %d %+v", code, all)
 	}
-	if code != http.StatusOK || json.Unmarshal([]byte(body), &got) != nil || got.Total != 1 || len(got.Items) != 1 || got.Items[0].Repo != "acme/web" || len(got.Items[0].Learnings.Entries) != 2 {
-		t.Fatalf("learnings = %d %s", code, body)
+	// Every repository's entries in one answer would not be bounded, so the list leaves them out.
+	if len(all.Items[0].Entries) != 0 {
+		t.Errorf("the list carries %d entries, want none", len(all.Items[0].Entries))
+	}
+	_, one := get("?repo=acme/web")
+	if len(one.Items) != 1 || len(one.Items[0].Entries) != 2 {
+		t.Errorf("one repository = %+v, want its two entries", one)
+	}
+}
+
+// A page links the source and shows the approver, so what a poster supplied must not survive as a
+// script address, a secret, or a control character.
+func TestAnEntrysFieldsAreMadeSafeToShow(t *testing.T) {
+	entry := func(url string) LearningEntry {
+		return LearningEntry{ID: "a\nb", Title: "t", SourceURL: url, ApprovedBy: "op\u202erator ghp_" + strings.Repeat("a", 36), Paths: []string{"x/\n**"}}
+	}
+	for url, want := range map[string]string{
+		"https://example.test/p/1#c":     "https://example.test/p/1#c",
+		"javascript:alert(1)":            "",
+		"data:text/html,<script>":        "",
+		"/relative/path":                 "",
+		"https://user:pw@example.test/x": "",
+		"ftp://example.test/x":           "",
+		"https://example.test/?token=ghp_" + strings.Repeat("b", 36): "https://example.test/?REDACTED",
+	} {
+		r := review("acme/api", t0, finding("a.go", "error"))
+		r.Learnings = &Learnings{State: "loaded", Entries: []LearningEntry{entry(url)}}
+		c, err := clean(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := c.Learnings.Entries[0]
+		if got.SourceURL != want {
+			t.Errorf("source %q kept as %q, want %q", url, got.SourceURL, want)
+		}
+		if strings.ContainsAny(got.ID+got.ApprovedBy+got.Paths[0], "\n\u202e") || strings.Contains(got.ApprovedBy, "ghp_") {
+			t.Errorf("fields kept unsafe text: %+v", got)
+		}
+	}
+}
+
+// A report from a reviewer that predates the list reports counts and no entries, and the list says
+// so with Listed, since it leaves the entries out for every repository.
+func TestARepoWhoseReportNamedNoListIsNotListedAsEmpty(t *testing.T) {
+	s := openStore(t)
+	named := review("acme/named", t0.Add(-time.Hour), finding("a.go", "nit"))
+	named.Learnings = &Learnings{State: "no applicable entries", Entries: []LearningEntry{}}
+	older := review("acme/older", t0.Add(-time.Hour), finding("a.go", "nit"))
+	older.Learnings = &Learnings{State: "retrieved", Applicable: 2, Retrieved: 2}
+	for _, r := range []Review{named, older} {
+		if _, err := s.Add(context.Background(), r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	q := Query{Now: t0, Days: 30}
+
+	rows := viewAt(t, s, q).LearningsByRepo(q)
+
+	if len(rows) != 2 || rows[0].Repo != "acme/named" || !rows[0].Listed || rows[1].Repo != "acme/older" || rows[1].Listed {
+		t.Errorf("rows = %+v, want the empty overlay listed and the older report not", rows)
 	}
 }

@@ -293,10 +293,16 @@ short one.
 
 `GET /v1/insights/learnings` lists, for each repository with a review in the period that
 reported its overlay, the overlay of the newest such review, with the same paging, search and
-`repo` filter as the other lists. A repository whose reviews reported none is absent. That is not
+`repo` filter as the other lists. A row has the counts and `listed`, which says whether the
+report named its entries. The entries are in a row only when one repository is asked for with
+`repo`, so a list of every repository stays small. A repository whose reviews reported none is
+absent. That is not
 the same as an overlay of no entries: a run with learnings off reports no overlay, a run whose
 overlay holds nothing reports `entries: []`, and a report from a reviewer that predates the list
-has no `entries`, which the hub keeps as no list. This is what the run used and not a store the
+has no `entries`, which the hub keeps as no list.
+Every text field is stripped of control and direction characters and has secrets redacted, and
+`source_url` is kept only when it is an absolute `http` or `https` address with no credentials.
+The approver is what the poster wrote, so it is a label for a page and not a record to trust. This is what the run used and not a store the
 reviewer reads: the repository's file is still the source.
 
 Every list route (`/v1/reviews`, `/hotspots`, `/findings`, `/repos`) pages, sorts

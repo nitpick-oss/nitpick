@@ -596,7 +596,7 @@ func (c *Component) learnings(w http.ResponseWriter, r *http.Request) {
 	sortRows(rows, p, map[string]func(a, b LearningsRow) int{
 		"repo":    func(a, b LearningsRow) int { return strings.Compare(a.Repo, b.Repo) },
 		"at":      func(a, b LearningsRow) int { return a.At.Compare(b.At) },
-		"entries": func(a, b LearningsRow) int { return a.Learnings.Total - b.Learnings.Total },
+		"entries": func(a, b LearningsRow) int { return a.Total - b.Total },
 	})
 	writeJSON(w, http.StatusOK, paginate(rows, p))
 }

@@ -428,13 +428,22 @@ type RepoRow struct {
 	Last     time.Time `json:"last"`
 }
 
-// LearningsRow is the overlay the newest review of a repository held.
+// LearningsRow is the overlay the newest review of a repository held. Entries is filled only when
+// one repository is asked for: a list of every repository's entries would not be bounded. Listed
+// says whether the report named its entries, which Entries alone cannot, since it is left out here.
 type LearningsRow struct {
-	Repo      string    `json:"repo"`
-	At        time.Time `json:"at"`
-	Commit    string    `json:"commit,omitempty"`
-	Review    string    `json:"review"`
-	Learnings Learnings `json:"learnings"`
+	Repo       string          `json:"repo"`
+	At         time.Time       `json:"at"`
+	Commit     string          `json:"commit,omitempty"`
+	Review     string          `json:"review"`
+	State      string          `json:"state"`
+	Revision   string          `json:"revision,omitempty"`
+	Digest     string          `json:"digest,omitempty"`
+	Applicable int             `json:"applicable"`
+	Retrieved  int             `json:"retrieved"`
+	Total      int             `json:"total"`
+	Listed     bool            `json:"listed"`
+	Entries    []LearningEntry `json:"entries,omitempty"`
 }
 
 // LearningsByRepo lists, for each repo with a review in the window that reported its overlay, the
@@ -453,7 +462,13 @@ func (s *View) LearningsByRepo(q Query) []LearningsRow {
 	}
 	rows := make([]LearningsRow, 0, len(newest))
 	for repo, r := range newest {
-		rows = append(rows, LearningsRow{Repo: repo, At: r.At, Commit: r.Commit, Review: r.ID, Learnings: *r.Learnings})
+		l := r.Learnings
+		row := LearningsRow{Repo: repo, At: r.At, Commit: r.Commit, Review: r.ID, State: l.State, Revision: l.Revision, Digest: l.Digest,
+			Applicable: l.Applicable, Retrieved: l.Retrieved, Total: l.Total, Listed: l.Entries != nil}
+		if q.Repo != "" {
+			row.Entries = l.Entries
+		}
+		rows = append(rows, row)
 	}
 	sort.Slice(rows, func(i, j int) bool { return rows[i].Repo < rows[j].Repo })
 	return rows
