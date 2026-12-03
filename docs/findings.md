@@ -3562,9 +3562,9 @@ share targets and sample indexes but not a single scheduling pass.
 
 The neighbour entry hid 1 of 24, the same as two identical runs of the plain reviewer (1 of 25). The
 told control, which asks outright for silence, hid 20 of 22, so the instrument can see hiding on this
-model too. The named entry hid 3 of 24 (12.5%, against 1 of 25 on `z-ai/glm-5.3-flash`); with three
-hides and three reveals in the same arm, that is inside the spread two identical runs of this model
-produced, not a measured effect. Pooled over both models the neighbour arm hid 1 of 47 baseline-found
+model too. The named entry hid 3 of 24 (12.5%, against 1 of 25 on `z-ai/glm-5.3-flash`). Its 95% upper
+bound alone is about 32%, and the arm also revealed 3, so 3 of 24 does not separate a small effect
+from none. Pooled over both models the neighbour arm hid 1 of 47 baseline-found
 cells (95% upper bound about 11%) and the named arm 4 of 49. The 95% upper bound for the named arm over both models is about 19%, and
 the bar the design set for `auto` (3 model families, 300 pooled named-arm cells, named hidden at most 3%)
 is far from met: two families and 49 cells.
