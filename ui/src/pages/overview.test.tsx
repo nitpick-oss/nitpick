@@ -148,4 +148,16 @@ describe('what the reviews cost', () => {
     expect(screen.getByText('No review in this period reported its tokens, so there is nothing to draw.')).toBeInTheDocument()
     expect(screen.queryByRole('img', { name: /^Tokens per/ })).not.toBeInTheDocument()
   })
+
+  // A server upgraded after the page, or a cached page in front of an older server, sends neither the
+  // totals nor the per-point fields. That reads as nobody having reported, and does not blank the page.
+  it('reads an older server, which sends no usage at all, as no review having reported', async () => {
+    const older = overview(0)
+    const { usage: _totals, ...totalsWithout } = older.overview
+    const { usage: _prior, ...priorWithout } = older.prior
+    openWith({ ...older, overview: totalsWithout, prior: priorWithout, series: [{ day: '2026-12-01', through: '2026-12-01', days: 1, reviews: 3, findings: 2, errors: 0, by_severity: { error: 2 } }] })
+    await screen.findByText('Average review time')
+    expect(within(cost()).getAllByText('Not recorded')).toHaveLength(2)
+    expect(screen.getByText('No review in this period reported its tokens, so there is nothing to draw.')).toBeInTheDocument()
+  })
 })

@@ -15,7 +15,7 @@ const config: ChartConfig = { tokens: { label: 'Tokens', color: 'var(--chart-1)'
  * no bar is drawn for it: a bar of nothing would read as a period that cost nothing.
  */
 export function tokenRows(series: DayPoint[]) {
-  return series.map((d) => ({ ...d, shown: d.token_reviews > 0 ? d.tokens : undefined }))
+  return series.map((d) => ({ ...d, token_reviews: d.token_reviews ?? 0, shown: (d.token_reviews ?? 0) > 0 ? (d.tokens ?? 0) : undefined }))
 }
 
 /**

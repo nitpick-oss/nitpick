@@ -242,6 +242,8 @@ the calls is a lower bound and would read as the review's own. A review stored
 before these were kept, a poster that predates them, a run with no meter and a run
 that failed before the pipeline started all leave them unset. A review that made no
 model call used zero tokens, and that is kept as a zero.
+A review sent again is the same review, so it keeps the usage it was first stored with and
+the second post's numbers are dropped.
 
 The overview answer carries `usage` with the totals and how many reviews each one
 covers: `token_reviews` and `tokens`, `duration_reviews` and `duration_ms`. Each

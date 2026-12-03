@@ -38,4 +38,16 @@ describe('the tokens chart', () => {
     render(<TokensChart bucket="week" series={[{ ...point('2026-10-26T00:00:00Z', 5, 5, 700), days: 7, through: '2026-11-01T00:00:00Z' }]} />)
     expect(screen.getByRole('img')).toHaveAccessibleName(/^Tokens per week, 1 weeks/)
   })
+
+  it('draws no bar for a point from a server that sends no tokens, and does not turn it into a zero', () => {
+    const rows = tokenRows([{ day: '2026-12-01', through: '2026-12-01', days: 1, reviews: 2, findings: 0, errors: 0, by_severity: {} }])
+    expect(rows.map((r) => r.shown)).toEqual([undefined])
+  })
+
+  // token_reviews says reviews reported and tokens is missing: the bar is a zero that was reported,
+  // and not an absent value that would read as no figure.
+  it('shows a reported point whose token sum is missing as zero and not as no figure', () => {
+    const rows = tokenRows([{ day: '2026-12-01', through: '2026-12-01', days: 1, reviews: 2, findings: 0, errors: 0, by_severity: {}, token_reviews: 2 }])
+    expect(rows.map((r) => r.shown)).toEqual([0])
+  })
 })

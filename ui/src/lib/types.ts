@@ -97,8 +97,11 @@ export type OverviewTotals = {
   empty: boolean
   by_severity: Record<string, number>
   by_class: { label: string; n: number }[]
-  /** What the period's reviews cost. Each total covers only the reviews that reported it. */
-  usage: Usage
+  /**
+   * What the period's reviews cost. Each total covers only the reviews that reported it. Absent from
+   * a server that predates it, which the page reads as no review having reported.
+   */
+  usage?: Usage
 }
 
 /**
@@ -134,9 +137,9 @@ export type DayPoint = {
   findings: number
   errors: number
   by_severity: Record<string, number>
-  /** Tokens over the token_reviews of this point's reviews that reported them: a lower bound when that is fewer than reviews. */
-  tokens: number
-  token_reviews: number
+  /** Tokens over the token_reviews of this point's reviews that reported them: a lower bound when that is fewer than reviews. Both are absent from a server that predates them. */
+  tokens?: number
+  token_reviews?: number
 }
 
 export type Facets = { repos: string[]; classes: string[]; severities: string[] }

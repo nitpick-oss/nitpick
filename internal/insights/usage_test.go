@@ -183,3 +183,33 @@ func TestTokensAreCountedPerDayAndFoldedIntoWeeksAndMonths(t *testing.T) {
 		}
 	}
 }
+
+// A re-sent review keeps what it was first stored with. The retry is the same review whatever it
+// reports, so its usage is dropped, and the stored review reads as not recorded and not as the
+// retry's numbers.
+func TestAReviewResentWithUsageKeepsTheUsageItWasFirstStoredWith(t *testing.T) {
+	s := openStore(t)
+	first := review("acme/api", t0, finding("a.go", "error"))
+	retry := first
+	retry.Tokens, retry.DurationMS = ptr(900), ptr(int64(9000))
+	a, err := s.Add(context.Background(), first)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	b, err := s.Add(context.Background(), retry)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.ID != b.ID {
+		t.Fatalf("ids differ: %s and %s, the retry was stored as a second review", a.ID, b.ID)
+	}
+	if b.Tokens != nil || b.DurationMS != nil {
+		t.Errorf("tokens = %v, duration = %v, want the first post's unset values", b.Tokens, b.DurationMS)
+	}
+	stored, ok, err := s.Review(context.Background(), a.ID)
+	if err != nil || !ok || stored.Tokens != nil || stored.DurationMS != nil {
+		t.Errorf("stored = %+v (found %v, err %v), want the usage still unset", stored, ok, err)
+	}
+}

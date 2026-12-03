@@ -21,9 +21,12 @@ import type { Paged } from '@/lib/api'
 import { formatCompact, formatDuration } from '@/lib/format'
 import { carry } from '@/lib/scope'
 import { SEVERITIES } from '@/lib/severity'
-import type { Bucket, Hotspot, Overview as OverviewData, ReviewRow } from '@/lib/types'
+import type { Bucket, Hotspot, Overview as OverviewData, ReviewRow, Usage } from '@/lib/types'
 
 const BUCKETS: Bucket[] = ['day', 'week', 'month']
+
+/** What a server that predates the usage fields is read as saying: no review reported. */
+const NO_USAGE: Usage = { token_reviews: 0, tokens: 0, duration_reviews: 0, duration_ms: 0 }
 
 const SEV_COLOR: Record<string, string> = { critical: 'text-sev-critical-solid', error: 'text-sev-error-solid', warning: 'text-sev-warning-solid', info: 'text-sev-info-solid', nit: 'text-sev-nit-solid' }
 
@@ -43,6 +46,7 @@ export default function Overview() {
   const now = ov.data?.overview
   const before = ov.data?.prior
   const baseline = before !== undefined && !before.empty
+  const usage = now && (now.usage ?? NO_USAGE)
 
   if (ov.error && !ov.data) {
     return (
@@ -106,15 +110,15 @@ export default function Overview() {
       <section aria-label="Cost of the reviews" className="grid gap-4 sm:grid-cols-2">
         <UsageCard
           label="Tokens used"
-          value={now && formatCompact(now.usage.tokens)}
-          reporting={now?.usage.token_reviews}
+          value={usage && formatCompact(usage.tokens)}
+          reporting={usage?.token_reviews}
           reviews={now?.reviews}
           hint="Prompt and completion, over every model call"
         />
         <UsageCard
           label="Average review time"
-          value={now && now.usage.duration_reviews > 0 ? formatDuration(now.usage.duration_ms / now.usage.duration_reviews) : ''}
-          reporting={now?.usage.duration_reviews}
+          value={usage && usage.duration_reviews > 0 ? formatDuration(usage.duration_ms / usage.duration_reviews) : ''}
+          reporting={usage?.duration_reviews}
           reviews={now?.reviews}
           hint="Pipeline time, without queueing"
         />
@@ -146,7 +150,7 @@ export default function Overview() {
         <CardContent>
           {!ov.data ? (
             <Skeleton className="h-56 w-full" />
-          ) : ov.data.overview.usage.token_reviews === 0 ? (
+          ) : (ov.data.overview.usage ?? NO_USAGE).token_reviews === 0 ? (
             <p className="text-muted-foreground text-sm">No review in this period reported its tokens, so there is nothing to draw.</p>
           ) : (
             <TokensChart series={ov.data.series} bucket={ov.data.bucket ?? bucket} />
