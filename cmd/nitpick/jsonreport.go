@@ -16,15 +16,20 @@ import (
 // and Complete are always present, so an empty findings list can be told from
 // a run that published nothing because it did not finish.
 type jsonReport struct {
-	Result               string                  `json:"result"`
-	Complete             bool                    `json:"complete"`
-	FailedStages         []string                `json:"failed_stages"`
-	Findings             []jsonFinding           `json:"findings"`
-	Withheld             []jsonWithheld          `json:"withheld"`
-	Usage                usageJSON               `json:"usage"`
-	Learnings            review.LearningsStatus  `json:"learnings"`
-	Execution            review.ExecutionSummary `json:"execution"`
-	ReusedAnalyzerStages int                     `json:"reused_analyzer_stages,omitempty"`
+	Result       string   `json:"result"`
+	Complete     bool     `json:"complete"`
+	FailedStages []string `json:"failed_stages"`
+	// IncompleteReasons is why Complete is false, and is empty when it is true. A review can be
+	// incomplete with no failed stage, because its result was an error or a limit, so one entry
+	// of kind "result" is added then. An empty list beside Complete false would read as a cause
+	// nobody recorded.
+	IncompleteReasons    []review.IncompleteCause `json:"incomplete_reasons"`
+	Findings             []jsonFinding            `json:"findings"`
+	Withheld             []jsonWithheld           `json:"withheld"`
+	Usage                usageJSON                `json:"usage"`
+	Learnings            review.LearningsStatus   `json:"learnings"`
+	Execution            review.ExecutionSummary  `json:"execution"`
+	ReusedAnalyzerStages int                      `json:"reused_analyzer_stages,omitempty"`
 	// Notary says what the notary did. Its mode is empty when none was
 	// configured and when no batch ran, because a review with nothing to ask a
 	// model has no record to keep. A clean replay has a mode, so it is not
@@ -89,7 +94,7 @@ func toJSONFinding(f review.Finding) jsonFinding {
 
 // writeJSONReport prints a finished review as one JSON object.
 func writeJSONReport(w io.Writer, result actionResult, report *review.Report) error {
-	out := jsonReport{Result: string(result), FailedStages: []string{}, Findings: []jsonFinding{}, Withheld: []jsonWithheld{}, Usage: usageForJSON(nil)}
+	out := jsonReport{Result: string(result), FailedStages: []string{}, IncompleteReasons: []review.IncompleteCause{}, Findings: []jsonFinding{}, Withheld: []jsonWithheld{}, Usage: usageForJSON(nil)}
 	if report != nil {
 		out.Usage = usageForJSON(report.ModelCalls)
 		out.Learnings = report.Learnings
@@ -99,6 +104,7 @@ func writeJSONReport(w io.Writer, result actionResult, report *review.Report) er
 		out.Unofficial = report.Unofficial
 		out.Complete = report.PipelineComplete() && result != resultLimit && result != resultError
 		out.FailedStages = append(out.FailedStages, report.FailedStages()...)
+		out.IncompleteReasons = append(out.IncompleteReasons, report.IncompleteCauses()...)
 		for _, f := range report.Findings {
 			out.Findings = append(out.Findings, toJSONFinding(f))
 		}
@@ -108,6 +114,9 @@ func writeJSONReport(w io.Writer, result actionResult, report *review.Report) er
 				Revised: string(o.Revised), Cited: o.Cited,
 			})
 		}
+	}
+	if !out.Complete && len(out.IncompleteReasons) == 0 {
+		out.IncompleteReasons = append(out.IncompleteReasons, review.IncompleteCause{Kind: "result", Detail: "the review ended as " + string(result)})
 	}
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")

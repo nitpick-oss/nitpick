@@ -58,6 +58,21 @@ scrubbed of credential-shaped strings before it is stored, a review keeps at mos
 500 findings (the page says how many were dropped), and a path that leaves the
 repository is refused.
 
+### Why a review did not finish
+
+A report with `complete` false carries `incomplete_reasons`: one entry per cause, each
+with a `kind` (`unread` for a file no batch read, `stage` for a stage that failed,
+`practices` for incomplete practices evidence, `result` when the run ended as an error
+or a limit with every stage and file intact), a `name` and a short `detail`. The
+runner's log prints the same list. The reasons are short kinds, not a provider's answer.
+
+The server keeps them in the review's own body as `incomplete`, so `get_review` and the
+review page show them. They are clipped, scrubbed of secrets and control characters, and
+limited to 50 entries. A complete review keeps none. An incomplete review whose poster
+sent none keeps one entry of kind `unknown`, so the page never shows "did not finish"
+with no cause. A review kept before this has no list, and the page says its cause was
+not recorded.
+
 ### Findings that were not posted
 
 During a review the model raises findings, and later checks can drop some before they

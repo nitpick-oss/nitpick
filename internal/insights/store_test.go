@@ -695,3 +695,79 @@ func TestAStoredBodyThatBelongsToAnotherReviewFailsTheRead(t *testing.T) {
 		t.Error("a row whose body is another review's was read as that review")
 	}
 }
+
+func incomplete(r Review, why ...IncompleteReason) Review {
+	r.Complete, r.Incomplete = false, why
+	return r
+}
+
+func TestStoreKeepsWhyAReviewDidNotFinishAndReadsItBack(t *testing.T) {
+	s := openStore(t)
+	why := []IncompleteReason{{Kind: "stage", Name: "triage", Detail: "timeout"}, {Kind: "unread", Name: "a.go"}}
+	kept, err := s.Add(context.Background(), incomplete(review("acme/api", t0), why...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, ok, err := s.Review(context.Background(), kept.ID)
+	if err != nil || !ok {
+		t.Fatalf("Review: found %v, err %v", ok, err)
+	}
+	if len(got.Incomplete) != 2 || got.Incomplete[0] != why[0] || got.Incomplete[1] != why[1] {
+		t.Fatalf("stored reasons = %+v, want %+v", got.Incomplete, why)
+	}
+}
+
+// cleaned runs the checks Add runs before storing, without a database, so these cases run
+// wherever the tests do.
+func cleaned(t *testing.T, r Review) Review {
+	t.Helper()
+	got, err := clean(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+// Rule 10: an incomplete review with no cause from its poster stores a reason that says so,
+// because an empty list beside complete false reads as a review nobody looked into.
+func TestAnIncompleteReviewWithNoCauseStoresThatTheCauseWasNotSent(t *testing.T) {
+	got := cleaned(t, incomplete(review("acme/api", t0))).Incomplete
+	if len(got) != 1 || got[0].Kind != "unknown" {
+		t.Fatalf("reasons = %+v, want one unknown entry", got)
+	}
+}
+
+func TestACompleteReviewKeepsNoReasonsEvenIfTheyAreSent(t *testing.T) {
+	r := review("acme/api", t0)
+	r.Incomplete = []IncompleteReason{{Kind: "stage", Name: "triage"}}
+	if got := cleaned(t, r).Incomplete; len(got) != 0 {
+		t.Fatalf("a complete review kept reasons: %+v", got)
+	}
+}
+
+// The reason text comes from a runner and is printed on a page, so a token in it is scrubbed, a
+// control character cannot break a line, and the list and each entry are bounded.
+func TestStoredIncompleteReasonsAreScrubbedClippedAndBounded(t *testing.T) {
+	var why []IncompleteReason
+	for i := 0; i < maxIncomplete+20; i++ {
+		why = append(why, IncompleteReason{Kind: "unread", Name: fmt.Sprintf("f%d.go", i)})
+	}
+	why[0] = IncompleteReason{Kind: "made-up", Detail: "key ghp_abcdefghijklmnopqrstuvwxyz0123456789\nnext " + strings.Repeat("x", 2000)}
+	got := cleaned(t, incomplete(review("acme/api", t0), why...)).Incomplete
+	if len(got) != maxIncomplete {
+		t.Fatalf("kept %d reasons, want %d", len(got), maxIncomplete)
+	}
+	first := got[0]
+	if first.Kind != "other" {
+		t.Errorf("kind = %q, want other for an unknown kind", first.Kind)
+	}
+	if strings.Contains(first.Detail, "ghp_") {
+		t.Errorf("a token survived: %q", first.Detail)
+	}
+	if strings.Contains(first.Detail, "\n") {
+		t.Errorf("a newline survived: %q", first.Detail)
+	}
+	if len(first.Detail) > 300 {
+		t.Errorf("detail is %d bytes, want at most 300", len(first.Detail))
+	}
+}

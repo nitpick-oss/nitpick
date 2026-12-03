@@ -186,6 +186,8 @@ type Report struct {
 	Complete bool            `json:"complete"`
 	Findings []Finding       `json:"findings"`
 	Withheld json.RawMessage `json:"withheld,omitempty"`
+	// IncompleteReasons is why Complete is false, as `-format json` prints it.
+	IncompleteReasons []IncompleteReason `json:"incomplete_reasons,omitempty"`
 }
 
 // withheldPosted is one entry of the report's withheld list, as `-format json` prints it:
@@ -215,7 +217,7 @@ func (s Submission) Review(source string) Review {
 	}
 	return Review{
 		Repo: s.Repo, Ref: s.Ref, Commit: s.Commit, At: s.At,
-		Result: s.Report.Result, Complete: s.Report.Complete, Findings: s.Report.Findings,
+		Result: s.Report.Result, Complete: s.Report.Complete, Incomplete: s.Report.IncompleteReasons, Findings: s.Report.Findings,
 		Withheld: len(entries), WithheldFindings: listed, Source: source,
 	}
 }

@@ -499,3 +499,18 @@ func TestTheOverviewBucketsItsSeriesByTheBucketParameter(t *testing.T) {
 		t.Errorf("an unknown bucket got %d, want 400", code)
 	}
 }
+
+// The poster's reasons survive the trip through the submission, so the hub stores what the runner
+// printed. A report with no incomplete_reasons key still yields a stored reason when it is not
+// complete.
+func TestASubmissionCarriesItsIncompleteReasonsIntoTheReview(t *testing.T) {
+	var sub Submission
+	body := `{"repo":"acme/api","report":{"result":"error","complete":false,"findings":[],"incomplete_reasons":[{"kind":"stage","name":"triage","detail":"timeout"}]}}`
+	if err := json.Unmarshal([]byte(body), &sub); err != nil {
+		t.Fatal(err)
+	}
+	got := sub.Review("ci").Incomplete
+	if len(got) != 1 || got[0] != (IncompleteReason{Kind: "stage", Name: "triage", Detail: "timeout"}) {
+		t.Fatalf("reasons = %+v, want the stage entry", got)
+	}
+}

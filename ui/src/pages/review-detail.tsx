@@ -19,6 +19,7 @@ import { useListState } from '@/hooks/use-list-state'
 import { useSearchState } from '@/hooks/use-search-state'
 import { ApiError, type Paged } from '@/lib/api'
 import { formatDateTime } from '@/lib/format'
+import { incompleteLines } from '@/lib/incomplete'
 import { carry } from '@/lib/scope'
 import { SEVERITIES } from '@/lib/severity'
 import type { Finding, FindingsPage, Review, WithheldFinding } from '@/lib/types'
@@ -82,7 +83,14 @@ export default function ReviewDetail() {
       {!data.complete && (
         <Alert variant="destructive">
           <AlertTitle>This review stopped early</AlertTitle>
-          <AlertDescription>Its findings may be incomplete. {data.findings_total === 0 && 'No findings were reported before it stopped, which is not a clean result.'}</AlertDescription>
+          <AlertDescription>
+            <p>Its findings may be incomplete. {data.findings_total === 0 && 'No findings were reported before it stopped, which is not a clean result.'}</p>
+            <ul className="mt-2 list-disc pl-5" aria-label="Why it stopped">
+              {incompleteLines(data.incomplete).map((line, i) => (
+                <li key={i} className="break-words">{line}</li>
+              ))}
+            </ul>
+          </AlertDescription>
         </Alert>
       )}
       <Card size="sm">

@@ -195,3 +195,53 @@ func TestTheReportsSayWhichFindingsAnExpertConfirmedOnPartOfTheEvidence(t *testi
 		t.Errorf("the review tool does not say which finding rests on part of the evidence: %+v", out.Findings)
 	}
 }
+
+// A report that is not complete says why, and one that is complete lists nothing. A run that
+// ended as an error with every stage and file intact has no cause in the report, so it gets a
+// "result" entry rather than an empty list beside complete false.
+func TestTheJSONReportListsWhyARunWasIncompleteAndNothingWhenItFinished(t *testing.T) {
+	decode := func(result actionResult, report *review.Report) jsonReport {
+		t.Helper()
+		var buf bytes.Buffer
+		if err := writeJSONReport(&buf, result, report); err != nil {
+			t.Fatal(err)
+		}
+		var got jsonReport
+		if err := json.Unmarshal(buf.Bytes(), &got); err != nil {
+			t.Fatalf("not json: %v\n%s", err, buf.String())
+		}
+		if !strings.Contains(buf.String(), `"incomplete_reasons": [`) {
+			t.Errorf("incomplete_reasons must always be present:\n%s", buf.String())
+		}
+		return got
+	}
+
+	t.Run("each cause is listed", func(t *testing.T) {
+		got := decode(resultError, &review.Report{
+			Incomplete: []string{"a.go"},
+			Stages:     []review.StageStatus{{Stage: "triage", Reason: "timeout"}},
+		})
+		want := []review.IncompleteCause{{Kind: "unread", Name: "a.go"}, {Kind: "stage", Name: "triage", Detail: "timeout"}}
+		if len(got.IncompleteReasons) != len(want) || got.IncompleteReasons[0] != want[0] || got.IncompleteReasons[1] != want[1] {
+			t.Errorf("reasons = %+v, want %+v", got.IncompleteReasons, want)
+		}
+	})
+	t.Run("an error with no failed stage still has a reason", func(t *testing.T) {
+		got := decode(resultError, &review.Report{})
+		if got.Complete || len(got.IncompleteReasons) != 1 || got.IncompleteReasons[0].Kind != "result" {
+			t.Errorf("got complete=%v reasons=%+v, want one result entry", got.Complete, got.IncompleteReasons)
+		}
+	})
+	t.Run("a nil report still has a reason", func(t *testing.T) {
+		got := decode(resultError, nil)
+		if got.Complete || len(got.IncompleteReasons) != 1 {
+			t.Errorf("got complete=%v reasons=%+v, want one entry", got.Complete, got.IncompleteReasons)
+		}
+	})
+	t.Run("a finished run lists nothing", func(t *testing.T) {
+		got := decode(resultClean, &review.Report{})
+		if !got.Complete || len(got.IncompleteReasons) != 0 {
+			t.Errorf("got complete=%v reasons=%+v, want none", got.Complete, got.IncompleteReasons)
+		}
+	})
+}

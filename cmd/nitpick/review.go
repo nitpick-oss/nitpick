@@ -688,18 +688,22 @@ func printLinters(report *review.Report) {
 // is read from. The three causes are the ones PipelineComplete counts: a file that was not read,
 // a stage that failed, and practices evidence that is incomplete, which Problems lists.
 func printIncomplete(w io.Writer, report *review.Report) {
-	if report.PipelineComplete() {
-		return
+	causes := report.IncompleteCauses()
+	var unread []string
+	for _, c := range causes {
+		if c.Kind == "unread" {
+			unread = append(unread, c.Name)
+		}
 	}
-	if len(report.Incomplete) > 0 {
-		_, _ = fmt.Fprintf(w, "Not reviewed (a batch failed): %s.\n", strings.Join(report.Incomplete, ", "))
+	if len(unread) > 0 {
+		_, _ = fmt.Fprintf(w, "Not reviewed (a batch failed): %s.\n", strings.Join(unread, ", "))
 	}
-	for _, st := range report.Stages {
-		_, _ = fmt.Fprintf(w, "Stage did not complete: %s (%s).\n", st.Stage, st.Reason)
-	}
-	if report.Practices != nil && report.Practices.ExitCode() == 2 {
-		for _, problem := range report.Practices.Problems() {
-			_, _ = fmt.Fprintf(w, "Practices evidence incomplete: %s.\n", problem)
+	for _, c := range causes {
+		switch c.Kind {
+		case "stage":
+			_, _ = fmt.Fprintf(w, "Stage did not complete: %s (%s).\n", c.Name, c.Detail)
+		case "practices":
+			_, _ = fmt.Fprintf(w, "Practices evidence incomplete: %s.\n", c.Detail)
 		}
 	}
 }

@@ -245,6 +245,24 @@ describe('the review page, for the findings it posted', () => {
     expect(net.calls).toHaveLength(1)
   })
 
+  it('lists why a review stopped, and says so when the cause was not recorded', async () => {
+    open({ 'GET /v1/reviews/r1': () => json(review({ complete: false, result: 'error', incomplete: [{ kind: 'stage', name: 'triage', detail: 'timeout' }, { kind: 'unread', name: 'a.go' }] })), [raisedUrl()]: () => json(raisedPage([])) })
+    const list = await screen.findByRole('list', { name: 'Why it stopped' })
+    expect(list).toHaveTextContent('The triage stage did not complete (timeout)')
+    expect(list).toHaveTextContent('a.go was not reviewed because a batch failed')
+  })
+
+  it('does not list causes on a review that finished', async () => {
+    open({ 'GET /v1/reviews/r1': () => json(review()), [raisedUrl()]: () => json(raisedPage()) })
+    await screen.findByRole('heading', { level: 1 })
+    expect(screen.queryByRole('list', { name: 'Why it stopped' })).not.toBeInTheDocument()
+  })
+
+  it('says a review kept before causes were stored has no recorded cause', async () => {
+    open({ 'GET /v1/reviews/r1': () => json(review({ complete: false, result: 'error' })), [raisedUrl()]: () => json(raisedPage([])) })
+    expect(await screen.findByText('This review was kept before the cause was recorded')).toBeInTheDocument()
+  })
+
   it('says a filter that matched nothing is a result, and counts what the review has', async () => {
     open(
       {

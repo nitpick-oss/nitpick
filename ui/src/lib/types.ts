@@ -40,6 +40,9 @@ export type ReviewRow = {
   withheld?: number
 }
 
+/** One cause of an incomplete review. kind is unread, stage, practices, result, unknown or other. */
+export type IncompleteReason = { kind: string; name?: string; detail?: string }
+
 export type Review = {
   id: string
   repo: string
@@ -48,6 +51,8 @@ export type Review = {
   at: string
   result: string
   complete: boolean
+  /** Why the review did not finish. Absent on a complete review and on one kept before causes were stored. */
+  incomplete?: IncompleteReason[]
   /** How many findings the review has. They are read a page at a time, not carried here. */
   findings_total: number
   truncated?: number

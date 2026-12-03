@@ -805,6 +805,35 @@ func (r *Report) FailedStages() []string {
 	return out
 }
 
+// IncompleteCause is one reason PipelineComplete is false. Kind is "unread", "stage" or
+// "practices"; Name is the file, stage or empty; Detail is a short kind or a problem line, never a
+// provider's answer.
+type IncompleteCause struct {
+	Kind   string `json:"kind"`
+	Name   string `json:"name,omitempty"`
+	Detail string `json:"detail,omitempty"`
+}
+
+// IncompleteCauses lists what made PipelineComplete false, one entry per cause, so the log, the
+// JSON report and the hub read one list instead of three copies of the same three checks. It is
+// empty exactly when the pipeline completed.
+func (r *Report) IncompleteCauses() []IncompleteCause {
+	var out []IncompleteCause
+	for _, f := range r.Incomplete {
+		out = append(out, IncompleteCause{Kind: "unread", Name: f})
+	}
+	for _, s := range r.Stages {
+		out = append(out, IncompleteCause{Kind: "stage", Name: s.Stage, Detail: s.Reason})
+	}
+	if r.Practices != nil && r.Practices.ExitCode() == 2 {
+		// ExitCode is 2 exactly when Problems is not empty, so each cause has a line to show.
+		for _, p := range r.Practices.Problems() {
+			out = append(out, IncompleteCause{Kind: "practices", Detail: p})
+		}
+	}
+	return out
+}
+
 // Failed reports whether the run should exit non-zero under the configured
 // gate. An attached practices report owns the gate, including advisory model
 // findings; otherwise failOn applies to the review findings.
