@@ -62,7 +62,8 @@ repository is refused.
 
 A report with `complete` false carries `incomplete_reasons`: one entry per cause, each
 with a `kind` (`unread` for a file no batch read, `stage` for a stage that failed,
-`practices` for incomplete practices evidence, `result` when the run ended as an error
+`practices` for incomplete practices evidence, `skipped` for a file a fast review left
+unread, `result` when the run ended as an error
 or a limit with every stage and file intact), a `name` and a short `detail`. The
 runner's log prints the same list. The reasons are short kinds, not a provider's answer.
 

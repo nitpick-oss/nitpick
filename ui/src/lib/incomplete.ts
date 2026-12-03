@@ -5,6 +5,8 @@ export function describeReason(r: IncompleteReason): string {
   switch (r.kind) {
     case 'unread':
       return `${r.name ?? 'A file'} was not reviewed because a batch failed`
+    case 'skipped':
+      return `${r.name ?? 'A file'} was not reviewed${r.detail ? ` (${r.detail})` : ''}`
     case 'stage':
       return `The ${r.name ?? 'unnamed'} stage did not complete${r.detail ? ` (${r.detail})` : ''}`
     case 'practices':

@@ -134,7 +134,7 @@ type IncompleteReason struct {
 // unread, and the review would otherwise carry one entry per file.
 const maxIncomplete = 50
 
-var incompleteKinds = map[string]bool{"unread": true, "stage": true, "practices": true, "result": true}
+var incompleteKinds = map[string]bool{"unread": true, "stage": true, "practices": true, "skipped": true, "result": true}
 
 // cleanIncomplete keeps what can be read and shown. An unknown kind is replaced by "other", not
 // dropped, so a newer client's cause is still counted as one. The text is clipped and stripped of

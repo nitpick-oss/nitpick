@@ -92,6 +92,28 @@ func toJSONFinding(f review.Finding) jsonFinding {
 	}
 }
 
+// incompleteCauses lists why a review is not complete: the engine's causes, then the files a
+// fast review left unread, and when neither says anything an entry for the result itself. The
+// last entry is why the list is never empty for a run that ended as an error or a limit, so the
+// log and the report cannot show a failure with no cause. A run that finished returns nothing.
+func incompleteCauses(result actionResult, report *review.Report) []review.IncompleteCause {
+	causes := []review.IncompleteCause{}
+	if report != nil {
+		causes = append(causes, report.IncompleteCauses()...)
+		if report.FastReview && report.Plan != nil {
+			for _, skip := range report.Plan.Skipped {
+				if !ordinarySkip(skip.Reason) {
+					causes = append(causes, review.IncompleteCause{Kind: "skipped", Name: skip.Path, Detail: skip.Reason})
+				}
+			}
+		}
+	}
+	if len(causes) == 0 && (result == resultError || result == resultLimit) {
+		causes = append(causes, review.IncompleteCause{Kind: "result", Detail: "the review ended as " + string(result)})
+	}
+	return causes
+}
+
 // writeJSONReport prints a finished review as one JSON object.
 func writeJSONReport(w io.Writer, result actionResult, report *review.Report) error {
 	out := jsonReport{Result: string(result), FailedStages: []string{}, IncompleteReasons: []review.IncompleteCause{}, Findings: []jsonFinding{}, Withheld: []jsonWithheld{}, Usage: usageForJSON(nil)}
@@ -104,7 +126,6 @@ func writeJSONReport(w io.Writer, result actionResult, report *review.Report) er
 		out.Unofficial = report.Unofficial
 		out.Complete = report.PipelineComplete() && result != resultLimit && result != resultError
 		out.FailedStages = append(out.FailedStages, report.FailedStages()...)
-		out.IncompleteReasons = append(out.IncompleteReasons, report.IncompleteCauses()...)
 		for _, f := range report.Findings {
 			out.Findings = append(out.Findings, toJSONFinding(f))
 		}
@@ -115,8 +136,8 @@ func writeJSONReport(w io.Writer, result actionResult, report *review.Report) er
 			})
 		}
 	}
-	if !out.Complete && len(out.IncompleteReasons) == 0 {
-		out.IncompleteReasons = append(out.IncompleteReasons, review.IncompleteCause{Kind: "result", Detail: "the review ended as " + string(result)})
+	if !out.Complete {
+		out.IncompleteReasons = incompleteCauses(result, report)
 	}
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")

@@ -439,10 +439,10 @@ func reviewWithScope(ctx context.Context, name string, args []string, scope func
 	printPolicy(report)
 	printLinters(report)
 	printOverruled(report)
-	printIncomplete(os.Stderr, report)
 
 	failGate := gate(report, f.failOn, cfg)
 	result := classify(report, failGate, f.allowDegradedTriage)
+	printIncomplete(os.Stderr, result, report)
 	if report.Rounds != nil {
 		fmt.Fprintln(os.Stderr, report.Rounds)
 	}
@@ -685,10 +685,10 @@ func printLinters(report *review.Report) {
 // printIncomplete names what made a review incomplete, so the error that ends the run has its
 // cause in the same log. exitFor says only that the review did not complete, and the stage list
 // otherwise reaches the pull request comment and the job summary but not the output a failed run
-// is read from. The three causes are the ones PipelineComplete counts: a file that was not read,
-// a stage that failed, and practices evidence that is incomplete, which Problems lists.
-func printIncomplete(w io.Writer, report *review.Report) {
-	causes := report.IncompleteCauses()
+// is read from. The causes are the ones incompleteCauses lists, the same list the JSON report and
+// the hub carry, so a run that failed with no stage or file to blame still says why.
+func printIncomplete(w io.Writer, result actionResult, report *review.Report) {
+	causes := incompleteCauses(result, report)
 	var unread []string
 	for _, c := range causes {
 		if c.Kind == "unread" {
@@ -704,6 +704,10 @@ func printIncomplete(w io.Writer, report *review.Report) {
 			_, _ = fmt.Fprintf(w, "Stage did not complete: %s (%s).\n", c.Name, c.Detail)
 		case "practices":
 			_, _ = fmt.Fprintf(w, "Practices evidence incomplete: %s.\n", c.Detail)
+		case "skipped":
+			_, _ = fmt.Fprintf(w, "Not reviewed (%s): %s.\n", c.Detail, c.Name)
+		case "result":
+			_, _ = fmt.Fprintf(w, "Review did not complete: %s.\n", c.Detail)
 		}
 	}
 }

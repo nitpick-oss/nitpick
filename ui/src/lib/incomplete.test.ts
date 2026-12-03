@@ -6,12 +6,14 @@ describe('incompleteLines', () => {
     expect(
       incompleteLines([
         { kind: 'unread', name: 'a.go' },
+        { kind: 'skipped', name: 'big.go', detail: 'exceeded review.max_files' },
         { kind: 'stage', name: 'triage', detail: 'timeout' },
         { kind: 'practices', detail: 'no coverage report' },
         { kind: 'result', detail: 'the review ended as error' },
       ]),
     ).toEqual([
       'a.go was not reviewed because a batch failed',
+      'big.go was not reviewed (exceeded review.max_files)',
       'The triage stage did not complete (timeout)',
       'Practices evidence is incomplete: no coverage report',
       'the review ended as error',

@@ -737,6 +737,18 @@ func TestAnIncompleteReviewWithNoCauseStoresThatTheCauseWasNotSent(t *testing.T)
 	}
 }
 
+func TestEveryKindTheRunnerSendsIsKeptAsItIs(t *testing.T) {
+	var why []IncompleteReason
+	for _, k := range []string{"unread", "stage", "practices", "skipped", "result"} {
+		why = append(why, IncompleteReason{Kind: k, Name: "n", Detail: "d"})
+	}
+	for i, got := range cleaned(t, incomplete(review("acme/api", t0), why...)).Incomplete {
+		if got.Kind != why[i].Kind {
+			t.Errorf("kind %q was stored as %q", why[i].Kind, got.Kind)
+		}
+	}
+}
+
 func TestACompleteReviewKeepsNoReasonsEvenIfTheyAreSent(t *testing.T) {
 	r := review("acme/api", t0)
 	r.Incomplete = []IncompleteReason{{Kind: "stage", Name: "triage"}}
