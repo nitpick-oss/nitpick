@@ -71,9 +71,14 @@ export default function Overview() {
         <Alert variant="destructive">
           <AlertTitle>{now.incomplete === 1 ? '1 review did not finish' : `${now.incomplete} reviews did not finish`}</AlertTitle>
           <AlertDescription>
-            A review that stopped early reports few or no findings, which is not a clean result.{' '}
-            <Link to={{ pathname: '/insights/reviews', search: `${scope}${scope ? '&' : '?'}complete=false` }} className="underline">
-              See them
+            Few or no findings from a review that stopped early is not a clean result.
+            <Link
+              to={{ pathname: '/insights/reviews', search: `${scope}${scope ? '&' : '?'}complete=false` }}
+              aria-label={now.incomplete === 1 ? 'Show the review that did not finish' : `Show the ${now.incomplete} reviews that did not finish`}
+              title="Show the reviews that did not finish"
+              className="ml-1 inline-flex size-6 items-center justify-center rounded-md align-middle outline-none hover:bg-destructive/10 focus-visible:ring-3 focus-visible:ring-destructive/40"
+            >
+              <ArrowRightIcon className="size-4" aria-hidden />
             </Link>
           </AlertDescription>
         </Alert>
