@@ -3716,3 +3716,60 @@ shipped effort the answer fits with a tenfold margin, and a runaway that uses a 
 case issue #214 found a larger cap only lengthens. What was missing in CI was the reason the
 review failed, which `fix(review): name what made a review incomplete in the log` and the rest of
 #394 address.
+
+## A full review on deepseek-v4.1-flash, at the default effort and at low (2026-12-03)
+
+Issue #214 reported that a full review of this repository on `deepseek/deepseek-v4.1-flash`
+took about 75 minutes: 554 "still waiting on the model" lines, the longest at 19m30s, 12 empty
+answers at the output cap and 10 escalations to the fallback. Its open acceptance was a full
+review that finishes with no call above the timeout. This is that run, twice, on the code after #254.
+
+The tree is this repository at `9dce6f2`, 1383 files in 35 batches (1,567,150 tokens
+of source, summed from the `batch started` lines). The configuration is the repository's own with
+`models.default` set to `deepseek/deepseek-v4.1-flash`, a 4 minute timeout, `qwen/qwen3.8-27b` as the
+fallback and `review.concurrency` 4, run as `nitpick full-review -no-linters`. One run per arm,
+the second straight after the first.
+
+| | default effort | `reasoning: low` |
+|---|---:|---:|
+| wall time | 16m08s | 13m15s |
+| batches whose first call hit the cap with empty content | 31 of 35 | 30 of 35 |
+| those that answered on the reasoning-off retry | 31 | 30 |
+| first call, seconds to the empty answer: least, median, most | 47, 65, 150 | 52, 87, 114 |
+| call time spent in those first calls, all four workers | 2,406 s | 2,628 s |
+| reasoning tokens in those calls: least, median | 12,991 and 16,384 | 11,733 and 16,384 |
+| "still waiting" lines, and the longest wait | 81, 150 s | 76, 90 s |
+| calls that timed out, and escalations to the fallback | 0, 0 | 0, 0 |
+
+What this shows:
+
+- The symptom in the issue does not reproduce on current code. Both reviews took 13 to 16 minutes
+  against about 75, with no call over 150 seconds, no timeout and no fallback. Every capped batch
+  was answered by the retry with reasoning off. That is the #254 change working on a full review.
+  The batch counts differ (35 here, 65 there), so the two times are not a like-for-like speed-up.
+- Most of the time is still the first call. 31 of 35 batches spent 47 to 150 seconds emitting
+  16,384 reasoning tokens before the retry, about 40 minutes of call time spread over four workers.
+  The retry itself is cheap. Setting `reasoning: low` did not change that: the median call spent
+  16,384 of 16,384 tokens on reasoning in both arms, so this model on OpenRouter did not honour
+  the effort here, which agrees with the section on DeepSeek V4 Flash above.
+
+What it does not show:
+
+- Recall. Neither run measures what the reviews found against known defects, so nothing here
+  says the two arms find the same things. The planted-defect table in the section "DeepSeek V4 Flash on OpenRouter
+  thinks past the timeout" is the recall measurement, and it was taken on other fixtures.
+- Whether the difference of 3 minutes between the arms is real. It is one run each, and the first
+  arm's slowest first call (150 s) is the largest single contributor.
+- The cost. The ledger did not meter these runs. From the source tokens and 16,384 output tokens
+  on each capped call, the two runs together come to roughly $2 at the published prices, well under
+  the $5 set for them, and that is an estimate.
+- That a different upstream behaves the same. The logs do not record which provider answered.
+
+Both runs exited 2. That is the engineering-practices gate, which reported `linters: required check
+is partial` (the runs skipped the linters) and `commits: required check is unavailable`, and
+not a model failure. Triage on `qwen/qwen3.8-27b` failed once in the first run on invalid JSON,
+and the findings were published without triage.
+
+The defaults stay. The cap, `retry_max_tokens` and the effort are unchanged, because the evidence
+here is a full review that finishes in minutes on current code, and a first call that still
+wastes a minute or two on this model, which no setting tried here removes.
