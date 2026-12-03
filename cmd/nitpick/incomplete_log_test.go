@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -56,6 +57,12 @@ func TestTheIncompleteLogIsEmptyOnlyForAReviewThatFinished(t *testing.T) {
 			t.Fatalf("a finished review that ended as %s printed a cause: %q", result, got)
 		}
 	}
+	// A planner exclusion is not a cause. Without the fast-review guard, a finished review whose
+	// plan skipped a file for the file limit would print "Not reviewed" beside a clean result.
+	notFast := &review.Report{Plan: &bundle.Plan{Skipped: []bundle.Skip{{Path: "big.go", Reason: bundle.ReasonFileLimit}}}}
+	if got := incompleteLogFor(t, resultClean, notFast); got != "" {
+		t.Fatalf("a finished review that was not a fast review printed a cause: %q", got)
+	}
 	for name, report := range map[string]*review.Report{
 		"a stage":   {Stages: []review.StageStatus{{Stage: "triage", Reason: "x"}}},
 		"a file":    {Incomplete: []string{"a.go"}},
@@ -106,4 +113,44 @@ func TestAnErrorWithNoFailedStageStillSaysWhyInTheLog(t *testing.T) {
 			t.Fatalf("a cause that was named was repeated as a result: %q", got)
 		}
 	})
+}
+
+// ordinarySkip is the line between a file the planner was right to leave out and one a reviewer
+// never read. Each reason is pinned both ways, so moving one across the line fails here.
+func TestOrdinarySkipNamesExactlyTheExclusionsThatLeaveNothingUnread(t *testing.T) {
+	want := map[string]bool{
+		bundle.ReasonIgnored: true, bundle.ReasonGenerated: true, bundle.ReasonBinary: true,
+		bundle.ReasonDeleted: true, bundle.ReasonNoChanges: true,
+		bundle.ReasonFileLimit: false, bundle.ReasonUnavailable: false, bundle.ReasonTooLarge: false,
+		bundle.ReasonOverBudget: false, bundle.ReasonNotText: false,
+	}
+	for reason, ordinary := range want {
+		if got := ordinarySkip(reason); got != ordinary {
+			t.Errorf("ordinarySkip(%q) = %v, want %v", reason, got, ordinary)
+		}
+	}
+}
+
+func TestTheJSONReportCarriesTheSkippedFilesOfAFastReviewAndNothingWhenItFinished(t *testing.T) {
+	decode := func(result actionResult, report *review.Report) jsonReport {
+		t.Helper()
+		var buf bytes.Buffer
+		if err := writeJSONReport(&buf, result, report); err != nil {
+			t.Fatal(err)
+		}
+		var got jsonReport
+		if err := json.Unmarshal(buf.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	skips := []bundle.Skip{{Path: "big.go", Reason: bundle.ReasonFileLimit}, {Path: "a.png", Reason: bundle.ReasonBinary}}
+	got := decode(resultError, &review.Report{FastReview: true, Plan: &bundle.Plan{Skipped: skips}})
+	if got.Complete || len(got.IncompleteReasons) != 1 || got.IncompleteReasons[0] != (review.IncompleteCause{Kind: "skipped", Name: "big.go", Detail: bundle.ReasonFileLimit}) {
+		t.Errorf("fast review: complete=%v reasons=%+v, want one skipped entry for big.go", got.Complete, got.IncompleteReasons)
+	}
+	got = decode(resultClean, &review.Report{Plan: &bundle.Plan{Skipped: skips}})
+	if !got.Complete || len(got.IncompleteReasons) != 0 {
+		t.Errorf("finished run: complete=%v reasons=%+v, want none", got.Complete, got.IncompleteReasons)
+	}
 }
