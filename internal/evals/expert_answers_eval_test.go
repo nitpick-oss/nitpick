@@ -21,6 +21,10 @@ type expertCell struct {
 	model, fixture string
 	answered       int
 	unusable       int
+	// considered, classSkipped and abstained are the stage's own counts. What is left of
+	// considered after answers, class skips and abstentions is findings whose call failed or
+	// whose file was not shown, so every finding is in exactly one bucket.
+	considered, classSkipped, abstained int
 }
 
 // expertFloor is the fewest answers a model needs before its unusable share means anything.
@@ -52,7 +56,8 @@ func measureExpertAnswers(t *testing.T, models []Model, fixtures []Fixture, runs
 					continue
 				}
 				a := res.Report.ExpertAnswers
-				cells = append(cells, expertCell{model: model.ID, fixture: fx.Name, answered: a.Answered, unusable: a.Unusable})
+				cells = append(cells, expertCell{model: model.ID, fixture: fx.Name, answered: a.Answered, unusable: a.Unusable,
+					considered: a.Considered, classSkipped: a.ClassNotValidated, abstained: a.Abstained})
 			}
 		}
 	}
@@ -82,7 +87,7 @@ func upperBound95(k, n int) float64 {
 // with fewer than expertFloor answers says so instead of printing a share, and a model whose
 // experts were never asked is an error, because "0 of 0" and "0 of 40" are different facts.
 func expertReport(cells []expertCell) (string, error) {
-	type tally struct{ reviews, withAnswers, answered, unusable, worst, worstOf int }
+	type tally struct{ reviews, withAnswers, answered, unusable, worst, worstOf, considered, classSkipped, abstained, noFindings, noAnswerWithFindings int }
 	by := map[string]*tally{}
 	for _, c := range cells {
 		tl := by[c.model]
@@ -93,6 +98,16 @@ func expertReport(cells []expertCell) (string, error) {
 		tl.reviews++
 		tl.answered += c.answered
 		tl.unusable += c.unusable
+		tl.considered += c.considered
+		tl.classSkipped += c.classSkipped
+		tl.abstained += c.abstained
+		if c.answered == 0 {
+			if c.considered == 0 {
+				tl.noFindings++
+			} else {
+				tl.noAnswerWithFindings++
+			}
+		}
 		if c.answered > 0 {
 			tl.withAnswers++
 		}
@@ -123,6 +138,12 @@ func expertReport(cells []expertCell) (string, error) {
 		if tl.worstOf > 0 {
 			fmt.Fprintf(&out, "  worst single review: %d of %d unusable\n", tl.worst, tl.worstOf)
 		}
+		// Where the reviews with no answer went, so "no answers" is not one number for four
+		// different facts: nothing to check, skipped by class, evidence too large, or asked and failed.
+		failed := tl.considered - tl.answered - tl.classSkipped - tl.abstained
+		fmt.Fprintf(&out, "  reviews with no answer: %d with no finding to check, %d with findings that got none\n", tl.noFindings, tl.noAnswerWithFindings)
+		fmt.Fprintf(&out, "  of %d findings handed to the stage: %d answered, %d skipped by class, %d evidence did not fit, %d failed or had no code\n",
+			tl.considered, tl.answered, tl.classSkipped, tl.abstained, failed)
 		if tl.answered < expertFloor {
 			fmt.Fprintf(&out, "  fewer than %d answers: this share says nothing about where a floor would sit\n", expertFloor)
 		}
@@ -237,5 +258,51 @@ func TestTheUpperBoundMatchesTheKnownIntervals(t *testing.T) {
 		if got := upperBound95(c.k, c.n); math.Abs(got-c.want) > 0.001 {
 			t.Errorf("upperBound95(%d, %d) = %.4f, want %.4f", c.k, c.n, got, c.want)
 		}
+	}
+}
+
+// A review with no answer is two different facts, and the report keeps them apart: nothing was
+// handed to the stage, or findings were handed over and none was put to an expert.
+func TestReviewsWithNoAnswerAreSplitByWhetherThereWasAnythingToCheck(t *testing.T) {
+	cells := []expertCell{
+		{model: "m", fixture: "a", answered: 3, considered: 3},
+		{model: "m", fixture: "b"},
+		{model: "m", fixture: "c", considered: 2, classSkipped: 1, abstained: 1},
+		{model: "m", fixture: "d", considered: 1},
+	}
+
+	report, err := expertReport(cells)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"reviews with no answer: 1 with no finding to check, 2 with findings that got none",
+		"of 6 findings handed to the stage: 3 answered, 1 skipped by class, 1 evidence did not fit, 1 failed or had no code",
+	} {
+		if !strings.Contains(report, want) {
+			t.Errorf("report=%q, want it to contain %q", report, want)
+		}
+	}
+}
+
+// The counts travel from the engine's report into the cell: a scripted review whose finding is in
+// a class nobody validates must show up as a class skip, not as an answer.
+func TestTheStageCountsReachTheCellOfAScriptedRunWhoseClassIsNotValidated(t *testing.T) {
+	spec := scriptedReviewer(t, new(int))
+	build := func(config.ModelSpec) (*llm.Client, error) { return llm.Build(spec) }
+	tg := nilDerefTarget(t)
+
+	cells, failed := measureExpertAnswers(t, []Model{{ID: "scripted"}}, []Fixture{tg.f}, 1, Options{
+		buildClient: build,
+		Tune:        func(c *config.Config) { c.Validation.Classes = []config.Class{"performance"} },
+	})
+
+	if failed != 0 || len(cells) != 1 {
+		t.Fatalf("cells=%d failed=%d", len(cells), failed)
+	}
+	c := cells[0]
+	if c.considered == 0 || c.classSkipped != c.considered || c.answered != 0 {
+		t.Errorf("cell = %+v, want every handed finding skipped by class and none answered", c)
 	}
 }

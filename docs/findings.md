@@ -3596,16 +3596,27 @@ One of the three DeepSeek reviews that did not complete failed its validation st
 outage, not an unusable answer); the other two lost every review batch. A stage that fails is
 already loud: it marks the review incomplete.
 
-What this does not show: two models, small answer counts per model (54 and 40, above the eval's floor
-of 20 and far from a count that could see a 1% rate), a corpus of small planted-defect fixtures and not a large
-repository's reviews, and a cell with no answers at all (6 of 30 and 2 of 27). Those reviews may have had no
-finding in a validated class, or findings whose file was not shown, or evidence that did not fit;
-the report cannot tell which, and a model with no answers in any review is an error in the eval
-and not a zero. A model that returns a malformed verdict under load, or a larger prompt, may do worse.
+Where the reviews with no answer went (6 of 30 and 2 of 27), read from the same run replayed
+from its response cache with the stage's own counts added to the report (no model call, no spend:
+the ledgers kept 403 and 347 entries). Every finding handed to the stage was put to an expert:
 
-The notice prints only when an answer was unusable, so a validator that is enabled and is asked
-about nothing prints the same as one that is off. That failure is not what this table measures and
-is filed separately.
+| Model | Reviews with no answer | Of those, no finding to check | Findings handed to the stage | Answered | Skipped by class | Evidence did not fit | Failed or no code |
+|---|---|---|---|---|---|---|---|
+| `z-ai/glm-5.3-flash` | 6 | 6 | 54 | 54 | 0 | 0 | 0 |
+| `deepseek/deepseek-v4.1-flash` | 2 | 2 | 40 | 40 | 0 | 0 | 0 |
+
+So the empty reviews are reviews in which the reviewer reported nothing for the stage to check, and
+not a stage that was on and asked nobody. On this corpus the case #403 named did not occur. The
+default configuration validates every class, so a class skip could not have appeared, and the run
+shows no abstention and no failed call either. The summary now says when findings were put to no
+expert for either of those reasons (#408), and it stays silent for a review with nothing to check,
+which this table shows is the common reason for an empty cell.
+
+What this does not show: two models, small answer counts per model (54 and 40, above the eval's floor
+of 20 and far from a count that could see a 1% rate), and a corpus of small planted-defect fixtures
+and not a large repository's reviews, where a widely called function can exceed the expert prompt and
+a configuration can restrict `validation.classes`. A model that returns a malformed verdict under
+load, or a larger prompt, may do worse.
 
 Decision: no floor is supported by this data, and the notice keeps its count without a threshold.
 Reopen with a measured unusable share from a broken validator, or from a model that shows one in
