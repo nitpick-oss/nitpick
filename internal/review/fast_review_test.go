@@ -331,3 +331,30 @@ func TestAFullReviewIsReusableCoverageOnlyWhenEverySkipWasOrdinary(t *testing.T)
 		t.Error("a full review with nothing skipped must be reusable coverage")
 	}
 }
+
+// classifySkips words the receipt, and bundle.Skip.Ordinary decides coverage. They are separate
+// questions, and the one reason they split on is ReasonNotText: a file that is not valid UTF-8 is
+// routine on the receipt (nobody can act on it) but not ordinary for coverage, so a fast review
+// that skipped one still errors. #417 asks whether that is intended. Each row is pinned so moving
+// a reason is a decision and not a side effect of editing one list.
+func TestSkipReasonsAreClassifiedForTheReceiptAndForCoverageSeparately(t *testing.T) {
+	for _, tc := range []struct {
+		reason         string
+		ordinary, hole bool
+	}{
+		{bundle.ReasonIgnored, true, false}, {bundle.ReasonGenerated, true, false}, {bundle.ReasonBinary, true, false},
+		{bundle.ReasonDeleted, true, false}, {bundle.ReasonNoChanges, true, false},
+		{bundle.ReasonFileLimit, false, true}, {bundle.ReasonUnavailable, false, true},
+		{bundle.ReasonTooLarge, false, true}, {bundle.ReasonOverBudget, false, true},
+		{bundle.ReasonNotText, false, false},
+	} {
+		skip := bundle.Skip{Path: "a", Reason: tc.reason}
+		if got := skip.Ordinary(); got != tc.ordinary {
+			t.Errorf("%q: Ordinary = %v, want %v", tc.reason, got, tc.ordinary)
+		}
+		_, unread := classifySkips(&Report{Plan: &bundle.Plan{Skipped: []bundle.Skip{skip}}})
+		if (unread == 1) != tc.hole {
+			t.Errorf("%q: classifySkips unread = %d, want hole %v", tc.reason, unread, tc.hole)
+		}
+	}
+}

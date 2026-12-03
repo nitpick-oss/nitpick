@@ -3,6 +3,7 @@ package main
 import (
 	"testing"
 
+	"github.com/nitpick-oss/nitpick/internal/bundle"
 	"github.com/nitpick-oss/nitpick/internal/config"
 	"github.com/nitpick-oss/nitpick/internal/diff"
 	"github.com/nitpick-oss/nitpick/internal/practices"
@@ -113,5 +114,37 @@ func TestAnIncrementalRunWithNoReReadFilesStillJudgesTheWholeChange(t *testing.T
 				t.Fatalf("state = %s, want %s", check.State, tc.want)
 			}
 		})
+	}
+}
+
+// Three classifiers read the planner's skip reasons: bundle.Skip.Ordinary (nothing reviewable was
+// left unread), classifySkips in the review package (receipt wording), and the analyzer check here.
+// They do not agree, and this table is where the disagreement is written down. Analyzer coverage
+// goes partial for every reason but the two below, so a generated, binary or no-anchor skip does
+// too, although Ordinary calls those routine. #417 asks whether that is intended. Changing any
+// row is a decision about practices evidence, and this test is what makes it one.
+func TestAnalyzerCoverageGoesPartialForEverySkipReasonButIgnoredAndDeleted(t *testing.T) {
+	cfg := config.Defaults()
+	cfg.Linters.Enabled = []string{"golangci-lint"}
+	files := []standards.File{{Path: "app.go", Src: []byte("package app\n")}}
+	for _, tc := range []struct {
+		reason  string
+		partial bool
+	}{
+		{bundle.ReasonIgnored, false}, {bundle.ReasonDeleted, false},
+		{bundle.ReasonGenerated, true}, {bundle.ReasonBinary, true}, {bundle.ReasonNoChanges, true},
+		{bundle.ReasonFileLimit, true}, {bundle.ReasonUnavailable, true}, {bundle.ReasonTooLarge, true},
+		{bundle.ReasonOverBudget, true}, {bundle.ReasonNotText, true},
+	} {
+		ran := []review.LinterStatus{{Linter: "golangci-lint", Outcome: review.LinterRan}}
+		report := &review.Report{Linters: ran, Plan: &bundle.Plan{Skipped: []bundle.Skip{{Path: "x", Reason: tc.reason}}}}
+		base := reviewAnalyzerCheck(files, &review.Report{Linters: ran}, cfg)
+		if base.State == practices.Partial {
+			t.Fatalf("setup: the check is already partial without a skip: %+v", base)
+		}
+		got := reviewAnalyzerCheck(files, report, cfg)
+		if (got.State == practices.Partial) != tc.partial {
+			t.Errorf("a skip for %q: state %v, partial want %v", tc.reason, got.State, tc.partial)
+		}
 	}
 }
