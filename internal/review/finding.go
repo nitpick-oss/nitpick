@@ -22,7 +22,8 @@ type TaskContext struct {
 	// evidence is over its prompt limit can be shown a part of it that is made of whole files.
 	Sections []TaskSection
 	// Reused is true when the model answered this task in an earlier review and that answer was
-	// served from its stored progress. A claim in the report is then one the model made against
+	// served from its stored progress. An answer a notary replays is not marked: the notary sits
+	// below the batch, and the report's Notary status says that some were replayed. A claim in the report is then one the model made against
 	// the text the request held then, which is how a claim that looks stale is told from one the
 	// model made again in this run.
 	Reused bool

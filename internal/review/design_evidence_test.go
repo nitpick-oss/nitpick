@@ -114,6 +114,14 @@ func TestAnUnpublishedClaimSaysWhetherAnEarlierReviewMadeIt(t *testing.T) {
 	if !strings.Contains(stored, "from an earlier review's stored answer") || strings.Contains(stored, "made in this run") {
 		t.Fatalf("a claim served from stored progress was not labelled so: %s", stored)
 	}
+	replayed := Render(&Report{UnpublishedModelFindings: []Finding{claim(false)}, Notary: NotaryStatus{Mode: NotaryResumed, Replayed: 2, Live: 1}}, nil, config.Defaults()).Summary
+	if !strings.Contains(replayed, "replayed from the notary record") {
+		t.Fatalf("a run that replayed notary answers claimed its claims were made now: %s", replayed)
+	}
+	live := Render(&Report{UnpublishedModelFindings: []Finding{claim(false)}, Notary: NotaryStatus{Mode: NotaryLive, Live: 3, Recorded: 3}}, nil, config.Defaults()).Summary
+	if !strings.Contains(live, "made in this run") || strings.Contains(live, "notary record") {
+		t.Fatalf("a live notary run was not labelled as made now: %s", live)
+	}
 }
 
 func TestADesignClaimIsMarkedReusedOnlyWhenItsAnswerCameFromStoredProgress(t *testing.T) {
