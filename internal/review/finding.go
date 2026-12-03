@@ -21,6 +21,11 @@ type TaskContext struct {
 	// Sections is Text one file at a time, in order, so an expert asked about a task whose
 	// evidence is over its prompt limit can be shown a part of it that is made of whole files.
 	Sections []TaskSection
+	// Reused is true when the model answered this task in an earlier review and that answer was
+	// served from its stored progress. A claim in the report is then one the model made against
+	// the text the request held then, which is how a claim that looks stale is told from one the
+	// model made again in this run.
+	Reused bool
 }
 
 // TaskSection is the rendering of one file of a design task.

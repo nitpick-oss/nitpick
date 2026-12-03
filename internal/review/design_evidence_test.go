@@ -101,3 +101,45 @@ func TestDesignEvidenceValidatesEveryLineOfWholeFileRanges(t *testing.T) {
 		}
 	}
 }
+
+func TestAnUnpublishedClaimSaysWhetherAnEarlierReviewMadeIt(t *testing.T) {
+	claim := func(reused bool) Finding {
+		return Finding{Path: "missing.go", Line: 9, Title: "Unsupported claim", Unresolved: "outside the source", TaskContext: &TaskContext{ID: "package:api", Reused: reused}}
+	}
+	fresh := Render(&Report{UnpublishedModelFindings: []Finding{claim(false)}}, nil, config.Defaults()).Summary
+	stored := Render(&Report{UnpublishedModelFindings: []Finding{claim(true)}}, nil, config.Defaults()).Summary
+	if !strings.Contains(fresh, "made in this run") || strings.Contains(fresh, "stored answer") {
+		t.Fatalf("a claim made in this run was not labelled so: %s", fresh)
+	}
+	if !strings.Contains(stored, "from an earlier review's stored answer") || strings.Contains(stored, "made in this run") {
+		t.Fatalf("a claim served from stored progress was not labelled so: %s", stored)
+	}
+}
+
+func TestADesignClaimIsMarkedReusedOnlyWhenItsAnswerCameFromStoredProgress(t *testing.T) {
+	answer := `{"findings":[{"path":"app.go","line":1,"severity":"warning","class":"correctness","title":"contract failure","rationale":"caller mismatch"}]}`
+	model := &scriptedLLM{fallback: answer}
+	provider := &incrementalProvider{stubProvider: stubProvider{diff: incrementalDiff}, head: "abcdef"}
+	e := resumeEngine(t, model, provider)
+	batch := bundle.Batch{DesignTask: "package:fixture", Assessment: "task fixture", Entries: []bundle.Entry{{File: &diff.File{Path: "app.go", Kind: diff.ChangeModified}, Content: "package app\n"}}}
+
+	e.startProgress(&vcs.PullRequest{HeadSHA: "abcdef"}, nil)
+	first, err := e.analyzeBatch(t.Context(), "Review source", "", batch, false)
+	if err != nil || len(first) != 1 || first[0].TaskContext == nil {
+		t.Fatalf("setup: no design claim: %v %v", first, err)
+	}
+	if first[0].TaskContext.Reused {
+		t.Fatal("a claim the model made in this run was marked as reused")
+	}
+
+	snapshot, _ := e.progress.snapshot("abcdef")
+	e.startProgress(&vcs.PullRequest{HeadSHA: "abcdef"}, &vcs.PriorReview{Progress: snapshot})
+	before := model.callCount()
+	second, err := e.analyzeBatch(t.Context(), "Review source", "", batch, false)
+	if err != nil || len(second) != 1 || second[0].TaskContext == nil {
+		t.Fatalf("resumed run lost the claim: %v %v", second, err)
+	}
+	if !second[0].TaskContext.Reused || model.callCount() != before {
+		t.Fatalf("a claim served from stored progress was not marked reused: reused=%v new calls=%d", second[0].TaskContext.Reused, model.callCount()-before)
+	}
+}

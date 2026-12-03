@@ -2276,7 +2276,7 @@ func (e *Engine) analyzeBatchWith(ctx context.Context, client *llm.Client, base,
 	e.snapshot(Snapshot{Stage: "batch-generation", Paths: b.Paths(), Findings: result.Findings})
 	var taskContext *TaskContext
 	if b.DesignTask != "" {
-		taskContext = &TaskContext{ID: strings.Join(b.DesignTaskIDs(), "+"), Text: rendered, Lines: map[string]int{}, Spans: map[string][]bundle.SourceSpan{}}
+		taskContext = &TaskContext{ID: strings.Join(b.DesignTaskIDs(), "+"), Text: rendered, Reused: reused, Lines: map[string]int{}, Spans: map[string][]bundle.SourceSpan{}}
 		for _, entry := range b.Entries {
 			taskContext.Sections = append(taskContext.Sections, TaskSection{Path: entry.File.Path, Text: bundle.Render(entry)})
 			if len(entry.SourceSpans) > 0 {
