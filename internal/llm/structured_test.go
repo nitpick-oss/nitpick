@@ -1,9 +1,11 @@
 package llm
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"testing"
@@ -733,5 +735,52 @@ func TestAStallThatExhaustedItsRetriesEscalates(t *testing.T) {
 	fake := newFakeLLM(stall())
 	if _, err := Extract[result](ctx, newTestClient(fake, config.StructuredSchema), nil); ShouldEscalate(err) {
 		t.Errorf("a cancelled caller escalated: %v", err)
+	}
+}
+
+// The capped first call logs its own time, and the retry's time was not recorded, so a retry that was
+// slow could not be told from a fast one (issue #214). The outcome line carries the whole request's
+// time, and the difference from the capped call's is the retry's.
+func TestARequestAnsweredAfterARetryLogsHowLongItTookInAll(t *testing.T) {
+	emptyCut := turn{content: "", finish: llms.FinishReasonLength}
+	fake := newFakeLLM(emptyCut, turn{content: validJSON})
+	client := newTestClient(fake, config.StructuredSchema)
+	var out bytes.Buffer
+	client.Log = slog.New(slog.NewTextHandler(&out, nil))
+	// Every look at the clock is 30 seconds later, so no test sleeps.
+	var at time.Time
+	client.clock = func() time.Time { at = at.Add(30 * time.Second); return at }
+
+	if _, err := Extract[result](context.Background(), client, nil, llms.WithMaxTokens(8192)); err != nil {
+		t.Fatal(err)
+	}
+
+	var outcome string
+	for _, line := range strings.Split(out.String(), "\n") {
+		if strings.Contains(line, "request answered after retries") {
+			outcome = line
+		}
+	}
+	// The request starts at the first look at the clock and the outcome is read two looks later, one
+	// minute on, and an elapsed time taken from anything else is a different number.
+	if !strings.Contains(outcome, "attempts=2") || !strings.Contains(outcome, "elapsed=1m0s") {
+		t.Errorf("outcome line = %q, want 2 attempts and the request's 1m0s", outcome)
+	}
+}
+
+func TestARequestThatFailedOnEveryAttemptLogsHowLongItTook(t *testing.T) {
+	stall := turn{err: fmt.Errorf("openai: generate content: %w", stallErr{})}
+	fake := newFakeLLM(stall, stall, stall, stall, stall)
+	client := newTestClient(fake, config.StructuredSchema)
+	client.Spec.Timeout = time.Hour // so the wall clock does not end the retries early
+	var out bytes.Buffer
+	client.Log = slog.New(slog.NewTextHandler(&out, nil))
+	var at time.Time
+	client.clock = func() time.Time { at = at.Add(30 * time.Second); return at }
+
+	_, _ = Extract[result](context.Background(), client, nil)
+
+	if !strings.Contains(out.String(), "request failed on every attempt") || !strings.Contains(out.String(), "elapsed=") {
+		t.Errorf("log = %q, want the failure line with the request's elapsed time", out.String())
 	}
 }

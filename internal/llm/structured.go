@@ -143,7 +143,7 @@ func generateTyped[T any](ctx context.Context, c *Client, msgs []llms.Message, c
 			call = next
 			continue
 		}
-		c.logRetryOutcome(attempt, err)
+		c.logRetryOutcome(attempt, started, err)
 		if err != nil && c.reasoningMandatory.Load() && emptyAtLengthCap(raw) {
 			// Ended here on purpose. Left as the decode error it is, the JSON
 			// fallback would ask the same model the same question and pay for
@@ -176,7 +176,7 @@ func generateContent(ctx context.Context, c *Client, msgs []llms.Message, call [
 			call = next
 			continue
 		}
-		c.logRetryOutcome(attempt, err)
+		c.logRetryOutcome(attempt, started, err)
 		return resp, markStalled(ctx, err)
 	}
 }
@@ -410,14 +410,17 @@ func hasTemperatureAbove(opts []llms.CallOption, t float64) bool {
 }
 
 // logRetryOutcome records how a request that was retried ended, so the log
-// says which attempt answered and whether any did.
-func (c *Client) logRetryOutcome(attempt int, err error) {
+// says which attempt answered, whether any did, and how long the request took
+// in all. The capped first call logs its own time, so the difference is what
+// the retry cost.
+func (c *Client) logRetryOutcome(attempt int, started time.Time, err error) {
+	elapsed := c.now().Sub(started).Round(time.Second)
 	switch {
 	case attempt == 0:
 	case err == nil:
-		c.logger().Warn("request answered after retries", "model", c.String(), "attempts", attempt+1)
+		c.logger().Warn("request answered after retries", "model", c.String(), "attempts", attempt+1, "elapsed", elapsed)
 	default:
-		c.logger().Error("request failed on every attempt", "model", c.String(), "attempts", attempt+1, "err", err)
+		c.logger().Error("request failed on every attempt", "model", c.String(), "attempts", attempt+1, "elapsed", elapsed, "err", err)
 	}
 }
 
