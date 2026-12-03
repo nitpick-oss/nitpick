@@ -1463,6 +1463,9 @@ func expertAnswerNotice(report *Report) string {
 	if a.ClassNotValidated > 0 {
 		fmt.Fprintf(&b, "\n> %d of %d findings were not put to an expert: their class is not in validation.classes.\n", a.ClassNotValidated, a.Considered)
 	}
+	if a.Abstained > 0 {
+		fmt.Fprintf(&b, "\n> %d of %d findings were not put to an expert: their evidence did not fit the expert's prompt.\n", a.Abstained, a.Considered)
+	}
 	return b.String()
 }
 

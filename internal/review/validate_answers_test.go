@@ -158,28 +158,30 @@ func TestAFindingWhoseEvidenceDoesNotFitIsNotCountedAsAnswered(t *testing.T) {
 	if model.callCount() != 0 || len(failures) != 0 {
 		t.Fatalf("setup: %d expert calls, failures %+v, want the finding to abstain with no call and no failure", model.callCount(), failures)
 	}
-	if got != (ExpertAnswers{Considered: 1}) {
-		t.Errorf("answers = %+v, want one considered and none answered, unusable or skipped by class: no expert was asked", got)
+	if got != (ExpertAnswers{Considered: 1, Abstained: 1}) {
+		t.Errorf("answers = %+v, want one considered and abstained, none answered, unusable or skipped by class: no expert was asked", got)
 	}
 }
 
 // The line is what tells a reader the validator answered badly, so it is never the part that is
 // left out when the practices block needs the room.
 func TestTheLineAboutUnusableExpertAnswersIsNeverAnOptionalPart(t *testing.T) {
-	report := &Report{ExpertAnswers: ExpertAnswers{Answered: 4, Unusable: 2}}
+	report := &Report{ExpertAnswers: ExpertAnswers{Answered: 4, Unusable: 2, Considered: 9, ClassNotValidated: 2, Abstained: 1}}
 
 	var carriers []summaryPart
 	for _, p := range summaryParts(report, config.Defaults()) {
-		if strings.Contains(p.text, "expert answers could not be used") {
-			carriers = append(carriers, p)
+		for _, line := range []string{"expert answers could not be used", "their class is not in validation.classes", "their evidence did not fit"} {
+			if strings.Contains(p.text, line) {
+				carriers = append(carriers, p)
+				if p.optional {
+					t.Errorf("the line %q may be left out whole under size pressure", line)
+				}
+			}
 		}
 	}
 
-	if len(carriers) != 1 {
-		t.Fatalf("%d part(s) carry the line, want 1", len(carriers))
-	}
-	if carriers[0].optional {
-		t.Error("the line may be left out whole under size pressure")
+	if len(carriers) != 3 {
+		t.Fatalf("%d line(s) found in the summary parts, want 3", len(carriers))
 	}
 }
 
@@ -227,5 +229,44 @@ func TestAStageThatDidNotRunPrintsNoLineAboutFindingsNotPutToAnExpert(t *testing
 	_, _, _, got := engine.validateFindings(context.Background(), twoClaims(), nil)
 	if got != (ExpertAnswers{}) || expertAnswerNotice(&Report{ExpertAnswers: got}) != "" {
 		t.Errorf("validation off: answers = %+v, want the zero value and no line", got)
+	}
+}
+
+// The denominator is every finding the stage was handed, and the three counts do not overlap.
+func TestTheCountsOfAMixedReviewAddUpToWhatTheStageWasHanded(t *testing.T) {
+	model := &scriptedLLM{fallback: `{"verdict":"confirmed","reason":"it holds"}`}
+	v := newValidator(model, config.Validation{Enabled: true, Classes: []config.Class{config.ClassSecurity}})
+
+	_, _, _, got := v.validateCounted(context.Background(), twoClaims(), claimedCode)
+
+	if got.Considered != 2 || got.ClassNotValidated != 1 || got.Answered != 1 || got.Abstained != 0 {
+		t.Errorf("answers = %+v, want 2 considered: 1 answered, 1 in a class not validated", got)
+	}
+}
+
+func TestAFindingWhoseEvidenceDidNotFitIsCountedAndSaidInTheSummary(t *testing.T) {
+	v := newValidator(&scriptedLLM{fallback: `{"reason":"looks fine"}`}, config.Validation{Enabled: true})
+	v.PromptTokenLimit = 1
+	big := Finding{Path: "shared.go", Line: 1, Class: "correctness", Title: "contract failure",
+		TaskContext: &TaskContext{ID: "t", Text: "a task with more source than the limit", Lines: map[string]int{"shared.go": 3}}}
+
+	_, _, _, got := v.validateCounted(context.Background(), []Finding{big}, nil)
+
+	if got.Abstained != 1 || got.Considered != 1 || got.Answered != 0 {
+		t.Errorf("answers = %+v, want the one finding abstained", got)
+	}
+	if line := expertAnswerNotice(&Report{ExpertAnswers: got}); !strings.Contains(line, "1 of 1 findings were not put to an expert: their evidence did not fit") {
+		t.Errorf("notice = %q", line)
+	}
+}
+
+// Validation on with nothing to check is the zero value, so it is not mistaken for a stage that asked nobody.
+func TestValidationOnWithNoFindingsReportsNothing(t *testing.T) {
+	engine := newEngine(t, &scriptedLLM{fallback: `{}`}, &stubProvider{diff: engineDiff}, func(cfg *config.Config) { cfg.Validation.Enabled = true })
+
+	_, _, _, got := engine.validateFindings(context.Background(), nil, nil)
+
+	if got != (ExpertAnswers{}) || expertAnswerNotice(&Report{ExpertAnswers: got}) != "" {
+		t.Errorf("answers = %+v, want the zero value and no line", got)
 	}
 }
