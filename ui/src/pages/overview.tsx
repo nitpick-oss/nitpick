@@ -158,6 +158,14 @@ export default function Overview() {
 
       <Card>
         <CardHeader>
+          <CardTitle>Reviews per {bucket}</CardTitle>
+          <CardDescription>Every review in the period, including the ones that failed. A period with none is a zero.</CardDescription>
+        </CardHeader>
+        <CardContent>{ov.data ? <UsageChart measure="reviews" series={ov.data.series} bucket={ov.data.bucket ?? bucket} /> : <Skeleton className="h-56 w-full" />}</CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
           <CardTitle>Tokens per {bucket}</CardTitle>
           <CardDescription>Only reviews that reported their tokens are counted, and the table says how many that was.</CardDescription>
         </CardHeader>

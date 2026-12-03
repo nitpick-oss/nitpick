@@ -141,6 +141,13 @@ describe('what the reviews cost', () => {
     expect(within(cost()).getByText('From 2 of 12 reviews. Pipeline time, without queueing')).toBeInTheDocument()
   })
 
+  // Reviews are always counted, so the chart is there even when no review reported tokens or a scope.
+  it('draws the reviews per day even when no review reported a usage figure', async () => {
+    openWith(withUsage({ token_reviews: 0, tokens: 0, duration_reviews: 0, duration_ms: 0, scope_reviews: 0, files: 0, lines: 0 }))
+    await screen.findByText('Reviews per day')
+    expect(screen.getByRole('img', { name: /^Reviews per day, \d+ days/ })).toBeInTheDocument()
+  })
+
   it('says all four are not recorded when no review reported any, and draws no chart', async () => {
     openWith(withUsage({ token_reviews: 0, tokens: 0, duration_reviews: 0, duration_ms: 0, scope_reviews: 0, files: 0, lines: 0 }))
     await screen.findByText('Average review time')

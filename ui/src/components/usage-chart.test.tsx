@@ -77,3 +77,23 @@ describe('the chart of lines', () => {
     expect(within(screen.getByRole('table')).getByRole('columnheader', { name: 'Reported lines' })).toBeInTheDocument()
   })
 })
+
+describe('the chart of reviews', () => {
+  const day = (d: string, reviews: number): DayPoint => ({ day: d, through: d, days: 1, reviews, findings: 0, errors: 0, by_severity: {} })
+
+  // A day with no review is a real zero, unlike a figure nobody reported, so it keeps its bar.
+  it('shows a quiet day as zero and not as no figure', () => {
+    const rows = measureRows([day('2026-12-01', 4), day('2026-12-02', 0)], 'reviews')
+    expect(rows.map((r) => r.shown)).toEqual([4, 0])
+  })
+
+  it('names no gap and no reporting column, since every review counts', async () => {
+    render(<UsageChart measure="reviews" series={[day('2026-12-01', 4), day('2026-12-02', 0)]} />)
+    expect(screen.getByRole('img')).toHaveAccessibleName('Reviews per day, 2 days, at most 4 a day')
+    await userEvent.click(screen.getByRole('button', { name: 'Show as a table' }))
+    const head = within(screen.getByRole('table')).getAllByRole('columnheader').map((c) => c.textContent)
+    expect(head).toEqual(['Day', 'Reviews'])
+    const rows = within(screen.getByRole('table')).getAllByRole('row').slice(1)
+    expect(within(rows[1]).getAllByRole('cell')[1]).toHaveTextContent('0')
+  })
+})

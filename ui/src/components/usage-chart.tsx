@@ -9,11 +9,13 @@ import type { Bucket, DayPoint } from '@/lib/types'
 import { bucketLabel } from './daily-chart'
 
 /** What a chart of one reported figure reads from a point: the figure, and how many reviews reported it. */
-export type Measure = 'tokens' | 'lines'
+export type Measure = 'tokens' | 'lines' | 'reviews'
 
 const FIELDS: Record<Measure, { label: string; value: (d: DayPoint) => number | undefined; reporting: (d: DayPoint) => number | undefined }> = {
   tokens: { label: 'Tokens', value: (d) => d.tokens, reporting: (d) => d.token_reviews },
   lines: { label: 'Lines', value: (d) => d.lines, reporting: (d) => d.scope_reviews },
+  // Every review is counted, so a quiet period is a real zero and the table has no reported column.
+  reviews: { label: 'Reviews', value: (d) => d.reviews, reporting: () => 1 },
 }
 
 const config = (m: Measure): ChartConfig => ({ [m]: { label: FIELDS[m].label, color: 'var(--chart-1)' } })
@@ -61,8 +63,8 @@ export function UsageChart({ series, bucket = 'day', measure }: { series: DayPoi
             <TableHeader>
               <TableRow>
                 <TableHead>{bucket[0].toUpperCase() + bucket.slice(1)}</TableHead>
-                <TableHead className="text-right">Reviews</TableHead>
-                <TableHead className="text-right">Reported {label.toLowerCase()}</TableHead>
+                {measure !== 'reviews' && <TableHead className="text-right">Reviews</TableHead>}
+                {measure !== 'reviews' && <TableHead className="text-right">Reported {label.toLowerCase()}</TableHead>}
                 <TableHead className="text-right">{label}</TableHead>
               </TableRow>
             </TableHeader>
@@ -70,8 +72,8 @@ export function UsageChart({ series, bucket = 'day', measure }: { series: DayPoi
               {rows.map((d) => (
                 <TableRow key={d.day}>
                   <TableCell>{bucketLabel(d, bucket)}</TableCell>
-                  <TableCell className="text-right tabular-nums">{d.reviews}</TableCell>
-                  <TableCell className="text-right tabular-nums">{d.reported}</TableCell>
+                  {measure !== 'reviews' && <TableCell className="text-right tabular-nums">{d.reviews}</TableCell>}
+                  {measure !== 'reviews' && <TableCell className="text-right tabular-nums">{d.reported}</TableCell>}
                   <TableCell className="text-right tabular-nums">{d.shown === undefined ? 'Not recorded' : formatNumber(d.shown)}</TableCell>
                 </TableRow>
               ))}
