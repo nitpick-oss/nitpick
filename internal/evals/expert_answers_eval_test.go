@@ -14,6 +14,7 @@ import (
 
 	"github.com/nitpick-oss/nitpick/internal/config"
 	"github.com/nitpick-oss/nitpick/internal/llm"
+	"github.com/nitpick-oss/nitpick/internal/review"
 )
 
 // expertCell is one review's expert-answer counts.
@@ -55,13 +56,17 @@ func measureExpertAnswers(t *testing.T, models []Model, fixtures []Fixture, runs
 					t.Logf("%s %s run %d did not complete: %v", model.ID, fx.Name, run, res.Err)
 					continue
 				}
-				a := res.Report.ExpertAnswers
-				cells = append(cells, expertCell{model: model.ID, fixture: fx.Name, answered: a.Answered, unusable: a.Unusable,
-					considered: a.Considered, classSkipped: a.ClassNotValidated, abstained: a.Abstained})
+				cells = append(cells, cellOf(model.ID, fx.Name, res.Report.ExpertAnswers))
 			}
 		}
 	}
 	return cells, failed
+}
+
+// cellOf is the one place the engine's counts become a cell.
+func cellOf(model, fixture string, a review.ExpertAnswers) expertCell {
+	return expertCell{model: model, fixture: fixture, answered: a.Answered, unusable: a.Unusable,
+		considered: a.Considered, classSkipped: a.ClassNotValidated, abstained: a.Abstained}
 }
 
 // upperBound95 is the upper end of the two-sided 95% Clopper-Pearson interval for k events in n.
@@ -304,5 +309,16 @@ func TestTheStageCountsReachTheCellOfAScriptedRunWhoseClassIsNotValidated(t *tes
 	c := cells[0]
 	if c.considered == 0 || c.classSkipped != c.considered || c.answered != 0 {
 		t.Errorf("cell = %+v, want every handed finding skipped by class and none answered", c)
+	}
+}
+
+// Each count has its own value, so a field wired to another, or to nothing, shows. The abstained
+// count cannot be reached through a scripted review without an oversize prompt, so it is held here.
+func TestEveryCountOfTheStageReachesItsOwnFieldOfTheCell(t *testing.T) {
+	c := cellOf("m", "f", review.ExpertAnswers{Answered: 7, Unusable: 2, Considered: 11, ClassNotValidated: 3, Abstained: 1})
+
+	want := expertCell{model: "m", fixture: "f", answered: 7, unusable: 2, considered: 11, classSkipped: 3, abstained: 1}
+	if c != want {
+		t.Errorf("cell = %+v, want %+v", c, want)
 	}
 }

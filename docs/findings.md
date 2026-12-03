@@ -3605,17 +3605,21 @@ the ledgers kept 403 and 347 entries). Every finding handed to the stage was put
 | `z-ai/glm-5.3-flash` | 6 | 6 | 54 | 54 | 0 | 0 | 0 |
 | `deepseek/deepseek-v4.1-flash` | 2 | 2 | 40 | 40 | 0 | 0 | 0 |
 
-So the empty reviews are reviews in which the reviewer reported nothing for the stage to check, and
-not a stage that was on and asked nobody. On this corpus the case #403 named did not occur. The
-default configuration validates every class, so a class skip could not have appeared, and the run
-shows no abstention and no failed call either. The summary now says when findings were put to no
+So the empty reviews are reviews in which the stage was handed nothing, and not a stage that was on
+and asked nobody. Findings dropped before the stage would land in the same column. On this corpus the case #403 named did not occur. The
+default configuration validates every class, so a class skip could not have appeared, and the
+completed reviews show no abstention and no failed call. The three DeepSeek reviews that did not
+complete are not in this table, and one of them was a failed expert call whose finding was kept, so
+the failed-call column says nothing about incomplete reviews. The table is a recount of the #402
+responses, so it confirms the accounting and is not a second sample of the rate. The summary now says when findings were put to no
 expert for either of those reasons (#408), and it stays silent for a review with nothing to check,
 which this table shows is the common reason for an empty cell.
 
 What this does not show: two models, small answer counts per model (54 and 40, above the eval's floor
 of 20 and far from a count that could see a 1% rate), and a corpus of small planted-defect fixtures
 and not a large repository's reviews, where a widely called function can exceed the expert prompt and
-a configuration can restrict `validation.classes`. A model that returns a malformed verdict under
+a configuration can restrict `validation.classes` (both untested here). A model with no answers in
+any review is an error in the eval and not a zero. A model that returns a malformed verdict under
 load, or a larger prompt, may do worse.
 
 Decision: no floor is supported by this data, and the notice keeps its count without a threshold.
