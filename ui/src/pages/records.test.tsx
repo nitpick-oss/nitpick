@@ -143,7 +143,7 @@ describe('the records page', () => {
     stubFetch({ 'GET /v1/records/view?limit=20': () => json({ records: [], next_cursor: '' }) })
     open()
     expect(await screen.findByText('No records yet')).toBeInTheDocument()
-    expect(screen.getByText(/A record is the model answers from one review/)).toBeInTheDocument()
+    expect(screen.getByText(/Add records by running a review with/)).toBeInTheDocument()
     expect(screen.getByText('-notary')).toBeInTheDocument()
     const link = screen.getByRole('link', { name: 'How a review saves a record' })
     expect(link).toHaveAttribute('href', 'https://github.com/nitpick-oss/nitpick/blob/main/docs/notary.md#using-one')

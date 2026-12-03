@@ -133,8 +133,8 @@ function NoRecordsYet() {
         </ExternalLinkButton>
       }
     >
-      A record is the model answers from one review, kept so the same review can run again without calling the model. A review saves one here when it runs with{' '}
-      <code className="text-xs">-notary</code> set to this server&apos;s address.
+      Add records by running a review with <code className="text-xs">-notary</code> set to this server&apos;s address. A record keeps the
+      model answers from one review, so the same review can run again without calling the model.
     </EmptyState>
   )
 }
