@@ -24,7 +24,8 @@ const ASC = ['repo']
 export function entriesNote(r: LearningsRow): string {
   if (!r.listed) return 'This run did not name its entries'
   if (r.total === 0) return 'The repository holds no learnings'
-  return r.entries && r.entries.length < r.total ? `${formatNumber(r.entries.length)} of ${formatNumber(r.total)}` : formatNumber(r.total)
+  const learnings = r.total === 1 ? 'learning' : 'learnings'
+  return r.entries && r.entries.length < r.total ? `${formatNumber(r.entries.length)} of ${formatNumber(r.total)} ${learnings}` : `${formatNumber(r.total)} ${learnings}`
 }
 
 /** An address the server kept is an absolute http or https one, and only such an address is linked. */
@@ -109,9 +110,14 @@ export default function Learnings() {
     <>
       <PageHeader
         title="Learnings"
-        description="What each repository's accepted learnings were in the newest review that reported them. The repository's own file is the source: this shows what a run used."
+        description="What each repository's learnings were in the newest review that reported them. The repository's own file is the source: this shows what a run used."
       />
       {one && <EntriesTable row={one} />}
+      {repo && data && !one && (
+        <p className="text-muted-foreground text-sm">
+          No review in this period reported the learnings of <span className="font-mono">{repo}</span>, so there is nothing to list. Clear the repository filter to see the others.
+        </p>
+      )}
       <DataTable
         columns={columns}
         rows={data?.items ?? []}

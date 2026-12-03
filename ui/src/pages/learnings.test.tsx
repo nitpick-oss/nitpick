@@ -87,9 +87,36 @@ describe('the learnings page', () => {
   })
 })
 
+// Rule 10: an empty card is silence, so each way the page can show nothing says why.
+describe('when the page has nothing to show', () => {
+  it('says so when the repository asked for has no review that reported its learnings', async () => {
+    open('/insights/learnings?days=30&repo=acme%2Fmissing', [])
+    expect(await screen.findByText(/No review in this period reported the learnings of/)).toBeInTheDocument()
+    expect(screen.queryByRole('table', { name: /^Learnings of / })).not.toBeInTheDocument()
+  })
+
+  it('does not say that when no repository was asked for', async () => {
+    open('/insights/learnings?days=30', [])
+    await screen.findByText('No review in this period reported its learnings')
+    expect(screen.queryByText(/reported the learnings of/)).not.toBeInTheDocument()
+  })
+
+  it('shows the error and a retry when the server cannot answer', async () => {
+    stubFetch({ 'GET /v1/insights/learnings?days=30&page=1&page_size=20&sort=repo&order=asc': () => json({ error: 'not found' }, 404) })
+    render(
+      <MemoryRouter initialEntries={['/insights/learnings?days=30']}>
+        <Learnings />
+      </MemoryRouter>,
+    )
+    expect(await screen.findByRole('button', { name: /retry|try again/i })).toBeInTheDocument()
+  })
+})
+
 describe('what the entries of a repository say about themselves', () => {
-  it('names how many of a long overlay it lists', () => {
-    expect(entriesNote(row({ total: 140, entries: Array.from({ length: 100 }, (_, i) => ({ id: String(i), title: 't' })) }))).toBe('100 of 140')
+  it('names how many of a long overlay it lists, and says what is counted', () => {
+    expect(entriesNote(row({ total: 140, entries: Array.from({ length: 100 }, (_, i) => ({ id: String(i), title: 't' })) }))).toBe('100 of 140 learnings')
+    expect(entriesNote(row({ total: 3, entries: [{ id: 'a', title: 't' }, { id: 'b', title: 't' }, { id: 'c', title: 't' }] }))).toBe('3 learnings')
+    expect(entriesNote(row({ total: 1, entries: [{ id: 'a', title: 't' }] }))).toBe('1 learning')
   })
   it('tells an empty overlay from a report that named no list', () => {
     expect(entriesNote(row({ total: 0, entries: [] }))).toBe('The repository holds no learnings')
