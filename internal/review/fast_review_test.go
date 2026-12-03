@@ -311,3 +311,23 @@ func TestFastReviewReadsMoreThanTenChangedFiles(t *testing.T) {
 		t.Fatalf("whole-change receipt missing: %+v", provider.published)
 	}
 }
+
+// A full review stands in as coverage only when every skipped file was an ordinary exclusion. The
+// answer comes from bundle.Skip.Ordinary, and each reason is checked here so the engine cannot keep
+// a private list that drifts from it again.
+func TestAFullReviewIsReusableCoverageOnlyWhenEverySkipWasOrdinary(t *testing.T) {
+	reasons := []string{
+		bundle.ReasonIgnored, bundle.ReasonGenerated, bundle.ReasonBinary, bundle.ReasonDeleted, bundle.ReasonNoChanges,
+		bundle.ReasonFileLimit, bundle.ReasonUnavailable, bundle.ReasonTooLarge, bundle.ReasonOverBudget, bundle.ReasonNotText,
+	}
+	for _, reason := range reasons {
+		skip := bundle.Skip{Path: "a", Reason: reason}
+		report := &Report{Plan: &bundle.Plan{Skipped: []bundle.Skip{skip}}}
+		if got := report.ReusableCoverage(); got != skip.Ordinary() {
+			t.Errorf("a skip for %q: ReusableCoverage = %v, want %v", reason, got, skip.Ordinary())
+		}
+	}
+	if !(&Report{Plan: &bundle.Plan{}}).ReusableCoverage() {
+		t.Error("a full review with nothing skipped must be reusable coverage")
+	}
+}

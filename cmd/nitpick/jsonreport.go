@@ -102,7 +102,7 @@ func incompleteCauses(result actionResult, report *review.Report) []review.Incom
 		causes = append(causes, report.IncompleteCauses()...)
 		if report.FastReview && report.Plan != nil {
 			for _, skip := range report.Plan.Skipped {
-				if !ordinarySkip(skip.Reason) {
+				if !skip.Ordinary() {
 					causes = append(causes, review.IncompleteCause{Kind: "skipped", Name: skip.Path, Detail: skip.Reason})
 				}
 			}

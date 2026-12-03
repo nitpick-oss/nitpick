@@ -114,22 +114,6 @@ func TestAnErrorWithNoFailedStageStillSaysWhyInTheLog(t *testing.T) {
 	})
 }
 
-// ordinarySkip is the line between a file the planner was right to leave out and one a reviewer
-// never read. Each reason is pinned both ways, so moving one across the line fails here.
-func TestOrdinarySkipNamesExactlyTheExclusionsThatLeaveNothingUnread(t *testing.T) {
-	want := map[string]bool{
-		bundle.ReasonIgnored: true, bundle.ReasonGenerated: true, bundle.ReasonBinary: true,
-		bundle.ReasonDeleted: true, bundle.ReasonNoChanges: true,
-		bundle.ReasonFileLimit: false, bundle.ReasonUnavailable: false, bundle.ReasonTooLarge: false,
-		bundle.ReasonOverBudget: false, bundle.ReasonNotText: false,
-	}
-	for reason, ordinary := range want {
-		if got := ordinarySkip(reason); got != ordinary {
-			t.Errorf("ordinarySkip(%q) = %v, want %v", reason, got, ordinary)
-		}
-	}
-}
-
 func TestTheJSONReportCarriesTheSkippedFilesOfAFastReviewAndNothingWhenItFinished(t *testing.T) {
 	decode := func(result actionResult, report *review.Report) jsonReport {
 		t.Helper()

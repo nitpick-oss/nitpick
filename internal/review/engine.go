@@ -768,9 +768,7 @@ func (r *Report) reusableCoverage() bool {
 	}
 	if r.Plan != nil && r.DesignExecution == nil {
 		for _, skip := range r.Plan.Skipped {
-			switch skip.Reason {
-			case bundle.ReasonIgnored, bundle.ReasonGenerated, bundle.ReasonBinary, bundle.ReasonDeleted, bundle.ReasonNoChanges:
-			default:
+			if !skip.Ordinary() {
 				return false
 			}
 		}

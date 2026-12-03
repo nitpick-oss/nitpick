@@ -570,3 +570,22 @@ func TestWindowSurvivesChangedLinesPastEndOfFile(t *testing.T) {
 		}
 	}
 }
+
+// Ordinary is the line between a file the planner was right to leave out and one a reviewer never
+// read. Each reason is pinned both ways, so moving one across the line fails here.
+func TestOrdinaryNamesExactlyTheExclusionsThatLeaveNothingUnread(t *testing.T) {
+	want := map[string]bool{
+		ReasonIgnored: true, ReasonGenerated: true, ReasonBinary: true,
+		ReasonDeleted: true, ReasonNoChanges: true,
+		ReasonFileLimit: false, ReasonUnavailable: false, ReasonTooLarge: false,
+		ReasonOverBudget: false, ReasonNotText: false,
+	}
+	for reason, ordinary := range want {
+		if got := (Skip{Path: "a", Reason: reason}).Ordinary(); got != ordinary {
+			t.Errorf("Skip{%q}.Ordinary() = %v, want %v", reason, got, ordinary)
+		}
+	}
+	if (Skip{Path: "a", Reason: "a reason nobody has written yet"}).Ordinary() {
+		t.Error("an unknown reason must count as unread, not as an ordinary exclusion")
+	}
+}

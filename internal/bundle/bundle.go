@@ -175,6 +175,18 @@ type Skip struct {
 	Reason string
 }
 
+// Ordinary reports whether the planner was right to leave the file out: it was ignored, generated,
+// binary, deleted, or had no change a comment could anchor to. Any other reason (a limit, a file
+// that could not be read) leaves a reviewable change unread. Review coverage, the exit code and the
+// log read this one answer, so they cannot disagree about what counts as unread.
+func (s Skip) Ordinary() bool {
+	switch s.Reason {
+	case ReasonIgnored, ReasonGenerated, ReasonBinary, ReasonDeleted, ReasonNoChanges:
+		return true
+	}
+	return false
+}
+
 // Files counts reviewed files; design context and repeated paths count once.
 func (p *Plan) Files() int {
 	n := 0

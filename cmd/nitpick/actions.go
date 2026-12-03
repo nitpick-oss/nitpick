@@ -6,7 +6,6 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/nitpick-oss/nitpick/internal/bundle"
 	"github.com/nitpick-oss/nitpick/internal/config"
 	"github.com/nitpick-oss/nitpick/internal/md"
 	"github.com/nitpick-oss/nitpick/internal/review"
@@ -244,18 +243,9 @@ func fastReviewSkippedFiles(report *review.Report) bool {
 		return false
 	}
 	for _, skip := range report.Plan.Skipped {
-		if !ordinarySkip(skip.Reason) {
+		if !skip.Ordinary() {
 			return true
 		}
-	}
-	return false
-}
-
-// ordinarySkip is a planner exclusion that leaves no reviewable change unread.
-func ordinarySkip(reason string) bool {
-	switch reason {
-	case bundle.ReasonIgnored, bundle.ReasonGenerated, bundle.ReasonBinary, bundle.ReasonDeleted, bundle.ReasonNoChanges:
-		return true
 	}
 	return false
 }
