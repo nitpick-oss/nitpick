@@ -2769,16 +2769,20 @@ whether it comes from the retry or from a smaller output budget on the first
 call. The log shows the second attempt answering, not its request body, so that it
 carried `reasoning.enabled: false` is read from the log line and not observed.
 
-A wide pull request, run after the table: `TestWidePullRequestRecallAtTheShippedCap`
+A wide pull request, run after the table: `TestWidePullRequestRecallAcrossManyFixtures`
 merges 23 of the corpus's Go fixtures (all `capPool` has with a planted defect,
-25 defects in 30 files) into one change and reviews it on the same model at the
-shipped settings, with no cap set, 2 runs. It found 18/25 and 20/25 planted
+25 defects in 30 files) into one change and reviews it on
+`deepseek/deepseek-v4.1-flash` at its default effort with no cap set, 2 runs. It found 18/25 and 20/25 planted
 defects, 4 and 3 unexplained findings, in 1m57s and 56s, and no review failed.
 Only 1 call across both runs was cut at the output cap, at the shipped 16,384 tokens
 after 1m25s, and the retry answered it, 1m31s in all.
-So this change is too small to make the cap the usual case, which is what a
-100-file review does, and its recall (38/50) says nothing about the retry path:
-one retried call cannot separate the retry's recall from the rest of the review.
+The log records retries and not calls, so there is no count of calls to put that
+one against, and it carries no run number, so which run it fell in is not known.
+The cap was not the usual case here, as it is on a 100-file review, and the recall
+(38/50) says nothing about the retry path: one retried call cannot separate its
+recall from the rest of the review. The same 23 fixtures were not reviewed one at
+a time, so 38/50 has no baseline and does not say whether a wide change loses
+defects.
 The corpus has no more than 23 mergeable fixtures, so a larger one needs new
 fixtures.
 
