@@ -7,6 +7,8 @@ import { hotspotColumns, reviewColumns, sparkScale } from '@/components/columns'
 import { useScope } from '@/components/layout/insights-controls'
 import { PageHeader } from '@/components/page-header'
 import { StatCard } from '@/components/stat-card'
+import { TokensChart } from '@/components/tokens-chart'
+import { UsageCard } from '@/components/usage-card'
 import { EmptyState, ErrorState } from '@/components/state'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { LinkButton } from '@/components/ui/button'
@@ -16,6 +18,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { useApi } from '@/hooks/use-api'
 import { useSearchState } from '@/hooks/use-search-state'
 import type { Paged } from '@/lib/api'
+import { formatCompact, formatDuration } from '@/lib/format'
 import { carry } from '@/lib/scope'
 import { SEVERITIES } from '@/lib/severity'
 import type { Bucket, Hotspot, Overview as OverviewData, ReviewRow } from '@/lib/types'
@@ -100,6 +103,22 @@ export default function Overview() {
         <StatCard label="Repositories" hint="Reviewed in the period" {...stat('repos')} />
         <StatCard label="Files with findings" hint="Distinct, per repository" {...stat('files')} />
       </section>
+      <section aria-label="Cost of the reviews" className="grid gap-4 sm:grid-cols-2">
+        <UsageCard
+          label="Tokens used"
+          value={now && formatCompact(now.usage.tokens)}
+          reporting={now?.usage.token_reviews}
+          reviews={now?.reviews}
+          hint="Prompt and completion, over every model call"
+        />
+        <UsageCard
+          label="Average review time"
+          value={now && now.usage.duration_reviews > 0 ? formatDuration(now.usage.duration_ms / now.usage.duration_reviews) : ''}
+          reporting={now?.usage.duration_reviews}
+          reviews={now?.reviews}
+          hint="Pipeline time, without queueing"
+        />
+      </section>
       {before?.empty && <p className="text-muted-foreground -mt-2 text-sm">No reviews came before this period, so there is nothing to compare these totals with.</p>}
 
       <Card>
@@ -117,6 +136,22 @@ export default function Overview() {
           </CardAction>
         </CardHeader>
         <CardContent>{ov.data ? <DailyChart series={ov.data.series} severities={ov.data.severities} bucket={ov.data.bucket ?? bucket} /> : <Skeleton className="h-64 w-full" />}</CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Tokens per {bucket}</CardTitle>
+          <CardDescription>Only reviews that reported their tokens are counted, and the table says how many that was.</CardDescription>
+        </CardHeader>
+        <CardContent>
+          {!ov.data ? (
+            <Skeleton className="h-56 w-full" />
+          ) : ov.data.overview.usage.token_reviews === 0 ? (
+            <p className="text-muted-foreground text-sm">No review in this period reported its tokens, so there is nothing to draw.</p>
+          ) : (
+            <TokensChart series={ov.data.series} bucket={ov.data.bucket ?? bucket} />
+          )}
+        </CardContent>
       </Card>
 
       <div className="grid gap-4 lg:grid-cols-2">

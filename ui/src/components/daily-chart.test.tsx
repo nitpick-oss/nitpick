@@ -9,7 +9,7 @@ const SEVERITIES = ['nit', 'info', 'warning', 'error', 'critical']
 const day = (d: string, by: Partial<Record<string, number>>): DayPoint => {
   const full = Object.fromEntries(SEVERITIES.map((s) => [s, by[s] ?? 0]))
   const findings = Object.values(full).reduce((a, b) => a + b, 0)
-  return { day: d, through: d, days: 1, reviews: 1, findings, errors: full.error + full.critical, by_severity: full }
+  return { day: d, through: d, days: 1, reviews: 1, findings, errors: full.error + full.critical, by_severity: full, tokens: 0, token_reviews: 0 }
 }
 const table = async (series: DayPoint[]) => {
   render(<DailyChart series={series} severities={SEVERITIES} />)

@@ -23,13 +23,16 @@ type jsonReport struct {
 	// incomplete with no failed stage, because its result was an error or a limit, so one entry
 	// of kind "result" is added then. An empty list beside Complete false would read as a cause
 	// nobody recorded.
-	IncompleteReasons    []review.IncompleteCause `json:"incomplete_reasons"`
-	Findings             []jsonFinding            `json:"findings"`
-	Withheld             []jsonWithheld           `json:"withheld"`
-	Usage                usageJSON                `json:"usage"`
-	Learnings            review.LearningsStatus   `json:"learnings"`
-	Execution            review.ExecutionSummary  `json:"execution"`
-	ReusedAnalyzerStages int                      `json:"reused_analyzer_stages,omitempty"`
+	IncompleteReasons []review.IncompleteCause `json:"incomplete_reasons"`
+	Findings          []jsonFinding            `json:"findings"`
+	Withheld          []jsonWithheld           `json:"withheld"`
+	Usage             usageJSON                `json:"usage"`
+	// ElapsedMS is how long the pipeline ran, in milliseconds. It is absent when no report was
+	// produced, so a review that failed before the pipeline cannot read as one that took no time.
+	ElapsedMS            *int64                  `json:"elapsed_ms,omitempty"`
+	Learnings            review.LearningsStatus  `json:"learnings"`
+	Execution            review.ExecutionSummary `json:"execution"`
+	ReusedAnalyzerStages int                     `json:"reused_analyzer_stages,omitempty"`
 	// Notary says what the notary did. Its mode is empty when none was
 	// configured and when no batch ran, because a review with nothing to ask a
 	// model has no record to keep. A clean replay has a mode, so it is not
@@ -97,6 +100,11 @@ func writeJSONReport(w io.Writer, result actionResult, report *review.Report) er
 	out := jsonReport{Result: string(result), FailedStages: []string{}, IncompleteReasons: []review.IncompleteCause{}, Findings: []jsonFinding{}, Withheld: []jsonWithheld{}, Usage: usageForJSON(nil)}
 	if report != nil {
 		out.Usage = usageForJSON(report.ModelCalls)
+		// A report returned before the pipeline started has no duration, and its zero is not one.
+		if report.Elapsed > 0 {
+			ms := report.Elapsed.Milliseconds()
+			out.ElapsedMS = &ms
+		}
 		out.Learnings = report.Learnings
 		out.Execution = report.Execution
 		out.ReusedAnalyzerStages = report.ReusedAnalyzerStages

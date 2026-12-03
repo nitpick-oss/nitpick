@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -12,6 +12,7 @@ afterEach(() => vi.unstubAllGlobals())
 
 const totals = (incomplete: number): OverviewTotals => ({
   reviews: 12, findings: 40, errors: 6, repos: 3, files: 30, incomplete, empty: false, by_severity: { critical: 1, error: 5, warning: 14, info: 12, nit: 8 }, by_class: [],
+  usage: { token_reviews: 12, tokens: 480_000, duration_reviews: 12, duration_ms: 12 * 45_000 },
 })
 const overview = (incomplete: number): OverviewData => ({ overview: totals(incomplete), prior: totals(0), series: [], bucket: 'day', severities: ['nit', 'info', 'warning', 'error', 'critical'] })
 
@@ -107,5 +108,44 @@ describe('the chart grouping', () => {
     const { stub } = openAt('/insights?days=30&bucket=year', null, 30)
     await screen.findByText('Findings per day')
     expect(overviewUrls(stub)).toEqual(['/v1/insights/overview?days=30'])
+  })
+})
+
+describe('what the reviews cost', () => {
+  const withUsage = (usage: OverviewData['overview']['usage'], reviews = 12): OverviewData => ({ ...overview(0), overview: { ...totals(0), reviews, usage } })
+  function openWith(data: OverviewData) {
+    stubFetch({
+      'GET /v1/insights/overview?days=30': () => json(data),
+      'GET /v1/insights/hotspots?days=30&page_size=5': () => json({ items: [], next_cursor: '' }),
+      'GET /v1/reviews?days=30&page_size=5': () => json({ items: [], next_cursor: '' }),
+    })
+    return render(
+      <MemoryRouter initialEntries={['/insights?days=30']}>
+        <Overview />
+      </MemoryRouter>,
+    )
+  }
+  const cost = () => screen.getByRole('region', { name: 'Cost of the reviews' })
+
+  it('shows the tokens and the average time when every review reported them', async () => {
+    openWith(withUsage({ token_reviews: 12, tokens: 1_500_000, duration_reviews: 12, duration_ms: 12 * 90_000 }))
+    await screen.findByText('Tokens used')
+    expect(within(cost()).getByText('1.5M')).toBeInTheDocument()
+    expect(within(cost()).getByText('1 min 30 s')).toBeInTheDocument()
+  })
+
+  it('divides the time by the reviews that reported it and not by every review', async () => {
+    openWith(withUsage({ token_reviews: 12, tokens: 1, duration_reviews: 2, duration_ms: 100_000 }))
+    await screen.findByText('Average review time')
+    expect(within(cost()).getByText('50 s')).toBeInTheDocument()
+    expect(within(cost()).getByText('From 2 of 12 reviews. Pipeline time, without queueing')).toBeInTheDocument()
+  })
+
+  it('says both are not recorded when no review reported either, and draws no chart', async () => {
+    openWith(withUsage({ token_reviews: 0, tokens: 0, duration_reviews: 0, duration_ms: 0 }))
+    await screen.findByText('Average review time')
+    expect(within(cost()).getAllByText('Not recorded')).toHaveLength(2)
+    expect(screen.getByText('No review in this period reported its tokens, so there is nothing to draw.')).toBeInTheDocument()
+    expect(screen.queryByRole('img', { name: /^Tokens per/ })).not.toBeInTheDocument()
   })
 })

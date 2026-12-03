@@ -519,7 +519,7 @@ describe('what a review published', () => {
 })
 
 describe('the mock overview grouped by week or month', () => {
-  const overview = (target: string) => get(createMock(NOW), target) as { bucket: string; series: { day: string; days: number; findings: number; reviews: number; by_severity: Record<string, number> }[] }
+  const overview = (target: string) => get(createMock(NOW), target) as { bucket: string; series: { day: string; days: number; findings: number; reviews: number; tokens: number; token_reviews: number; by_severity: Record<string, number> }[] }
   const sum = (rows: { findings: number }[]) => rows.reduce((n, r) => n + r.findings, 0)
 
   it('answers daily by default and says so', () => {
@@ -539,15 +539,25 @@ describe('the mock overview grouped by week or month', () => {
     }
   })
 
+  // The chart reads these, and a fold that lost them would draw a quieter week than the days held.
+  it('folds the tokens and the reviews that reported them without losing either', () => {
+    const total = (rows: { tokens: number; token_reviews: number }[]) => [rows.reduce((n, r) => n + r.tokens, 0), rows.reduce((n, r) => n + r.token_reviews, 0)]
+    const daily = overview('/v1/insights/overview?days=14')
+    expect(total(daily.series)[0]).toBeGreaterThan(0)
+    for (const bucket of ['week', 'month']) {
+      expect(total(overview(`/v1/insights/overview?days=14&bucket=${bucket}`).series)).toEqual(total(daily.series))
+    }
+  })
+
   it('starts a week on a Monday, as the server does, and keeps the first bucket at the period start', () => {
-    const point = (day: string) => ({ day, through: day, days: 1, reviews: 1, findings: 1, errors: 0, by_severity: { error: 1 } })
+    const point = (day: string) => ({ day, through: day, days: 1, reviews: 1, findings: 1, errors: 0, by_severity: { error: 1 }, tokens: 10, token_reviews: 1 })
     // 2026-11-01 is a Sunday: it closes the week of 26 October, and 2 November opens the next.
     const rows = fold([point('2026-10-29'), point('2026-11-01'), point('2026-11-02')], 'week')
     expect(rows.map((r) => [r.day, r.days])).toEqual([['2026-10-29', 2], ['2026-11-02', 1]])
   })
 
   it('does not write into the points it was given', () => {
-    const original = { day: '2026-10-29', through: '2026-10-29', days: 1, reviews: 1, findings: 1, errors: 0, by_severity: { error: 1 } }
+    const original = { day: '2026-10-29', through: '2026-10-29', days: 1, reviews: 1, findings: 1, errors: 0, by_severity: { error: 1 }, tokens: 10, token_reviews: 1 }
     const second = { ...original, day: '2026-10-30', through: '2026-10-30', by_severity: { error: 2 } }
     fold([original, second], 'week')
     expect(original.by_severity).toEqual({ error: 1 })

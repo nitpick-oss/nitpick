@@ -171,6 +171,11 @@ type Point struct {
 	// reports is a key, zero included, so a reader does not keep a second list of them and a
 	// day with none of one is a zero and not a missing key. The counts sum to Findings.
 	BySeverity map[string]int `json:"by_severity"`
+	// Tokens is the tokens the period's reviews used, over TokenReviews of its Reviews: the ones
+	// that reported them. A bar is a lower bound when TokenReviews is below Reviews, and a bar
+	// with TokenReviews of zero is a day nobody reported, which is not a day that used none.
+	Tokens       int `json:"tokens"`
+	TokenReviews int `json:"token_reviews"`
 }
 
 func zeroSeverities() map[string]int {
@@ -202,6 +207,10 @@ func (s *View) Series(q Query) []Point {
 			continue
 		}
 		pts[i].Reviews++
+		if r.Tokens != nil {
+			pts[i].Tokens += *r.Tokens
+			pts[i].TokenReviews++
+		}
 		pts[i].Findings += len(r.Findings)
 		for _, f := range r.Findings {
 			pts[i].BySeverity[f.Severity]++
@@ -261,6 +270,8 @@ func (s *View) Bucketed(q Query, b Bucket) []Point {
 			p := &out[n-1]
 			p.Through, p.Days = d.Through, p.Days+1
 			p.Reviews += d.Reviews
+			p.Tokens += d.Tokens
+			p.TokenReviews += d.TokenReviews
 			p.Findings += d.Findings
 			p.Errors += d.Errors
 			for k, v := range d.BySeverity {
@@ -297,6 +308,20 @@ type Overview struct {
 	// BySeverity and ByClass count the window's findings.
 	BySeverity map[string]int `json:"by_severity"`
 	ByClass    []Count        `json:"by_class"`
+	// Usage is what the period's reviews cost. It is a pair of totals with the number of reviews
+	// each covers, so a card can say "from 3 of 40 reviews" and a period in which no review
+	// reported is told apart from one in which the reviews were free.
+	Usage Usage `json:"usage"`
+}
+
+// Usage is the tokens and time the reviews of a period reported.
+type Usage struct {
+	// TokenReviews is how many reviews reported their tokens, and Tokens is their sum.
+	TokenReviews int `json:"token_reviews"`
+	Tokens       int `json:"tokens"`
+	// DurationReviews is how many reviews reported how long they ran, and DurationMS is the sum.
+	DurationReviews int   `json:"duration_reviews"`
+	DurationMS      int64 `json:"duration_ms"`
 }
 
 // Count is one labelled number.
@@ -329,6 +354,14 @@ func (s *View) overviewBetween(repo string, from, until time.Time) Overview {
 			continue
 		}
 		o.Reviews++
+		if r.Tokens != nil {
+			o.Usage.TokenReviews++
+			o.Usage.Tokens += *r.Tokens
+		}
+		if r.DurationMS != nil {
+			o.Usage.DurationReviews++
+			o.Usage.DurationMS += *r.DurationMS
+		}
 		repos[r.Repo] = true
 		if !r.Complete {
 			o.Incomplete++

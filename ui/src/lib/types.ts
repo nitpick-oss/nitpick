@@ -97,7 +97,16 @@ export type OverviewTotals = {
   empty: boolean
   by_severity: Record<string, number>
   by_class: { label: string; n: number }[]
+  /** What the period's reviews cost. Each total covers only the reviews that reported it. */
+  usage: Usage
 }
+
+/**
+ * Tokens and time as the reviews of a period reported them. token_reviews and duration_reviews
+ * are how many reviews each total covers, so a period where none reported is told apart from one
+ * whose reviews used nothing.
+ */
+export type Usage = { token_reviews: number; tokens: number; duration_reviews: number; duration_ms: number }
 
 export type Overview = {
   overview: OverviewTotals
@@ -117,7 +126,18 @@ export type Bucket = 'day' | 'week' | 'month'
  * of the period can be told from a whole one. by_severity has every severity as a key, and sums to
  * findings.
  */
-export type DayPoint = { day: string; through: string; days: number; reviews: number; findings: number; errors: number; by_severity: Record<string, number> }
+export type DayPoint = {
+  day: string
+  through: string
+  days: number
+  reviews: number
+  findings: number
+  errors: number
+  by_severity: Record<string, number>
+  /** Tokens over the token_reviews of this point's reviews that reported them: a lower bound when that is fewer than reviews. */
+  tokens: number
+  token_reviews: number
+}
 
 export type Facets = { repos: string[]; classes: string[]; severities: string[] }
 

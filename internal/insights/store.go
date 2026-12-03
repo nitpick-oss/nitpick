@@ -106,6 +106,11 @@ type Review struct {
 	// kept has none, and that is not the same as a cause nobody recorded: see Complete.
 	Incomplete []IncompleteReason `json:"incomplete,omitempty"`
 	Findings   []Finding          `json:"findings"`
+	// Tokens and DurationMS are nil when the poster did not report them. Nil is not zero: the
+	// overview counts how many reviews reported each, so a total never covers a review that said
+	// nothing.
+	Tokens     *int   `json:"tokens,omitempty"`
+	DurationMS *int64 `json:"duration_ms,omitempty"`
 	// Truncated is how many findings past MaxFindings were dropped.
 	Truncated int `json:"truncated,omitempty"`
 	// Withheld is how many findings were dropped before posting, and WithheldListed is
@@ -460,6 +465,9 @@ func clean(r Review) (Review, error) {
 	r.Findings = out
 	r.WithheldFindings = cleanWithheld(r.WithheldFindings)
 	r.Incomplete = cleanIncomplete(r.Incomplete, r.Complete)
+	if (r.Tokens != nil && *r.Tokens < 0) || (r.DurationMS != nil && *r.DurationMS < 0) {
+		return Review{}, invalid("tokens and duration_ms must not be negative")
+	}
 	r.WithheldListed = len(r.WithheldFindings)
 	// A review built by hand may list findings and leave the count at zero. The table shows
 	// the count, so it must never be less than the list.
@@ -522,7 +530,9 @@ func digest(r Review) string {
 	c := r
 	// Incomplete is left out like Source: a retry of the same review that words a reason
 	// differently, or comes from a client that now sends reasons, is the same review.
-	c.ID, c.Source, c.Incomplete = "", "", nil
+	// Usage differs between two runs of one review, and a retry that took a second longer must not
+	// be stored twice.
+	c.ID, c.Source, c.Incomplete, c.Tokens, c.DurationMS = "", "", nil, nil, nil
 	b, _ := json.Marshal(c)
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])

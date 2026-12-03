@@ -1,0 +1,185 @@
+package insights
+
+import (
+	"context"
+	"encoding/json"
+	"testing"
+	"time"
+)
+
+func submitted(t *testing.T, report string) Review {
+	t.Helper()
+	var sub Submission
+	body := `{"repo":"acme/api","report":` + report + `}`
+	if err := json.Unmarshal([]byte(body), &sub); err != nil {
+		t.Fatal(err)
+	}
+	return sub.Review("ci")
+}
+
+func ptr[T any](v T) *T { return &v }
+
+func TestASubmissionSumsTheTokensOfEveryMeteredCall(t *testing.T) {
+	r := submitted(t, `{"result":"clean","complete":true,"findings":[],"elapsed_ms":4200,
+		"usage":{"metered":true,"tokens_complete":true,"attempts":[
+			{"usage":{"prompt_tokens":1000,"completion_tokens":200}},
+			{"usage":{"prompt_tokens":300,"completion_tokens":50}}]}}`)
+
+	if r.Tokens == nil || *r.Tokens != 1550 {
+		t.Errorf("tokens = %v, want 1550 (prompt plus completion over both calls)", r.Tokens)
+	}
+	if r.DurationMS == nil || *r.DurationMS != 4200 {
+		t.Errorf("duration = %v, want 4200", r.DurationMS)
+	}
+}
+
+// A partial sum is a lower bound and would be read as the review's tokens, so each way a total
+// cannot be said leaves it unset and not low.
+func TestTokensAreNotKeptWhenTheyCannotBeSaidInFull(t *testing.T) {
+	for name, usage := range map[string]string{
+		"no usage block":                               ``,
+		"no meter installed":                           `"usage":{"metered":false,"tokens_complete":false,"attempts":null}`,
+		"a call with no usage":                         `"usage":{"metered":true,"tokens_complete":false,"attempts":[{"usage":{"prompt_tokens":10,"completion_tokens":1}},{"usage":null}]}`,
+		"complete flag is false":                       `"usage":{"metered":true,"tokens_complete":false,"attempts":[{"usage":{"prompt_tokens":10,"completion_tokens":1}}]}`,
+		"attempt lacks usage but flag claims complete": `"usage":{"metered":true,"tokens_complete":true,"attempts":[{"usage":null}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			report := `{"result":"clean","complete":true,"findings":[]}`
+			if usage != "" {
+				report = `{"result":"clean","complete":true,"findings":[],` + usage + `}`
+			}
+
+			if got := submitted(t, report).Tokens; got != nil {
+				t.Errorf("tokens = %d, want unset", *got)
+			}
+		})
+	}
+}
+
+// A metered run that made no model call used no tokens, which is a measurement and not a gap.
+func TestAMeteredReviewWithNoModelCallUsedZeroTokens(t *testing.T) {
+	r := submitted(t, `{"result":"clean","complete":true,"findings":[],"usage":{"metered":true,"tokens_complete":true,"attempts":[]}}`)
+
+	if r.Tokens == nil || *r.Tokens != 0 {
+		t.Errorf("tokens = %v, want a set zero", r.Tokens)
+	}
+}
+
+func TestAReviewWithNoReportedDurationLeavesItUnsetAndNotZero(t *testing.T) {
+	if got := submitted(t, `{"result":"clean","complete":true,"findings":[]}`).DurationMS; got != nil {
+		t.Errorf("duration = %d, want unset", *got)
+	}
+}
+
+func TestTheSameReviewRetriedWithDifferentUsageIsOneReview(t *testing.T) {
+	a := review("acme/api", t0, finding("a.go", "error"))
+	b := a
+	a.Tokens, a.DurationMS = ptr(100), ptr(int64(1000))
+	b.Tokens, b.DurationMS = ptr(900), ptr(int64(9000))
+
+	ca, err := clean(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cb, err := clean(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ca.ID != cb.ID {
+		t.Errorf("ids differ: a retry that took longer was stored as a second review")
+	}
+}
+
+func TestANegativeTokenOrDurationIsRefused(t *testing.T) {
+	for name, r := range map[string]Review{
+		"tokens":   {Tokens: ptr(-1)},
+		"duration": {DurationMS: ptr(int64(-5))},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r.Repo, r.At, r.Result, r.Complete = "acme/api", t0, "clean", true
+
+			if _, err := clean(r); err == nil {
+				t.Error("a negative measurement was accepted")
+			}
+		})
+	}
+}
+
+func usageStore(t *testing.T) *Store {
+	t.Helper()
+	s := openStore(t)
+	add := func(r Review) {
+		t.Helper()
+		if _, err := s.Add(context.Background(), r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	day := 24 * time.Hour
+	a := review("acme/api", t0.Add(-1*day), finding("a.go", "error"))
+	a.Commit, a.Tokens, a.DurationMS = "c1", ptr(1000), ptr(int64(2000))
+	b := review("acme/api", t0.Add(-1*day), finding("b.go", "nit"))
+	b.Commit, b.Tokens, b.DurationMS = "c2", ptr(500), ptr(int64(4000))
+	c := review("acme/api", t0.Add(-1*day), finding("c.go", "nit"))
+	c.Commit = "c3" // a poster that reports neither
+	d := review("acme/api", t0.Add(-9*day), finding("d.go", "nit"))
+	d.Commit, d.Tokens = "c4", ptr(250)
+	for _, r := range []Review{a, b, c, d} {
+		add(r)
+	}
+	return s
+}
+
+// The totals say how many reviews they cover, so a review that reported nothing is neither a
+// zero in the sum nor a silent hole in the average.
+func TestTheOverviewTotalsCoverOnlyTheReviewsThatReportedThem(t *testing.T) {
+	q := Query{Now: t0, Days: 30}
+
+	o := viewAt(t, usageStore(t), q).Overview(q)
+
+	want := Usage{TokenReviews: 3, Tokens: 1750, DurationReviews: 2, DurationMS: 6000}
+	if o.Reviews != 4 || o.Usage != want {
+		t.Errorf("reviews = %d, usage = %+v, want 4 reviews and %+v", o.Reviews, o.Usage, want)
+	}
+}
+
+func TestAPeriodWhereNoReviewReportedHasNoReviewsCounted(t *testing.T) {
+	s := openStore(t)
+	if _, err := s.Add(context.Background(), review("acme/api", t0.Add(-time.Hour), finding("a.go", "nit"))); err != nil {
+		t.Fatal(err)
+	}
+	q := Query{Now: t0, Days: 30}
+
+	o := viewAt(t, s, q).Overview(q)
+
+	if o.Reviews != 1 || o.Usage != (Usage{}) {
+		t.Errorf("reviews = %d, usage = %+v, want one review and nothing reported", o.Reviews, o.Usage)
+	}
+}
+
+func TestTokensAreCountedPerDayAndFoldedIntoWeeksAndMonths(t *testing.T) {
+	q := Query{Now: t0, Days: 30}
+	v := viewAt(t, usageStore(t), q)
+
+	days := v.Series(q)
+	var tokens, reporting int
+	for _, p := range days {
+		tokens += p.Tokens
+		reporting += p.TokenReviews
+	}
+	if last := days[len(days)-2]; last.Tokens != 1500 || last.TokenReviews != 2 || last.Reviews != 3 {
+		t.Errorf("the day with three reviews = %+v, want 1500 tokens over 2 of 3", last)
+	}
+	if tokens != 1750 || reporting != 3 {
+		t.Errorf("days sum to %d tokens over %d reviews, want 1750 over 3", tokens, reporting)
+	}
+	for _, b := range []Bucket{BucketWeek, BucketMonth} {
+		var folded, over int
+		for _, p := range v.Bucketed(q, b) {
+			folded += p.Tokens
+			over += p.TokenReviews
+		}
+		if folded != tokens || over != reporting {
+			t.Errorf("%s buckets sum to %d tokens over %d reviews, want %d over %d: folding lost some", b, folded, over, tokens, reporting)
+		}
+	}
+}

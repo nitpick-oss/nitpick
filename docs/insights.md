@@ -231,6 +231,26 @@ whole one, so a short bar at either end is not a quiet week. The totals of a wee
 or monthly series equal the totals of the daily one, because it is folded from it.
 Any other `bucket` is a 400.
 
+### What a review cost
+
+A review posted with `-format json` carries `elapsed_ms` (how long the pipeline ran)
+and, in `usage`, the tokens of each model call. The hub keeps two numbers from them:
+`tokens`, the prompt and completion tokens over every call, and `duration_ms`.
+Each is unset when the poster did not report it, and unset is not zero. Tokens are
+kept only when the report says every call was metered, because a sum over some of
+the calls is a lower bound and would read as the review's own. A review stored
+before these were kept, a poster that predates them, a run with no meter and a run
+that failed before the pipeline started all leave them unset. A review that made no
+model call used zero tokens, and that is kept as a zero.
+
+The overview answer carries `usage` with the totals and how many reviews each one
+covers: `token_reviews` and `tokens`, `duration_reviews` and `duration_ms`. Each
+point of the series carries `tokens` and `token_reviews` the same way. The page
+divides `duration_ms` by `duration_reviews` for the average review time and says
+"From 3 of 40 reviews" when a figure covers fewer reviews than the period has. When
+no review reported, it says "Not recorded" and shows no number. Lines reviewed, files
+scanned and comments per pull request are not kept yet.
+
 Every list route (`/v1/reviews`, `/hotspots`, `/findings`, `/repos`) pages, sorts
 and searches the same way and answers in one envelope:
 

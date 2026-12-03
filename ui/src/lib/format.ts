@@ -24,3 +24,18 @@ export function formatRelative(iso: string, now = Date.now()): string {
 }
 
 export const shortCommit = (c?: string) => (c ? c.slice(0, 8) : '')
+
+/** 1,234 as "1.2K", 1,500,000 as "1.5M": a card has room for four characters, not nine. */
+export const formatCompact = (n: number) => compact.format(n)
+const compact = new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 })
+
+/** A length of time from milliseconds: "850 ms", "42 s", "3 min 20 s", "1 h 5 min". */
+export function formatDuration(ms: number): string {
+  if (ms < 1000) return `${Math.round(ms)} ms`
+  const s = Math.round(ms / 1000)
+  if (s < 60) return `${s} s`
+  const m = Math.floor(s / 60)
+  if (m < 60) return s % 60 ? `${m} min ${s % 60} s` : `${m} min`
+  const h = Math.floor(m / 60)
+  return m % 60 ? `${h} h ${m % 60} min` : `${h} h`
+}

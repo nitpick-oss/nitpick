@@ -188,6 +188,40 @@ type Report struct {
 	Withheld json.RawMessage `json:"withheld,omitempty"`
 	// IncompleteReasons is why Complete is false, as `-format json` prints it.
 	IncompleteReasons []IncompleteReason `json:"incomplete_reasons,omitempty"`
+	// Usage and ElapsedMS are what the review cost, as `-format json` prints them. Both are
+	// optional: a poster that predates them sends neither, and the review keeps them unset.
+	Usage     *postedUsage `json:"usage,omitempty"`
+	ElapsedMS *int64       `json:"elapsed_ms,omitempty"`
+}
+
+// postedUsage is the part of the report's usage block this component reads: whether every model
+// call was metered, and the tokens each call used.
+type postedUsage struct {
+	Metered        bool `json:"metered"`
+	TokensComplete bool `json:"tokens_complete"`
+	Attempts       []struct {
+		Usage *struct {
+			PromptTokens     int `json:"prompt_tokens"`
+			CompletionTokens int `json:"completion_tokens"`
+		} `json:"usage"`
+	} `json:"attempts"`
+}
+
+// tokens is the prompt and completion tokens over every call, or nil when they cannot be said:
+// no meter, or a call whose usage was not reported. A partial sum is a lower bound and not the
+// review's tokens, so it is not kept.
+func (u *postedUsage) tokens() *int {
+	if u == nil || !u.Metered || !u.TokensComplete {
+		return nil
+	}
+	n := 0
+	for _, a := range u.Attempts {
+		if a.Usage == nil {
+			return nil
+		}
+		n += a.Usage.PromptTokens + a.Usage.CompletionTokens
+	}
+	return &n
 }
 
 // withheldPosted is one entry of the report's withheld list, as `-format json` prints it:
@@ -219,6 +253,7 @@ func (s Submission) Review(source string) Review {
 		Repo: s.Repo, Ref: s.Ref, Commit: s.Commit, At: s.At,
 		Result: s.Report.Result, Complete: s.Report.Complete, Incomplete: s.Report.IncompleteReasons, Findings: s.Report.Findings,
 		Withheld: len(entries), WithheldFindings: listed, Source: source,
+		Tokens: s.Report.Usage.tokens(), DurationMS: s.Report.ElapsedMS,
 	}
 }
 

@@ -1,0 +1,66 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"testing"
+	"time"
+
+	"github.com/nitpick-oss/nitpick/internal/insights"
+	"github.com/nitpick-oss/nitpick/internal/llm"
+	"github.com/nitpick-oss/nitpick/internal/review"
+	llms "github.com/nocturnium/llm-go-sdk/v6"
+)
+
+// What the reviewer prints is what the hub reads: the report is encoded here and decoded by the
+// hub's own submission type, so a key renamed on either side leaves the review without them.
+func TestTheDurationAndTokensTheReviewerPrintsAreWhatTheHubKeeps(t *testing.T) {
+	report := &review.Report{
+		Elapsed: 4200 * time.Millisecond,
+		ModelCalls: []llm.CallRecord{
+			{Usage: &llms.Usage{PromptTokens: 1000, CompletionTokens: 200}},
+			{Usage: &llms.Usage{PromptTokens: 300, CompletionTokens: 50}},
+		},
+	}
+	var out bytes.Buffer
+	if err := writeJSONReport(&out, resultClean, report); err != nil {
+		t.Fatal(err)
+	}
+	body, err := json.Marshal(map[string]any{"repo": "acme/api", "report": json.RawMessage(out.Bytes())})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var sub insights.Submission
+	if err := json.Unmarshal(body, &sub); err != nil {
+		t.Fatal(err)
+	}
+	kept := sub.Review("ci")
+
+	if kept.DurationMS == nil || *kept.DurationMS != 4200 {
+		t.Errorf("duration = %v, want 4200", kept.DurationMS)
+	}
+	if kept.Tokens == nil || *kept.Tokens != 1550 {
+		t.Errorf("tokens = %v, want 1550", kept.Tokens)
+	}
+}
+
+// A report returned before the pipeline started carries a zero that is not a duration, and a run
+// with no meter carries no tokens. Neither may reach the hub as a measured zero.
+func TestAReportThatNeverRanThePipelineReportsNoDurationAndNoTokens(t *testing.T) {
+	var out bytes.Buffer
+	if err := writeJSONReport(&out, resultError, &review.Report{}); err != nil {
+		t.Fatal(err)
+	}
+	body, _ := json.Marshal(map[string]any{"repo": "acme/api", "report": json.RawMessage(out.Bytes())})
+
+	var sub insights.Submission
+	if err := json.Unmarshal(body, &sub); err != nil {
+		t.Fatal(err)
+	}
+	kept := sub.Review("ci")
+
+	if kept.DurationMS != nil || kept.Tokens != nil {
+		t.Errorf("duration = %v, tokens = %v, want both unset", kept.DurationMS, kept.Tokens)
+	}
+}
