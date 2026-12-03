@@ -60,8 +60,8 @@ func TestAnOutageIsNotCountedAsAnswersOfAnyKind(t *testing.T) {
 
 	_, _, _, got := v.validateCounted(context.Background(), twoClaims(), claimedCode)
 
-	if got != (ExpertAnswers{}) {
-		t.Errorf("answers = %+v, want none: nothing was answered", got)
+	if got != (ExpertAnswers{Considered: 2}) {
+		t.Errorf("answers = %+v, want 2 considered and none answered: nothing was answered", got)
 	}
 }
 
@@ -158,8 +158,8 @@ func TestAFindingWhoseEvidenceDoesNotFitIsNotCountedAsAnswered(t *testing.T) {
 	if model.callCount() != 0 || len(failures) != 0 {
 		t.Fatalf("setup: %d expert calls, failures %+v, want the finding to abstain with no call and no failure", model.callCount(), failures)
 	}
-	if got != (ExpertAnswers{}) {
-		t.Errorf("answers = %+v, want none: no expert was asked", got)
+	if got != (ExpertAnswers{Considered: 1}) {
+		t.Errorf("answers = %+v, want one considered and none answered, unusable or skipped by class: no expert was asked", got)
 	}
 }
 
@@ -180,5 +180,52 @@ func TestTheLineAboutUnusableExpertAnswersIsNeverAnOptionalPart(t *testing.T) {
 	}
 	if carriers[0].optional {
 		t.Error("the line may be left out whole under size pressure")
+	}
+}
+
+// Rule 10 for the stage: a review where validation was on and a finding's class is not validated
+// says so, with the count out of what the stage was handed, and the expert is never called.
+func TestAFindingInAClassNobodyValidatesIsCountedAsNotPutToAnExpert(t *testing.T) {
+	model := &scriptedLLM{fallback: `{"verdict":"confirmed","reason":"it holds"}`}
+	v := newValidator(model, config.Validation{Enabled: true, Classes: []config.Class{"performance"}})
+
+	_, _, _, got := v.validateCounted(context.Background(), twoClaims(), claimedCode)
+
+	if got.Considered != 2 || got.ClassNotValidated != 2 || got.Answered != 0 {
+		t.Errorf("answers = %+v, want 2 considered, 2 in a class not validated, 0 answered", got)
+	}
+	if model.callCount() != 0 {
+		t.Errorf("expert calls = %d, want 0", model.callCount())
+	}
+	line := expertAnswerNotice(&Report{ExpertAnswers: got})
+	if !strings.Contains(line, "2 of 2 findings were not put to an expert") || !strings.Contains(line, "validation.classes") {
+		t.Errorf("notice = %q, want the count and the reason", line)
+	}
+}
+
+func TestAClassThatIsValidatedIsNotCountedAsSkipped(t *testing.T) {
+	v := newValidator(&scriptedLLM{fallback: `{"verdict":"confirmed","reason":"it holds"}`}, config.Validation{Enabled: true})
+
+	_, _, _, got := v.validateCounted(context.Background(), twoClaims(), claimedCode)
+
+	if got.ClassNotValidated != 0 || got.Considered != 2 || got.Answered != 2 {
+		t.Errorf("answers = %+v, want none skipped and 2 answered", got)
+	}
+	if line := expertAnswerNotice(&Report{ExpertAnswers: got}); line != "" {
+		t.Errorf("notice = %q, want nothing when every finding was asked", line)
+	}
+}
+
+// Silence is for a stage that did not run. Off, or on with no findings, is the zero value and
+// prints nothing, which is the difference from a stage that ran and asked nobody.
+func TestAStageThatDidNotRunPrintsNoLineAboutFindingsNotPutToAnExpert(t *testing.T) {
+	off := &Validator{}
+	if _, _, _, got := off.validateCounted(context.Background(), twoClaims(), claimedCode); got != (ExpertAnswers{}) {
+		t.Errorf("a validator with no client counted %+v", got)
+	}
+	engine := newEngine(t, &scriptedLLM{fallback: `{}`}, &stubProvider{diff: engineDiff}, nil)
+	_, _, _, got := engine.validateFindings(context.Background(), twoClaims(), nil)
+	if got != (ExpertAnswers{}) || expertAnswerNotice(&Report{ExpertAnswers: got}) != "" {
+		t.Errorf("validation off: answers = %+v, want the zero value and no line", got)
 	}
 }

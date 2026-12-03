@@ -1445,18 +1445,25 @@ func stageNotice(report *Report) string {
 	return b.String()
 }
 
-// expertAnswerNotice says when domain experts replied in a form this tool could not use.
+// expertAnswerNotice says when domain experts replied in a form this tool could not use, and when
+// the stage ran and put no finding, or only some, to an expert.
 //
 // It is a line and not a failed stage: the findings are kept and marked not settled on their own
 // comments, and one unusable answer is 1 of 1, which a threshold would turn into a failed run.
 // Ungated beside stageNotice for its reason, since review.summary is a setting about prose and a
-// reader who turned it off has not asked to stop being told the check did not decide.
+// reader who turned it off has not asked to stop being told the check did not decide. A review
+// with validation off, or with nothing to validate, has Considered at zero and says nothing, so
+// "checked and decided nothing" is never the same output as "not checked".
 func expertAnswerNotice(report *Report) string {
 	a := report.ExpertAnswers
-	if a.Unusable <= 0 {
-		return ""
+	var b strings.Builder
+	if a.Unusable > 0 {
+		fmt.Fprintf(&b, "\n> %d of %d expert answers could not be used, so those findings are kept and marked not settled.\n", a.Unusable, a.Answered)
 	}
-	return fmt.Sprintf("\n> %d of %d expert answers could not be used, so those findings are kept and marked not settled.\n", a.Unusable, a.Answered)
+	if a.ClassNotValidated > 0 {
+		fmt.Fprintf(&b, "\n> %d of %d findings were not put to an expert: their class is not in validation.classes.\n", a.ClassNotValidated, a.Considered)
+	}
+	return b.String()
 }
 
 // citedNote names the reference entry an expert said decided its verdict.
