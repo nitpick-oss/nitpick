@@ -253,17 +253,23 @@ divides `duration_ms` by `duration_reviews` for the average review time and says
 "From 3 of 40 reviews" when a figure covers fewer reviews than the period has. When
 no review reported, it says "Not recorded" and shows no number.
 
-### What a review read
+### What a review took in
 
-A report also carries `scope`: how many files with text the run read and how many lines
-were added to them. A run reads the diff after incremental narrowing, so a push that
-moved no file has a scope of zero files and zero lines, and that is kept as a zero. A
+A report also carries `scope`: how many files with text were in the diff the run took
+and how many lines were added to them. That is the diff after incremental narrowing and
+before anything is skipped, windowed or fails to read, so a file the run could not read
+still counts. A push that moved no file has a scope of zero files and zero lines, and
+that is kept as a zero. A run that failed after narrowing keeps its scope, so the totals
+include reviews that errored, as the token totals do. The totals measure the work the
+pipeline was handed, not the size of the pull requests: with incremental review on, a
+small re-review adds little. A
 report with no `scope` (a poster that predates it, or a run that failed before it
 narrowed the change) leaves the review's scope unset and not zero. The overview answer
 carries `scope_reviews`, `files` and `lines` in `usage`, and each point of the series
 carries `lines` and `scope_reviews`, read the way the token fields are. Removed lines,
 context lines and binary files are not counted. Comments per pull request are not a
-separate figure: the findings each review published are already in the record.
+separate figure: the findings each review reported are already in the record, which
+counts withheld and truncated ones apart from the ones posted.
 
 Every list route (`/v1/reviews`, `/hotspots`, `/findings`, `/repos`) pages, sorts
 and searches the same way and answers in one envelope:

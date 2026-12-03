@@ -125,7 +125,7 @@ describe('what the reviews cost', () => {
       </MemoryRouter>,
     )
   }
-  const cost = () => screen.getByRole('region', { name: 'What the reviews cost and read' })
+  const cost = () => screen.getByRole('region', { name: 'What the reviews cost and took in' })
 
   it('shows the tokens and the average time when every review reported them', async () => {
     openWith(withUsage({ token_reviews: 12, tokens: 1_500_000, duration_reviews: 12, duration_ms: 12 * 90_000 }))
@@ -145,7 +145,7 @@ describe('what the reviews cost', () => {
     openWith(withUsage({ token_reviews: 0, tokens: 0, duration_reviews: 0, duration_ms: 0, scope_reviews: 0, files: 0, lines: 0 }))
     await screen.findByText('Average review time')
     expect(within(cost()).getAllByText('Not recorded')).toHaveLength(4)
-    expect(screen.getByText('No review in this period reported what it read, so there is nothing to draw.')).toBeInTheDocument()
+    expect(screen.getByText('No review in this period reported a scope, so there is nothing to draw.')).toBeInTheDocument()
     expect(screen.getByText('No review in this period reported its tokens, so there is nothing to draw.')).toBeInTheDocument()
     expect(screen.queryByRole('img', { name: /^Tokens per/ })).not.toBeInTheDocument()
   })
@@ -176,6 +176,6 @@ describe('what the reviews cost', () => {
     await screen.findByText('Average review time')
     expect(within(cost()).getAllByText('Not recorded')).toHaveLength(4)
     expect(screen.getByText('No review in this period reported its tokens, so there is nothing to draw.')).toBeInTheDocument()
-    expect(screen.getByText('No review in this period reported what it read, so there is nothing to draw.')).toBeInTheDocument()
+    expect(screen.getByText('No review in this period reported a scope, so there is nothing to draw.')).toBeInTheDocument()
   })
 })

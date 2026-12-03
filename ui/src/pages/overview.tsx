@@ -107,7 +107,7 @@ export default function Overview() {
         <StatCard label="Repositories" hint="Reviewed in the period" {...stat('repos')} />
         <StatCard label="Files with findings" hint="Distinct, per repository" {...stat('files')} />
       </section>
-      <section aria-label="What the reviews cost and read" className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      <section aria-label="What the reviews cost and took in" className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <UsageCard
           label="Tokens used"
           value={usage && formatCompact(usage.tokens)}
@@ -127,14 +127,14 @@ export default function Overview() {
           value={usage && formatCompact(usage.lines ?? 0)}
           reporting={usage && (usage.scope_reviews ?? 0)}
           reviews={now?.reviews}
-          hint="Lines added to the files each run read"
+          hint="Lines added in the diff each run took"
         />
         <UsageCard
           label="Files scanned"
           value={usage && formatCompact(usage.files ?? 0)}
           reporting={usage && (usage.scope_reviews ?? 0)}
           reviews={now?.reviews}
-          hint="Files with text each run read, summed"
+          hint="Files with text in the diff each run took, summed"
         />
       </section>
       {before?.empty && <p className="text-muted-foreground -mt-2 text-sm">No reviews came before this period, so there is nothing to compare these totals with.</p>}
@@ -175,13 +175,13 @@ export default function Overview() {
       <Card>
         <CardHeader>
           <CardTitle>Lines reviewed per {bucket}</CardTitle>
-          <CardDescription>Added lines in the files each run read. Only reviews that reported what they read are counted.</CardDescription>
+          <CardDescription>Added lines in the diff each run took. Only reviews that reported a scope are counted.</CardDescription>
         </CardHeader>
         <CardContent>
           {!ov.data ? (
             <Skeleton className="h-56 w-full" />
           ) : !(ov.data.overview.usage?.scope_reviews ?? 0) ? (
-            <p className="text-muted-foreground text-sm">No review in this period reported what it read, so there is nothing to draw.</p>
+            <p className="text-muted-foreground text-sm">No review in this period reported a scope, so there is nothing to draw.</p>
           ) : (
             <UsageChart measure="lines" series={ov.data.series} bucket={ov.data.bucket ?? bucket} />
           )}

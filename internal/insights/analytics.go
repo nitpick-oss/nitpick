@@ -176,7 +176,7 @@ type Point struct {
 	// with TokenReviews of zero is a day nobody reported, which is not a day that used none.
 	Tokens       int `json:"tokens"`
 	TokenReviews int `json:"token_reviews"`
-	// Lines is the added lines the point's reviews read, over ScopeReviews of its Reviews: the ones
+	// Lines is the added lines in the diffs the point's reviews took, over ScopeReviews of its Reviews: the ones
 	// that reported a scope, read the way Tokens is.
 	Lines        int `json:"lines"`
 	ScopeReviews int `json:"scope_reviews"`
@@ -332,7 +332,7 @@ type Usage struct {
 	// DurationReviews is how many reviews reported how long they ran, and DurationMS is the sum.
 	DurationReviews int   `json:"duration_reviews"`
 	DurationMS      int64 `json:"duration_ms"`
-	// ScopeReviews is how many reviews reported what they read, and Files and Lines are the sums.
+	// ScopeReviews is how many reviews reported a scope, and Files and Lines are the sums.
 	ScopeReviews int `json:"scope_reviews"`
 	Files        int `json:"files"`
 	Lines        int `json:"lines"`
