@@ -109,7 +109,7 @@ export default function Overview() {
           <CardAction>
             <ToggleGroup value={[bucket]} onValueChange={(v) => v[0] && set({ bucket: v[0] })} variant="outline" size="sm" spacing={0} aria-label="Group the chart by">
               {BUCKETS.map((b) => (
-                <ToggleGroupItem key={b} value={b} className="px-3 capitalize">
+                <ToggleGroupItem key={b} value={b} className="px-3">
                   {b === 'day' ? 'Daily' : b === 'week' ? 'Weekly' : 'Monthly'}
                 </ToggleGroupItem>
               ))}

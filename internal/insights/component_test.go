@@ -447,6 +447,22 @@ func TestTheReviewListLeavesOutAReviewDatedAheadThatEveryAnalyticExcludes(t *tes
 	}
 }
 
+type bucketedOverview struct {
+	Bucket string `json:"bucket"`
+	Series []struct {
+		Days     int `json:"days"`
+		Findings int `json:"findings"`
+	} `json:"series"`
+}
+
+func (o bucketedOverview) findings() int {
+	n := 0
+	for _, p := range o.Series {
+		n += p.Findings
+	}
+	return n
+}
+
 func TestTheOverviewBucketsItsSeriesByTheBucketParameter(t *testing.T) {
 	ts, c := newHub(t)
 	for _, at := range []time.Time{t0, t0.Add(-24 * time.Hour), t0.Add(-8 * 24 * time.Hour)} {
@@ -454,21 +470,9 @@ func TestTheOverviewBucketsItsSeriesByTheBucketParameter(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	read := func(query string) (int, struct {
-		Bucket string `json:"bucket"`
-		Series []struct {
-			Days     int `json:"days"`
-			Findings int `json:"findings"`
-		} `json:"series"`
-	}) {
+	read := func(query string) (int, bucketedOverview) {
 		code, body := do(t, "GET", ts.URL+"/v1/insights/overview?days=14"+query, readSecret, "")
-		var out struct {
-			Bucket string `json:"bucket"`
-			Series []struct {
-				Days     int `json:"days"`
-				Findings int `json:"findings"`
-			} `json:"series"`
-		}
+		var out bucketedOverview
 		_ = json.Unmarshal([]byte(body), &out)
 		return code, out
 	}
@@ -486,26 +490,12 @@ func TestTheOverviewBucketsItsSeriesByTheBucketParameter(t *testing.T) {
 	if monthly.Bucket != "month" || len(monthly.Series) != 2 {
 		t.Errorf("monthly = %s, %d points; want October and November", monthly.Bucket, len(monthly.Series))
 	}
-	for name, s := range map[string]int{"weekly": sumFindings(weekly.Series), "monthly": sumFindings(monthly.Series)} {
-		if s != 3 {
-			t.Errorf("%s holds %d findings, want the 3 that were added", name, s)
+	for name, o := range map[string]bucketedOverview{"weekly": weekly, "monthly": monthly} {
+		if o.findings() != 3 {
+			t.Errorf("%s holds %d findings, want the 3 that were added", name, o.findings())
 		}
 	}
 	if code, _ := read("&bucket=year"); code != http.StatusBadRequest {
 		t.Errorf("an unknown bucket got %d, want 400", code)
 	}
-}
-
-func sumFindings[T ~struct {
-	Days     int `json:"days"`
-	Findings int `json:"findings"`
-}](pts []T) int {
-	n := 0
-	for _, p := range pts {
-		n += struct {
-			Days     int `json:"days"`
-			Findings int `json:"findings"`
-		}(p).Findings
-	}
-	return n
 }
