@@ -784,3 +784,16 @@ func TestStoredIncompleteReasonsAreScrubbedClippedAndBounded(t *testing.T) {
 		t.Errorf("detail is %d bytes, want at most 300", len(first.Detail))
 	}
 }
+
+func TestRewordingWhyAReviewDidNotFinishDoesNotMakeItADifferentReview(t *testing.T) {
+	a := cleaned(t, incomplete(review("acme/api", t0), IncompleteReason{Kind: "stage", Name: "triage", Detail: "timeout"}))
+	b := cleaned(t, incomplete(review("acme/api", t0), IncompleteReason{Kind: "stage", Name: "triage", Detail: "failed"}))
+	none := cleaned(t, incomplete(review("acme/api", t0)))
+	if a.ID != b.ID || a.ID != none.ID {
+		t.Fatalf("ids differ: %s, %s, %s", a.ID, b.ID, none.ID)
+	}
+	other := cleaned(t, incomplete(review("acme/other", t0), IncompleteReason{Kind: "stage", Name: "triage", Detail: "timeout"}))
+	if other.ID == a.ID {
+		t.Fatal("a different repository must be a different review")
+	}
+}

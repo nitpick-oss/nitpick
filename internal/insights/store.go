@@ -520,7 +520,9 @@ func cleanWithheld(in []WithheldFinding) []WithheldFinding {
 // digest identifies a review by what it says, not by when it arrived.
 func digest(r Review) string {
 	c := r
-	c.ID, c.Source = "", ""
+	// Incomplete is left out like Source: a retry of the same review that words a reason
+	// differently, or comes from a client that now sends reasons, is the same review.
+	c.ID, c.Source, c.Incomplete = "", "", nil
 	b, _ := json.Marshal(c)
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
