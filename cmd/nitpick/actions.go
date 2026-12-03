@@ -254,7 +254,7 @@ func fastReviewSkippedFiles(report *review.Report) bool {
 // ordinarySkip is a planner exclusion that leaves no reviewable change unread.
 func ordinarySkip(reason string) bool {
 	switch reason {
-	case bundle.ReasonIgnored, bundle.ReasonGenerated, bundle.ReasonBinary, bundle.ReasonDeleted, bundle.ReasonNoChanges:
+	case bundle.ReasonIgnored, bundle.ReasonGenerated, bundle.ReasonDeleted, bundle.ReasonNoChanges:
 		return true
 	}
 	return false

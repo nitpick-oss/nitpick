@@ -57,8 +57,7 @@ func TestTheIncompleteLogIsEmptyOnlyForAReviewThatFinished(t *testing.T) {
 			t.Fatalf("a finished review that ended as %s printed a cause: %q", result, got)
 		}
 	}
-	// A planner exclusion is not a cause. Without the fast-review guard, a finished review whose
-	// plan skipped a file for the file limit would print "Not reviewed" beside a clean result.
+	// Only a fast review treats a skipped file as unread, so a full review that hit the file limit stays silent.
 	notFast := &review.Report{Plan: &bundle.Plan{Skipped: []bundle.Skip{{Path: "big.go", Reason: bundle.ReasonFileLimit}}}}
 	if got := incompleteLogFor(t, resultClean, notFast); got != "" {
 		t.Fatalf("a finished review that was not a fast review printed a cause: %q", got)
