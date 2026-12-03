@@ -236,6 +236,18 @@ export type Binding = {
 /** What a binding may name: the providers that are configured and the roles some component declares. */
 export type AdminOptions = { providers: string[]; roles: string[]; token_roles: Record<string, string[]> }
 
+/** One server setting as the administrator's page shows it. A secret reference carries no value, only that one is set. */
+export type SettingRow = {
+  key: string
+  kind: 'string' | 'bool' | 'duration' | 'list' | 'url' | 'secret' | 'unknown'
+  source: 'file' | 'database' | 'default' | ''
+  set: boolean
+  secret: boolean
+  overridden: boolean
+  value?: unknown
+  updated_by?: string
+}
+
 /** A provisioned machine credential as the server lists it. It never carries the secret. */
 export type MachineToken = {
   id: number

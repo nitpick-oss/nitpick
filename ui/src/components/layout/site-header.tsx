@@ -16,6 +16,7 @@ const names: Record<string, string> = {
   learnings: 'Learnings',
   notary: 'Notary',
   records: 'Records',
+  settings: 'Settings',
 }
 
 export function SiteHeader() {

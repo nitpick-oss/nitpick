@@ -2,7 +2,7 @@
 // routes answer with (src/lib/types.ts), so a renamed or removed field is a compile
 // error here and not a page that quietly shows nothing.
 import type { Paged } from '../src/lib/api.ts'
-import type { AdminOptions, AuditEvent, Binding, Finding, FindingRow, Hotspot, LearningEntry, LearningsRow, MachineToken, Overview, OverviewTotals, RecordSummary, RecordView, RepoRow, Review, ReviewRow, WithheldFinding } from '../src/lib/types.ts'
+import type { AdminOptions, AuditEvent, Binding, Finding, FindingRow, Hotspot, LearningEntry, LearningsRow, MachineToken, Overview, OverviewTotals, RecordSummary, RecordView, RepoRow, Review, ReviewRow, SettingRow, WithheldFinding } from '../src/lib/types.ts'
 
 export const HOUR = 3_600_000
 export const DAY = 24 * HOUR
@@ -205,7 +205,15 @@ export function build(now: number) {
     target: i % 4 === 0 ? 'github:jdziat' : 'github:user:octocat', outcome: i % 7 === 0 ? 'denied' : 'ok', detail: i % 7 === 0 ? 'no matching rule' : '',
   }))
 
-  return { records, recordView, findings, reviews, reviewView, findingsOf, withheldOf, hotspots, repoRows, learningRows, overview, bindings, tokens, audit, repos, classes }
+  const settings: SettingRow[] = [
+    { key: 'auth.oidc.client_id', kind: 'string', source: 'file', set: true, secret: false, overridden: false, value: 'nitpick-hub' },
+    { key: 'auth.oidc.client_secret', kind: 'secret', source: 'file', set: true, secret: true, overridden: false },
+    { key: 'auth.oidc.issuer', kind: 'url', source: '', set: false, secret: false, overridden: false },
+    { key: 'auth.oidc.scopes', kind: 'list', source: 'database', set: true, secret: false, overridden: true, value: ['openid', 'profile', 'email'], updated_by: 'oidc:alice' },
+    { key: 'auth.trust_forwarded_for', kind: 'bool', source: 'default', set: true, secret: false, overridden: false, value: false },
+    { key: 'session.idle', kind: 'duration', source: 'default', set: true, secret: false, overridden: false, value: '30m' },
+  ]
+  return { records, recordView, settings, findings, reviews, reviewView, findingsOf, withheldOf, hotspots, repoRows, learningRows, overview, bindings, tokens, audit, repos, classes }
 }
 
 export type Fixtures = ReturnType<typeof build>

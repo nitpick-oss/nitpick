@@ -443,7 +443,7 @@ func assemble(ctx context.Context, o *options, log *slog.Logger) (server.Config,
 		for _, p := range providers {
 			ids = append(ids, p.ID())
 		}
-		components = append(components, access.NewComponent(acc, known, ids, roles))
+		components = append(components, access.NewComponent(acc, known, ids, roles).WithSettings(resolved))
 	}
 	return server.Config{
 		ForgeURL:   o.forgeURL,

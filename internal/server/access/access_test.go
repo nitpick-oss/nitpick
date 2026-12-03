@@ -22,6 +22,7 @@ import (
 	"github.com/nitpick-oss/nitpick/internal/database"
 	"github.com/nitpick-oss/nitpick/internal/database/databasetest"
 	"github.com/nitpick-oss/nitpick/internal/server"
+	"github.com/nitpick-oss/nitpick/internal/server/settings"
 )
 
 var bg = context.Background()
@@ -164,6 +165,12 @@ type site struct {
 
 func newSite(t *testing.T) *site {
 	t.Helper()
+	return newSiteWith(t, nil)
+}
+
+// newSiteWith is newSite whose admin component lists the given settings, or none.
+func newSiteWith(t *testing.T, resolved *settings.Resolved) *site {
+	t.Helper()
 	db := databasetest.One(t, models())
 	store := NewStore(db)
 	roles, err := server.NewRoleMap([]server.RoleRule{{Roles: []server.Role{RoleAdmin}, Provider: "fake", Group: "root"}})
@@ -172,6 +179,9 @@ func newSite(t *testing.T) *site {
 	}
 	store.AllowTokens(map[string][]string{"insights": {"write", "read"}})
 	comp := NewComponent(store, []server.Role{RoleAdmin, "read", "write"}, []string{"fake"}, roles)
+	if resolved != nil {
+		comp.WithSettings(*resolved)
+	}
 	srv, err := server.New(server.Config{
 		DB: db, Components: []server.Component{comp}, Providers: []server.Provider{fakeProvider{}}, Roles: roles,
 		Rules: store, Audit: store,

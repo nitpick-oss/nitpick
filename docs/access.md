@@ -107,6 +107,7 @@ CSRF token, as any change from the web app does.
 | `POST /v1/admin/tokens` | Makes one and returns its secret, once. |
 | `DELETE /v1/admin/tokens/{id}` | Revokes one. |
 | `GET /v1/admin/audit` | Reads the audit trail. See below. |
+| `GET /v1/admin/settings` | Lists every setting the server is running with: its value, and whether the file, the database or the default set it. A secret reference is listed as set and its value is not sent, so the page cannot show where the secret lives. It answers 404 on a server started without settings. Read only: change a setting in the configuration file. |
 
 The roles of one request are written one at a time. If the request fails part way, the
 roles already written stay. Send the same request again to complete the set: a binding

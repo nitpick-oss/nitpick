@@ -221,6 +221,7 @@ export function createMock(now = Date.now()) {
 
       if (p === '/v1/admin/bindings') return ok({ bindings })
       if (p === '/v1/admin/tokens') return ok({ tokens })
+      if (p === '/v1/admin/settings') return ok({ settings: f.settings, unknown_stored: [] })
       if (p === '/v1/admin/options') return ok(adminOptions satisfies AdminOptions)
       if (p === '/v1/admin/effective') {
         const effective: Effective = { provider: q.get('provider') ?? '', subject: q.get('subject') ?? '', groups: q.getAll('group'), roles: ['insights'] }
