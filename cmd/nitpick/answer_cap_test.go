@@ -109,13 +109,43 @@ func TestNoCapMeansNoCountingAndNoStop(t *testing.T) {
 	}
 }
 
-func TestACountThatFailsDoesNotStopTheAnswer(t *testing.T) {
+// Every kind that spends model credit stops when the count is unavailable, because the cap exists
+// to bound that spend and a count that cannot be read cannot show it is not already exceeded.
+func TestACountThatFailsStopsEveryKindThatCallsAModel(t *testing.T) {
+	for _, kind := range []converse.Kind{converse.KindReview, converse.KindRestartReview, converse.KindAsk,
+		converse.KindFix, converse.KindImprove, converse.KindLearn, converse.KindReply} {
+		f := &capFake{countErr: errors.New("forge down")}
+
+		stop, err := capCheck(t, f, 3, kind, true)
+
+		if err != nil || !stop || len(f.replies) != 0 {
+			t.Errorf("%s: stop=%v err=%v replies=%q, want a stop with nothing posted", kind, stop, err, f.replies)
+		}
+	}
+}
+
+// A resolve and an accept call no model, so an unreadable count costs nothing they could overspend
+// and a person who typed one still gets the outcome.
+func TestACountThatFailsDoesNotStopAKindThatCallsNoModel(t *testing.T) {
+	for _, kind := range []converse.Kind{converse.KindResolve, converse.KindAcceptLearning} {
+		f := &capFake{countErr: errors.New("forge down")}
+
+		stop, err := capCheck(t, f, 3, kind, true)
+
+		if err != nil || stop || len(f.replies) != 0 {
+			t.Errorf("%s: stop=%v err=%v replies=%q, want to carry on", kind, stop, err, f.replies)
+		}
+	}
+}
+
+// With no cap set nothing is counted, so a failing count is never reached and nothing stops.
+func TestNoCapMeansAFailingCountIsNeverReached(t *testing.T) {
 	f := &capFake{countErr: errors.New("forge down")}
 
-	stop, err := capCheck(t, f, 3, converse.KindAcceptLearning, true)
+	stop, err := capCheck(t, f, 0, converse.KindAsk, true)
 
-	if err != nil || stop || len(f.replies) != 0 {
-		t.Errorf("stop=%v err=%v replies=%q, want to carry on when the count is unavailable", stop, err, f.replies)
+	if err != nil || stop || f.counted != 0 {
+		t.Errorf("stop=%v err=%v counted=%d, want no count and no stop", stop, err, f.counted)
 	}
 }
 

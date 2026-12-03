@@ -76,13 +76,17 @@ func enforceAnswerCap(ctx context.Context, gh capForge, policy *config.Config, r
 	}
 	answered, err := gh.CountAnswers(ctx, ref)
 	switch {
-	case err != nil:
-		// Not fatal, and not a silent pass either: the cap exists to bound
-		// spending, so a run that cannot count what it has already answered
-		// says so rather than answering anyway without mentioning it.
-		log.Warn("could not count prior answers, so the per-pull-request cap "+
-			"is not being enforced on this comment", "error", err, "cap", cap)
+	case err != nil && !callsAModel(kind):
+		log.Warn("could not count prior answers; this comment calls no model, so it carries on",
+			"error", err, "cap", cap, "kind", kind)
 		return false, nil
+	case err != nil:
+		// The cap exists to bound model spend, and a count that cannot be read cannot show the cap
+		// is unspent, so a kind that calls a model stops. Silent, like a spent cap: a notice here
+		// would itself be an answer nobody counted.
+		log.Warn("could not count prior answers, so this comment is not answered",
+			"error", err, "cap", cap, "kind", kind)
+		return true, nil
 	case answered < cap:
 		return false, nil
 	}
@@ -92,6 +96,13 @@ func enforceAnswerCap(ctx context.Context, gh capForge, policy *config.Config, r
 		return true, gh.ReplyToReviewComment(ctx, ref, ev.RootID, notice)
 	}
 	return true, nil
+}
+
+// callsAModel is whether answering this kind spends model credit. Resolve and accept-learning
+// change the forge and nothing else, which is why a cap that bounds spend does not need to stop
+// them when it cannot be read.
+func callsAModel(kind converse.Kind) bool {
+	return kind != converse.KindResolve && kind != converse.KindAcceptLearning
 }
 
 func runRespond(ctx context.Context, args []string) error {

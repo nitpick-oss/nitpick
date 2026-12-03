@@ -683,8 +683,9 @@ automation inside the set in a loop. The count comes from the answers already
 posted on the pull request, so it survives a re-run and needs nothing
 persisted. Answers carry their own marker, so published findings and the
 summary do not count against it: a review that posted five findings would
-otherwise exhaust a cap of five and refuse the first question anybody asked. Where the count cannot be read, the run says the cap is not being
-enforced rather than answering as though it were.
+otherwise exhaust a cap of five and refuse the first question anybody asked. Where the count cannot be read, a comment that calls a model
+(a question, a review, a fix, an improve, a learn, a reply) is not answered and the log says why, because a cap that bounds spend cannot be assumed unspent. A resolve or an accept
+calls no model and carries on.
 
 ### The workflow should gate too
 
