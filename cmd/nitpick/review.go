@@ -439,6 +439,7 @@ func reviewWithScope(ctx context.Context, name string, args []string, scope func
 	printPolicy(report)
 	printLinters(report)
 	printOverruled(report)
+	printIncomplete(os.Stderr, report)
 
 	failGate := gate(report, f.failOn, cfg)
 	result := classify(report, failGate, f.allowDegradedTriage)
@@ -678,6 +679,28 @@ func printLinters(report *review.Report) {
 
 	for _, s := range report.Linters {
 		fmt.Fprintf(os.Stderr, "Analyzer %s %s: %s.\n", s.Linter, s.Outcome, s.State)
+	}
+}
+
+// printIncomplete names what made a review incomplete, so the error that ends the run has its
+// cause in the same log. exitFor says only that the review did not complete, and the stage list
+// otherwise reaches the pull request comment and the job summary but not the output a failed run
+// is read from. The three causes are the ones PipelineComplete counts: a file that was not read,
+// a stage that failed, and practices evidence that is incomplete, which Problems lists.
+func printIncomplete(w io.Writer, report *review.Report) {
+	if report.PipelineComplete() {
+		return
+	}
+	if len(report.Incomplete) > 0 {
+		_, _ = fmt.Fprintf(w, "Not reviewed (a batch failed): %s.\n", strings.Join(report.Incomplete, ", "))
+	}
+	for _, st := range report.Stages {
+		_, _ = fmt.Fprintf(w, "Stage did not complete: %s (%s).\n", st.Stage, st.Reason)
+	}
+	if report.Practices != nil && report.Practices.ExitCode() == 2 {
+		for _, problem := range report.Practices.Problems() {
+			_, _ = fmt.Fprintf(w, "Practices evidence incomplete: %s.\n", problem)
+		}
 	}
 }
 
