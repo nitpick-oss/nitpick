@@ -3509,3 +3509,39 @@ noise arm was a copy. It now runs under its own sample, and a test fails if it d
 The instrument favoured the author in that first run, and this one reads in the direction the
 change was argued for, so it is worth replicating before it is relied on: a second model, and
 the named arm without the engine's sentence.
+
+## What people did on the reviewer's findings after merge (2026-12-02)
+
+Automatic learning needs signals that no one has to type (#387). `nitpick learn signals` reads
+the review threads of recent merged pull requests and counts, per file and class, resolutions
+by a person with write permission who is neither the pull request's author nor the reviewer.
+It was run read-only on this repository's last 60 merged pull requests, as the reviewer
+(`nitpick-review[bot]`):
+
+| Threads | Count |
+|---|---|
+| read | 278 |
+| followed by a change to the line (counted as fixed) | 116 |
+| resolved by the pull request's author or by the reviewer | 111 |
+| unresolved | 51 |
+| resolved by a writer who is neither | 0 |
+
+All 278 were recognised as the reviewer's, because a thread counts only when the reviewer wrote
+its first comment and the comment carries its fingerprint. The forge named a resolver on every
+resolved thread. Of the 44 file and class pairs, 44 have a fixed thread and none has a
+qualifying resolution.
+
+The reason is the repository, and it is the design working. Exactly one account here has push
+access and it opens every pull request, so there is never a second person to resolve a thread.
+The floor proposed for learning an exception, three distinct writers other than the author over
+four pull requests, can never be met on a repository like this one, and a small self-hosted
+repository will often look the same. Whether a lone maintainer resolving their own findings
+should count is not a measurement question: the author resolving their own thread is also what a
+change would do to hide a finding from the next review, so counting it is a trust decision for
+the owner.
+
+Not measured: fork pull requests. This repository has none, so whether the forge withholds the
+resolver's identity on a fork is still unknown, and a floor on distinct people depends on it.
+One of the 60 pull requests had more threads than one page and its later threads were not read.
+Whether a change to the line fixed the finding, or only moved it, is the forge's own statement
+that the line changed, not a judgement that the finding was right.

@@ -94,6 +94,28 @@ that holds it is merged.
 | `-repository` | Owner/repository the entries must be bound to. Required. |
 | `-manifest` | Manifest file to read. |
 
+### `learn signals`
+
+```sh
+NITPICK_BOT_LOGIN=nitpick-review[bot] nitpick learn signals -repository acme/service
+```
+
+Print what people did on this reviewer's findings across recent merged pull requests, as
+JSON: per file and class, how many threads were resolved by someone with write permission who
+is neither the pull request's author nor the reviewer, how many distinct people and pull
+requests that came from, and how many threads were followed by a change to the line. Every
+thread that did not count is counted under the rule that excluded it, and `reason` says why
+the result is what it is, so zero qualifying signals is told apart from nothing having been
+read, a rate limit and a refused credential. It reads the forge and writes nothing, and it
+prints no login and no comment text. Run it from a default-branch or scheduled job, not a
+pull request job. It needs a credential that can read pull requests and
+`NITPICK_BOT_LOGIN`, the login the reviewer posts as.
+
+| Flag | Meaning |
+| --- | --- |
+| `-repository` | Owner/repository to read. Required. |
+| `-last` | How many recently merged pull requests to read, at most 100. |
+
 ## `review`
 
 ```sh
