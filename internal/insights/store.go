@@ -113,6 +113,8 @@ type Review struct {
 	DurationMS *int64 `json:"duration_ms,omitempty"`
 	// Scope is how many files and added lines the run read, and is nil on the same terms.
 	Scope *Scope `json:"scope,omitempty"`
+	// Learnings is nil when the run reported no overlay, which differs from an overlay of no entries.
+	Learnings *Learnings `json:"learnings,omitempty"`
 	// Truncated is how many findings past MaxFindings were dropped.
 	Truncated int `json:"truncated,omitempty"`
 	// Withheld is how many findings were dropped before posting, and WithheldListed is
@@ -128,6 +130,34 @@ type Review struct {
 	// are read only by the page of one review.
 	WithheldFindings []WithheldFinding `json:"-"`
 }
+
+// Learnings is the repository's accepted learnings as one run held them, without their bodies.
+// Entries is cut at MaxLearningEntries and Total keeps the real count.
+type Learnings struct {
+	State      string          `json:"state"`
+	Revision   string          `json:"revision,omitempty"`
+	Digest     string          `json:"digest,omitempty"`
+	Applicable int             `json:"applicable"`
+	Retrieved  int             `json:"retrieved"`
+	Total      int             `json:"total"`
+	Entries    []LearningEntry `json:"entries"`
+}
+
+// LearningEntry is one entry as a page shows it.
+type LearningEntry struct {
+	ID             string   `json:"id"`
+	Title          string   `json:"title"`
+	Classes        []string `json:"classes,omitempty"`
+	Languages      []string `json:"languages,omitempty"`
+	Paths          []string `json:"paths,omitempty"`
+	Classification string   `json:"classification,omitempty"`
+	SourceURL      string   `json:"source_url,omitempty"`
+	ApprovedBy     string   `json:"approved_by,omitempty"`
+	ContentHash    string   `json:"content_hash,omitempty"`
+}
+
+// MaxLearningEntries bounds the entries kept with a review, and matches what the reviewer names.
+const MaxLearningEntries = 100
 
 // Scope is how much of a change a run read: the files that carry text and the lines added to them.
 type Scope struct {
@@ -476,6 +506,11 @@ func clean(r Review) (Review, error) {
 	if (r.Tokens != nil && *r.Tokens < 0) || (r.DurationMS != nil && *r.DurationMS < 0) || (r.Scope != nil && (r.Scope.Files < 0 || r.Scope.Lines < 0)) {
 		return Review{}, invalid("tokens, duration_ms and scope must not be negative")
 	}
+	learnings, err := cleanLearnings(r.Learnings)
+	if err != nil {
+		return Review{}, err
+	}
+	r.Learnings = learnings
 	r.WithheldListed = len(r.WithheldFindings)
 	// A review built by hand may list findings and leave the count at zero. The table shows
 	// the count, so it must never be less than the list.
@@ -487,6 +522,41 @@ func clean(r Review) (Review, error) {
 		r.At = time.Now().UTC()
 	}
 	return r, nil
+}
+
+// cleanLearnings refuses a negative count and cuts the entries to the cap. Total is never less than
+// the entries kept.
+func cleanLearnings(in *Learnings) (*Learnings, error) {
+	if in == nil {
+		return nil, nil
+	}
+	if in.Applicable < 0 || in.Retrieved < 0 || in.Total < 0 {
+		return nil, invalid("learnings counts must not be negative")
+	}
+	out := *in
+	out.State, out.Revision, out.Digest = limit(in.State, 80), limit(in.Revision, 100), limit(in.Digest, 100)
+	// No list stays nil: it is not an empty overlay.
+	if in.Entries != nil {
+		out.Entries = make([]LearningEntry, 0, min(len(in.Entries), MaxLearningEntries))
+	}
+	for _, e := range in.Entries[:min(len(in.Entries), MaxLearningEntries)] {
+		e.ID, e.Title = limit(e.ID, 100), redact.Secrets(limit(e.Title, 300))
+		e.Classification, e.ApprovedBy, e.ContentHash = limit(e.Classification, 60), limit(e.ApprovedBy, 100), limit(e.ContentHash, 100)
+		e.SourceURL = limit(e.SourceURL, 500)
+		e.Classes, e.Languages, e.Paths = limitList(e.Classes, 60, 20), limitList(e.Languages, 40, 20), limitList(e.Paths, maxPath, 20)
+		out.Entries = append(out.Entries, e)
+	}
+	out.Total = max(out.Total, len(out.Entries))
+	return &out, nil
+}
+
+// limitList keeps the first n strings, each cut to size.
+func limitList(in []string, size, n int) []string {
+	out := make([]string, 0, min(len(in), n))
+	for _, s := range in[:min(len(in), n)] {
+		out = append(out, limit(s, size))
+	}
+	return out
 }
 
 // cleanFinding checks one finding and returns it in the form that is stored.
@@ -540,7 +610,7 @@ func digest(r Review) string {
 	// differently, or comes from a client that now sends reasons, is the same review.
 	// Usage differs between two runs of one review, and a retry that took a second longer must not
 	// be stored twice.
-	c.ID, c.Source, c.Incomplete, c.Tokens, c.DurationMS, c.Scope = "", "", nil, nil, nil, nil
+	c.ID, c.Source, c.Incomplete, c.Tokens, c.DurationMS, c.Scope, c.Learnings = "", "", nil, nil, nil, nil, nil
 	b, _ := json.Marshal(c)
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])

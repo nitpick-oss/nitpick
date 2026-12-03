@@ -281,6 +281,24 @@ category is counted under the empty label, and the page shows it as uncategorise
 window with no findings answers `[]`, and a server that predates the field sends no
 `by_category`, which the page reads as no breakdown and not as no findings.
 
+### What a repository's learnings were
+
+A report carries `learnings`: the state of the repository's accepted learnings for the run
+(`state`, `revision`, `digest`), how many applied to the change and how many reached the
+prompt, and the entries the overlay held. Each entry is named by id, title, the classes,
+languages and paths it covers, its classification, source URL, approver and content hash.
+The body is not sent: it stays in the repository, the prompt's only source. A report names at
+most 100 entries and `total` says how many the overlay held, so a long overlay is not read as a
+short one.
+
+`GET /v1/insights/learnings` lists, for each repository with a review in the period that
+reported its overlay, the overlay of the newest such review, with the same paging, search and
+`repo` filter as the other lists. A repository whose reviews reported none is absent. That is not
+the same as an overlay of no entries: a run with learnings off reports no overlay, a run whose
+overlay holds nothing reports `entries: []`, and a report from a reviewer that predates the list
+has no `entries`, which the hub keeps as no list. This is what the run used and not a store the
+reviewer reads: the repository's file is still the source.
+
 Every list route (`/v1/reviews`, `/hotspots`, `/findings`, `/repos`) pages, sorts
 and searches the same way and answers in one envelope:
 

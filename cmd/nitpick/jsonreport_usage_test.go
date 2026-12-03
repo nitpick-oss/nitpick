@@ -92,3 +92,35 @@ func TestTheScopeTheReviewerPrintsIsWhatTheHubKeeps(t *testing.T) {
 		t.Errorf("a report that never narrowed the change = %+v, want unset", *got)
 	}
 }
+
+// The overlay the reviewer prints is what the hub keeps, and a run with the overlay off, which the
+// reviewer still prints a block for, is kept as no overlay and not as an empty one.
+func TestTheOverlayTheReviewerPrintsIsWhatTheHubKeeps(t *testing.T) {
+	keep := func(report *review.Report) *insights.Learnings {
+		t.Helper()
+		var out bytes.Buffer
+		if err := writeJSONReport(&out, resultClean, report); err != nil {
+			t.Fatal(err)
+		}
+		body, _ := json.Marshal(map[string]any{"repo": "acme/api", "report": json.RawMessage(out.Bytes())})
+		var sub insights.Submission
+		if err := json.Unmarshal(body, &sub); err != nil {
+			t.Fatal(err)
+		}
+		return sub.Review("ci").Learnings
+	}
+
+	got := keep(&review.Report{Learnings: review.LearningsStatus{
+		State: "retrieved", Revision: "base1", Applicable: 2, Retrieved: 1, Total: 2,
+		Entries: []review.LearningRef{{ID: "context", Title: "Handler context", ApprovedBy: "operator", SourceURL: "https://example.test/1"}, {ID: "second", Title: "Second"}},
+	}})
+	if got == nil || got.State != "retrieved" || got.Total != 2 || len(got.Entries) != 2 || got.Entries[0].ApprovedBy != "operator" || got.Entries[0].SourceURL != "https://example.test/1" {
+		t.Errorf("overlay = %+v, want the run's two entries with their approver and source", got)
+	}
+	if off := keep(&review.Report{Learnings: review.LearningsStatus{State: "disabled"}}); off != nil {
+		t.Errorf("a run with the overlay off kept %+v, want none", off)
+	}
+	if none := keep(&review.Report{}); none != nil {
+		t.Errorf("a report with no overlay kept %+v, want none", none)
+	}
+}

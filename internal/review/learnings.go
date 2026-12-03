@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"github.com/nitpick-oss/nitpick/internal/bundle"
+	"github.com/nitpick-oss/nitpick/internal/config"
 	"github.com/nitpick-oss/nitpick/internal/learnings"
 	"github.com/nitpick-oss/nitpick/internal/vcs"
 )
@@ -22,6 +23,39 @@ type LearningsStatus struct {
 	Digest     string `json:"digest,omitempty"`
 	Applicable int    `json:"applicable"`
 	Retrieved  int    `json:"retrieved"`
+	// Entries names what the overlay held when the run began, so a page can list it without the
+	// repository. Total is how many the overlay held: Entries stops at MaxLearningRefs, and the
+	// bodies stay in the repository, where they are the prompt's only source.
+	// An overlay of no entries prints [] and a run with none loaded prints null, so a reader can
+	// tell an empty overlay from a report that predates the list.
+	Entries []LearningRef `json:"entries"`
+	Total   int           `json:"total"`
+}
+
+// MaxLearningRefs bounds how many entries a report names.
+const MaxLearningRefs = 100
+
+// LearningRef is one overlay entry as a page shows it: what it says it is about and who vouched
+// for it, and not its body.
+type LearningRef struct {
+	ID             string         `json:"id"`
+	Title          string         `json:"title"`
+	Classes        []config.Class `json:"classes,omitempty"`
+	Languages      []string       `json:"languages,omitempty"`
+	Paths          []string       `json:"paths,omitempty"`
+	Classification string         `json:"classification,omitempty"`
+	SourceURL      string         `json:"source_url,omitempty"`
+	ApprovedBy     string         `json:"approved_by,omitempty"`
+	ContentHash    string         `json:"content_hash,omitempty"`
+}
+
+func learningRefs(entries []learnings.Entry) []LearningRef {
+	out := make([]LearningRef, 0, min(len(entries), MaxLearningRefs))
+	for _, e := range entries[:min(len(entries), MaxLearningRefs)] {
+		out = append(out, LearningRef{ID: e.ID, Title: e.Title, Classes: e.Classes, Languages: e.Languages, Paths: e.Paths,
+			Classification: e.Classification, SourceURL: e.SourceURL, ApprovedBy: e.ApprovedBy, ContentHash: e.ContentHash})
+	}
+	return out
 }
 
 type learningsRun struct {
@@ -71,6 +105,8 @@ func (e *Engine) loadLearnings(ctx context.Context, ref vcs.Ref, pr *vcs.PullReq
 	if overlay != nil {
 		e.learnings.status.Revision = overlay.Revision
 		e.learnings.status.Digest = overlay.Digest
+		held := overlay.Entries()
+		e.learnings.status.Entries, e.learnings.status.Total = learningRefs(held), len(held)
 	}
 	return nil
 }

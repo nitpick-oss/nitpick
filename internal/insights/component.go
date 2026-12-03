@@ -113,6 +113,7 @@ func (c *Component) Routes() []server.Route {
 		{Pattern: "GET /v1/insights/overview", Handler: h(c.overview)},
 		{Pattern: "GET /v1/insights/hotspots", Handler: h(c.hotspots)},
 		{Pattern: "GET /v1/insights/repos", Handler: h(c.repos)},
+		{Pattern: "GET /v1/insights/learnings", Handler: h(c.learnings)},
 		{Pattern: "GET /v1/insights/facets", Handler: h(c.facets)},
 		{Pattern: "GET /v1/insights/findings", Handler: h(c.findings)},
 		{Pattern: "/mcp/", Handler: c.mcpHandler()},
@@ -194,6 +195,18 @@ type Report struct {
 	ElapsedMS *int64       `json:"elapsed_ms,omitempty"`
 	// Scope is how many files and added lines the run read, as `-format json` prints it.
 	Scope *Scope `json:"scope,omitempty"`
+	// Learnings is the overlay the run held, as `-format json` prints it. A report with none leaves
+	// the review's unset.
+	Learnings *Learnings `json:"learnings,omitempty"`
+}
+
+// postedLearnings is the overlay the run reported, or nil when it reported none. A run with the
+// overlay switched off prints a block with no state, and that is not an overlay of no entries.
+func (r Report) postedLearnings() *Learnings {
+	if r.Learnings == nil || r.Learnings.State == "" || r.Learnings.State == "disabled" {
+		return nil
+	}
+	return r.Learnings
 }
 
 // postedUsage is the part of the report's usage block this component reads: whether every model
@@ -255,7 +268,7 @@ func (s Submission) Review(source string) Review {
 		Repo: s.Repo, Ref: s.Ref, Commit: s.Commit, At: s.At,
 		Result: s.Report.Result, Complete: s.Report.Complete, Incomplete: s.Report.IncompleteReasons, Findings: s.Report.Findings,
 		Withheld: len(entries), WithheldFindings: listed, Source: source,
-		Tokens: s.Report.Usage.tokens(), DurationMS: s.Report.ElapsedMS, Scope: s.Report.Scope,
+		Tokens: s.Report.Usage.tokens(), DurationMS: s.Report.ElapsedMS, Scope: s.Report.Scope, Learnings: s.Report.postedLearnings(),
 	}
 }
 
@@ -557,6 +570,33 @@ func (c *Component) repos(w http.ResponseWriter, r *http.Request) {
 		"findings": func(a, b RepoRow) int { return a.Findings - b.Findings },
 		"errors":   func(a, b RepoRow) int { return a.Errors - b.Errors },
 		"last":     func(a, b RepoRow) int { return a.Last.Compare(b.Last) },
+	})
+	writeJSON(w, http.StatusOK, paginate(rows, p))
+}
+
+var learningSorts = sortSpec{allowed: []string{"repo", "at", "entries"}, def: "repo"}
+
+// learnings answers the overlay each repository's newest review held, paged and searched like the
+// other lists.
+func (c *Component) learnings(w http.ResponseWriter, r *http.Request) {
+	q, p, ok := c.listRequest(w, r, learningSorts)
+	if !ok {
+		return
+	}
+	v, ok := c.view(w, r, q)
+	if !ok {
+		return
+	}
+	var rows []LearningsRow
+	for _, row := range v.LearningsByRepo(q) {
+		if contains(p.Q, row.Repo) {
+			rows = append(rows, row)
+		}
+	}
+	sortRows(rows, p, map[string]func(a, b LearningsRow) int{
+		"repo":    func(a, b LearningsRow) int { return strings.Compare(a.Repo, b.Repo) },
+		"at":      func(a, b LearningsRow) int { return a.At.Compare(b.At) },
+		"entries": func(a, b LearningsRow) int { return a.Learnings.Total - b.Learnings.Total },
 	})
 	writeJSON(w, http.StatusOK, paginate(rows, p))
 }
