@@ -7,8 +7,8 @@ import { hotspotColumns, reviewColumns, sparkScale } from '@/components/columns'
 import { useScope } from '@/components/layout/insights-controls'
 import { PageHeader } from '@/components/page-header'
 import { StatCard } from '@/components/stat-card'
-import { TokensChart } from '@/components/tokens-chart'
 import { UsageCard } from '@/components/usage-card'
+import { UsageChart } from '@/components/usage-chart'
 import { EmptyState, ErrorState } from '@/components/state'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { LinkButton } from '@/components/ui/button'
@@ -26,7 +26,7 @@ import type { Bucket, Hotspot, Overview as OverviewData, ReviewRow, Usage } from
 const BUCKETS: Bucket[] = ['day', 'week', 'month']
 
 /** What a server that predates the usage fields is read as saying: no review reported. */
-const NO_USAGE: Usage = { token_reviews: 0, tokens: 0, duration_reviews: 0, duration_ms: 0 }
+const NO_USAGE: Usage = { token_reviews: 0, tokens: 0, duration_reviews: 0, duration_ms: 0, scope_reviews: 0, files: 0, lines: 0 }
 
 const SEV_COLOR: Record<string, string> = { critical: 'text-sev-critical-solid', error: 'text-sev-error-solid', warning: 'text-sev-warning-solid', info: 'text-sev-info-solid', nit: 'text-sev-nit-solid' }
 
@@ -107,7 +107,7 @@ export default function Overview() {
         <StatCard label="Repositories" hint="Reviewed in the period" {...stat('repos')} />
         <StatCard label="Files with findings" hint="Distinct, per repository" {...stat('files')} />
       </section>
-      <section aria-label="Cost of the reviews" className="grid gap-4 sm:grid-cols-2">
+      <section aria-label="What the reviews cost and read" className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <UsageCard
           label="Tokens used"
           value={usage && formatCompact(usage.tokens)}
@@ -121,6 +121,20 @@ export default function Overview() {
           reporting={usage?.duration_reviews}
           reviews={now?.reviews}
           hint="Pipeline time, without queueing"
+        />
+        <UsageCard
+          label="Lines reviewed"
+          value={usage && formatCompact(usage.lines ?? 0)}
+          reporting={usage && (usage.scope_reviews ?? 0)}
+          reviews={now?.reviews}
+          hint="Lines added to the files each run read"
+        />
+        <UsageCard
+          label="Files scanned"
+          value={usage && formatCompact(usage.files ?? 0)}
+          reporting={usage && (usage.scope_reviews ?? 0)}
+          reviews={now?.reviews}
+          hint="Files with text each run read, summed"
         />
       </section>
       {before?.empty && <p className="text-muted-foreground -mt-2 text-sm">No reviews came before this period, so there is nothing to compare these totals with.</p>}
@@ -153,7 +167,23 @@ export default function Overview() {
           ) : (ov.data.overview.usage ?? NO_USAGE).token_reviews === 0 ? (
             <p className="text-muted-foreground text-sm">No review in this period reported its tokens, so there is nothing to draw.</p>
           ) : (
-            <TokensChart series={ov.data.series} bucket={ov.data.bucket ?? bucket} />
+            <UsageChart measure="tokens" series={ov.data.series} bucket={ov.data.bucket ?? bucket} />
+          )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Lines reviewed per {bucket}</CardTitle>
+          <CardDescription>Added lines in the files each run read. Only reviews that reported what they read are counted.</CardDescription>
+        </CardHeader>
+        <CardContent>
+          {!ov.data ? (
+            <Skeleton className="h-56 w-full" />
+          ) : !(ov.data.overview.usage?.scope_reviews ?? 0) ? (
+            <p className="text-muted-foreground text-sm">No review in this period reported what it read, so there is nothing to draw.</p>
+          ) : (
+            <UsageChart measure="lines" series={ov.data.series} bucket={ov.data.bucket ?? bucket} />
           )}
         </CardContent>
       </Card>

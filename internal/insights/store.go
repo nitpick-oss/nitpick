@@ -111,6 +111,8 @@ type Review struct {
 	// nothing.
 	Tokens     *int   `json:"tokens,omitempty"`
 	DurationMS *int64 `json:"duration_ms,omitempty"`
+	// Scope is how many files and added lines the run read, and is nil on the same terms.
+	Scope *Scope `json:"scope,omitempty"`
 	// Truncated is how many findings past MaxFindings were dropped.
 	Truncated int `json:"truncated,omitempty"`
 	// Withheld is how many findings were dropped before posting, and WithheldListed is
@@ -125,6 +127,12 @@ type Review struct {
 	// Every page that lists reviews decodes the body of each one in its window, and these
 	// are read only by the page of one review.
 	WithheldFindings []WithheldFinding `json:"-"`
+}
+
+// Scope is how much of a change a run read: the files that carry text and the lines added to them.
+type Scope struct {
+	Files int `json:"files"`
+	Lines int `json:"lines"`
 }
 
 // IncompleteReason is one cause of an incomplete review: a file not read, a stage that failed,
@@ -465,8 +473,8 @@ func clean(r Review) (Review, error) {
 	r.Findings = out
 	r.WithheldFindings = cleanWithheld(r.WithheldFindings)
 	r.Incomplete = cleanIncomplete(r.Incomplete, r.Complete)
-	if (r.Tokens != nil && *r.Tokens < 0) || (r.DurationMS != nil && *r.DurationMS < 0) {
-		return Review{}, invalid("tokens and duration_ms must not be negative")
+	if (r.Tokens != nil && *r.Tokens < 0) || (r.DurationMS != nil && *r.DurationMS < 0) || (r.Scope != nil && (r.Scope.Files < 0 || r.Scope.Lines < 0)) {
+		return Review{}, invalid("tokens, duration_ms and scope must not be negative")
 	}
 	r.WithheldListed = len(r.WithheldFindings)
 	// A review built by hand may list findings and leave the count at zero. The table shows
@@ -532,7 +540,7 @@ func digest(r Review) string {
 	// differently, or comes from a client that now sends reasons, is the same review.
 	// Usage differs between two runs of one review, and a retry that took a second longer must not
 	// be stored twice.
-	c.ID, c.Source, c.Incomplete, c.Tokens, c.DurationMS = "", "", nil, nil, nil
+	c.ID, c.Source, c.Incomplete, c.Tokens, c.DurationMS, c.Scope = "", "", nil, nil, nil, nil
 	b, _ := json.Marshal(c)
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])

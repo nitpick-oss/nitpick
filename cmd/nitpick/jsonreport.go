@@ -29,7 +29,10 @@ type jsonReport struct {
 	Usage             usageJSON                `json:"usage"`
 	// ElapsedMS is how long the pipeline ran, in milliseconds. It is absent when no report was
 	// produced, so a review that failed before the pipeline cannot read as one that took no time.
-	ElapsedMS            *int64                  `json:"elapsed_ms,omitempty"`
+	ElapsedMS *int64 `json:"elapsed_ms,omitempty"`
+	// Scope is how many files and added lines the run read. It is absent when the run never got as
+	// far as narrowing the change, and a run that read nothing prints a scope of zero.
+	Scope                *review.Scope           `json:"scope,omitempty"`
 	Learnings            review.LearningsStatus  `json:"learnings"`
 	Execution            review.ExecutionSummary `json:"execution"`
 	ReusedAnalyzerStages int                     `json:"reused_analyzer_stages,omitempty"`
@@ -122,6 +125,7 @@ func writeJSONReport(w io.Writer, result actionResult, report *review.Report) er
 	out := jsonReport{Result: string(result), FailedStages: []string{}, IncompleteReasons: []review.IncompleteCause{}, Findings: []jsonFinding{}, Withheld: []jsonWithheld{}, Usage: usageForJSON(nil)}
 	if report != nil {
 		out.Usage = usageForJSON(report.ModelCalls)
+		out.Scope = report.Scope
 		// A report returned before the pipeline started has no duration, and its zero is not one.
 		if report.Elapsed > 0 {
 			ms := report.Elapsed.Milliseconds()

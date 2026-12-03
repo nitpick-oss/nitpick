@@ -176,6 +176,10 @@ type Point struct {
 	// with TokenReviews of zero is a day nobody reported, which is not a day that used none.
 	Tokens       int `json:"tokens"`
 	TokenReviews int `json:"token_reviews"`
+	// Lines is the added lines the point's reviews read, over ScopeReviews of its Reviews: the ones
+	// that reported a scope, read the way Tokens is.
+	Lines        int `json:"lines"`
+	ScopeReviews int `json:"scope_reviews"`
 }
 
 func zeroSeverities() map[string]int {
@@ -210,6 +214,10 @@ func (s *View) Series(q Query) []Point {
 		if r.Tokens != nil {
 			pts[i].Tokens += *r.Tokens
 			pts[i].TokenReviews++
+		}
+		if r.Scope != nil {
+			pts[i].Lines += r.Scope.Lines
+			pts[i].ScopeReviews++
 		}
 		pts[i].Findings += len(r.Findings)
 		for _, f := range r.Findings {
@@ -272,6 +280,8 @@ func (s *View) Bucketed(q Query, b Bucket) []Point {
 			p.Reviews += d.Reviews
 			p.Tokens += d.Tokens
 			p.TokenReviews += d.TokenReviews
+			p.Lines += d.Lines
+			p.ScopeReviews += d.ScopeReviews
 			p.Findings += d.Findings
 			p.Errors += d.Errors
 			for k, v := range d.BySeverity {
@@ -322,6 +332,10 @@ type Usage struct {
 	// DurationReviews is how many reviews reported how long they ran, and DurationMS is the sum.
 	DurationReviews int   `json:"duration_reviews"`
 	DurationMS      int64 `json:"duration_ms"`
+	// ScopeReviews is how many reviews reported what they read, and Files and Lines are the sums.
+	ScopeReviews int `json:"scope_reviews"`
+	Files        int `json:"files"`
+	Lines        int `json:"lines"`
 }
 
 // Count is one labelled number.
@@ -361,6 +375,11 @@ func (s *View) overviewBetween(repo string, from, until time.Time) Overview {
 		if r.DurationMS != nil {
 			o.Usage.DurationReviews++
 			o.Usage.DurationMS += *r.DurationMS
+		}
+		if r.Scope != nil {
+			o.Usage.ScopeReviews++
+			o.Usage.Files += r.Scope.Files
+			o.Usage.Lines += r.Scope.Lines
 		}
 		repos[r.Repo] = true
 		if !r.Complete {

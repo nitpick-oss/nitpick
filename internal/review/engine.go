@@ -460,6 +460,31 @@ const (
 	LinterFailed LinterOutcome = "did not run"
 )
 
+// Scope counts what a run read: the files that carry text, and the lines added to them.
+// Removed and context lines are not counted, because the question is how much new code was read.
+type Scope struct {
+	Files int `json:"files"`
+	Lines int `json:"lines"`
+}
+
+func scopeOf(files diff.Files) *Scope {
+	scope := &Scope{}
+	for _, f := range files {
+		if f.Binary {
+			continue
+		}
+		scope.Files++
+		for _, h := range f.Hunks {
+			for _, l := range h.Lines {
+				if l.Kind == diff.LineAdded {
+					scope.Lines++
+				}
+			}
+		}
+	}
+	return scope
+}
+
 // Report is the outcome of a review.
 type Report struct {
 	// Execution retains claim-bound receipts, including unsuccessful attempts.
@@ -620,6 +645,11 @@ type Report struct {
 	// narrowing, so a caller that could not publish can still render the
 	// review's comments against the lines they anchor to.
 	Files diff.Files
+
+	// Scope is how much of the change this run read. It is nil until the run has narrowed the
+	// change, so a report returned before that is not read as a run that read nothing, and a run
+	// that did read nothing (a push that moved no file) has a Scope of zero.
+	Scope *Scope
 
 	// Change is the same diff before incremental narrowing. A check that asks
 	// what the pull request touched, as opposed to what this run re-read, must
@@ -1015,6 +1045,7 @@ func (e *Engine) Review(ctx context.Context, ref vcs.Ref) (*Report, error) {
 		files = rankFiles(files)
 	}
 	report.Files = files
+	report.Scope = scopeOf(files)
 
 	fetch := func(ctx context.Context, path string) ([]byte, error) {
 		return e.Provider.FileContent(ctx, ref, path)

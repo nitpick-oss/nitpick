@@ -109,7 +109,16 @@ export type OverviewTotals = {
  * are how many reviews each total covers, so a period where none reported is told apart from one
  * whose reviews used nothing.
  */
-export type Usage = { token_reviews: number; tokens: number; duration_reviews: number; duration_ms: number }
+export type Usage = {
+  token_reviews: number
+  tokens: number
+  duration_reviews: number
+  duration_ms: number
+  /** How many reviews reported what they read, and the files and added lines they read. Absent from an older server. */
+  scope_reviews?: number
+  files?: number
+  lines?: number
+}
 
 export type Overview = {
   overview: OverviewTotals
@@ -140,6 +149,9 @@ export type DayPoint = {
   /** Tokens over the token_reviews of this point's reviews that reported them: a lower bound when that is fewer than reviews. Both are absent from a server that predates them. */
   tokens?: number
   token_reviews?: number
+  /** Added lines over the scope_reviews of this point's reviews that reported a scope, read the way tokens is. */
+  lines?: number
+  scope_reviews?: number
 }
 
 export type Facets = { repos: string[]; classes: string[]; severities: string[] }

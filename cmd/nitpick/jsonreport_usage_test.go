@@ -64,3 +64,31 @@ func TestAReportThatNeverRanThePipelineReportsNoDurationAndNoTokens(t *testing.T
 		t.Errorf("duration = %v, tokens = %v, want both unset", kept.DurationMS, kept.Tokens)
 	}
 }
+
+// The scope the engine measured is what the hub keeps: encoded here and decoded by the hub's own
+// submission type, with a run that read nothing kept as a zero and a report without one as unset.
+func TestTheScopeTheReviewerPrintsIsWhatTheHubKeeps(t *testing.T) {
+	keep := func(report *review.Report) *insights.Scope {
+		t.Helper()
+		var out bytes.Buffer
+		if err := writeJSONReport(&out, resultClean, report); err != nil {
+			t.Fatal(err)
+		}
+		body, _ := json.Marshal(map[string]any{"repo": "acme/api", "report": json.RawMessage(out.Bytes())})
+		var sub insights.Submission
+		if err := json.Unmarshal(body, &sub); err != nil {
+			t.Fatal(err)
+		}
+		return sub.Review("ci").Scope
+	}
+
+	if got := keep(&review.Report{Scope: &review.Scope{Files: 4, Lines: 120}}); got == nil || *got != (insights.Scope{Files: 4, Lines: 120}) {
+		t.Errorf("scope = %v, want 4 files and 120 lines", got)
+	}
+	if got := keep(&review.Report{Scope: &review.Scope{}}); got == nil || *got != (insights.Scope{}) {
+		t.Errorf("a run that read nothing = %v, want a set zero", got)
+	}
+	if got := keep(&review.Report{}); got != nil {
+		t.Errorf("a report that never narrowed the change = %+v, want unset", *got)
+	}
+}

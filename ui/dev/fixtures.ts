@@ -145,7 +145,7 @@ export function build(now: number) {
     by_severity: { critical: n, error: 5 * n, warning: 14 * n, info: 12 * n, nit: 8 * n },
     by_class: classes.slice(0, 4).map((label, i) => ({ label, n: 9 - i * 2 })),
     // Two thirds of the reviews report their tokens and all but one their time, so the cards show the partial wording.
-    usage: { token_reviews: 8 * n, tokens: 310_000 * n, duration_reviews: 11 * n, duration_ms: 11 * n * 48_000 },
+    usage: { token_reviews: 8 * n, tokens: 310_000 * n, duration_reviews: 11 * n, duration_ms: 11 * n * 48_000, scope_reviews: 10 * n, files: 90 * n, lines: 4_200 * n },
   })
   const overview: Overview = {
     overview: totals(2),
@@ -161,7 +161,7 @@ export function build(now: number) {
       const reviews = 2 + (i % 4)
       // Days 2 and 9 report no tokens, which the chart leaves without a bar and the table says is not recorded.
       const reporting = i === 2 || i === 9 ? 0 : reviews
-      return { day, through: day, days: 1, reviews, findings, errors: by.critical + by.error, by_severity: by, tokens: reporting * (20_000 + i * 1_500), token_reviews: reporting }
+      return { day, through: day, days: 1, reviews, findings, errors: by.critical + by.error, by_severity: by, tokens: reporting * (20_000 + i * 1_500), token_reviews: reporting, lines: reporting * (180 + i * 12), scope_reviews: reporting }
     }),
     bucket: 'day',
     severities: [...severities].reverse(), // least severe first, as the server lists them

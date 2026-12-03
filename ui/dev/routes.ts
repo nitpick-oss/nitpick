@@ -37,6 +37,8 @@ export function fold(days: DayPoint[], bucket: Bucket): DayPoint[] {
       last.reviews += d.reviews
       last.tokens = (last.tokens ?? 0) + (d.tokens ?? 0)
       last.token_reviews = (last.token_reviews ?? 0) + (d.token_reviews ?? 0)
+      last.lines = (last.lines ?? 0) + (d.lines ?? 0)
+      last.scope_reviews = (last.scope_reviews ?? 0) + (d.scope_reviews ?? 0)
       last.findings += d.findings
       last.errors += d.errors
       for (const [k, v] of Object.entries(d.by_severity)) last.by_severity[k] = (last.by_severity[k] ?? 0) + v

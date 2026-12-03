@@ -192,6 +192,8 @@ type Report struct {
 	// optional: a poster that predates them sends neither, and the review keeps them unset.
 	Usage     *postedUsage `json:"usage,omitempty"`
 	ElapsedMS *int64       `json:"elapsed_ms,omitempty"`
+	// Scope is how many files and added lines the run read, as `-format json` prints it.
+	Scope *Scope `json:"scope,omitempty"`
 }
 
 // postedUsage is the part of the report's usage block this component reads: whether every model
@@ -253,7 +255,7 @@ func (s Submission) Review(source string) Review {
 		Repo: s.Repo, Ref: s.Ref, Commit: s.Commit, At: s.At,
 		Result: s.Report.Result, Complete: s.Report.Complete, Incomplete: s.Report.IncompleteReasons, Findings: s.Report.Findings,
 		Withheld: len(entries), WithheldFindings: listed, Source: source,
-		Tokens: s.Report.Usage.tokens(), DurationMS: s.Report.ElapsedMS,
+		Tokens: s.Report.Usage.tokens(), DurationMS: s.Report.ElapsedMS, Scope: s.Report.Scope,
 	}
 }
 

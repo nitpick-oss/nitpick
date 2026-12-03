@@ -251,8 +251,19 @@ covers: `token_reviews` and `tokens`, `duration_reviews` and `duration_ms`. Each
 point of the series carries `tokens` and `token_reviews` the same way. The page
 divides `duration_ms` by `duration_reviews` for the average review time and says
 "From 3 of 40 reviews" when a figure covers fewer reviews than the period has. When
-no review reported, it says "Not recorded" and shows no number. Lines reviewed, files
-scanned and comments per pull request are not kept yet.
+no review reported, it says "Not recorded" and shows no number.
+
+### What a review read
+
+A report also carries `scope`: how many files with text the run read and how many lines
+were added to them. A run reads the diff after incremental narrowing, so a push that
+moved no file has a scope of zero files and zero lines, and that is kept as a zero. A
+report with no `scope` (a poster that predates it, or a run that failed before it
+narrowed the change) leaves the review's scope unset and not zero. The overview answer
+carries `scope_reviews`, `files` and `lines` in `usage`, and each point of the series
+carries `lines` and `scope_reviews`, read the way the token fields are. Removed lines,
+context lines and binary files are not counted. Comments per pull request are not a
+separate figure: the findings each review published are already in the record.
 
 Every list route (`/v1/reviews`, `/hotspots`, `/findings`, `/repos`) pages, sorts
 and searches the same way and answers in one envelope:
