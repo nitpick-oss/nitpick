@@ -197,6 +197,10 @@ jobs:
           cd "$RUNNER_TEMP/up"
           exe=nitpick; [ "$RUNNER_OS" = Windows ] && exe=nitpick.exe
           ./"$exe" upgrade
+          # Taken before the new binary starts: a release that has RemoveStale
+          # deletes the file on its first start, so reading it later is a race
+          # with the code under test.
+          if [ -e "$exe.old" ]; then echo aside > "$RUNNER_TEMP/aside"; fi
           out=$(./"$exe" version)
           echo "$out"
           case "$out" in
@@ -205,20 +209,20 @@ jobs:
             *) echo "unexpected version output: $out" >&2; exit 1 ;;
           esac
 
-      # Windows renamed the running executable aside, so the old binary is
-      # still there under another name.
+      # Windows renamed the running executable aside, so the old binary was
+      # there under another name when the upgrade returned.
       - name: Windows keeps the old binary aside
         if: runner.os == 'Windows'
         shell: bash
         run: |
-          cd "$RUNNER_TEMP/up"
-          if [ ! -e nitpick.exe.old ]; then
+          if [ ! -e "$RUNNER_TEMP/aside" ]; then
             echo "the old binary was not moved aside" >&2
             exit 1
           fi
 
-      # The release just installed predates this code, so it cannot remove
-      # the file. A build that has this code does, the next time it starts.
+      # The build under test removes the file the next time it starts. It is the
+      # original build, copied back over the upgraded one, because the upgraded
+      # release already removed the file on its own first start.
       - name: The next start of this build removes the old binary
         if: runner.os == 'Windows'
         shell: bash
