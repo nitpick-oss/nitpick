@@ -157,4 +157,17 @@ func TestADesignClaimIsMarkedReusedOnlyWhenItsAnswerCameFromStoredProgress(t *te
 	if !second[0].TaskContext.Reused || model.callCount() != before {
 		t.Fatalf("a claim served from stored progress was not marked reused: reused=%v new calls=%d", second[0].TaskContext.Reused, model.callCount()-before)
 	}
+
+	// The same prior review, a batch whose text changed: nothing stored matches it, so the model
+	// answers again and the claim is this run's, not the earlier review's.
+	changed := batch
+	changed.Entries = []bundle.Entry{{File: &diff.File{Path: "app.go", Kind: diff.ChangeModified}, Content: "package app\n\nvar changed = true\n"}}
+	before = model.callCount()
+	third, err := e.analyzeBatch(t.Context(), "Review source", "", changed, false)
+	if err != nil || len(third) != 1 || third[0].TaskContext == nil {
+		t.Fatalf("a changed batch lost its claim: %v %v", third, err)
+	}
+	if third[0].TaskContext.Reused || model.callCount() != before+1 {
+		t.Fatalf("a claim the model made again was marked as reused: reused=%v new calls=%d", third[0].TaskContext.Reused, model.callCount()-before)
+	}
 }
