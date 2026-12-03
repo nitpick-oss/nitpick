@@ -3572,6 +3572,39 @@ is far from met: two families and 49 cells.
 Still not measured: a third family, the engine's "cannot justify suppressing a real defect" sentence
 removed, a wrongly labelled class, and an entry written by the real accept path.
 
+## How often an expert answer is unusable (2026-12-02)
+
+The summary says "N of M expert answers could not be used". #368 asked whether that line should
+speak louder past some share, and refused to choose a share without a number. The eval
+`TestHowOftenAnExpertAnswerIsUnusableOnEachModel` runs the planted-defect fixtures with the expert
+stage on and reads `Report.ExpertAnswers`, the same counts the summary prints. Six fixtures, five
+runs each.
+
+| Model | Reviews | With at least one answer | Answers | Unusable | 95% upper bound |
+|---|---|---|---|---|---|
+| `z-ai/glm-5.3-flash` | 30 | 24 | 54 | 0 | 6.6% |
+| `deepseek/deepseek-v4.1-flash` | 27 (3 did not complete) | 25 | 40 | 0 | 8.8% |
+| both | 57 | 49 | 94 | 0 | 3.8% |
+
+A working validator on two model families produced no unusable answer in 94. That is the only
+figure measured here, and it does not locate a floor: the other end, a validator that is not
+working, was not measured. The 40-of-40 in the issue is a description of what #314 fixed, not a
+count from a run, so there is no measured unusable share for a broken validator to set against the
+healthy 0 to 3.8%. Any line drawn between those two is a guess, and the issue asked for none.
+
+One review on DeepSeek failed its validation stage outright (an outage, not an unusable answer),
+and the three that did not complete are counted above. The stage failing is already loud: it
+marks the review incomplete.
+
+What this does not show: two models, small answer counts per model (54 and 40, above the eval's floor
+of 20 and far from a count that could see a 1% rate), a corpus of small planted-defect fixtures and not a large
+repository's reviews, and a cell with no answers at all (6 of 30 and 2 of 27) where the experts were
+never asked. A model that returns a malformed verdict under load, or a larger prompt, may do worse.
+
+Decision: no floor is supported by this data, and the notice keeps its count without a threshold.
+Reopen with a measured unusable share from a broken validator, or from a model that shows one in
+the wild.
+
 ## Does telling the reviewer a repository's conventions cost detection (2026-12-02)
 
 `review.standards` is off by default because reference material beside a diff can make a model

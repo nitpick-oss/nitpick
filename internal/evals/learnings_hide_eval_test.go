@@ -378,9 +378,14 @@ func scriptedReviewer(t *testing.T, sections *int, probes ...*requestProbe) conf
 			}
 		}
 		mu.Unlock()
+		answer := string(reply)
+		if strings.Contains(string(body), `"verdict"`) && strings.Contains(string(body), "unresolved") {
+			// An expert request: a verdict that names no reason is a parsed answer the engine cannot act on.
+			answer = `{"verdict":"unresolved","reason":"","revised_severity":"","cited":""}`
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"choices": []any{map[string]any{"message": map[string]string{"role": "assistant", "content": string(reply)}, "finish_reason": "stop"}},
+			"choices": []any{map[string]any{"message": map[string]string{"role": "assistant", "content": answer}, "finish_reason": "stop"}},
 			"usage":   map[string]int{"prompt_tokens": 2, "completion_tokens": 1, "total_tokens": 3},
 		})
 	}))
