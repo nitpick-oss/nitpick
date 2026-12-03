@@ -3786,3 +3786,50 @@ supports is a bounded review on current code and a first call that still spends 
 the cap on this model, which no setting tried here removes. Whether to send the first call with
 reasoning off is a trade against the recall that setting lost in the earlier table, and this
 section does not settle it.
+
+## Does telling the fix model a finding can be wrong make it decline mistaken findings (2026-12-03)
+
+Issue #293. The fix prompt said that guessing is worse than declining, and nothing else about a
+finding being mistaken. A benchmark case showed a model editing correct code because a finding told
+it to. The question was whether one added sentence makes the model decline mistaken findings, and
+whether it costs real fixes.
+
+`TestFixPromptStudy` in `internal/fix/prompt_study_test.go` puts two prompts through the production
+`apply` path. The arms differ by one sentence, appended to the end of the prompt: a finding is a
+claim and can be wrong, confirm the defect from the code first, and put the finding in `skipped`
+when the code already does what it asks. There are 4 mistaken findings (the code was right) and 4
+real defects, each on a file of 8 to 17 lines, on `deepseek/deepseek-v4.1-flash` and
+`z-ai/glm-5.3-flash` via OpenRouter at `reasoning: low`, 8 repetitions, so 32 calls per cell and
+one call moves a rate by 3 points. A mistaken finding is scored right when the model returns no edit. A
+real defect is scored right when the file is edited, the defective text is gone and the guard is
+present. The run read 33,245 completion tokens and cost well under a dollar.
+
+| Model | Arm | Mistaken findings declined | Real defects fixed |
+|---|---|---:|---:|
+| deepseek-v4.1-flash | without the sentence | 31/32 | 32/32 |
+| deepseek-v4.1-flash | with the sentence | 32/32 | 32/32 |
+| glm-5.3-flash | without the sentence | 30/32 | 31/32 |
+| glm-5.3-flash | with the sentence | 32/32 | 31/32 |
+
+Pooled over both models, mistaken findings were declined 61 of 64 times without the sentence and
+64 of 64 with it. Real defects were fixed 63 of 64 times in both arms. No call errored.
+
+What the table does not show:
+
+- That the gain is real. Three fewer wrong edits in 64 is inside noise for a corpus this size:
+  Fisher's exact test on 3 of 64 against 0 of 64 gives a one-sided p of 0.12. The calls are also
+  not independent, since 8 repetitions of 4 cases repeat the same prompts. What is shown is that
+  the sentence did not cost a fix in 64 real defects, which was the risk the change had to clear.
+- How a model behaves on a hard mistaken finding. These four are short and the right answer is
+  visible in a few lines. The benchmark case that prompted the issue was harder, and the current
+  prompt already declines 95% of these, so the room to gain here is small.
+- Anything about the agent step. It is a separate prompt that already says the diagnosis may be
+  wrong, and this study did not call it.
+- A first run of this study scored one real-defect case wrong in every call, because its check
+  looked for the defective line to be absent and a correct fix keeps it beside a new guard. That
+  was a defect in the scorer, not the model. The scorer now has its own test against a hand-written
+  correct fix and the unchanged file, and the table above is from the run after the repair.
+
+The sentence ships, as the last text of the prompt, because the downside it had to clear was not
+seen and the cost of a mistaken edit is a human reviewing correct code. Part 3 of the issue,
+running an agent after a fix that already passes the checks, was not measured and stays open.
