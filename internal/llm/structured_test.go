@@ -768,19 +768,57 @@ func TestARequestAnsweredAfterARetryLogsHowLongItTookInAll(t *testing.T) {
 	}
 }
 
-func TestARequestThatFailedOnEveryAttemptLogsHowLongItTook(t *testing.T) {
-	stall := turn{err: fmt.Errorf("openai: generate content: %w", stallErr{})}
-	fake := newFakeLLM(stall, stall, stall, stall, stall)
+// outcomeLine is the log line that ends a retried request, or "" when there was none. Other lines
+// of a retried request carry their own elapsed, so a check on the whole log would pass on those.
+func outcomeLine(log, message string) string {
+	for _, line := range strings.Split(log, "\n") {
+		if strings.Contains(line, message) {
+			return line
+		}
+	}
+	return ""
+}
+
+// steppedClient logs into out and moves the clock 30 seconds at every look, so no test sleeps and
+// the time a request took is a count of looks.
+func steppedClient(fake *fakeLLM, out *bytes.Buffer) *Client {
 	client := newTestClient(fake, config.StructuredSchema)
-	client.Spec.Timeout = time.Hour // so the wall clock does not end the retries early
-	var out bytes.Buffer
-	client.Log = slog.New(slog.NewTextHandler(&out, nil))
+	client.Log = slog.New(slog.NewTextHandler(out, nil))
 	var at time.Time
 	client.clock = func() time.Time { at = at.Add(30 * time.Second); return at }
+	return client
+}
+
+func TestARequestThatFailedOnEveryAttemptLogsHowLongItTook(t *testing.T) {
+	stall := turn{err: fmt.Errorf("openai: generate content: %w", stallErr{})}
+	var out bytes.Buffer
+	client := steppedClient(newFakeLLM(stall, stall, stall, stall, stall), &out)
+	client.Spec.Timeout = time.Hour // so the wall clock does not end the retries early
 
 	_, _ = Extract[result](context.Background(), client, nil)
 
-	if !strings.Contains(out.String(), "request failed on every attempt") || !strings.Contains(out.String(), "elapsed=") {
-		t.Errorf("log = %q, want the failure line with the request's elapsed time", out.String())
+	line := outcomeLine(out.String(), "request failed on every attempt")
+	// Four attempts, each looking at the clock for its own timing, from the first look: two minutes.
+	if !strings.Contains(line, "attempts=4") || !strings.Contains(line, "elapsed=2m0s") {
+		t.Fatalf("failure line = %q, want 4 attempts and the request's 2m0s", line)
+	}
+}
+
+// The JSON path reads its answers through generateContent, a second call site of the same log. A
+// request there that stalls once and then answers must log the time the whole request took.
+func TestAGenerateContentRequestAnsweredAfterARetryLogsHowLongItTookInAll(t *testing.T) {
+	stall := turn{err: fmt.Errorf("openai: generate content: %w", stallErr{})}
+	var out bytes.Buffer
+	client := steppedClient(newFakeLLM(stall, turn{content: validJSON}), &out)
+	client.Spec.Timeout = time.Hour
+
+	if _, err := generateContent(context.Background(), client, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	// The request starts at the first look; the stall path and the retry decision each read the clock again, so the outcome is read three looks on: 90 seconds.
+	line := outcomeLine(out.String(), "request answered after retries")
+	if !strings.Contains(line, "attempts=2") || !strings.Contains(line, "elapsed=1m30s") {
+		t.Errorf("outcome line = %q, want 2 attempts and the request's 1m30s", line)
 	}
 }
