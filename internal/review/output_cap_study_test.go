@@ -26,7 +26,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nitpick-oss/nitpick/internal/bundle"
 	"github.com/nitpick-oss/nitpick/internal/config"
+	"github.com/nitpick-oss/nitpick/internal/diff"
 	"github.com/nitpick-oss/nitpick/internal/llm"
 )
 
@@ -87,7 +89,7 @@ func TestOutputCapStudy(t *testing.T) {
 		model       = "z-ai/glm-5.3-flash"
 		reps        = 2
 		concurrency = 4
-		budget      = 3_000_000 // completion tokens, across every attempt
+		budget      = 3_000_000 // completion tokens (which include reasoning), checked before each check, so a soft ceiling
 	)
 	arms := []capArm{
 		{"shipped (low, 16384)", config.ReasoningLow, 0},
@@ -111,13 +113,12 @@ func TestOutputCapStudy(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read %s: %v", stim.file, err)
 		}
-		var numbered strings.Builder
-		for i, line := range strings.Split(string(raw), "\n") {
-			fmt.Fprintf(&numbered, "%d\t%s\n", i+1, line)
-		}
+		// The engine's own rendering of a file for a prompt. A real review also carries the diff
+		// hunks, which this study has no diff to supply, so the file text is the whole of it.
+		rendered := bundle.Render(bundle.Entry{File: &diff.File{Path: stim.file, Kind: diff.ChangeModified}, Content: string(raw)})
 		for rep := 0; rep < reps; rep++ {
 			for _, arm := range arms {
-				jobs = append(jobs, job{arm: arm, stim: stim, code: numbered.String(), rep: rep})
+				jobs = append(jobs, job{arm: arm, stim: stim, code: rendered, rep: rep})
 			}
 		}
 	}
@@ -125,25 +126,39 @@ func TestOutputCapStudy(t *testing.T) {
 	if n, err := strconv.Atoi(os.Getenv("NITPICK_OUTPUT_CAP_LIMIT")); err == nil && n > 0 && n < len(jobs) {
 		jobs = jobs[:n] // a smoke run: the first n jobs, which cover every arm for the first prompt
 	}
-	build := func(arm capArm) *llm.Client {
-		client, err := llm.Build(config.ModelSpec{Provider: "openrouter", Model: model, Reasoning: arm.reasoning, MaxTokens: arm.maxTokens, Timeout: 4 * time.Minute})
-		if err != nil {
+	spec := func(arm capArm) config.ModelSpec {
+		return config.ModelSpec{Provider: "openrouter", Model: model, Reasoning: arm.reasoning, MaxTokens: arm.maxTokens, Timeout: 4 * time.Minute}
+	}
+	// Every arm is built here, on the test goroutine and before any call, so a spec that cannot
+	// be built fails the study with nothing spent. The workers build again and cannot fail.
+	for _, arm := range arms {
+		if _, err := llm.Build(spec(arm)); err != nil {
 			t.Fatalf("build %s: %v", arm.name, err)
+		}
+	}
+	build := func(arm capArm) *llm.Client {
+		client, err := llm.Build(spec(arm))
+		if err != nil {
+			panic(fmt.Sprintf("build %s after it built once: %v", arm.name, err))
 		}
 		return client
 	}
-	build(arms[0]) // fails the study before any spend when a client cannot be built
 
 	var spent atomic.Int64
 	var mu sync.Mutex
 	var checks []capCheck
 	var rows *os.File
+	var rowErr error // the first failure to write the record, reported once the run ends
 	if path := os.Getenv("NITPICK_OUTPUT_CAP_ROWS"); path != "" {
 		f, err := os.Create(path)
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer f.Close()
+		defer func() {
+			if err := f.Close(); err != nil {
+				t.Errorf("close the attempt record: %v", err)
+			}
+		}()
 		rows = f
 	}
 
@@ -181,8 +196,13 @@ func TestOutputCapStudy(t *testing.T) {
 				checks = append(checks, c)
 				if rows != nil {
 					for _, a := range attempts {
-						line, _ := json.Marshal(a)
-						fmt.Fprintf(rows, "%s\n", line)
+						line, err := json.Marshal(a)
+						if err == nil {
+							_, err = fmt.Fprintf(rows, "%s\n", line)
+						}
+						if err != nil && rowErr == nil {
+							rowErr = err
+						}
 					}
 				}
 				mu.Unlock()
@@ -194,6 +214,9 @@ func TestOutputCapStudy(t *testing.T) {
 	}
 	close(work)
 	wg.Wait()
+	if rowErr != nil {
+		t.Errorf("the attempt record is incomplete, so the table and the file disagree: %v", rowErr)
+	}
 
 	report(t, arms, checks, len(checks)/len(arms), spent.Load(), budget)
 }
@@ -204,6 +227,9 @@ func median(xs []int) int {
 	}
 	s := slices.Clone(xs)
 	slices.Sort(s)
+	if len(s)%2 == 0 {
+		return (s[len(s)/2-1] + s[len(s)/2]) / 2
+	}
 	return s[len(s)/2]
 }
 
@@ -215,14 +241,16 @@ func report(t *testing.T, arms []capArm, checks []capCheck, perArm int, spent, b
 	for _, c := range checks {
 		if len(c.attempts) == 0 {
 			silent++
-			continue
 		}
-		if c.attempts[0].Completion == 0 {
-			noTokens++
+		for _, a := range c.attempts {
+			// A call that returned has tokens. A failed one may have none, and is the model's result.
+			if !a.Failed && a.Completion == 0 {
+				noTokens++
+			}
 		}
 	}
-	if silent > 0 || noTokens == len(checks) {
-		t.Fatalf("the instrument is broken, not the model: %d of %d checks recorded no attempt and %d recorded no tokens", silent, len(checks), noTokens)
+	if silent > 0 || noTokens > 0 {
+		t.Fatalf("the instrument is broken, not the model: %d of %d checks recorded no attempt and %d returned attempts recorded no tokens", silent, len(checks), noTokens)
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "\nOUTPUT CAP STUDY, %d checks per arm, %d completion tokens spent (budget %d)\n", perArm, spent, budget)

@@ -3618,40 +3618,47 @@ expert answer, so a larger one would have saved it.
 
 `TestOutputCapStudy` in `internal/review/output_cap_study_test.go` sends 8 claims, written by
 reviewers on this repository's own pull requests, through the production `Validator.check` on
-`z-ai/glm-5.3-flash` via OpenRouter, 2 repetitions each, so 16 checks per arm. It records every
-attempt the client made. The arms are interleaved so a slow stretch of upstream load falls on all
-four. The run cost 89,754 completion tokens.
+`z-ai/glm-5.3-flash` via OpenRouter, with each file rendered by `bundle.Render` as a review renders
+it (without diff hunks, which the study has no diff to supply). It runs 2 repetitions, so 16 checks
+per arm, and records every attempt the client made. The arms are interleaved so a slow stretch of
+upstream load falls on all four. The run cost 51,133 completion tokens.
 
 | Arm | Answered | Answered on the first attempt | Median reasoning tokens, first attempt | Most reasoning tokens, any attempt |
 |---|---:|---:|---:|---:|
-| `reasoning: low`, 16384 cap (shipped) | 16/16 | 16/16 | 144 | 916 |
-| `reasoning: low`, 32768 cap | 16/16 | 16/16 | 99 | 1,252 |
-| `reasoning: low`, 65536 cap | 16/16 | 16/16 | 161 | 1,089 |
-| effort unset, 16384 cap | 16/16 | 15/16 | 4,165 | 16,384 |
+| `reasoning: low`, 16384 cap (shipped) | 16/16 | 16/16 | 96 | 1,242 |
+| `reasoning: low`, 32768 cap | 16/16 | 16/16 | 147 | 1,463 |
+| `reasoning: low`, 65536 cap | 16/16 | 16/16 | 242 | 1,558 |
+| effort unset, 16384 cap | 16/16 | 16/16 | 1,422 | 4,525 |
 
-At `low`, no answer in 48 needed more than 1,252 reasoning tokens, which is 13 times under the
-shipped cap, so a larger cap changed nothing here. Effort unset is the positive control: 8 of its
-16 first attempts used over 4,000 reasoning tokens, and one, `nil-guard` repetition 0, used all
-16384 in 85 seconds. That is the claim that failed in CI. Its retry at lowest effort answered in
-133 tokens and 1 second, so the retry path worked in this run and did not in CI.
+At `low`, no answer in 48 needed more than 1,558 reasoning tokens, which is 10 times under the
+shipped cap, and the 32768 and 65536 arms also answered 16 of 16 on the first attempt. With effort
+unset the model reasoned about 15 times more at the median (1,422 against 96) and used at most
+4,525 tokens against 1,242, and still stayed under the cap in all 16.
+
+An earlier run of the same study, before the claim text was rendered as a review renders it, did
+reach the cap once in 16 with effort unset: the `nil-guard` claim spent 16,384 of 16,384 tokens on
+reasoning in 85 seconds, which is the CI failure's first step. That run's table is not published,
+because it measured a prompt a review does not send. The run above, on the production rendering,
+did not repeat it, so what is shown is that a runaway is rare at either setting, not how rare.
 
 What the table does not show:
 
-- The shipped configuration sets `reasoning: low`, and the validation role inherits it, so the CI
-  request should have been at `low`. It still spent 16384 tokens on reasoning. This study did not
-  reproduce that at `low` (0 of 48 first attempts), so it is not shown why. The section on DeepSeek V4 Flash
-  above records that OpenRouter upstreams accept an effort and ignore it (issue #214), and each
-  request here may have gone to a different upstream, which the logs do not record.
-- 1 runaway in 16 is a resolution of one check, so effort unset runs away somewhere from under
-  1% to about 30% of the time. Zero in 48 at `low` has a 95% upper bound of about 6%.
-- 8 claims on one model and one provider, 2 repetitions each. A larger prompt, which is what the CI
-  run had, was not measured. These files are 1 to 61 KB.
-- The CI retries failed with truncated JSON where this study's answered. The retry doubles the cap
-  it ran under, up to `retry_max_tokens`, and a second runaway at that size would end that way, but
-  this run did not produce one.
+- Why the CI request spent its cap. The shipped configuration sets `reasoning: low`, and the
+  validation role inherits it, so that request should have been at `low`. This study did not
+  reproduce a runaway at `low` (0 of 48 first attempts), so the cause is not shown. The section on
+  DeepSeek V4 Flash above records that OpenRouter upstreams accept an effort and ignore it, and
+  each request here may have gone to a different upstream, which the logs do not record.
+- How often a runaway happens. Zero in 48 at `low` has a one-sided 95% upper bound of about 6%, and 0 in
+  16 with effort unset is about 17%. The one runaway in the earlier run is 1 in 16 on a different
+  prompt, which is inside both.
+- 8 claims on one model and one provider. A larger prompt, which the CI run had, was not
+  measured. These files are 1 to 61 KB.
+- The CI retries failed with truncated JSON where the earlier run's retry answered. The retry
+  doubles the cap it ran under, up to `retry_max_tokens`, and a second runaway at that size would
+  end that way, but no run here produced one.
 
 The defaults stay. The evidence does not support raising `max_tokens` or `retry_max_tokens`: at the
-shipped effort the answer fits with room to spare, and a runaway that uses a 16384 cap is the case
-issue #214 found a larger cap only lengthens. What was missing in CI was the reason the review
-failed, which `fix(review): name what made a review incomplete in the log` and the rest of #394
-address.
+shipped effort the answer fits with a tenfold margin, and a runaway that uses a 16384 cap is the
+case issue #214 found a larger cap only lengthens. What was missing in CI was the reason the
+review failed, which `fix(review): name what made a review incomplete in the log` and the rest of
+#394 address.
