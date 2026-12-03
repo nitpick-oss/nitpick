@@ -118,6 +118,10 @@ func TestAnUnpublishedClaimSaysWhetherAnEarlierReviewMadeIt(t *testing.T) {
 	if !strings.Contains(replayed, "(made in this run or replayed from the notary record)") || strings.Contains(replayed, "(made in this run)") || strings.Contains(replayed, "stored answer") {
 		t.Fatalf("a run that replayed notary answers claimed its claims were made now: %s", replayed)
 	}
+	storedInReplay := Render(&Report{UnpublishedModelFindings: []Finding{claim(true)}, Notary: NotaryStatus{Mode: NotaryResumed, Replayed: 2, Live: 1}}, nil, config.Defaults()).Summary
+	if !strings.Contains(storedInReplay, "(from an earlier review's stored answer)") || strings.Contains(storedInReplay, "notary record") || strings.Contains(storedInReplay, "made in this run") {
+		t.Fatalf("a stored claim in a run that also replayed notary answers lost its stored label: %s", storedInReplay)
+	}
 	live := Render(&Report{UnpublishedModelFindings: []Finding{claim(false)}, Notary: NotaryStatus{Mode: NotaryLive, Live: 3, Recorded: 3}}, nil, config.Defaults()).Summary
 	if !strings.Contains(live, "made in this run") || strings.Contains(live, "notary record") {
 		t.Fatalf("a live notary run was not labelled as made now: %s", live)
