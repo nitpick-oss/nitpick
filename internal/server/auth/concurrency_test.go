@@ -368,7 +368,14 @@ func TestNoMoreThanFourHashesRunAtOnceUnderABurst(t *testing.T) {
 			}
 		}(n)
 	}
-	time.Sleep(400 * time.Millisecond) // let the burst pile up behind the semaphore
+	// Wait for the condition, not a fixed time: on a loaded runner the burst can take longer than
+	// any sleep to reach the semaphore. The deadline only bounds a hang.
+	deadline := time.Now().Add(30 * time.Second)
+	for running.Load() < 4 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	// Four is reached; a fifth, if the bound were looser, would arrive within moments of it.
+	time.Sleep(200 * time.Millisecond)
 	if got := running.Load(); got != 4 {
 		t.Errorf("%d hashes in flight while 40 sign-ins wait, want exactly 4", got)
 	}
