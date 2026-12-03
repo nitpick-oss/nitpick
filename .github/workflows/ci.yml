@@ -175,8 +175,8 @@ jobs:
           have=$(printf '%s\n' "$out" | awk '
             /^# Source: .*deployment.yaml/ { d = 1; next }
             /^# Source:/ { d = 0 }
-            d && /^  template:/ { t = 1 }
-            d && /^    spec:/ { t = 0 }
+            d && /^ +template:/ { t = 1 }
+            t && /^ +spec:/ { t = 0 }
             t && $1 == "checksum/database-password:" { print $2; exit }')
           if [ -z "$want" ] || [ "$want" != "$have" ]; then
             echo "$key is not the hash of the Secret's password" >&2
