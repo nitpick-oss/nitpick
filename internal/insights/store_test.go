@@ -752,10 +752,23 @@ func TestStoredIncompleteReasonsAreScrubbedClippedAndBounded(t *testing.T) {
 	for i := 0; i < maxIncomplete+20; i++ {
 		why = append(why, IncompleteReason{Kind: "unread", Name: fmt.Sprintf("f%d.go", i)})
 	}
+	why[1] = IncompleteReason{Kind: "unread", Name: "ghp_abcdefghijklmnopqrstuvwxyz0123456789\nx" + strings.Repeat("y", 500)}
+	why[2] = IncompleteReason{Kind: "stage", Detail: strings.Repeat("ab ", 96) + "ghp_abcdefghijklmnopqrstuvwxyz0123456789"}
+	// 288 bytes of filler put the clip at byte 300, 12 bytes into the token: clipped first, the redactor
+	// no longer sees a whole token and the stored text keeps "ghp_abcdefgh".
 	why[0] = IncompleteReason{Kind: "made-up", Detail: "key ghp_abcdefghijklmnopqrstuvwxyz0123456789\nnext " + strings.Repeat("x", 2000)}
 	got := cleaned(t, incomplete(review("acme/api", t0), why...)).Incomplete
 	if len(got) != maxIncomplete {
 		t.Fatalf("kept %d reasons, want %d", len(got), maxIncomplete)
+	}
+	if n := got[1].Name; strings.Contains(n, "ghp_") || strings.Contains(n, "\n") || len(n) > 200 {
+		t.Errorf("name not scrubbed or clipped: %q", n)
+	}
+	if d := got[2].Detail; strings.Contains(d, "ghp_") {
+		t.Errorf("a token cut by the clip survived: %q", d[280:])
+	}
+	if last := got[len(got)-1]; !strings.Contains(last.Detail, "more causes were not kept") {
+		t.Errorf("the cut is not stated: %+v", last)
 	}
 	first := got[0]
 	if first.Kind != "other" {

@@ -17,6 +17,7 @@ import (
 	"path"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"gorm.io/gorm"
@@ -146,13 +147,15 @@ func cleanIncomplete(in []IncompleteReason, complete bool) []IncompleteReason {
 	out := make([]IncompleteReason, 0, min(len(in), maxIncomplete))
 	for _, r := range in {
 		if len(out) == maxIncomplete {
+			// The cut is said in the last entry, so a list of 50 is not read as all of them.
+			out[len(out)-1] = IncompleteReason{Kind: "other", Detail: fmt.Sprintf("%d more causes were not kept", len(in)-maxIncomplete+1)}
 			break
 		}
 		if !incompleteKinds[r.Kind] {
 			r.Kind = "other"
 		}
-		r.Name = redact.Secrets(limit(printable(r.Name), 200))
-		r.Detail = redact.Secrets(limit(printable(r.Detail), 300))
+		r.Name = limit(redact.Secrets(printable(r.Name)), 200)
+		r.Detail = limit(redact.Secrets(printable(r.Detail)), 300)
 		out = append(out, r)
 	}
 	// A review that is not complete always says why. A poster that predates the list, or one that
@@ -166,7 +169,7 @@ func cleanIncomplete(in []IncompleteReason, complete bool) []IncompleteReason {
 // printable drops control characters, so a reason cannot start a new line in a table cell.
 func printable(s string) string {
 	return strings.Map(func(c rune) rune {
-		if c < 0x20 || c == 0x7f {
+		if unicode.IsControl(c) || unicode.Is(unicode.Cf, c) || c == 0x2028 || c == 0x2029 {
 			return ' '
 		}
 		return c

@@ -514,3 +514,28 @@ func TestASubmissionCarriesItsIncompleteReasonsIntoTheReview(t *testing.T) {
 		t.Fatalf("reasons = %+v, want the stage entry", got)
 	}
 }
+
+func TestGetReviewReturnsWhyAnIncompleteReviewDidNotFinish(t *testing.T) {
+	ts, _ := newHub(t)
+	cs := connect(t, ts, writeSecret)
+	res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "submit_review", Arguments: map[string]any{
+		"repo": "acme/api", "at": "2026-10-31T10:00:00Z",
+		"report": map[string]any{"result": "error", "complete": false, "findings": []map[string]any{}, "incomplete_reasons": []map[string]any{{"kind": "stage", "name": "triage", "detail": "timeout"}}},
+	}})
+	if err != nil || res.IsError {
+		t.Fatalf("submit: %v %+v", err, res)
+	}
+	var kept struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal([]byte(res.Content[0].(*mcp.TextContent).Text), &kept); err != nil || kept.ID == "" {
+		t.Fatalf("no id in %v: %v", res.Content[0], err)
+	}
+	got, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "get_review", Arguments: map[string]any{"id": kept.ID}})
+	if err != nil || got.IsError {
+		t.Fatalf("get_review: %v %+v", err, got)
+	}
+	if text := got.Content[0].(*mcp.TextContent).Text; !strings.Contains(text, `"incomplete":[{"kind":"stage","name":"triage","detail":"timeout"}]`) {
+		t.Fatalf("get_review = %s", text)
+	}
+}
