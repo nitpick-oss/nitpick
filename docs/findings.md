@@ -3592,14 +3592,20 @@ working, was not measured. The 40-of-40 in the issue is a description of what #3
 count from a run, so there is no measured unusable share for a broken validator to set against the
 healthy 0 to 3.8%. Any line drawn between those two is a guess, and the issue asked for none.
 
-One review on DeepSeek failed its validation stage outright (an outage, not an unusable answer),
-and the three that did not complete are counted above. The stage failing is already loud: it
-marks the review incomplete.
+One of the three DeepSeek reviews that did not complete failed its validation stage outright (an
+outage, not an unusable answer); the other two lost every review batch. A stage that fails is
+already loud: it marks the review incomplete.
 
 What this does not show: two models, small answer counts per model (54 and 40, above the eval's floor
 of 20 and far from a count that could see a 1% rate), a corpus of small planted-defect fixtures and not a large
-repository's reviews, and a cell with no answers at all (6 of 30 and 2 of 27) where the experts were
-never asked. A model that returns a malformed verdict under load, or a larger prompt, may do worse.
+repository's reviews, and a cell with no answers at all (6 of 30 and 2 of 27). Those reviews may have had no
+finding in a validated class, or findings whose file was not shown, or evidence that did not fit;
+the report cannot tell which, and a model with no answers in any review is an error in the eval
+and not a zero. A model that returns a malformed verdict under load, or a larger prompt, may do worse.
+
+The notice prints only when an answer was unusable, so a validator that is enabled and is asked
+about nothing prints the same as one that is off. That failure is not what this table measures and
+is filed separately.
 
 Decision: no floor is supported by this data, and the notice keeps its count without a threshold.
 Reopen with a measured unusable share from a broken validator, or from a model that shows one in

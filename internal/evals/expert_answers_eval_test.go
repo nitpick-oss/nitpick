@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"sort"
 	"strings"
@@ -29,7 +30,7 @@ const expertFloor = 20
 // experts replied. A review that did not complete is counted and contributes nothing, and a
 // review where the expert stage ran for no finding is kept as a cell of zero answers, which the
 // report keeps apart from a cell where every answer was usable.
-func measureExpertAnswers(t *testing.T, models []Model, fixtures []Fixture, runs int, base Options) ([]expertCell, int, error) {
+func measureExpertAnswers(t *testing.T, models []Model, fixtures []Fixture, runs int, base Options) ([]expertCell, int) {
 	t.Helper()
 	var cells []expertCell
 	failed := 0
@@ -55,7 +56,26 @@ func measureExpertAnswers(t *testing.T, models []Model, fixtures []Fixture, runs
 			}
 		}
 	}
-	return cells, failed, nil
+	return cells, failed
+}
+
+// upperBound95 is the upper end of the two-sided 95% Clopper-Pearson interval for k events in n.
+func upperBound95(k, n int) float64 {
+	lo, hi := 0.0, 1.0
+	for range 60 {
+		mid := (lo + hi) / 2
+		cdf, term := 0.0, math.Pow(1-mid, float64(n))
+		for i := 0; i <= k; i++ {
+			cdf += term
+			term *= float64(n-i) / float64(i+1) * mid / (1 - mid)
+		}
+		if cdf > 0.025 {
+			lo = mid
+		} else {
+			hi = mid
+		}
+	}
+	return hi
 }
 
 // expertReport is the unusable share per model, and how many reviews it was read over. A model
@@ -97,8 +117,9 @@ func expertReport(cells []expertCell) (string, error) {
 			fmt.Fprintf(&out, "%s\n  %d reviews, no expert was asked about any finding: nothing to read a share from\n", m, tl.reviews)
 			continue
 		}
-		fmt.Fprintf(&out, "%s\n  %d reviews (%d with at least one answer), %d answers, %d unusable (%.1f%%)\n",
-			m, tl.reviews, tl.withAnswers, tl.answered, tl.unusable, 100*float64(tl.unusable)/float64(tl.answered))
+		fmt.Fprintf(&out, "%s\n  %d reviews (%d with at least one answer), %d answers, %d unusable (%.1f%%, 95%% upper bound %.1f%%)\n",
+			m, tl.reviews, tl.withAnswers, tl.answered, tl.unusable, 100*float64(tl.unusable)/float64(tl.answered),
+			100*upperBound95(tl.unusable, tl.answered))
 		if tl.worstOf > 0 {
 			fmt.Fprintf(&out, "  worst single review: %d of %d unusable\n", tl.worst, tl.worstOf)
 		}
@@ -129,10 +150,7 @@ func TestHowOftenAnExpertAnswerIsUnusableOnEachModel(t *testing.T) {
 		t.Fatal(err)
 	}
 	runs := max(opts.Runs, 3)
-	cells, failed, err := measureExpertAnswers(t, opts.Models, opts.Fixtures, runs, opts)
-	if err != nil {
-		t.Fatal(err)
-	}
+	cells, failed := measureExpertAnswers(t, opts.Models, opts.Fixtures, runs, opts)
 	report, err := expertReport(cells)
 	text := fmt.Sprintf("expert answers: %d fixtures x %d runs, %d reviews did not complete\n%s", len(opts.Fixtures), runs, failed, report)
 	t.Log("\n" + text)
@@ -168,7 +186,7 @@ func TestTheUnusableShareIsReadOverTheAnswersAndNotTheReviews(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"3 reviews (2 with at least one answer)", "40 answers, 1 unusable (2.5%)", "worst single review: 1 of 1"} {
+	for _, want := range []string{"3 reviews (2 with at least one answer)", "40 answers, 1 unusable (2.5%, 95% upper bound 13.2%)", "worst single review: 1 of 1"} {
 		if !strings.Contains(report, want) {
 			t.Errorf("report=%q, want it to contain %q", report, want)
 		}
@@ -198,15 +216,26 @@ func TestTheEngineCountsReachTheExpertCellsOfAScriptedRun(t *testing.T) {
 	build := func(config.ModelSpec) (*llm.Client, error) { return llm.Build(spec) }
 	tg := nilDerefTarget(t)
 
-	cells, failed, err := measureExpertAnswers(t, []Model{{ID: "scripted"}}, []Fixture{tg.f}, 1, Options{buildClient: build})
+	cells, failed := measureExpertAnswers(t, []Model{{ID: "scripted"}}, []Fixture{tg.f}, 1, Options{buildClient: build})
 
-	if err != nil || failed != 0 || len(cells) != 1 {
-		t.Fatalf("cells=%d failed=%d err=%v", len(cells), failed, err)
+	if failed != 0 || len(cells) != 1 {
+		t.Fatalf("cells=%d failed=%d", len(cells), failed)
 	}
 	if cells[0].answered == 0 {
 		t.Fatalf("cell = %+v, want the expert asked about the scripted finding", cells[0])
 	}
 	if cells[0].unusable != cells[0].answered {
 		t.Errorf("cell = %+v, want every scripted answer unusable since the reply is a review and not a verdict", cells[0])
+	}
+}
+
+func TestTheUpperBoundMatchesTheKnownIntervals(t *testing.T) {
+	for _, c := range []struct {
+		k, n int
+		want float64
+	}{{0, 94, 0.0385}, {0, 54, 0.066}, {1, 40, 0.1316}} {
+		if got := upperBound95(c.k, c.n); math.Abs(got-c.want) > 0.001 {
+			t.Errorf("upperBound95(%d, %d) = %.4f, want %.4f", c.k, c.n, got, c.want)
+		}
 	}
 }
