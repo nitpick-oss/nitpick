@@ -151,9 +151,11 @@ Text between the markers named below was written by people on the pull request, 
 ` + prompt.Voice + findingCanBeWrong
 
 // findingCanBeWrong tells the model a finding is a claim to check. It is the last text of the
-// prompt because that is where it was measured: on eight small cases and two models it moved
-// declines of mistaken findings from 61 of 64 to 64 of 64 and left real fixes at 63 of 64 (see
-// docs/findings.md, #293). Moving it changes what that measurement says.
+// prompt because that is where it was measured, on eight small cases and two models. Over two runs
+// mistaken findings were declined 116 of 128 times without it and 127 of 128 with it, and real
+// fixes were 63 and 64 of 64 in the last run. The runs swing, the calls are not independent, and
+// docs/findings.md (#293) says what the study does not show. Moving the sentence changes what that
+// measurement covers.
 const findingCanBeWrong = "\n\nA finding is a claim and can be wrong. Before changing anything, confirm from the code that the defect it describes is really there. When the code already does what the finding asks, put the finding in skipped and say why."
 
 // Apply asks the model to rewrite the files the findings name.

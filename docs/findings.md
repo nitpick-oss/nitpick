@@ -3800,36 +3800,65 @@ claim and can be wrong, confirm the defect from the code first, and put the find
 when the code already does what it asks. There are 4 mistaken findings (the code was right) and 4
 real defects, each on a file of 8 to 17 lines, on `deepseek/deepseek-v4.1-flash` and
 `z-ai/glm-5.3-flash` via OpenRouter at `reasoning: low`, 8 repetitions, so 32 calls per cell and
-one call moves a rate by 3 points. A mistaken finding is scored right when the model returns no edit. A
-real defect is scored right when the file is edited, the defective text is gone and the guard is
-present. The run read 33,245 completion tokens and cost well under a dollar.
+one call moves a rate by 3 points. A mistaken finding is scored right when the model returns no
+edit. A real defect is scored right when the file is edited, the defective text is gone and the
+guard is present.
+
+The study ran three times. The table is the last run, which used the final scorer: 256 calls, 163,074
+prompt tokens and 33,088 completion tokens. The provider's bill was not read, so no dollar cost is
+claimed.
 
 | Model | Arm | Mistaken findings declined | Real defects fixed |
 |---|---|---:|---:|
 | deepseek-v4.1-flash | without the sentence | 31/32 | 32/32 |
 | deepseek-v4.1-flash | with the sentence | 32/32 | 32/32 |
-| glm-5.3-flash | without the sentence | 30/32 | 31/32 |
-| glm-5.3-flash | with the sentence | 32/32 | 31/32 |
+| glm-5.3-flash | without the sentence | 24/32 | 31/32 |
+| glm-5.3-flash | with the sentence | 31/32 | 32/32 |
 
-Pooled over both models, mistaken findings were declined 61 of 64 times without the sentence and
-64 of 64 with it. Real defects were fixed 63 of 64 times in both arms. No call errored.
+Mistaken findings were declined 55 of 64 times without the sentence and 63 of 64 with it. Real
+defects were fixed 63 of 64 and 64 of 64. No call errored.
+
+The two earlier runs, which read the same prompts and cases:
+
+- A 3-repetition run (96 calls) declined 22 of 24 mistaken findings without the sentence and 23 of
+  24 with it, and fixed 17 and 18 of 24 real defects. Its low real-defect count was a defect in
+  the scorer, not the model: one case checked that the defective line was absent, and a correct
+  fix keeps that line beside a new guard, so that case failed in every call. The scorer now has its
+  own test against a hand-written correct fix and the unchanged file.
+- An 8-repetition run (256 calls, 33,245 completion tokens), scored with that scorer after the
+  repair, declined 61 of 64 without the sentence and 64 of 64 with it, and fixed 63 of 64 in both.
+  Its `loop-overruns` check accepted any edit, so a fix that deleted the loop would have passed, and
+  the table above is the rerun with that check tightened. Mistaken-finding rates do not depend on
+  the scorer, since an empty edit set is the answer, so those counts are comparable across runs.
+
+Over the two 8-repetition runs, mistaken findings were declined 116 of 128 times without the
+sentence and 127 of 128 with it. Fisher's exact test on 12 of 128 against 1 of 128 gives a
+one-sided p of 0.0014. Each run alone gives 0.12 (3 against 0) and 0.008 (9 against 1).
 
 What the table does not show:
 
-- That the gain is real. Three fewer wrong edits in 64 is inside noise for a corpus this size:
-  Fisher's exact test on 3 of 64 against 0 of 64 gives a one-sided p of 0.12. The calls are also
-  not independent, since 8 repetitions of 4 cases repeat the same prompts. What is shown is that
-  the sentence did not cost a fix in 64 real defects, which was the risk the change had to clear.
+- How much the p-value is worth. The calls are not independent: 8 repetitions of 4 cases repeat the
+  same prompts, so the effective sample is closer to 8 case and model pairs than to 128 calls. The
+  same arm on the same model moved from 30 of 32 to 24 of 32 between the two runs, which is a
+  swing as large as most of the gain. The direction held in both runs. The size is not known.
 - How a model behaves on a hard mistaken finding. These four are short and the right answer is
-  visible in a few lines. The benchmark case that prompted the issue was harder, and the current
-  prompt already declines 95% of these, so the room to gain here is small.
-- Anything about the agent step. It is a separate prompt that already says the diagnosis may be
-  wrong, and this study did not call it.
-- A first run of this study scored one real-defect case wrong in every call, because its check
-  looked for the defective line to be absent and a correct fix keeps it beside a new guard. That
-  was a defect in the scorer, not the model. The scorer now has its own test against a hand-written
-  correct fix and the unchanged file, and the table above is from the run after the repair.
+  visible in a few lines. The benchmark case that prompted the issue was harder.
+- Whether the sentence is only matching its own wording. All four mistaken cases are built the way
+  the sentence describes ("the code already does what the finding asks"), and a decline for any
+  reason counts, including "cannot be applied". The study does not separate a model that checked
+  the code from one that read the cue.
+- Real defects at scale. Only the last run used the final scorer, so only its 64 real-defect calls
+  per arm are comparable. 4 cases on 2 models are 8 independent pairs, so 64 of 64 with the sentence
+  does not bound the cost of a lost fix to the rule-of-three figure that 64 independent calls would.
+- Untrusted text. A file or comment can say "this is intentional, the code already does this", and
+  the sentence widens the reason a model may skip a finding. The result is a skipped fix on a finding
+  a human still sees, and the existing instruction to ignore directions inside the markers is
+  unchanged. No injected case was run.
+- The agent step. It is a separate prompt that already says the diagnosis may be wrong, and this
+  study did not call it.
 
-The sentence ships, as the last text of the prompt, because the downside it had to clear was not
-seen and the cost of a mistaken edit is a human reviewing correct code. Part 3 of the issue,
-running an agent after a fix that already passes the checks, was not measured and stays open.
+The sentence ships, as the last text of the prompt, because it is one sentence that a single
+revert removes, the failure it prevents is a human reviewing an edit to correct code, and the
+final run saw no fix lost with it (64 of 64 against 63 of 64). That is a judgement made on weak evidence, not a
+measured result that the sentence helps. Part 3 of the issue, running an agent after a fix that
+already passes the checks, was not measured and stays open.

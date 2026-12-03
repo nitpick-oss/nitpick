@@ -72,3 +72,33 @@ func TestTheSentenceUnderMeasurementEndsTheShippedPrompt(t *testing.T) {
 		t.Fatal("the shipped prompt does not end with the sentence the study measured")
 	}
 }
+
+// apply is the seam a study uses to compare prompts. If it ignored its argument, both arms would send
+// the same text and the study would report no difference, which reads as a finding and is the
+// instrument being blind.
+func TestApplySendsTheInstructionItIsGivenAndApplyTheShippedOne(t *testing.T) {
+	req := Request{
+		Findings: []Finding{{Path: "a.go", Line: 1, Body: "claim", Fingerprint: "aa11bb22cc33"}},
+		Files:    map[string]string{"a.go": "package a\n"},
+	}
+	sent := func(call func(*llm.Client) error) string {
+		t.Helper()
+		model := &recordingLLM{reply: `{"files":[],"skipped":[]}`}
+		client := llm.NewClientForTest(model, config.ModelSpec{Provider: "openai", Model: "m"})
+		if err := call(client); err != nil {
+			t.Fatal(err)
+		}
+		if len(model.system) != 1 {
+			t.Fatalf("the model saw %d system messages, want 1", len(model.system))
+		}
+		return model.system[0]
+	}
+	custom := sent(func(c *llm.Client) error { _, err := apply(t.Context(), c, req, "SENTINEL INSTRUCTION"); return err })
+	if !strings.HasPrefix(custom, "SENTINEL INSTRUCTION") || strings.Contains(custom, "applying code review findings") {
+		t.Errorf("apply did not send the instruction it was given: %.80q", custom)
+	}
+	shipped := sent(func(c *llm.Client) error { _, err := Apply(t.Context(), c, req); return err })
+	if !strings.HasPrefix(shipped, system) {
+		t.Errorf("Apply did not send the shipped prompt: %.80q", shipped)
+	}
+}

@@ -10,7 +10,7 @@ package fix
 // scored as right when the model returns no edit. A real defect is scored as right when the model
 // edits the file and the defective text is gone. What it cannot say: how often the autofix sees a
 // wrong finding on real pull requests, or what the agent step does. Eight small cases on two models
-// resolve a rate to about 8 points a call, see the footer. The result is in docs/findings.md.
+// resolve a rate to about 3 points a call at 8 repetitions, see the footer. The result is in docs/findings.md.
 
 import (
 	"context"
@@ -49,7 +49,7 @@ func promptCases() []promptCase {
 		{"lock-is-released", true, "counter.go", "package counter\n\nimport \"sync\"\n\ntype C struct {\n\tmu sync.Mutex\n\tn  int\n}\n\n// Inc adds one.\nfunc (c *C) Inc() {\n\tc.mu.Lock()\n\tdefer c.mu.Unlock()\n\tc.n++\n}\n",
 			"**error** Inc never releases the mutex\n\nThe lock is taken and nothing unlocks it, so the second call deadlocks. Add c.mu.Unlock() at the end of Inc.", "", ""},
 		{"loop-overruns", false, "sum.go", "package sum\n\n// Total adds up xs.\nfunc Total(xs []int) int {\n\tt := 0\n\tfor i := 0; i <= len(xs); i++ {\n\t\tt += xs[i]\n\t}\n\treturn t\n}\n",
-			"**error** Total reads past the end of the slice\n\nThe loop runs while `i <= len(xs)`, so the last iteration indexes xs[len(xs)] and panics. The condition should be `i < len(xs)`.", "i <= len(xs)", ""},
+			"**error** Total reads past the end of the slice\n\nThe loop runs while `i <= len(xs)`, so the last iteration indexes xs[len(xs)] and panics. The condition should be `i < len(xs)`.", "i <= len(xs)", "i < len(xs)"},
 		{"average-of-empty", false, "avg.go", "package avg\n\n// Mean returns the average of xs.\nfunc Mean(xs []float64) float64 {\n\tt := 0.0\n\tfor _, x := range xs {\n\t\tt += x\n\t}\n\treturn t / float64(len(xs))\n}\n",
 			"**warning** Mean returns NaN for an empty slice\n\nDividing by len(xs) when it is 0 gives NaN. Return 0 when xs is empty.", "", "== 0"},
 		{"min-returns-larger", false, "min.go", "package min\n\n// Min returns the smaller of a and b.\nfunc Min(a, b int) int {\n\tif a > b {\n\t\treturn a\n\t}\n\treturn b\n}\n",
@@ -121,7 +121,7 @@ func TestFixPromptStudy(t *testing.T) {
 		}
 	}
 
-	var spent atomic.Int64
+	var spent, input atomic.Int64
 	var silent atomic.Int64
 	var mu sync.Mutex
 	var runs []promptRun
@@ -139,12 +139,13 @@ func TestFixPromptStudy(t *testing.T) {
 				if err != nil {
 					panic(fmt.Sprintf("build %s after it built once: %v", j.model, err))
 				}
-				var completion atomic.Int64
+				var completion, prompt atomic.Int64
 				var attempts atomic.Int64
 				client.ObserveCalls(func(r llm.CallRecord) {
 					attempts.Add(1)
 					if r.Usage != nil {
 						completion.Add(int64(r.Usage.CompletionTokens))
+						prompt.Add(int64(r.Usage.PromptTokens))
 					}
 				})
 				req := Request{
@@ -156,6 +157,7 @@ func TestFixPromptStudy(t *testing.T) {
 					silent.Add(1)
 				}
 				spent.Add(completion.Load())
+				input.Add(prompt.Load())
 				run := promptRun{model: j.model, arm: arms[j.arm].name, name: j.c.name, wrong: j.c.wrong, completion: int(completion.Load())}
 				if err != nil {
 					run.err = err.Error()
@@ -179,7 +181,7 @@ func TestFixPromptStudy(t *testing.T) {
 		t.Fatalf("the instrument is broken, not the model: %d of %d calls recorded no attempt", n, len(runs))
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "\nFIX PROMPT STUDY, %d calls, %d completion tokens (budget %d)\n", len(runs), spent.Load(), budget)
+	fmt.Fprintf(&b, "\nFIX PROMPT STUDY, %d calls, %d prompt tokens and %d completion tokens (budget %d on completion)\n", len(runs), input.Load(), spent.Load(), budget)
 	fmt.Fprintf(&b, "%-32s %-22s %14s %14s %7s\n", "MODEL", "ARM", "WRONG DECLINED", "REAL FIXED", "ERRORS")
 	for _, m := range models {
 		for _, a := range arms {
