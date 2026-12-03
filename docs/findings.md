@@ -2729,6 +2729,38 @@ this does not show was the cause, and the log line for a capped call now records
 its elapsed time and token counts so the next slow one can be told apart. With
 `reasoning: off` set from the start, the same prompt took 4s twice.
 
+## Recall when the first call is cut at the output cap, on deepseek-v4.1-flash (2026-12-03)
+
+Issue #214. The 2026-11-12 table never exercised the retry that ships: no call
+reached the cap, so the answer after "reasoning off" was never scored. This run
+forces it. `NITPICK_EVAL_MAX_TOKENS=1500` puts `max_tokens` on the review role, so
+the model's reasoning fills the cap and the first call comes back empty, and the
+engine sends it again with `reasoning.enabled: false`. The other arm sets no cap.
+Same 16 planted-defect fixtures, `deepseek/deepseek-v4.1-flash` at its default
+effort, 3 runs each, run side by side on one day.
+
+| arm | planted found | unexplained findings | first calls cut at the cap | answered after the retry |
+|---|---:|---:|---:|---:|
+| no cap | 40/48 | 6 | 0 | 0 |
+| cap 1500, retry fires | 38/48 | 13 | 24 | 24 |
+
+A one-run pass of the capped arm before these, 14/16 with 9 retries, is a
+separate sample and is not added in.
+
+What this shows. All 24 capped first calls were answered by the retry, and none
+of the 48 capped reviews failed. The planted defects the retry path found, 38 of
+48, are 2 fewer than the uncapped arm's 40 of 48, which two arms of 48 cannot
+separate. The unexplained findings rose from 6 to 13.
+
+What it does not show. The cap is 1500 tokens, not the 16,384 that ships, and the
+fixtures are a few hundred lines, so this is the retry's answer on a small prompt,
+not on the batch of tens of thousands of tokens where the real cap is hit. A retry
+that succeeds on a small prompt can still return truncated JSON on a large one, as
+two runs on the 330 KB prompt did. The gap in unexplained findings (13 against 6) is
+the larger signal here and 3 runs do not say whether it is the retry or a
+smaller output budget on the first call. Cost is not measured: the run tokens were
+413,268 capped and 378,293 uncapped, and the price file has no entry for this model.
+
 ## Review precision against Mira on 25 benchmark pull requests (2026-11-23)
 
 `nitpick review` posted about four findings a pull request at 0.33 precision

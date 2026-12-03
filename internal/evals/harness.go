@@ -48,6 +48,13 @@ const (
 	// measuring the default under a label it did not earn.
 	EnvReasoning = "NITPICK_EVAL_REASONING"
 
+	// EnvMaxTokens sets models.default.max_tokens for the run. A cap low enough
+	// that the model's reasoning fills it makes the first call come back empty at
+	// the length cap, which is the case the retry with reasoning off exists for
+	// and which fixtures this small never reach at the shipped ceiling. Empty
+	// sends none, as every earlier number here did.
+	EnvMaxTokens = "NITPICK_EVAL_MAX_TOKENS"
+
 	// EnvRuns sets how many times each fixture is reviewed, which is what makes
 	// a stability column possible.
 	EnvRuns = "NITPICK_EVAL_RUNS"
@@ -400,6 +407,12 @@ func OptionsFromEnv() (Options, error) {
 			return opts, fmt.Errorf("%s: %w", EnvEngineLog, err)
 		}
 		opts.Log = slog.New(slog.NewTextHandler(f, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	}
+
+	if raw := strings.TrimSpace(os.Getenv(EnvMaxTokens)); raw != "" {
+		if n, err := strconv.Atoi(raw); err != nil || n < 1 {
+			return opts, fmt.Errorf("%s=%q: want a positive integer", EnvMaxTokens, raw)
+		}
 	}
 
 	if raw := strings.TrimSpace(os.Getenv(EnvRuns)); raw != "" {
@@ -1156,6 +1169,10 @@ func evalConfig(model Model) *config.Config {
 		// by NITPICK_EVAL_SERVICE_TIER. Empty is the provider default.
 		ServiceTier: strings.TrimSpace(os.Getenv(EnvServiceTier)),
 		Reasoning:   config.ReasoningLevel(strings.TrimSpace(os.Getenv(EnvReasoning))),
+	}
+
+	if n, err := strconv.Atoi(strings.TrimSpace(os.Getenv(EnvMaxTokens))); err == nil && n > 0 {
+		cfg.Models.Default.MaxTokens = n
 	}
 
 	if model.RouteFile != "" {
