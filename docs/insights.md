@@ -169,6 +169,7 @@ the choices are in the address, so a reload or a shared link shows the same rows
 | Hotspots | Which files keep producing findings, and whether that is getting worse |
 | Findings | The findings themselves, searched and filtered by file, class and severity |
 | Reviews | Each run, and whether it finished |
+| Learnings | What each repository's accepted learnings were in its newest review that reported them, and which a run applied |
 
 A review that did not finish is marked everywhere it appears. Its zero findings are
 not a clean result, and the overview counts those reviews apart.
@@ -327,6 +328,7 @@ Each route also has its own filters and sort fields:
 | `/v1/insights/hotspots` | `score`, `findings`, `path`, `repo`, `delta`, `worst`, `last` | `trend` (`up`, `down`, `flat`), `min_severity` |
 | `/v1/insights/findings` | `at`, `severity`, `path`, `repo`, `class`, `title` | `path` (a file, or a directory ending in `/`), `class`, `min_severity` |
 | `/v1/insights/repos` | `repo`, `reviews`, `findings`, `errors`, `last` | none |
+| `/v1/insights/learnings` | `repo`, `at`, `entries` | `repo` (also returns that repository's entries) |
 
 `/v1/insights/facets` lists the repositories and classes that exist in the
 period, so a filter menu offers only values that match something.
@@ -346,6 +348,7 @@ not here.
 | Contributor analytics | not here: findings are not attributed to people |
 | Packages, Vulnerabilities | not here: `nitpick security` reports these per run |
 | Relationships, blast radius | not here |
-| Rules, Learnings | configuration and learnings live in the repository, not on the server |
+| Rules | not here: the effective policy can hold addresses and names that should not be posted, so it needs its own review |
+| Learnings | here, as what each run used: the repository's file is still the source |
 | Users, Settings, model choice | configuration is a file, and sign-in is the server's |
 | (none) | Hotspots, over time: findings per file, ranked, with trend |

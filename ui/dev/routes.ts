@@ -146,6 +146,12 @@ export function createMock(now = Date.now()) {
         return ok(paged(ordered(rows, q), q))
       }
       if (p === '/v1/insights/repos') return ok(paged(ordered(hasText(f.repoRows, q), q), q))
+      // Entries come only with one repository asked for, as the real route answers.
+      if (p === '/v1/insights/learnings') {
+        const one = !!q.get('repo')
+        const rows = inRepo(hasText(f.learningRows, q), q).map((r) => (one ? r : { ...r, entries: undefined }))
+        return ok(paged(ordered(rows, q), q))
+      }
       if (p === '/v1/reviews') {
         const complete = q.get('complete')
         const rows = inRepo(hasText(f.reviews, q), q).filter((r) => !complete || String(r.complete) === complete)

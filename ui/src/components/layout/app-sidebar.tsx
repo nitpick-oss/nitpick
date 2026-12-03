@@ -1,4 +1,4 @@
-import { DatabaseIcon, FlameIcon, KeyRoundIcon, ScrollTextIcon, ShieldCheckIcon, FolderGitIcon, GitPullRequestArrowIcon, LayoutDashboardIcon, ListChecksIcon } from 'lucide-react'
+import { DatabaseIcon, FlameIcon, KeyRoundIcon, ScrollTextIcon, ShieldCheckIcon, FolderGitIcon, LightbulbIcon, GitPullRequestArrowIcon, LayoutDashboardIcon, ListChecksIcon } from 'lucide-react'
 import mark from '@/assets/mark.svg'
 import { matchPath, NavLink, useLocation } from 'react-router'
 import {
@@ -25,6 +25,7 @@ const insights: Item[] = [
   { to: '/insights/findings', label: 'Findings', icon: ListChecksIcon },
   { to: '/insights/reviews', label: 'Reviews', icon: GitPullRequestArrowIcon },
   { to: '/insights/repos', label: 'Repositories', icon: FolderGitIcon },
+  { to: '/insights/learnings', label: 'Learnings', icon: LightbulbIcon },
 ]
 const notary: Item[] = [{ to: '/notary', label: 'Records', icon: DatabaseIcon, end: false }]
 const admin: Item[] = [

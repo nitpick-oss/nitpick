@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { Paged } from '../src/lib/api.ts'
-import type { AuditEvent, Binding, Finding, FindingRow, MachineToken, RecordSummary, ReviewRow, WithheldFinding } from '../src/lib/types.ts'
+import type { AuditEvent, Binding, Finding, FindingRow, LearningsRow, MachineToken, RecordSummary, ReviewRow, WithheldFinding } from '../src/lib/types.ts'
 import { forge, session } from './fixtures.ts'
 import { createMock, fold, forgeMeta, parseBody, sessionMeta } from './routes.ts'
 
@@ -93,6 +93,17 @@ describe('the numbered lists', () => {
     expect(allOf(rows('path=pkg/a.go'), (r) => r.path === 'pkg/a.go')).toBe(true)
     expect(allOf(rows('q=nil%20dereference'), (r) => r.title.toLowerCase().includes('nil dereference'))).toBe(true)
     expect(rows('q=nothing-matches-this')).toEqual([]) // Rule 10: an empty answer, for the right reason
+  })
+
+  // The real route leaves the entries out of a list of every repository, so the mock does too: a page
+  // that read entries from the list would work here and show nothing against a server.
+  it('send learnings entries only when one repository is asked for', () => {
+    const rows = (q: string) => (get(mock, `/v1/insights/learnings?page_size=100${q}`) as Paged<LearningsRow>).items
+    expect(allOf(rows(''), (r) => r.entries === undefined)).toBe(true)
+    const one = rows('&repo=acme/api')
+    expect(one).toHaveLength(1)
+    expect((one[0].entries ?? []).length).toBeGreaterThan(0)
+    expect(rows('&q=nothing-matches-this')).toEqual([]) // Rule 10: an empty answer, for the right reason
   })
 
   it('split reviews by whether they finished, and hotspots by trend', () => {

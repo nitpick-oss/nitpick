@@ -72,6 +72,41 @@ export type FindingsPage = Paged<Finding> & {
 
 export type RepoRow = { repo: string; reviews: number; findings: number; errors: number; last: string }
 
+/** One learning as a run reported it. The body stays in the repository and is not here. */
+export type LearningEntry = {
+  id: string
+  title: string
+  classes?: string[]
+  languages?: string[]
+  paths?: string[]
+  classification?: string
+  /** An absolute http or https address, or absent: the server keeps no other. */
+  source_url?: string
+  /** What the poster wrote, not a record that anyone approved it. */
+  approved_by?: string
+  content_hash?: string
+}
+
+/**
+ * The overlay the newest review of a repository held. entries is present only when one repository
+ * is asked for, and listed says whether the report named its entries at all: a reviewer that
+ * predates the list reports counts only.
+ */
+export type LearningsRow = {
+  repo: string
+  at: string
+  commit?: string
+  review: string
+  state: string
+  revision?: string
+  digest?: string
+  applicable: number
+  retrieved: number
+  total: number
+  listed: boolean
+  entries?: LearningEntry[]
+}
+
 export type Hotspot = {
   repo: string
   path: string

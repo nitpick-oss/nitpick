@@ -13,6 +13,7 @@ const names: Record<string, string> = {
   findings: 'Findings',
   reviews: 'Reviews',
   repos: 'Repositories',
+  learnings: 'Learnings',
   notary: 'Notary',
   records: 'Records',
 }

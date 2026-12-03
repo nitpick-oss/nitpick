@@ -2,7 +2,7 @@
 // routes answer with (src/lib/types.ts), so a renamed or removed field is a compile
 // error here and not a page that quietly shows nothing.
 import type { Paged } from '../src/lib/api.ts'
-import type { AdminOptions, AuditEvent, Binding, Finding, FindingRow, Hotspot, MachineToken, Overview, OverviewTotals, RecordSummary, RecordView, RepoRow, Review, ReviewRow, WithheldFinding } from '../src/lib/types.ts'
+import type { AdminOptions, AuditEvent, Binding, Finding, FindingRow, Hotspot, LearningEntry, LearningsRow, MachineToken, Overview, OverviewTotals, RecordSummary, RecordView, RepoRow, Review, ReviewRow, WithheldFinding } from '../src/lib/types.ts'
 
 export const HOUR = 3_600_000
 export const DAY = 24 * HOUR
@@ -138,6 +138,17 @@ export function build(now: number) {
     worst: severities[i % severities.length], trend: (['up', 'down', 'flat'] as const)[i % 3], baseline: i === 5, delta: 3 - i, last: ago(i * 9 * HOUR),
     spark: Array.from({ length: 14 }, (_, j) => ((i + 2) * (j + 1) * 7) % 9),
   }))
+  const learningEntries: LearningEntry[] = [
+    { id: 'context', title: 'Handlers propagate the request context', classes: ['correctness'], languages: ['go'], paths: ['internal/http/**'], classification: 'convention', source_url: 'https://github.com/acme/api/pull/12#discussion_r1', approved_by: 'maintainer', content_hash: '3f9a1c0d5e7b' },
+    { id: 'no-fmt-errorf', title: 'Wrap errors with %w, not %v', classes: ['maintainability'], languages: ['go'], paths: ['**'], classification: 'convention', approved_by: 'maintainer', content_hash: '81be22c9d4a0' },
+    { id: 'fixture-secret', title: 'The test fixture key is not a secret', classes: ['security'], languages: ['any'], paths: ['testdata/**'], classification: 'accepted_risk', source_url: 'https://github.com/acme/api/pull/31#issuecomment-9', content_hash: 'c04d77e18a3f' },
+  ]
+  const learningRows: LearningsRow[] = [
+    { repo: repos[0], at: ago(2 * HOUR), commit: 'a1b2c3d', review: 'r1', state: 'retrieved', revision: 'base-7f3e', applicable: 3, retrieved: 2, total: 3, listed: true, entries: learningEntries },
+    { repo: repos[1], at: ago(9 * HOUR), commit: 'e4f5a6b', review: 'r2', state: 'no applicable entries', applicable: 0, retrieved: 0, total: 0, listed: true, entries: [] },
+    // A reviewer that predates the list reports counts and no entries.
+    { repo: repos[2], at: ago(30 * HOUR), commit: '9c8d7e6', review: 'r3', state: 'retrieved', applicable: 2, retrieved: 2, total: 0, listed: false },
+  ]
   const repoRows: RepoRow[] = repos.map((repo, i) => ({ repo, reviews: 14 - i * 3, findings: 41 - i * 12, errors: 7 - i * 2, last: ago(i * 6 * HOUR) }))
 
   const totals = (n: number): OverviewTotals => ({
@@ -194,7 +205,7 @@ export function build(now: number) {
     target: i % 4 === 0 ? 'github:jdziat' : 'github:user:octocat', outcome: i % 7 === 0 ? 'denied' : 'ok', detail: i % 7 === 0 ? 'no matching rule' : '',
   }))
 
-  return { records, recordView, findings, reviews, reviewView, findingsOf, withheldOf, hotspots, repoRows, overview, bindings, tokens, audit, repos, classes }
+  return { records, recordView, findings, reviews, reviewView, findingsOf, withheldOf, hotspots, repoRows, learningRows, overview, bindings, tokens, audit, repos, classes }
 }
 
 export type Fixtures = ReturnType<typeof build>
