@@ -97,6 +97,8 @@ export type OverviewTotals = {
   empty: boolean
   by_severity: Record<string, number>
   by_class: { label: string; n: number }[]
+  /** Absent from a server that predates it, which reads as no breakdown to show. */
+  by_category?: { label: string; n: number }[]
   /**
    * What the period's reviews cost. Each total covers only the reviews that reported it. Absent from
    * a server that predates it, which the page reads as no review having reported.

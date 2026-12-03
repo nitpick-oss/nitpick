@@ -3,6 +3,8 @@ package insights
 import (
 	"context"
 	"encoding/json"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -315,5 +317,39 @@ func TestLinesAreCountedPerDayAndFoldedIntoWeeksAndMonths(t *testing.T) {
 		if lines != 150 || over != 3 {
 			t.Errorf("%s buckets sum to %d lines over %d reviews, want 150 over 3: folding lost some", b, lines, over)
 		}
+	}
+}
+
+// A category is free text the model chose, so the overview counts every finding under one, most
+// frequent first, and keeps the findings that have none under the empty label and not out of the sum.
+func TestTheOverviewCountsFindingsByCategoryAndKeepsTheUncategorised(t *testing.T) {
+	s := openStore(t)
+	q := Query{Now: t0, Days: 30}
+	f := func(path, category string) Finding {
+		x := finding(path, "warning")
+		x.Category = category
+		return x
+	}
+	r := review("acme/api", t0.Add(-time.Hour), f("a.go", "security"), f("b.go", "correctness"), f("c.go", "correctness"), f("d.go", ""))
+	if _, err := s.Add(context.Background(), r); err != nil {
+		t.Fatal(err)
+	}
+
+	o := viewAt(t, s, q).Overview(q)
+
+	want := []Count{{"correctness", 2}, {"", 1}, {"security", 1}}
+	if !reflect.DeepEqual(o.ByCategory, want) {
+		t.Errorf("by category = %+v, want %+v", o.ByCategory, want)
+	}
+}
+
+// Rule 10: a window with no finding answers an empty list, which encodes as [] and not as null, so
+// the page can tell no findings from a server that sends no breakdown.
+func TestAnEmptyWindowAnswersNoCategoriesAsAnEmptyList(t *testing.T) {
+	q := Query{Now: t0, Days: 30}
+	o := viewAt(t, openStore(t), q).Overview(q)
+	body, err := json.Marshal(o)
+	if err != nil || !strings.Contains(string(body), `"by_category":[]`) {
+		t.Errorf("overview = %s, %v, want by_category as an empty list", body, err)
 	}
 }

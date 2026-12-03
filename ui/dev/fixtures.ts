@@ -144,6 +144,7 @@ export function build(now: number) {
     reviews: 12 * n, findings: 40 * n, errors: 6 * n, repos: 3, files: 30 * n, incomplete: 1, empty: false,
     by_severity: { critical: n, error: 5 * n, warning: 14 * n, info: 12 * n, nit: 8 * n },
     by_class: classes.slice(0, 4).map((label, i) => ({ label, n: 9 - i * 2 })),
+    by_category: [{ label: 'correctness', n: 14 }, { label: 'security', n: 9 }, { label: '', n: 4 }].map((c) => ({ ...c, n: c.n * n })),
     // Two thirds of the reviews report their tokens and all but one their time, so the cards show the partial wording.
     usage: { token_reviews: 8 * n, tokens: 310_000 * n, duration_reviews: 11 * n, duration_ms: 11 * n * 48_000, scope_reviews: 10 * n, files: 90 * n, lines: 4_200 * n },
   })

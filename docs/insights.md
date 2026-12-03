@@ -271,6 +271,16 @@ context lines and binary files are not counted. Comments per pull request are no
 separate figure: the findings each review reported are already in the record, which
 counts withheld and truncated ones apart from the ones posted.
 
+### Findings by class and by category
+
+The overview answer counts the period's findings in `by_class` and `by_category`, each a
+list of `{label, n}` with the most frequent first and ties in label order. The class is
+the closed taxonomy the filter uses. The category is free text the model chose, such as
+`correctness` or `security`, so its labels vary between models and runs. A finding with no
+category is counted under the empty label, and the page shows it as uncategorised. A
+window with no findings answers `[]`, and a server that predates the field sends no
+`by_category`, which the page reads as no breakdown and not as no findings.
+
 Every list route (`/v1/reviews`, `/hotspots`, `/findings`, `/repos`) pages, sorts
 and searches the same way and answers in one envelope:
 

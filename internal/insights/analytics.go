@@ -315,9 +315,11 @@ type Overview struct {
 	Incomplete int `json:"incomplete"`
 	// Empty is true when the store holds no review at all in the window.
 	Empty bool `json:"empty"`
-	// BySeverity and ByClass count the window's findings.
+	// BySeverity, ByClass and ByCategory count the window's findings. A category is free text the
+	// model chose, so a finding with none is counted under the empty label and not dropped.
 	BySeverity map[string]int `json:"by_severity"`
 	ByClass    []Count        `json:"by_class"`
+	ByCategory []Count        `json:"by_category"`
 	// Usage is what the period's reviews cost. It is a pair of totals with the number of reviews
 	// each covers, so a card can say "from 3 of 40 reviews" and a period in which no review
 	// reported is told apart from one in which the reviews were free.
@@ -336,6 +338,22 @@ type Usage struct {
 	ScopeReviews int `json:"scope_reviews"`
 	Files        int `json:"files"`
 	Lines        int `json:"lines"`
+}
+
+// ranked lists the counts most frequent first, ties by label, so two requests over the same
+// reviews answer in the same order. It is never nil, so an empty window encodes as [].
+func ranked(counts map[string]int) []Count {
+	out := make([]Count, 0, len(counts))
+	for label, n := range counts {
+		out = append(out, Count{label, n})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].N != out[j].N {
+			return out[i].N > out[j].N
+		}
+		return out[i].Label < out[j].Label
+	})
+	return out
 }
 
 // Count is one labelled number.
@@ -362,7 +380,7 @@ func (s *View) PriorOverview(q Query) Overview {
 func (s *View) overviewBetween(repo string, from, until time.Time) Overview {
 	o := Overview{BySeverity: map[string]int{}}
 	repos, files := map[string]bool{}, map[fileKey]bool{}
-	classes := map[string]int{}
+	classes, categories := map[string]int{}, map[string]int{}
 	for _, r := range s.reviews {
 		if repo != "" && r.Repo != repo || r.At.Before(from) || r.At.After(until) {
 			continue
@@ -393,18 +411,11 @@ func (s *View) overviewBetween(repo string, from, until time.Time) Overview {
 			}
 			files[fileKey{r.Repo, f.Path}] = true
 			classes[f.Class]++
+			categories[f.Category]++
 		}
 	}
 	o.Repos, o.Files, o.Empty = len(repos), len(files), o.Reviews == 0
-	for c, n := range classes {
-		o.ByClass = append(o.ByClass, Count{c, n})
-	}
-	sort.Slice(o.ByClass, func(i, j int) bool {
-		if o.ByClass[i].N != o.ByClass[j].N {
-			return o.ByClass[i].N > o.ByClass[j].N
-		}
-		return o.ByClass[i].Label < o.ByClass[j].Label
-	})
+	o.ByClass, o.ByCategory = ranked(classes), ranked(categories)
 	return o
 }
 

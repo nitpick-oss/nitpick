@@ -148,6 +148,23 @@ describe('what the reviews cost', () => {
     expect(screen.getByRole('img', { name: /^Reviews per day, \d+ days/ })).toBeInTheDocument()
   })
 
+  it('lists the categories, most frequent first, and calls an empty one uncategorised', async () => {
+    const base = overview(0)
+    openWith({ ...base, overview: { ...base.overview, by_category: [{ label: 'correctness', n: 9 }, { label: '', n: 4 }] } })
+    const card = (await screen.findByText('By category')).closest('[data-slot="card"]') as HTMLElement
+    expect(within(card).getByText('correctness')).toBeInTheDocument()
+    expect(within(card).getByText('uncategorised')).toBeInTheDocument()
+  })
+
+  // A server upgraded after the page sends no by_category: that is no breakdown, not no findings.
+  it('says an older server does not report categories and does not call it no findings', async () => {
+    const older = overview(0)
+    const { by_category: _a, ...without } = older.overview
+    openWith({ ...older, overview: without })
+    await screen.findByText('By category')
+    expect(screen.getByText('This server does not report categories.')).toBeInTheDocument()
+  })
+
   it('says all four are not recorded when no review reported any, and draws no chart', async () => {
     openWith(withUsage({ token_reviews: 0, tokens: 0, duration_reviews: 0, duration_ms: 0, scope_reviews: 0, files: 0, lines: 0 }))
     await screen.findByText('Average review time')

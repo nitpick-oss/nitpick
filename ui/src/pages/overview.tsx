@@ -215,6 +215,23 @@ export default function Overview() {
           </CardHeader>
           <CardContent>{now ? now.by_class.length ? <Bars rows={now.by_class.slice(0, 6).map((c) => ({ label: c.label || 'unclassified', n: c.n }))} /> : <p className="text-muted-foreground text-sm">No findings in this period.</p> : <Skeleton className="h-32 w-full" />}</CardContent>
         </Card>
+        <Card>
+          <CardHeader>
+            <CardTitle>By category</CardTitle>
+            <CardDescription>The model's own grouping, so the labels vary. A finding without one is listed as uncategorised.</CardDescription>
+          </CardHeader>
+          <CardContent>
+            {!now ? (
+              <Skeleton className="h-32 w-full" />
+            ) : !now.by_category ? (
+              <p className="text-muted-foreground text-sm">This server does not report categories.</p>
+            ) : now.by_category.length ? (
+              <Bars rows={now.by_category.slice(0, 6).map((c) => ({ label: c.label || 'uncategorised', n: c.n }))} />
+            ) : (
+              <p className="text-muted-foreground text-sm">No findings in this period.</p>
+            )}
+          </CardContent>
+        </Card>
       </div>
 
       <Card>
