@@ -354,6 +354,23 @@ func TestAModelThatDeclinesAFindingIsReportedWithItsReason(t *testing.T) {
 	}
 }
 
+// A decline is the model saying the finding is not to be applied, which is not the checks failing
+// and not a reason to ask again: another attempt is how a wrong finding gets "fixed" anyway (#293).
+func TestAFindingTheModelDeclinedIsNotAskedAboutAgain(t *testing.T) {
+	w := &world{files: map[string]string{"a.go": "x\n"}, model: func(fix.Request) (fix.Result, error) {
+		return fix.Result{Skipped: map[string]string{"a.go": "the code already does this"}}, nil
+	}}
+
+	rep := run(t, w, Policy{UseModel: true, MaxAttempts: 4}, plain("a.go", 1))
+
+	if len(w.modelCall) != 1 {
+		t.Errorf("the model was asked %d times about a finding it declined, want 1", len(w.modelCall))
+	}
+	if rep.Outcome != NothingFixable || len(rep.Edits) != 0 || rep.Attempts != 1 {
+		t.Errorf("report = %+v, want nothing fixable after one attempt and no edit", rep)
+	}
+}
+
 func TestAFileTheModelWasNotGivenCannotBeChangedByIt(t *testing.T) {
 	w := &world{files: map[string]string{"a.go": "x\n", "other.go": "o\n"}, model: func(fix.Request) (fix.Result, error) {
 		return fix.Result{Edits: map[string]string{"a.go": "ok\n", "other.go": "pwned\n"}}, nil
