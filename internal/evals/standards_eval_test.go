@@ -194,7 +194,7 @@ func standardsReport(cells []standardsCell) (string, error) {
 // loses, or findings explaining no plant rising beyond off2's spread, with at least ten off-found
 // defects per model, keeps review.standards off by default. The conventions are this repository's
 // and the code is not, so this measures a reviewer handed rules the code mostly does not follow,
-// which is the harsher case. It does not measure a repository whose own code is reviewed against
+// which is not the common case. It does not measure a repository whose own code is reviewed against
 // its own rules. Responses are cached on the sample, so a replication needs a different
 // NITPICK_EVAL_SAMPLE_OFFSET or it replays.
 func TestBeingToldARepositorysConventionsDoesNotCostDetectionOrAddNoise(t *testing.T) {

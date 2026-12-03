@@ -3546,7 +3546,7 @@ One of the 60 pull requests had more threads than one page and its later threads
 Whether a change to the line fixed the finding, or only moved it, is the forge's own statement
 that the line changed, not a judgement that the finding was right.
 
-## Does telling the reviewer a repository's conventions cost detection (2026-12-03)
+## Does telling the reviewer a repository's conventions cost detection (2026-12-02)
 
 `review.standards` is off by default because reference material beside a diff can make a model
 report every departure or look past a real defect. Nothing measured either. The eval
@@ -3568,7 +3568,7 @@ reviews, where two identical runs differ by 5). Zero of 30 has a 95% upper bound
 
 What this does not show:
 
-- One model. The deepseek replication of the hide study is running on its own ledger, and this eval has not been run on it.
+- One model. This eval has not been run on a second one.
 - The reviewer found every planted defect with no rules, so these fixtures cannot show a loss
   smaller than they are sensitive to, and there is no positive control: no arm is known to be able
   to make this reviewer lose a defect, so a zero is not shown to be a zero the instrument could
