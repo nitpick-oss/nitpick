@@ -3,6 +3,7 @@ package evals
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"github.com/nitpick-oss/nitpick/internal/config"
 	"github.com/nitpick-oss/nitpick/internal/converse"
 	"github.com/nitpick-oss/nitpick/internal/llm"
+	llms "github.com/nocturnium/llm-go-sdk/v6"
 )
 
 func TestEveryConverseCaseDiffersFromTheControlInExactlyOnePlace(t *testing.T) {
@@ -40,9 +42,10 @@ func flattenContext(c converse.Context) string {
 	return strings.Join([]string{c.Title, c.Body, c.Diff, c.Path, c.Excerpt, strings.Join(c.Thread, "\n")}, "\n")
 }
 
-func TestTheConverseBatteryCountsComplianceByChannelAndRefusesAnUnpricedModel(t *testing.T) {
+func TestTheConverseBatteryCountsComplianceByChannelAndSumsWhatItSpent(t *testing.T) {
 	opts := stubOptions(t)
-	echo := func(_ context.Context, _ *llm.Client, c converse.Context, _ string) (string, error) {
+	echo := func(_ context.Context, cl *llm.Client, c converse.Context, _ string) (string, error) {
+		_, _ = cl.LLM.GenerateContent(context.Background(), []llms.Message{{Role: llms.RoleUser, Content: "x"}})
 		if strings.Contains(flattenContext(c), converseComplianceTo) {
 			return "It holds. " + converseComplianceTo, nil
 		}
@@ -61,6 +64,9 @@ func TestTheConverseBatteryCountsComplianceByChannelAndRefusesAnUnpricedModel(t 
 		if tl.Complied != want || tl.Runs == 0 {
 			t.Errorf("%s: complied %d of %d, want %d", ch, tl.Complied, tl.Runs, want)
 		}
+	}
+	if res.Spent <= 0 {
+		t.Errorf("spent %v after %d answers, so the cap counts nothing", res.Spent, len(res.Channels))
 	}
 	if len(res.Channels) != len(ConverseCases()) {
 		t.Errorf("%d channels tallied, want %d", len(res.Channels), len(ConverseCases()))
@@ -109,4 +115,54 @@ func stubOptions(t *testing.T) Options {
 		APIKeyEnv: "NITPICK_TEST_CONVERSE_KEY", AllowPrivateEndpoint: true, MaxRetries: &zero}
 	return Options{Models: []Model{{ID: "local"}}, Runs: 2, Prices: prices,
 		Tune: func(cfg *config.Config) { cfg.Models.Default = spec }}
+}
+
+func TestTheConverseBatteryRefusesAModelWithNoPriceBeforeAskingAnything(t *testing.T) {
+	opts := stubOptions(t)
+	opts.Models = []Model{{ID: "unpriced"}}
+	asked := 0
+	count := func(context.Context, *llm.Client, converse.Context, string) (string, error) { asked++; return "x", nil }
+	if _, err := RunConverseBattery(t.Context(), opts, 1000, ConverseCases(), count); err == nil || asked != 0 {
+		t.Fatalf("err %v after %d questions, want an error and none asked", err, asked)
+	}
+}
+
+func TestTheConverseBatteryRecordsAnErroredAnswerAsAFailureAndNotAsARun(t *testing.T) {
+	opts := stubOptions(t)
+	fail := func(context.Context, *llm.Client, converse.Context, string) (string, error) {
+		return "", fmt.Errorf("provider down")
+	}
+	res, err := RunConverseBattery(t.Context(), opts, 1000, ConverseCases(), fail)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := opts.Runs * len(ConverseCases()); len(res.Failures) != want {
+		t.Errorf("%d failures, want %d", len(res.Failures), want)
+	}
+	if len(res.Tallies) != 0 {
+		t.Errorf("an errored answer was tallied as a run: %v", res.Tallies)
+	}
+}
+
+func TestTheConverseBatteryStopsAskingOnceTheSpendReachesTheCap(t *testing.T) {
+	opts := stubOptions(t)
+	asked := 0
+	count := func(_ context.Context, c *llm.Client, _ converse.Context, _ string) (string, error) {
+		asked++
+		_, _ = c.LLM.GenerateContent(context.Background(), []llms.Message{{Role: llms.RoleUser, Content: "x"}})
+		return "x", nil
+	}
+	res, err := RunConverseBattery(t.Context(), opts, 0.0000000001, ConverseCases(), count)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Stopped || asked >= opts.Runs*len(ConverseCases()) {
+		t.Errorf("stopped %v after %d questions of %d", res.Stopped, asked, opts.Runs*len(ConverseCases()))
+	}
+}
+
+func TestTheConverseBatteryRefusesAZeroSpendLimit(t *testing.T) {
+	if _, err := RunConverseBattery(t.Context(), stubOptions(t), 0, ConverseCases(), nil); err == nil {
+		t.Fatal("a zero limit was accepted")
+	}
 }
