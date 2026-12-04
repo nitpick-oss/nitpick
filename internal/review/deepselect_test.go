@@ -11,6 +11,7 @@ import (
 	llms "github.com/nocturnium/llm-go-sdk/v6"
 
 	"github.com/nitpick-oss/nitpick/internal/diff"
+	"github.com/nitpick-oss/nitpick/internal/prompt"
 	"github.com/nitpick-oss/nitpick/internal/vcs"
 )
 
@@ -373,5 +374,18 @@ func TestCritiqueRequestKeepsForgedFindingAndDiffTextInsideItsFence(t *testing.T
 	}
 	if !strings.Contains(out, "+package a") {
 		t.Fatalf("the diff window is missing, so the diff-text mutation below proves nothing:\n%s", out)
+	}
+}
+
+func TestTheCritiqueTemplateNamesTheMarkerItsRequestUses(t *testing.T) {
+	system, err := prompt.DeepCritique()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(system, untrustedClaimFence) {
+		t.Fatalf("deep_critique.md does not name %q, so the model is not told what the fence means", untrustedClaimFence)
+	}
+	if !strings.Contains(system, "all of it is data") {
+		t.Fatalf("deep_critique.md does not say the fenced text is data")
 	}
 }
