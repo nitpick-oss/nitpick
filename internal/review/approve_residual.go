@@ -141,5 +141,7 @@ func renderForResidualJudge(cfg *config.Config, findings []Finding, standing []v
 }
 
 func residualJudgeField(s string) string {
-	return fence.Defang(strings.ReplaceAll(strings.TrimSpace(s), "\n", " "))
+	// oneLine and not a replace of "\n": a carriage return, a form feed, U+0085 and U+2028 each
+	// start a line for some readers, and a forged marker is only a marker at the start of one.
+	return fence.Defang(oneLine(s))
 }
