@@ -237,6 +237,22 @@ type Review struct {
 	// GroupIndex lists the findings under one collapsed row per severity, with counts, in place
 	// of the single table.
 	GroupIndex bool
+
+	// OffDiff are the findings whose evidence is not on a line the forge can comment on. They
+	// have no thread to link to, so the index lists them apart, with their location, to keep
+	// every finding of a review in one place. Empty lists nothing.
+	OffDiff []IndexEntry
+}
+
+// IndexEntry is one finding listed in the summary's index without a thread of its own.
+type IndexEntry struct {
+	Path     string
+	Line     int
+	Title    string
+	Severity string
+
+	// Mark is how the severity is shown, as Comment.Mark is. Empty falls back to the name.
+	Mark string
 }
 
 // DirLister is implemented by providers that can name the entries of a

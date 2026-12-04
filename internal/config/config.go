@@ -837,6 +837,12 @@ type Review struct {
 	// default, so the summary reads as it did until a repository asks.
 	FindingIndexGrouped bool `yaml:"finding_index_grouped"`
 
+	// FindingIndexOffDiff lists the findings whose evidence is not on a line the forge can
+	// comment on, in the same index as the inline ones, under their own count. They have no
+	// thread, so each is listed with its location and not a link. Off by default, so the
+	// index reads as it did until a repository asks.
+	FindingIndexOffDiff bool `yaml:"finding_index_off_diff"`
+
 	// FixPromptAll adds one collapsed block to the summary holding a single
 	// prompt that covers every finding in the review, the ones off the diff
 	// included, so a person or a coding agent can fix them in one pass. It is

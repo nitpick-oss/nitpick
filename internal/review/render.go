@@ -36,10 +36,12 @@ func Render(report *Report, files diff.Files, cfg *config.Config) vcs.Review {
 	emoji := true
 	agent := false
 	invite := true
+	offDiff := false
 	imagesBase := ""
 	if cfg != nil {
 		emoji = cfg.Persona.EmojiEnabled()
 		agent = cfg.Review.AgentPrompt
+		offDiff = cfg.Review.FindingIndexOffDiff
 		invite = cfg.Review.Respond.RepliesEnabled()
 		if cfg.Review.Images {
 			imagesBase = cfg.Review.EffectiveImagesURL()
@@ -73,6 +75,12 @@ func Render(report *Report, files diff.Files, cfg *config.Config) vcs.Review {
 
 	for _, f := range report.Findings {
 		if f.SummaryOnly {
+			if offDiff {
+				review.OffDiff = append(review.OffDiff, vcs.IndexEntry{
+					Path: f.Path, Line: f.Line, Title: md.Flat(strings.TrimSpace(f.Title)),
+					Severity: f.Sev().String(), Mark: severityMark(f.Sev(), emoji, imagesBase),
+				})
+			}
 			continue
 		}
 		file := files.Find(f.Path)

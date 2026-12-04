@@ -711,6 +711,7 @@ review:
   thread: review           # review | sticky
   finding_index: true      # list the inline findings in the summary
   finding_index_grouped: false  # one collapsed row per severity, with counts
+  finding_index_off_diff: false  # also list findings that are not on a changed line
   fix_prompt_all: false    # one prompt covering every finding, in one collapsed block
   images: false            # severity badges as images
   images_url: ""           # where the images are served from
@@ -796,6 +797,13 @@ list of the findings linked to their lines. The counts are of every finding. Whe
 the list does not fit in what the summary has room for, findings are left out of it
 from the end and a line under it says how many, so the count is never cut with the
 list. It is off by default.
+
+With `review.finding_index_off_diff: true` the index also lists the findings whose
+evidence is not on a line the forge can comment on, under their own count, "Outside
+the diff". They have no thread, so each is listed with its location and not a link.
+More than twelve are cut from the end and a line says how many are not shown; the
+count in the heading is always the full count. Turning `review.finding_index` off
+leaves this list out too. It is off by default.
 
 With `review.fix_prompt_all: true` the summary gains one collapsed block holding a single
 prompt that covers every finding, the ones off the diff included, so a person or a

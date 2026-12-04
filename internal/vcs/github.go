@@ -501,6 +501,7 @@ func (g *GitHub) PublishReview(ctx context.Context, ref Ref, review Review) erro
 	} else {
 		index = g.findingIndex(ref, comments)
 	}
+	index += offDiffIndex(review.OffDiff)
 	if !review.OmitIndex && index != "" && len(body)+len(index) <= maxSummaryBytes-reservedMarkerBytes {
 		// Above the footer, which the summary ends with: the list is part of the
 		// review, and the footer is its signature.

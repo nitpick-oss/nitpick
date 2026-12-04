@@ -1745,6 +1745,11 @@ FindingIndex lists the posted inline findings, linked to their lines, at the end
 boolean, default `false`.
 FindingIndexGrouped lists the findings under one collapsed row per severity, each with its count, in place of the single table.
 
+### `review.finding_index_off_diff`
+
+boolean, default `false`.
+FindingIndexOffDiff lists the findings whose evidence is not on a line the forge can comment on, in the same index as the inline ones, under their own count.
+
 ### `review.fix_prompt_all`
 
 boolean, default `false`.

@@ -202,3 +202,22 @@ func TestAClassCannotForgeALineInTheWholeReviewPrompt(t *testing.T) {
 		}
 	}
 }
+
+func TestOffDiffFindingsReachTheReviewOnlyWhenTheIndexSettingIsOn(t *testing.T) {
+	report, files, cfg := threadFixture(t)
+	report.Findings = append(report.Findings, Finding{Path: "c.go", Line: 4, Severity: "nit", Title: "Off the diff", SummaryOnly: true})
+
+	if got := Render(report, files, &cfg).OffDiff; len(got) != 0 {
+		t.Fatalf("the default carried off-diff entries: %+v", got)
+	}
+	cfg.Review.FindingIndexOffDiff = true
+	got := Render(report, files, &cfg).OffDiff
+	if len(got) != 1 || got[0].Path != "c.go" || got[0].Line != 4 || got[0].Title != "Off the diff" || got[0].Severity != "nit" {
+		t.Fatalf("review.finding_index_off_diff: true carried %+v, want the one summary-only finding", got)
+	}
+	for _, c := range Render(report, files, &cfg).Comments {
+		if c.Path == "c.go" {
+			t.Fatal("a summary-only finding became an inline comment")
+		}
+	}
+}
