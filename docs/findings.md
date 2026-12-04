@@ -3967,7 +3967,8 @@ claims that are not defects, the reduced view confirmed 1 and the whole evidence
 tokens, 28 calls took the reduced view and 20 matched: confirm and confirm 15, refute and refute 5.
 The reduced view confirmed 17 of those 28 and the whole evidence 17, and on the 12 calls about
 claims that are not defects it confirmed 3 and the whole evidence 3. Those comparisons are on 8
-and 12 calls from 2 findings at 120,000 tokens and 3 at 60,000, so a difference of 1 or 2 is within what a repetition changes.
+and 12 calls from 2 findings at 120,000 tokens and 3 at 60,000, so a difference of 1 or 2 is
+within what a repetition changes.
 
 What the table does not show:
 
