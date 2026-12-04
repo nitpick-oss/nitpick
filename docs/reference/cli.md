@@ -104,7 +104,7 @@ Say whether the repository's default branch has an active ruleset that requires 
 review, which `learn accept` needs before it opens a pull request. It prints `ok` or `FAIL`.
 A `FAIL` exits non-zero, and so does a read that could not be made, with a different message.
 It cannot see the bypass list, so a pass still leaves confirming the app is not on it to you.
-The credential is read from `NITPICK_GITHUB_TOKEN`, `GITHUB_TOKEN` or the App's variables.
+The credential is read from `NITPICK_GITHUB_TOKEN`, `GITHUB_TOKEN` or the App's variables. A personal token can read more than the App can, so run it with the App's credential to see what `learn accept` will see.
 
 | Flag | Meaning |
 | --- | --- |

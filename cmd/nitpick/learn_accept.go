@@ -22,10 +22,10 @@ type acceptForge interface {
 	PullRequest(ctx context.Context, ref vcs.Ref) (*vcs.PullRequest, error)
 	ReplyToReviewComment(ctx context.Context, ref vcs.Ref, commentID int64, body string) error
 	Permission(ctx context.Context, ref vcs.Ref, login string) (string, error)
-	DefaultBranchHead(ctx context.Context, owner, repo string) (branch, sha string, err error)
 	FileContent(ctx context.Context, ref vcs.Ref, path string) ([]byte, error)
 	ProposeManifestChange(ctx context.Context, owner, repo string, p vcs.ManifestProposal) (*vcs.ProposedChange, error)
-	RequiresReview(ctx context.Context, owner, repo, branch string) (bool, error)
+	// What `learn check` reads, so the preflight and the refusal are one method set.
+	reviewRuleReader
 }
 
 var reviewedHashPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)

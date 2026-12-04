@@ -31,8 +31,9 @@ func TestLearnCheckFailsAndNamesTheMissingRuleWhenNoReviewIsRequired(t *testing.
 	if !errors.Is(err, errLearnNotReady) {
 		t.Fatalf("err = %v, want errLearnNotReady", err)
 	}
-	if got := out.String(); !strings.HasPrefix(got, "FAIL") || !strings.Contains(got, "no active ruleset requiring an approving review") {
-		t.Errorf("output %q does not fail for the missing rule", got)
+	if got := out.String(); !strings.HasPrefix(got, "FAIL") || !strings.Contains(got, "no active ruleset requiring an approving review") ||
+		!strings.Contains(got, "Classic branch protection is not read") {
+		t.Errorf("output %q does not fail for the missing rule and say classic protection is not read", got)
 	}
 }
 
@@ -71,5 +72,17 @@ func TestLearnCheckRequiresARepositoryInOwnerSlashNameForm(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "requires -repository") {
 			t.Errorf("-repository %q: err = %v, want the usage error", arg, err)
 		}
+	}
+}
+
+func TestLearnCheckThatCannotReadTheDefaultBranchIsNotAFailureOfTheRepository(t *testing.T) {
+	var out bytes.Buffer
+	err := checkReviewRule(context.Background(), &ruleReaderFake{headErr: errors.New("gone")}, "example", "project", &out)
+
+	if err == nil || errors.Is(err, errLearnNotReady) {
+		t.Fatalf("err = %v, want a read error distinct from errLearnNotReady", err)
+	}
+	if out.Len() != 0 {
+		t.Errorf("output %q, want nothing printed for a check that did not run", out.String())
 	}
 }

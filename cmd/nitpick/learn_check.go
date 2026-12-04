@@ -20,8 +20,8 @@ type reviewRuleReader interface {
 var errLearnNotReady = errors.New("learning from replies is not safe to enable on this repository")
 
 // runLearningCheck says whether the default branch's rules would let `learn accept` proceed. It
-// reads the same rules the accept step reads, so a repository this passes is one accept will not
-// refuse for that reason, and one it fails is one accept would refuse. It cannot see the
+// reads them through the same methods the accept step does. A personal token can read more than
+// the App can, so only the App's own credential gives the faithful answer. It cannot see the
 // bypass list, and says so on a pass.
 func runLearningCheck(ctx context.Context, args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("learn check", flag.ContinueOnError)
@@ -52,7 +52,7 @@ func checkReviewRule(ctx context.Context, gh reviewRuleReader, owner, repo strin
 	}
 	if !required {
 		if _, err := fmt.Fprintf(out, "FAIL %s/%s: %s has no active ruleset requiring an approving review, so `learn accept` will refuse. "+
-			"Add one, with the app off its bypass list.\n", owner, repo, branch); err != nil {
+			"Classic branch protection is not read. Add a ruleset, with the app off its bypass list.\n", owner, repo, branch); err != nil {
 			return err
 		}
 		return errLearnNotReady
