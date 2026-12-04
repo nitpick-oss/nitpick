@@ -538,6 +538,9 @@ func summaryParts(report *Report, cfg *config.Config) []summaryPart {
 			may("design evidence", fmt.Sprintf("\n\n<details><summary>Design evidence: %s</summary>\n\n%s\n</details>\n", designEvidenceLocation(report, finding), renderComment(finding, cfg == nil || cfg.Persona.EmojiEnabled(), nil)))
 		}
 	}
+	if cfg != nil && cfg.Review.FixPromptAll {
+		may("fix prompt", wholeReviewPrompt(report.Findings))
+	}
 	if len(report.UnpublishedModelFindings) > 0 {
 		var b strings.Builder
 		b.WriteString("\n\n<details><summary>Model claims with unsupported source locations</summary>\n\n")

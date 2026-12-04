@@ -1745,6 +1745,11 @@ FindingIndex lists the posted inline findings, linked to their lines, at the end
 boolean, default `false`.
 FindingIndexGrouped lists the findings under one collapsed row per severity, each with its count, in place of the single table.
 
+### `review.fix_prompt_all`
+
+boolean, default `false`.
+FixPromptAll adds one collapsed block to the summary holding a single prompt that covers every finding in the review, the ones off the diff included, so a person or a coding agent can fix them in one pass.
+
 ### `review.flow`
 
 boolean, default `false`.

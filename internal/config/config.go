@@ -837,6 +837,14 @@ type Review struct {
 	// default, so the summary reads as it did until a repository asks.
 	FindingIndexGrouped bool `yaml:"finding_index_grouped"`
 
+	// FixPromptAll adds one collapsed block to the summary holding a single
+	// prompt that covers every finding in the review, the ones off the diff
+	// included, so a person or a coding agent can fix them in one pass. It is
+	// assembled from fields the review already holds, as review.agent_prompt
+	// is, so it costs no model call. Off by default, so the summary reads as it
+	// did until a repository asks.
+	FixPromptAll bool `yaml:"fix_prompt_all"`
+
 	// ImagesURL is the directory the badge images are served from, with no
 	// trailing slash. Empty uses the published set. Set it to host the files
 	// yourself, which is how a server without outbound access gets them.

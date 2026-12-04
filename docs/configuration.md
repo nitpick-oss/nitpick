@@ -711,6 +711,7 @@ review:
   thread: review           # review | sticky
   finding_index: true      # list the inline findings in the summary
   finding_index_grouped: false  # one collapsed row per severity, with counts
+  fix_prompt_all: false    # one prompt covering every finding, in one collapsed block
   images: false            # severity badges as images
   images_url: ""           # where the images are served from
 ```
@@ -795,6 +796,12 @@ list of the findings linked to their lines. The counts are of every finding. Whe
 the list does not fit in what the summary has room for, findings are left out of it
 from the end and a line under it says how many, so the count is never cut with the
 list. It is off by default.
+
+With `review.fix_prompt_all: true` the summary gains one collapsed block holding a single
+prompt that covers every finding, the ones off the diff included, so a person or a
+coding agent can fix them in one pass. It is built from fields the review already
+holds and costs no model call. A summary too large for it leaves the block out and
+says so. It is off by default.
 
 GitHub cuts a summary that is too long from the end, and the engineering practices
 block is the last thing written. So when a practices report exists, its size is taken
