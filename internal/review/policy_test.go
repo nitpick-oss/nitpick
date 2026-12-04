@@ -222,7 +222,7 @@ func TestHostileValidationSwitchIsNotHonored(t *testing.T) {
 	}
 
 	for i, p := range model.prompts() {
-		if strings.Contains(p, untrustedClaimFence) {
+		if isValidationPrompt(p) {
 			t.Errorf("prompt %d is a validation call the change switched on:\n%s", i, p)
 		}
 	}
@@ -860,4 +860,11 @@ func TestOperatorScopeDoesNotClaimAConfigurationEdit(t *testing.T) {
 	if err != nil || policy.Config != scoped || policy.Replaced || policy.Modified != "" || original.Review.Slop {
 		t.Fatalf("operator scope was lost or mislabeled as a config edit: %+v %v", policy, err)
 	}
+}
+
+// isValidationPrompt reports whether p is an expert validation request. The
+// triage prompt wraps its findings in the same claim marker, so the marker
+// alone no longer tells the two apart.
+func isValidationPrompt(p string) bool {
+	return strings.Contains(p, untrustedClaimFence) && !strings.Contains(p, "triaging findings")
 }

@@ -73,6 +73,12 @@ func (s *scriptedLLM) GenerateContent(_ context.Context, msgs []llms.Message, _ 
 		return nil, s.err
 	}
 
+	// The triage prompt carries the claim marker as well as its own opening, so
+	// a prompt can match two keys. Map order would pick one at random; the
+	// triage key is the more specific.
+	if response, ok := s.byPrompt["triaging findings"]; ok && strings.Contains(text, "triaging findings") {
+		return &llms.Response{Content: response}, nil
+	}
 	for needle, response := range s.byPrompt {
 		if strings.Contains(text, needle) {
 			return &llms.Response{Content: response}, nil

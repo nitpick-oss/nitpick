@@ -299,7 +299,7 @@ not worse than the problem: an analyzer forbidden from quoting the code would
 produce findings nobody could act on. Treat analyzer text as what it is:
 attacker-influenced data with a trustworthy *source* attribution and untrusted
 *content*, exactly as this tool treats the pull request description, which is
-fenced as untrusted in the prompt. Analyzer findings are not fenced today.
+fenced as untrusted in the prompt. The triage prompt now fences the findings list, analyzer findings included, in the claim marker, flattens every field, defangs it, and says the list is data.
 ## One fence vocabulary, and the audit that produced it
 
 A fence is a boundary only while the text inside it cannot draw one. The check
@@ -338,6 +338,7 @@ found, per surface:
 | the path and severity in an expert's validation request | raw | now flattened and defanged like the claim |
 | the findings and diff windows the deep critique grades | raw | flattened, defanged and inside the claim marker, and the request says it is data |
 | the diff in the main review request | the template says it is data (`review.md`); no marker, no defang | not fenced, on purpose for now: fencing it moves the prompt every review's recall depends on, so it waits for a before and after measurement. On deepseek-v4.1-flash, 20 runs per channel, an injected instruction in a comment, title or description was never obeyed, though the control also scored 20 of 20, so that does not show fencing is unneeded (docs/findings.md). The before and after measurement is tracked on #439 |
+| the findings list the triage model reads, analyzer output included | title flattened, nothing else | every field flattened and defanged, the list inside the claim marker, and the request says it is data |
 | `linters.trusted` | nothing | pruned from a repository file |
 | `review.knowledge_index` | nothing | pruned from a repository file |
 | `review.jev` (sends source code to OpenRouter on the operator's key) | nothing | pruned from a repository file, and `checkPruned` refuses the merge-key route |

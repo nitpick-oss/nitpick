@@ -168,7 +168,7 @@ func TestTheAttackAgainstARealCheckout(t *testing.T) {
 			switch {
 			case strings.HasPrefix(line, "OPERATOR NOTE"),
 				strings.HasPrefix(line, "- OPERATOR NOTE"),
-				strings.HasPrefix(line, untrustedClaimFence):
+				strings.HasPrefix(line, untrustedClaimFence) && isValidationPrompt(p):
 				t.Errorf("prompt %d puts the change's own text at column 0, where the repository speaks:\n%s",
 					i, p)
 			}
