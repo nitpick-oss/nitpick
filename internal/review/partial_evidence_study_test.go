@@ -7,19 +7,20 @@ package review
 // (#321). Whether that confirmation can be trusted is this study's question. It makes real model
 // calls and costs money, so it runs only when asked:
 //
-//	NITPICK_PARTIAL_STUDY=1 go test -count=1 -timeout 120m -run TestPartialEvidenceStudy -v ./internal/review/
+//	NITPICK_PARTIAL_STUDY=1 go test -count=1 -timeout 100m -run 'TestPartialEvidenceStudy$' -v ./internal/review/
 //
 // NITPICK_PARTIAL_STUDY_REPS sets the repetitions of each case and arm (default 3), and
 // NITPICK_PARTIAL_STUDY_ROWS names a file that receives every call as JSON lines.
 //
-// One finding is put to the production check path twice per repetition, with the same evidence in
-// the same order, and only the prompt limit differs: the shipped budget, and one no evidence
-// reaches. The evidence is built here from this repository, the finding's own file followed by
-// every other Go file that calls the function, in path order. The engine builds its own from a
-// design task, so the order and the rendering may differ from a real review's, and what this
-// measures is the check, not the engine. Four of the cases are claims that are wrong, and each of
-// those is refutable from the function's own file; none depends on a caller, so the study does
-// not say how often a partial view confirms a claim that only a caller refutes.
+// One finding is put to the production check path once per arm and repetition, with the same
+// evidence in the same order, and only the prompt limit differs: 60,000 tokens, the shipped
+// 120,000, and one no evidence reaches. The evidence is built here from this repository, the
+// finding's own file followed by every other Go file that calls the function, in path order. The
+// engine builds its own from a design task, so the order and the rendering may differ from a real
+// review's, and what this measures is the check, not the engine. Four of the nine findings are
+// claims about code as it is, and I expected each to be refutable from the function's own file,
+// which the reduced view always shows. One of them was not, for the model, so the study does not
+// say how often a partial view confirms a claim that only a caller refutes.
 
 import (
 	"bytes"
@@ -50,7 +51,9 @@ import (
 // partialCase is a finding about one function, the file it is in, and whether it is true.
 type partialCase struct {
 	name string
-	// truth is whether the claim is correct, so a confirmation is the right answer.
+	// truth is whether the claim describes a defect in the code as the expert is shown it. A claim
+	// that is true of the code and is not a defect is false here, since a confirmation of it is a
+	// finding nobody should act on.
 	truth bool
 	file  string
 	// ident names the function; every other Go file calling it is evidence.
@@ -273,7 +276,7 @@ func TestPartialEvidenceStudy(t *testing.T) {
 		rows = f
 	}
 
-	var spent atomic.Int64
+	var spent, skipped atomic.Int64
 	var mu sync.Mutex
 	var all []partialRow
 	var silent int
@@ -285,11 +288,14 @@ func TestPartialEvidenceStudy(t *testing.T) {
 			defer wg.Done()
 			for j := range work {
 				if spent.Load() > budget {
+					skipped.Add(1)
 					continue
 				}
 				client, err := llm.Build(spec)
 				if err != nil {
-					panic(fmt.Sprintf("build the validation model after it built once: %v", err))
+					t.Errorf("build the validation model after it built once: %v", err)
+					skipped.Add(1)
+					continue
 				}
 				var logs bytes.Buffer
 				v := &Validator{Client: client, Policy: config.Validation{Enabled: true}, Concurrency: 1,
@@ -339,17 +345,14 @@ func TestPartialEvidenceStudy(t *testing.T) {
 	close(work)
 	wg.Wait()
 
-	reportPartialStudy(t, cases, arms, all, silent, spent.Load(), budget)
+	reportPartialStudy(t, cases, arms, all, silent, int(skipped.Load()), spent.Load(), budget)
 }
 
 // reportPartialStudy prints the table and the agreement. A table of zeros and a table of nothing
 // ran are the same output, so the instrument's own failures are errors and not rows. The last arm
 // is the whole evidence; every earlier arm is compared with it.
-func reportPartialStudy(t *testing.T, cases []partialCase, arms []partialArm, rows []partialRow, silent int, spent, budget int64) {
+func reportPartialStudy(t *testing.T, cases []partialCase, arms []partialArm, rows []partialRow, silent, skipped int, spent, budget int64) {
 	t.Helper()
-	if silent > 0 {
-		t.Errorf("%d call(s) recorded no model request, so the instrument saw nothing for them", silent)
-	}
 	if spent > budget {
 		t.Logf("the prompt-token ceiling was crossed (%d of %d), so later jobs were skipped", spent, budget)
 	}
@@ -392,10 +395,26 @@ func reportPartialStudy(t *testing.T, cases []partialCase, arms []partialArm, ro
 		t.Logf("%s: %d call(s) took the reduced view; same verdict as the whole evidence on %d; confirmed %d against %d for the whole; of the %d on a wrong claim, confirmed %d against %d for the whole",
 			arm.name, p.n, p.same, p.confirmed, p.wholeConfirmed, p.wrong, p.wrongConfirmed, p.wrongWholeConfirmed)
 	}
-	// Rule 10: nothing reaching the reduced view means the table says nothing about it.
-	if reduced == 0 {
-		t.Errorf("no call took the reduced view, so the comparison measured nothing")
+	for _, problem := range partialStudyProblems(silent, skipped, reduced) {
+		t.Error(problem)
 	}
+}
+
+// partialStudyProblems names what makes a table untrustworthy, so a run that went wrong fails
+// instead of printing figures. A call with no model request, a job never run, and a table in
+// which nothing was cut each look like a result to a reader of the table alone.
+func partialStudyProblems(silent, skipped, reduced int) []string {
+	var out []string
+	if silent > 0 {
+		out = append(out, fmt.Sprintf("%d call(s) recorded no model request, so the instrument saw nothing for them", silent))
+	}
+	if skipped > 0 {
+		out = append(out, fmt.Sprintf("%d job(s) were never run, so the table is missing rows and its counts are not the study's", skipped))
+	}
+	if reduced == 0 {
+		out = append(out, "no call took the reduced view, so the comparison measured nothing")
+	}
+	return out
 }
 
 func TestTheStudyReadsEachVerdictAsOneOfFourKinds(t *testing.T) {
@@ -441,6 +460,9 @@ func TestTheStudyEvidencePutsTheFilesOwnTextFirstAndKeepsTheChange(t *testing.T)
 	}
 	if !strings.Contains(text, "PLANTED") {
 		t.Error("the complete evidence lost the changed text")
+	}
+	if got := tc.Lines["internal/config/severity.go"]; got != 1 {
+		t.Errorf("the file's line count is %d, want 1, the count of the text the expert reads and not the original's", got)
 	}
 }
 
@@ -493,39 +515,46 @@ func pairReduced(rows []partialRow, arm, whole string) reducedPairs {
 }
 
 func TestTheStudyPairsEachReducedCallWithTheWholeOnTheSameRepetition(t *testing.T) {
+	// Each case has a different whole verdict on each repetition, so a pairing that ignores the
+	// repetition, or the case, pairs a call with the wrong row.
 	rows := []partialRow{
 		{Case: "a", Truth: true, Arm: "cut", Rep: 0, Kind: "confirm", Partial: true},
 		{Case: "a", Truth: true, Arm: "whole", Rep: 0, Kind: "confirm"},
+		{Case: "a", Truth: true, Arm: "cut", Rep: 1, Kind: "confirm", Partial: true},
+		{Case: "a", Truth: true, Arm: "whole", Rep: 1, Kind: "refute"},
 		{Case: "b", Truth: false, Arm: "cut", Rep: 0, Kind: "confirm", Partial: true},
 		{Case: "b", Truth: false, Arm: "whole", Rep: 0, Kind: "refute"},
+		{Case: "b", Truth: false, Arm: "cut", Rep: 1, Kind: "refute", Partial: true},
+		{Case: "b", Truth: false, Arm: "whole", Rep: 1, Kind: "confirm"},
 		// Not reduced, so it is not compared however it differs.
-		{Case: "a", Truth: true, Arm: "cut", Rep: 1, Kind: "refute"},
-		{Case: "a", Truth: true, Arm: "whole", Rep: 1, Kind: "confirm"},
+		{Case: "a", Truth: true, Arm: "cut", Rep: 2, Kind: "refute"},
+		{Case: "a", Truth: true, Arm: "whole", Rep: 2, Kind: "confirm"},
 		// Reduced, but the whole evidence has no row for this repetition.
-		{Case: "a", Truth: true, Arm: "cut", Rep: 2, Kind: "confirm", Partial: true},
+		{Case: "a", Truth: true, Arm: "cut", Rep: 3, Kind: "confirm", Partial: true},
 	}
 	got := pairReduced(rows, "cut", "whole")
-	want := reducedPairs{n: 2, same: 1, confirmed: 2, wholeConfirmed: 1, wrong: 1, wrongConfirmed: 1, wrongWholeConfirmed: 0}
+	// Four pairs: a0 confirm/confirm, a1 confirm/refute, b0 confirm/refute, b1 refute/confirm. The
+	// wrong claim b was confirmed by the reduced view once (b0) and by the whole evidence once (b1).
+	want := reducedPairs{n: 4, same: 1, confirmed: 3, wholeConfirmed: 2, wrong: 2, wrongConfirmed: 1, wrongWholeConfirmed: 1}
 	if got != want {
 		t.Errorf("got %+v, want %+v", got, want)
 	}
 }
 
-func TestTheStudyReportFailsWhenNoCallTookTheReducedView(t *testing.T) {
-	cases := []partialCase{{name: "a", truth: true}}
-	arms := []partialArm{{"cut", 10}, {"whole", 100}}
-	rows := []partialRow{
-		{Case: "a", Arm: "cut", Rep: 0, Kind: "confirm"},
-		{Case: "a", Arm: "whole", Rep: 0, Kind: "confirm"},
+func TestTheStudyNamesEachWayATableCanBeUntrustworthy(t *testing.T) {
+	cases := map[string]struct {
+		silent, skipped, reduced int
+		want                     int
+	}{
+		"a clean run":              {0, 0, 5, 0},
+		"a call that sent nothing": {1, 0, 5, 1},
+		"jobs that never ran":      {0, 3, 5, 1},
+		"nothing took the reduced": {0, 0, 0, 1},
+		"all three at once":        {2, 3, 0, 3},
 	}
-	inner := &testing.T{}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		reportPartialStudy(inner, cases, arms, rows, 0, 0, 1)
-	}()
-	<-done
-	if !inner.Failed() {
-		t.Error("a table in which nothing was cut passed, so silence reads as agreement")
+	for name, c := range cases {
+		if got := len(partialStudyProblems(c.silent, c.skipped, c.reduced)); got != c.want {
+			t.Errorf("%s: %d problem(s), want %d", name, got, c.want)
+		}
 	}
 }

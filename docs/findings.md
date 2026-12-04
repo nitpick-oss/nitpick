@@ -3939,7 +3939,7 @@ task, and a run produces one only some of the time. Reviews cannot be driven to 
 check on one finding at a time instead. Each finding is built from this repository: the function's
 own file, then every other Go file that calls it, in path order. Three prompt limits see the same
 evidence in the same order: 60,000 tokens, the shipped 120,000, and one no evidence reaches. There
-are 9 findings (5 are planted defects, 4 are claims about code as it is), 4 repetitions each, on
+are 9 findings (5 are planted defects, 4 are claims about code as it is that I judged not to be defects), 4 repetitions each, on
 `z-ai/glm-5.3-flash` via OpenRouter at `reasoning: low`: 108 calls, 9,722,546 prompt tokens and
 75,613 completion tokens. The provider's bill was not read, so no dollar cost is claimed. No call
 errored.
@@ -3953,35 +3953,43 @@ with up to 8 files left out:
 | Rank fallback (defect) | 276k tokens | confirm 4 | confirm 4 |
 | Severity.Valid rejects none (defect) | 179k | confirm 4 | confirm 4 |
 | Valid accepts line 0 (defect) | 179k | confirm 3, revise 1 | confirm 2, refute 2 |
-| Severity.Valid accepts none (wrong claim) | 179k | refute 3, unresolved 1 | refute 3, revise 1 |
-| Rank ranks an unknown severity as info (wrong claim) | 276k | confirm 1, revise 2, unresolved 1 | confirm 3, revise 1 |
+| Severity.Valid accepts none (not a defect) | 179k | refute 3, unresolved 1 | refute 3, revise 1 |
+| Rank ranks an unknown severity as info (not a defect) | 276k | confirm 1, revise 2, unresolved 1 | confirm 3, revise 1 |
+
+"Not a defect" is my judgement of the code as it stands. "Severity.Valid accepts none" is true of the
+code, since `none` is in the rank table; what the expert refuted is that it is a problem.
 
 Over the 20 reduced calls, the verdict matched the whole evidence's on the same repetition 15
 times: confirm and confirm 11, refute and refute 3, revise and revise 1. The reduced view confirmed
 12 times, and the whole evidence confirmed on 11 of those repetitions and refuted on 1. It
 declined to confirm 8 times, and the whole evidence confirmed on 2 of those. On the 8 calls about
-claims I labelled wrong, the reduced view confirmed 1 and the whole evidence 3. At 60,000 tokens, 28
-calls took the reduced view and 20 matched: confirm and confirm 15, refute and refute 5.
+claims that are not defects, the reduced view confirmed 1 and the whole evidence 3. At 60,000
+tokens, 28 calls took the reduced view and 20 matched: confirm and confirm 15, refute and refute 5.
+The reduced view confirmed 17 of those 28 and the whole evidence 17, and on the 12 calls about
+claims that are not defects it confirmed 3 and the whole evidence 3. Those comparisons are on 8
+and 12 calls from 4 findings, so a difference of 1 or 2 is within what a repetition changes.
 
 What the table does not show:
 
 - The whole evidence is not the truth. It confirmed the line-0 defect on 2 of 4 repetitions and
   refuted it on 2, and it confirmed "Rank ranks an unknown severity as info" on 3 of 4 although I
-  labelled that claim wrong. The comparison is between two answers of one model, and one of them
+  judged that claim not a defect. The comparison is between two answers of one model, and one of them
   varies.
 - How the engine's own evidence looks. A design task in a real review holds more than call sites:
   the review of the same `AtLeast` defect that prompted this issue showed 47 files and left 30
   out, and here its evidence is 12 files and 74k tokens, which fits. The files left out in this
   study, and their order, are an assumption of the study.
-- Whether the file left out is the one that matters. All four wrong claims are refutable from the
-  function's own file, which the reduced view always shows. None depends on a caller, so the
-  study does not say how often a partial view confirms a claim that only a caller refutes.
+- Whether the file left out is the one that matters. I expected each of the four claims that are
+  not defects to be refutable from the function's own file, which the reduced view always shows,
+  and the whole evidence confirmed one of them on 3 of 4 repetitions, so for the model that was
+  not so. None depends on a caller, so the study does not say how often a partial view confirms
+  a claim that only a caller refutes.
 - How much 20 calls are worth. They are 5 findings repeated 4 times, not 20 independent cases, and
   they are one model at one effort.
 
 What it supports and what it does not: on these five findings the reduced view did not confirm
-more often than the whole evidence did, and it confirmed on the same repetition as the whole
-evidence 11 times in 12. That is not enough to let a "Not settled" finding be fixed automatically,
+more often than the whole evidence did at either limit, and at 120,000 tokens it confirmed on the
+same repetition as the whole evidence 11 times in 12. That is not enough to let a "Not settled" finding be fixed automatically,
 and nothing here changes that rule. A finding whose evidence fits is fixable by autofix, which
 `nitpick-oss/nitpick-throwaway#12` shows on the `AtLeast` defect.
 
