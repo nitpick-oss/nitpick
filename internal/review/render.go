@@ -44,6 +44,12 @@ const partialViewNote = "An expert confirmed it against part of the evidence"
 // an undecided finding never reads as partial, and it holds because its own note cannot be removed.
 const partialNotePrefix = "\n> [!NOTE]\n> " + NotSettled + " " + partialViewNote + " ("
 
+// breakPartialPhrase breaks the partial phrase in model text with a zero-width space, so no rationale or
+// suggestion can spell the note PartialConfirmation trusts. Only composeComment writes it whole.
+func breakPartialPhrase(s string) string {
+	return strings.ReplaceAll(s, partialViewNote, partialViewNote[:2]+"\u200b"+partialViewNote[2:])
+}
+
 // undecidedNote is what every note written for a check that could not decide contains.
 const undecidedNote = "check could not decide: "
 
@@ -256,6 +262,7 @@ const ReplyInvitation = "**Reply to explain or disagree.** I read replies here a
 // inline comment and not on a finding quoted inside the summary.
 func composeComment(f Finding, emoji bool, read map[string][]string, invite bool) string {
 	var b strings.Builder
+	f.Rationale, f.Suggestion = breakPartialPhrase(f.Rationale), breakPartialPhrase(f.Suggestion)
 
 	b.WriteString("**" + severityChip(f.Sev(), emoji) + "**")
 	if f.Category != "" {
