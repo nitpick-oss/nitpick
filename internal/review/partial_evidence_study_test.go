@@ -392,7 +392,7 @@ func reportPartialStudy(t *testing.T, cases []partialCase, arms []partialArm, ro
 	for _, arm := range arms[:len(arms)-1] {
 		p := pairReduced(rows, arm.name, whole)
 		reduced += p.n
-		t.Logf("%s: %d call(s) took the reduced view; same verdict as the whole evidence on %d; confirmed %d against %d for the whole; of the %d on a wrong claim, confirmed %d against %d for the whole",
+		t.Logf("%s: %d call(s) took the reduced view; same verdict as the whole evidence on %d; confirmed %d against %d for the whole; of the %d on a claim that is not a defect, confirmed %d against %d for the whole",
 			arm.name, p.n, p.same, p.confirmed, p.wholeConfirmed, p.wrong, p.wrongConfirmed, p.wrongWholeConfirmed)
 	}
 	for _, problem := range partialStudyProblems(silent, skipped, reduced) {
@@ -534,7 +534,7 @@ func TestTheStudyPairsEachReducedCallWithTheWholeOnTheSameRepetition(t *testing.
 	}
 	got := pairReduced(rows, "cut", "whole")
 	// Four pairs: a0 confirm/confirm, a1 confirm/refute, b0 confirm/refute, b1 refute/confirm. The
-	// wrong claim b was confirmed by the reduced view once (b0) and by the whole evidence once (b1).
+	// the claim that is not a defect, b, was confirmed by the reduced view once (b0) and by the whole evidence once (b1).
 	want := reducedPairs{n: 4, same: 1, confirmed: 3, wholeConfirmed: 2, wrong: 2, wrongConfirmed: 1, wrongWholeConfirmed: 1}
 	if got != want {
 		t.Errorf("got %+v, want %+v", got, want)
