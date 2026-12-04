@@ -1252,3 +1252,10 @@ func TestValidationRequestKeepsAForgedPathAndSeverityInsideTheClaimFence(t *test
 		t.Fatalf("a forged line reached column 0:\n%s", out)
 	}
 }
+
+func TestValidationRequestShowsAnOrdinaryPathUnchanged(t *testing.T) {
+	out := validationRequestFor(Finding{Path: "internal/review/validate.go", Line: 3, Severity: "warning", Title: "t"}, "code", nil, 0)
+	if !strings.Contains(out, "File: internal/review/validate.go\n") || !strings.Contains(out, "Claimed severity: warning\n") {
+		t.Fatalf("an ordinary path or severity was altered:\n%s", out)
+	}
+}

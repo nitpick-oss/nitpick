@@ -334,6 +334,8 @@ found, per surface:
 | the file bodies `fix` sends | a fixed delimiter | a marker chosen per request |
 | the PR title in the triage prompt | nothing | now flattened and defanged |
 | the findings and standing comments the residual approval judge reads | defang only, outside any marker | now inside the claim marker, and the template says it is data |
+| the diff the router reads to pick a review model | nothing | now inside the code marker, defanged, and the request says it is data |
+| the path and severity in an expert's validation request | raw | now flattened and defanged like the claim |
 | `linters.trusted` | nothing | pruned from a repository file |
 | `review.knowledge_index` | nothing | pruned from a repository file |
 | `review.jev` (sends source code to OpenRouter on the operator's key) | nothing | pruned from a repository file, and `checkPruned` refuses the merge-key route |
