@@ -495,7 +495,11 @@ func (g *GitHub) PublishReview(ctx context.Context, ref Ref, review Review) erro
 	// After the bound, and only whole: a cut index would end inside its
 	// <details> block and swallow the markers that follow. A summary already at
 	// its limit goes without the index, which is a convenience and not a record.
-	if index := g.findingIndex(ref, comments); !review.OmitIndex && index != "" && len(body)+len(index) <= maxSummaryBytes-reservedMarkerBytes {
+	index := g.findingIndex(ref, comments)
+	if review.GroupIndex {
+		index = g.findingIndexBySeverity(ref, comments, maxSummaryBytes-reservedMarkerBytes-len(body))
+	}
+	if !review.OmitIndex && index != "" && len(body)+len(index) <= maxSummaryBytes-reservedMarkerBytes {
 		// Above the footer, which the summary ends with: the list is part of the
 		// review, and the footer is its signature.
 		if i := strings.LastIndex(body, SummaryFooter); i >= 0 {

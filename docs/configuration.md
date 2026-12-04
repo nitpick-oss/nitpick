@@ -710,6 +710,7 @@ review:
   summary_style: receipt   # receipt | prose
   thread: review           # review | sticky
   finding_index: true      # list the inline findings in the summary
+  finding_index_grouped: false  # one collapsed row per severity, with counts
   images: false            # severity badges as images
   images_url: ""           # where the images are served from
 ```
@@ -787,6 +788,13 @@ more collapse. The summary's heading, receipt line, table and footer are
 centered. The table names only comments that were posted, so findings cut by the
 per-review cap are not in it, and it is left out when the summary already fills
 GitHub's size limit.
+
+With `review.finding_index_grouped: true` the table is replaced by one collapsed row
+per severity, most severe first, each with the count of its findings and a numbered
+list of the findings linked to their lines. The counts are of every finding. When
+the list does not fit in what the summary has room for, findings are left out of it
+from the end and a line under it says how many, so the count is never cut with the
+list. It is off by default.
 
 GitHub cuts a summary that is too long from the end, and the engineering practices
 block is the last thing written. So when a practices report exists, its size is taken

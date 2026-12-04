@@ -832,6 +832,11 @@ type Review struct {
 	// the end of the summary. On unless set to false.
 	FindingIndex *bool `yaml:"finding_index"`
 
+	// FindingIndexGrouped lists the findings under one collapsed row per
+	// severity, each with its count, in place of the single table. Off by
+	// default, so the summary reads as it did until a repository asks.
+	FindingIndexGrouped bool `yaml:"finding_index_grouped"`
+
 	// ImagesURL is the directory the badge images are served from, with no
 	// trailing slash. Empty uses the published set. Set it to host the files
 	// yourself, which is how a server without outbound access gets them.

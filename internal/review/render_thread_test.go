@@ -65,6 +65,19 @@ func TestTheFindingIndexSettingReachesTheReviewItPublishes(t *testing.T) {
 	}
 }
 
+// finding_index_grouped reaches the provider, and the default keeps the single table.
+func TestTheGroupedFindingIndexSettingReachesTheReviewItPublishes(t *testing.T) {
+	report, files, cfg := threadFixture(t)
+
+	if Render(report, files, &cfg).GroupIndex {
+		t.Error("the default grouped the index")
+	}
+	cfg.Review.FindingIndexGrouped = true
+	if !Render(report, files, &cfg).GroupIndex {
+		t.Error("review.finding_index_grouped: true did not reach the review")
+	}
+}
+
 // The receipt already says how many findings of which severity. Printing the
 // counts again under it said the same thing twice.
 func TestTheReceiptStyleDoesNotRepeatTheCountsUnderIt(t *testing.T) {

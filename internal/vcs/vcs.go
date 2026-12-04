@@ -233,6 +233,10 @@ type Review struct {
 	// OmitIndex leaves the list of inline findings out of the summary. The zero
 	// value keeps it, so a review built without this field behaves as before.
 	OmitIndex bool
+
+	// GroupIndex lists the findings under one collapsed row per severity, with counts, in place
+	// of the single table.
+	GroupIndex bool
 }
 
 // DirLister is implemented by providers that can name the entries of a

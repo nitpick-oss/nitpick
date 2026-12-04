@@ -113,6 +113,7 @@ func Render(report *Report, files diff.Files, cfg *config.Config) vcs.Review {
 	review.Summary = renderSummary(report, cfg)
 	review.Sticky = cfg != nil && cfg.Review.EffectiveThread() == config.ThreadSticky
 	review.OmitIndex = cfg != nil && !cfg.Review.FindingIndexEnabled()
+	review.GroupIndex = cfg != nil && cfg.Review.FindingIndexGrouped
 	return review
 }
 

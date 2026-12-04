@@ -1740,6 +1740,11 @@ FailOn is the lowest severity that makes the run exit non-zero. "none" disables 
 boolean, default `none`.
 FindingIndex lists the posted inline findings, linked to their lines, at the end of the summary.
 
+### `review.finding_index_grouped`
+
+boolean, default `false`.
+FindingIndexGrouped lists the findings under one collapsed row per severity, each with its count, in place of the single table.
+
 ### `review.flow`
 
 boolean, default `false`.
