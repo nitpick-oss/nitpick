@@ -3924,3 +3924,66 @@ revert removes, the failure it prevents is a human reviewing an edit to correct 
 final run saw no fix lost with it (64 of 64 against 63 of 64). That is a judgement made on weak evidence, not a
 measured result that the sentence helps. Part 3 of the issue, running an agent after a fix that
 already passes the checks, was not measured and stays open.
+
+## Does an expert shown part of the evidence reach the verdict it reaches on all of it (2026-12-03)
+
+Issue #321. A finding on a widely called function has more design evidence than one expert prompt
+holds. `validate.go` then shows the expert the finding's own file and the files that fit whole, and
+a confirmation on that view is "Not settled" and is never fixed automatically. The question was how
+often that view reaches the verdict the whole evidence reaches.
+
+A first attempt put 24 whole-review dry runs of six planted defects through the repository's own
+configuration. None of the 24 took the reduced view: it needs a finding that comes from a design
+task, and a run produces one only some of the time. Reviews cannot be driven to it, so
+`TestPartialEvidenceStudy` in `internal/review/partial_evidence_study_test.go` calls the production
+check on one finding at a time instead. Each finding is built from this repository: the function's
+own file, then every other Go file that calls it, in path order. Three prompt limits see the same
+evidence in the same order: 60,000 tokens, the shipped 120,000, and one no evidence reaches. There
+are 9 findings (5 are planted defects, 4 are claims about code as it is), 4 repetitions each, on
+`z-ai/glm-5.3-flash` via OpenRouter at `reasoning: low`: 108 calls, 9,722,546 prompt tokens and
+75,613 completion tokens. The provider's bill was not read, so no dollar cost is claimed. No call
+errored.
+
+At 120,000 tokens, 4 of the 9 findings fit whole and 5 did not. The 16 calls on the four that fit
+took the whole-evidence path by construction. The 20 calls on the other five took the reduced view,
+with up to 8 files left out:
+
+| Finding | Evidence | Reduced view, 4 calls | Whole evidence, 4 calls |
+|---|---:|---|---|
+| Rank fallback (defect) | 276k tokens | confirm 4 | confirm 4 |
+| Severity.Valid rejects none (defect) | 179k | confirm 4 | confirm 4 |
+| Valid accepts line 0 (defect) | 179k | confirm 3, revise 1 | confirm 2, refute 2 |
+| Severity.Valid accepts none (wrong claim) | 179k | refute 3, unresolved 1 | refute 3, revise 1 |
+| Rank ranks an unknown severity as info (wrong claim) | 276k | confirm 1, revise 2, unresolved 1 | confirm 3, revise 1 |
+
+Over the 20 reduced calls, the verdict matched the whole evidence's on the same repetition 15
+times: confirm and confirm 11, refute and refute 3, revise and revise 1. The reduced view confirmed
+12 times, and the whole evidence confirmed on 11 of those repetitions and refuted on 1. It
+declined to confirm 8 times, and the whole evidence confirmed on 2 of those. On the 8 calls about
+claims I labelled wrong, the reduced view confirmed 1 and the whole evidence 3. At 60,000 tokens, 28
+calls took the reduced view and 20 matched: confirm and confirm 15, refute and refute 5.
+
+What the table does not show:
+
+- The whole evidence is not the truth. It confirmed the line-0 defect on 2 of 4 repetitions and
+  refuted it on 2, and it confirmed "Rank ranks an unknown severity as info" on 3 of 4 although I
+  labelled that claim wrong. The comparison is between two answers of one model, and one of them
+  varies.
+- How the engine's own evidence looks. A design task in a real review holds more than call sites:
+  the review of the same `AtLeast` defect that prompted this issue showed 47 files and left 30
+  out, and here its evidence is 12 files and 74k tokens, which fits. The files left out in this
+  study, and their order, are an assumption of the study.
+- Whether the file left out is the one that matters. All four wrong claims are refutable from the
+  function's own file, which the reduced view always shows. None depends on a caller, so the
+  study does not say how often a partial view confirms a claim that only a caller refutes.
+- How much 20 calls are worth. They are 5 findings repeated 4 times, not 20 independent cases, and
+  they are one model at one effort.
+
+What it supports and what it does not: on these five findings the reduced view did not confirm
+more often than the whole evidence did, and it confirmed on the same repetition as the whole
+evidence 11 times in 12. That is not enough to let a "Not settled" finding be fixed automatically,
+and nothing here changes that rule. A finding whose evidence fits is fixable by autofix, which
+`nitpick-oss/nitpick-throwaway#12` shows on the `AtLeast` defect.
+
+Reproduce with `NITPICK_PARTIAL_STUDY=1 NITPICK_PARTIAL_STUDY_REPS=4 go test -count=1 -timeout 100m
+-run 'TestPartialEvidenceStudy$' -v ./internal/review/`, which needs an OpenRouter key.
