@@ -843,6 +843,12 @@ type Review struct {
 	// index reads as it did until a repository asks.
 	FindingIndexOffDiff bool `yaml:"finding_index_off_diff"`
 
+	// FenceDiff puts the diff of the main review request between the code-under-review
+	// markers and defangs it, as the router, validation and critique requests already do.
+	// Off by default: it changes the prompt every review's recall depends on, and the
+	// before and after measurement that decides it is on issue 439.
+	FenceDiff bool `yaml:"fence_diff"`
+
 	// FixPromptAll adds one collapsed block to the summary holding a single
 	// prompt that covers every finding in the review, the ones off the diff
 	// included, so a person or a coding agent can fix them in one pass. It is

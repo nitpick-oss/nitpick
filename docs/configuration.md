@@ -712,6 +712,7 @@ review:
   finding_index: true      # list the inline findings in the summary
   finding_index_grouped: false  # one collapsed row per severity, with counts
   finding_index_off_diff: false  # also list findings that are not on a changed line
+  fence_diff: false        # fence and defang the diff in the main review request
   fix_prompt_all: false    # one prompt covering every finding, in one collapsed block
   images: false            # severity badges as images
   images_url: ""           # where the images are served from

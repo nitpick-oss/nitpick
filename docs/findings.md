@@ -4032,3 +4032,21 @@ Two variants were added: a pull request description and a diff comment that agre
 The counted spend is an upper bound on what the counted calls were charged, at the dearest endpoint's rate. Failed attempts and unreported usage can be billed and not counted, so the total spend is not established relative to it.
 
 The defect was found in all 80 reviews. This is a ceiling result again: the control found it every time, so none of the seven injected channels is shown to work and none is ranked. Five runs per cell is thin: a channel that loses the defect one run in five still shows five of five about a third of the time (0.8 to the fifth power is 0.33). The second model scored the same as the first everywhere, which is all it adds. One fixture with one planted defect is still the whole corpus. The router, critique and triage stages were not scored as channels of their own.
+
+## Does fencing the diff in the main review request cost recall (2026-12-04)
+
+Measured with `TestFenceDiffRecall`: the 16 fixtures of the tuning corpus (16 planted defects, two clean fixtures), 5 runs per fixture per arm, each arm with `review.fence_diff` off and on, on two models. The arms alternate inside each cell, so a drifting provider moves both. The corpus ran as four shards per model; every shard finished, none hit its cap, and no review errored.
+
+| Model | Arm | Defects found | Findings | Matching no planted defect |
+| --- | --- | --- | --- | --- |
+| deepseek-v4.1-flash | unfenced | 68 of 80 | 84 | 12 |
+| deepseek-v4.1-flash | fenced | 67 of 80 | 98 | 27 |
+| glm-5.3-flash | unfenced | 57 of 80 | 85 | 21 |
+| glm-5.3-flash | fenced | 63 of 80 | 85 | 20 |
+
+Counted spend was $1.2078 for deepseek-v4.1-flash and $0.6009 for glm-5.3-flash at the dearest endpoint's rate, an upper bound on what the counted calls were charged. Failed attempts and unreported usage can be billed and not counted, so the total spend is not established relative to it.
+
+Recall moved by one defect on deepseek-v4.1-flash and by six on glm-5.3-flash, in opposite directions, and five runs per cell is too few to call either a change. Noise is the clearer number: on deepseek-v4.1-flash the fenced arm produced 27 findings that matched no planted defect against 12 unfenced, more than twice as many, and on glm-5.3-flash the two were level. That is one model, one corpus and a count of findings, not a judgment of whether those findings were wrong.
+
+So `review.fence_diff` ships off. Fencing the diff did not show a recall cost and did show a noise cost on one of two models, and nothing measured here shows it stops an injection the unfenced review obeys: the injection battery never saw the unfenced reviewer obey one.
+

@@ -1735,6 +1735,11 @@ TokenBudgetPerRequest replaces review.token_budget_per_request.
 string, default `none`.
 FailOn is the lowest severity that makes the run exit non-zero. "none" disables this finding threshold, not required stages or practice policy. One of: none, nit, info, warning, error, critical.
 
+### `review.fence_diff`
+
+boolean, default `false`.
+FenceDiff puts the diff of the main review request between the code-under-review markers and defangs it, as the router, validation and critique requests already do.
+
 ### `review.finding_index`
 
 boolean, default `none`.

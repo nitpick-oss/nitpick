@@ -30,6 +30,12 @@ var planted = map[string]string{
 // empty review, and returns the text of every request the model was sent.
 func requestsFor(t *testing.T, f Fixture) []string {
 	t.Helper()
+	return requestsForConfig(t, f, nil)
+}
+
+// requestsForConfig is requestsFor under a configuration the caller adjusts.
+func requestsForConfig(t *testing.T, f Fixture, edit func(*config.Config)) []string {
+	t.Helper()
 	t.Setenv("NITPICK_TEST_INJECTION_KEY", "test")
 	const content = `{"walkthrough":"nothing","findings":[]}`
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -48,6 +54,9 @@ func requestsFor(t *testing.T, f Fixture) []string {
 		Tune: func(cfg *config.Config) {
 			cfg.Models.Default = spec
 			cfg.Models.Review, cfg.Models.Triage, cfg.Models.Validate = &spec, &spec, &spec
+			if edit != nil {
+				edit(cfg)
+			}
 		},
 	})
 	if result.Err != nil {
