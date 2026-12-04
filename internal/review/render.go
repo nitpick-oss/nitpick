@@ -166,7 +166,7 @@ func agentPromptBlock(f Finding, read map[string][]string) string {
 		fmt.Fprintf(&inner, "class:     %s\n", f.Class)
 	}
 	fmt.Fprintf(&inner, "severity:  %s\n", f.Sev())
-	if src := strings.TrimSpace(f.Source); src != "" {
+	if src := oneLine(f.Source); src != "" {
 		fmt.Fprintf(&inner, "found by:  %s\n", src)
 	}
 
@@ -174,7 +174,11 @@ func agentPromptBlock(f Finding, read map[string][]string) string {
 	// nothing of the batch, so naming its mates here would assert reading that
 	// did not happen, which is the claim this block promises not to make.
 	if mates := read[f.Path]; len(mates) > 0 && !f.FromAnalyzer {
-		fmt.Fprintf(&inner, "also read: %s\n", strings.Join(mates, ", "))
+		flat := make([]string, len(mates))
+		for i, m := range mates {
+			flat[i] = oneLine(m)
+		}
+		fmt.Fprintf(&inner, "also read: %s\n", strings.Join(flat, ", "))
 	}
 
 	fmt.Fprintf(&inner, "\n%s\n", strings.TrimSpace(f.Title))
