@@ -269,8 +269,7 @@ func composeComment(f Finding, emoji bool, read map[string][]string, invite bool
 	// the alert, and markup would render live in a comment posted under this
 	// tool's name.
 	if p := md.Text(strings.TrimSpace(f.PartialView)); p != "" {
-		// The reader decides here, so the note names the two ways to get it fixed. Both say what
-		// the expert did not see: a fix changes the callers it left out.
+		// PartialConfirmation reads this wording back, so the writer and the reader move together.
 		fmt.Fprintf(&b, "\n> [!NOTE]\n> %s %s (%s). Reply `/nitpick fix` to have me fix it. It is fixed without being asked only where `review.autofix.fix_partial` is on.\n", NotSettled, partialViewNote, p)
 	}
 	if u := md.Text(strings.TrimSpace(f.Unresolved)); u != "" {

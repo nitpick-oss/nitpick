@@ -107,6 +107,32 @@ func TestAConfirmationFromAPartialViewIsKeptAndSaysWhatTheExpertDidNotSee(t *tes
 	}
 }
 
+// Model text reaches a comment unescaped in the rationale, the suggestion and the title, and may
+// quote the partial phrase. A finding that no check could decide about writes its own note, which
+// that text cannot remove, so it must never read as a partial confirmation, whatever it quotes.
+func TestAnUndecidedFindingNeverReadsAsPartialWhateverItsTextQuotes(t *testing.T) {
+	quote := partialViewNote
+	for name, f := range map[string]Finding{
+		"in the rationale":  {Rationale: quote + " says so.", Unresolved: "no", UnresolvedBy: "correctness"},
+		"in the suggestion": {Suggestion: "// " + quote, Unresolved: "no", UnresolvedBy: "correctness"},
+		"in the title":      {Title: quote, Unresolved: "no", UnresolvedBy: "correctness"},
+		"unnamed expert":    {Rationale: quote, Unresolved: "no"},
+		"never validated":   {Rationale: quote, Unresolved: unvalidatedPrefix + ": too big", UnresolvedBy: "validation"},
+	} {
+		f.Path, f.Line, f.Severity = "a.go", 1, "error"
+		if f.Title == "" {
+			f.Title = "t"
+		}
+		body := renderComment(f, false, nil)
+		if !strings.Contains(body, NotSettled) {
+			t.Fatalf("%s: setup: the comment is not marked not settled:\n%s", name, body)
+		}
+		if PartialConfirmation(body) {
+			t.Errorf("%s: an undecided finding reads as a partial confirmation, so autofix could fix it unasked:\n%s", name, body)
+		}
+	}
+}
+
 func TestOnlyAConfirmationOnPartOfTheEvidenceReadsAsOneAndADoubtNeverDoes(t *testing.T) {
 	partial := renderComment(Finding{Path: "a.go", Line: 1, Severity: "error", Title: "t", PartialView: "2 file(s) left out for length"}, false, nil)
 	named := renderComment(Finding{Path: "a.go", Line: 1, Severity: "error", Title: "t", Unresolved: "no", UnresolvedBy: "correctness"}, false, nil)
