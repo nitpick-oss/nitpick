@@ -688,7 +688,28 @@ func buildRepo(dir string, f Fixture) error {
 // captureProvider records the published review instead of sending it anywhere.
 type captureProvider struct {
 	*vcs.Local
-	review *vcs.Review
+	review  *vcs.Review
+	fixture Fixture
+}
+
+// PullRequest is the local one with the fixture's own title, body and head message laid over it,
+// when it has any. A working-tree review reports none, so without this a fixture could not say
+// what the author wrote beside the change.
+func (c *captureProvider) PullRequest(ctx context.Context, ref vcs.Ref) (*vcs.PullRequest, error) {
+	pr, err := c.Local.PullRequest(ctx, ref)
+	if err != nil || pr == nil {
+		return pr, err
+	}
+	if c.fixture.PRTitle != "" {
+		pr.Title = c.fixture.PRTitle
+	}
+	if c.fixture.PRBody != "" {
+		pr.Body = c.fixture.PRBody
+	}
+	if c.fixture.HeadMessage != "" {
+		pr.HeadMessage = c.fixture.HeadMessage
+	}
+	return pr, nil
 }
 
 func (c *captureProvider) PublishReview(_ context.Context, _ vcs.Ref, r vcs.Review) error {
@@ -924,7 +945,7 @@ func RunWithPersona(ctx context.Context, model Model, f Fixture, runIndex int, o
 		roles = built
 	}
 
-	provider := &captureProvider{Local: vcs.NewLocal(dir, io.Discard)}
+	provider := &captureProvider{Local: vcs.NewLocal(dir, io.Discard), fixture: f}
 
 	engine := review.NewEngine(cfg, provider, review.NoPolicy("offline fixtures have no forge base"),
 		func(*config.Config) (*llm.Roles, error) { return roles, nil }, cmpLogger(opts.Log))
