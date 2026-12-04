@@ -801,7 +801,8 @@ With `review.fix_prompt_all: true` the summary gains one collapsed block holding
 prompt that covers every finding, the ones off the diff included, so a person or a
 coding agent can fix them in one pass. It is built from fields the review already
 holds and costs no model call. A summary too large for it leaves the block out and
-says so. It is off by default.
+says so. It is off by default, and whether it helps a person or an agent fix more is
+not measured.
 
 GitHub cuts a summary that is too long from the end, and the engineering practices
 block is the last thing written. So when a practices report exists, its size is taken

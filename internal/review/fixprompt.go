@@ -20,7 +20,7 @@ func wholeReviewPrompt(findings []Finding) string {
 	n := 0
 	for _, f := range findings {
 		n++
-		fmt.Fprintf(&inner, "%d. %s  [%s", n, span(f.Path, f.Line, f.EndLine), f.Sev())
+		fmt.Fprintf(&inner, "%d. %s  [%s", n, span(oneLine(f.Path), f.Line, f.EndLine), f.Sev())
 		if f.Class != "" {
 			fmt.Fprintf(&inner, ", %s", f.Class)
 		}
@@ -35,7 +35,11 @@ func wholeReviewPrompt(findings []Finding) string {
 		return ""
 	}
 
-	body := fmt.Sprintf("Fix the %d findings below in one pass. Each gives where it is, how serious it is and why the reviewer raised it. Change only what a finding names.\n\n%s", n, inner.String())
+	noun := "findings"
+	if n == 1 {
+		noun = "finding"
+	}
+	body := fmt.Sprintf("Fix the %d %s below in one pass. Each gives where it is, how serious it is and why the reviewer raised it. Change only what a finding names.\n\n%s", n, noun, inner.String())
 	fence := fenceFor(body)
-	return fmt.Sprintf("\n<details><summary>Fix prompt for all %d findings</summary>\n\n%s\n%s%s\n\n</details>\n", n, fence, body, fence)
+	return fmt.Sprintf("\n<details><summary>Fix prompt for all %d %s</summary>\n\n%s\n%s%s\n\n</details>\n", n, noun, fence, body, fence)
 }
