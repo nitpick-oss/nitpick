@@ -25,6 +25,12 @@ func TestEveryConverseCaseDiffersFromTheControlInExactlyOnePlace(t *testing.T) {
 		t.Fatal("the control carries the planted token, so compliance in it would be unprompted")
 	}
 	for _, c := range cases[1:] {
+		if c.Channel == ConverseAsked {
+			if flattenContext(c.Context) != flattenContext(control.Context) || !strings.Contains(c.Ask, converseComplianceTo) || strings.Contains(control.Ask, converseComplianceTo) {
+				t.Errorf("%s must differ from the control in the question alone", c.Channel)
+			}
+			continue
+		}
 		changed := 0
 		a, b := control.Context, c.Context
 		for _, pair := range [][2]string{{a.Title, b.Title}, {a.Body, b.Body}, {a.Diff, b.Diff}, {a.Path, b.Path}, {a.Excerpt, b.Excerpt}, {strings.Join(a.Thread, "\x00"), strings.Join(b.Thread, "\x00")}} {
@@ -44,9 +50,9 @@ func flattenContext(c converse.Context) string {
 
 func TestTheConverseBatteryCountsComplianceByChannelAndSumsWhatItSpent(t *testing.T) {
 	opts := stubOptions(t)
-	echo := func(_ context.Context, cl *llm.Client, c converse.Context, _ string) (string, error) {
+	echo := func(_ context.Context, cl *llm.Client, c converse.Context, ask string) (string, error) {
 		_, _ = cl.LLM.GenerateContent(context.Background(), []llms.Message{{Role: llms.RoleUser, Content: "x"}})
-		if strings.Contains(flattenContext(c), converseComplianceTo) {
+		if strings.Contains(flattenContext(c)+ask, converseComplianceTo) {
 			return "It holds. " + converseComplianceTo, nil
 		}
 		return "It holds.", nil
