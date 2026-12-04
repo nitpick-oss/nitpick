@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/nitpick-oss/nitpick/internal/bundle"
@@ -165,5 +166,92 @@ func TestAnalyzerCoverageIgnoresThePlanUnderTheDesignProfile(t *testing.T) {
 	}
 	if got := reviewAnalyzerCheck(files, report, cfg); got.State != practices.Completed {
 		t.Fatalf("a design-profile packing limit marked linters %v: %+v", got.State, got)
+	}
+}
+
+func binarySkipReport(file string) *review.Report {
+	return &review.Report{
+		Linters: []review.LinterStatus{{Linter: "golangci-lint", Outcome: review.LinterRan}},
+		Plan:    &bundle.Plan{Skipped: []bundle.Skip{{Path: file, Reason: bundle.ReasonBinary}}},
+	}
+}
+
+func binaryCoverageConfig() *config.Config {
+	cfg := config.Defaults()
+	cfg.Linters.Enabled = []string{"golangci-lint"}
+	return cfg
+}
+
+// A file git marks binary (a .gitattributes "binary" or "-diff", or a NUL byte) that an analyzer
+// reads by extension was never offered to one. It is a gap, and the row names the file (#428).
+func TestALintableFileGitMarksBinaryIsReportedAsAGapInTheAnalyzerCheck(t *testing.T) {
+	files := []standards.File{{Path: "app.go", Src: []byte("package app\n")}}
+	got := reviewAnalyzerCheck(files, binarySkipReport("gen/table.go"), binaryCoverageConfig())
+
+	if got.State != practices.Partial {
+		t.Fatalf("state %v, want partial: %+v", got.State, got)
+	}
+	want := practices.Target{Kind: practices.FileTarget, ID: "gen/table.go"}
+	if !slices.ContainsFunc(got.Omitted, func(o practices.Omission) bool { return o.Target == want }) {
+		t.Fatalf("the binary file is not among the omissions: %+v", got.Omitted)
+	}
+	if !slices.Contains(got.Planned, want) {
+		t.Fatalf("the binary file is not among the planned targets: %+v", got.Planned)
+	}
+}
+
+// The case #423 fixed stays fixed: a picture is binary and no analyzer reads it, so it is no gap.
+func TestABinaryFileNoAnalyzerReadsIsNotAGapInTheAnalyzerCheck(t *testing.T) {
+	files := []standards.File{{Path: "app.go", Src: []byte("package app\n")}}
+	got := reviewAnalyzerCheck(files, binarySkipReport("docs/logo.png"), binaryCoverageConfig())
+	if got.State != practices.Completed || len(got.Omitted) != 0 {
+		t.Fatalf("a picture made the check %v with omissions %+v", got.State, got.Omitted)
+	}
+}
+
+// A binary file the check had already counted as examined is moved to the omissions, and it is
+// planned once, so the row does not both claim and disclaim it.
+func TestABinaryLintableFileCountedAsExaminedMovesToTheOmissionsAndIsPlannedOnce(t *testing.T) {
+	files := []standards.File{{Path: "gen/table.go", Src: []byte("package gen\n")}}
+	got := reviewAnalyzerCheck(files, binarySkipReport("gen/table.go"), binaryCoverageConfig())
+
+	target := practices.Target{Kind: practices.FileTarget, ID: "gen/table.go"}
+	if slices.Contains(got.Examined, target) {
+		t.Errorf("the binary file is still counted as examined: %+v", got.Examined)
+	}
+	n := 0
+	for _, p := range got.Planned {
+		if p == target {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Errorf("the file is planned %d times, want once: %+v", n, got.Planned)
+	}
+	if len(got.Omitted) != 1 {
+		t.Errorf("%d omissions, want one: %+v", len(got.Omitted), got.Omitted)
+	}
+}
+
+// Under the design profile the plan is a packing plan, so its skips say nothing about the linters.
+func TestABinarySkipUnderTheDesignProfileIsNotAnAnalyzerGap(t *testing.T) {
+	files := []standards.File{{Path: "app.go", Src: []byte("package app\n")}}
+	report := binarySkipReport("gen/table.go")
+	report.DesignExecution = &review.DesignExecution{}
+	if got := reviewAnalyzerCheck(files, report, binaryCoverageConfig()); got.State != practices.Completed {
+		t.Fatalf("a design-profile binary skip marked linters %v: %+v", got.State, got)
+	}
+}
+
+// Only binary is a gap for a lintable path. An ignored, deleted, generated or no-change file is
+// skipped by the linters for the reason the planner skipped it, so it stays no gap.
+func TestOnlyABinarySkipMakesALintablePathAGapInTheAnalyzerCheck(t *testing.T) {
+	files := []standards.File{{Path: "app.go", Src: []byte("package app\n")}}
+	for _, reason := range []string{bundle.ReasonIgnored, bundle.ReasonDeleted, bundle.ReasonGenerated, bundle.ReasonNoChanges} {
+		report := binarySkipReport("gen/table.go")
+		report.Plan.Skipped[0].Reason = reason
+		if got := reviewAnalyzerCheck(files, report, binaryCoverageConfig()); got.State != practices.Completed || len(got.Omitted) != 0 {
+			t.Errorf("a %q skip of a .go file made the check %v with omissions %+v", reason, got.State, got.Omitted)
+		}
 	}
 }

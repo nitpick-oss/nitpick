@@ -317,16 +317,44 @@ func reviewAnalyzerCheck(files []standards.File, report *review.Report, cfg *con
 	// batch, regardless of whether the file was linted. Analyzer coverage
 	// gaps are already reported precisely through report.Uncovered above. A generated or no-change
 	// skip leaves the file linted or skipped for the same reason the planner skipped it, so it is not
-	// a coverage gap. A binary skip is a known residual: the linters skip a file git marks binary, and
-	// a file with a lintable extension marked so by .gitattributes is neither linted nor flagged (#428).
+	// a coverage gap. A binary skip is a gap only for a path an analyzer reads by extension: the
+	// linters skip a file git marks binary, so a .go or .sh file marked so by .gitattributes was never
+	// linted, while a picture is read by none (#428).
 	if report.Plan != nil && report.DesignExecution == nil {
 		for _, skip := range report.Plan.Skipped {
 			if !skip.Ordinary() {
 				c.State, c.Reason = practices.Partial, skip.Reason
 			}
+			if skip.Reason == bundle.ReasonBinary && readByASelectedAnalyzer(selected, described, skip.Path) {
+				markBinaryLintableUncovered(&c, skip.Path)
+			}
 		}
 	}
 	return c
+}
+
+// readByASelectedAnalyzer reports whether a selected analyzer reads a file with this path by its
+// extension. A picture or an archive is read by none, so a binary skip of one is not a gap.
+func readByASelectedAnalyzer(selected []string, described map[string]linters.CatalogEntry, file string) bool {
+	for _, name := range selected {
+		if described[name].Reads(file) {
+			return true
+		}
+	}
+	return false
+}
+
+// markBinaryLintableUncovered records that a file an analyzer would read was never given to one
+// because git marks it binary (a .gitattributes "binary" or "-diff", or a NUL byte). The linters
+// skip such a file, and without this it is counted as examined or not counted at all (#428).
+func markBinaryLintableUncovered(c *practices.Check, file string) {
+	target := practices.Target{Kind: practices.FileTarget, ID: file}
+	if !slices.Contains(c.Planned, target) {
+		c.Planned = append(c.Planned, target)
+	}
+	c.Examined = slices.DeleteFunc(c.Examined, func(t practices.Target) bool { return t == target })
+	c.Omitted = append(c.Omitted, practices.Omission{Target: target, Reason: "git marks this file binary, so no analyzer read it"})
+	c.State, c.Reason = practices.Partial, "an analyzer-readable file is marked binary, so no analyzer read it"
 }
 
 func designContextFiles(ctx context.Context, provider vcs.Provider, ref vcs.Ref, files []standards.File) ([]standards.File, []string) {
