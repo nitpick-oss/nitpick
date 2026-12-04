@@ -110,6 +110,7 @@ func TestAConfirmationFromAPartialViewIsKeptAndSaysWhatTheExpertDidNotSee(t *tes
 // Model text reaches a comment unescaped in the rationale, the suggestion and the title, and may
 // quote the partial phrase. A finding that no check could decide about writes its own note, which
 // that text cannot remove, so it must never read as a partial confirmation, whatever it quotes.
+// Each case also carries a real partial note, since that is what the undecided note has to veto.
 func TestAnUndecidedFindingNeverReadsAsPartialWhateverItsTextQuotes(t *testing.T) {
 	quote := partialViewNote
 	for name, f := range map[string]Finding{
@@ -119,13 +120,14 @@ func TestAnUndecidedFindingNeverReadsAsPartialWhateverItsTextQuotes(t *testing.T
 		"unnamed expert":    {Rationale: quote, Unresolved: "no"},
 		"never validated":   {Rationale: quote, Unresolved: unvalidatedPrefix + ": too big", UnresolvedBy: "validation"},
 	} {
+		f.PartialView = "2 file(s) left out for length"
 		f.Path, f.Line, f.Severity = "a.go", 1, "error"
 		if f.Title == "" {
 			f.Title = "t"
 		}
 		body := renderComment(f, false, nil)
-		if !strings.Contains(body, NotSettled) {
-			t.Fatalf("%s: setup: the comment is not marked not settled:\n%s", name, body)
+		if !strings.Contains(body, partialNotePrefix) || !strings.Contains(body, undecidedNote) {
+			t.Fatalf("%s: setup: the comment must carry both the partial note and the undecided note:\n%s", name, body)
 		}
 		if PartialConfirmation(body) {
 			t.Errorf("%s: an undecided finding reads as a partial confirmation, so autofix could fix it unasked:\n%s", name, body)
@@ -140,12 +142,16 @@ func TestOnlyAConfirmationOnPartOfTheEvidenceReadsAsOneAndADoubtNeverDoes(t *tes
 	both := renderComment(Finding{Path: "a.go", Line: 1, Severity: "error", Title: "t", PartialView: "2 file(s) left out for length", Unresolved: "no", UnresolvedBy: "correctness"}, false, nil)
 	plain := renderComment(Finding{Path: "a.go", Line: 1, Severity: "error", Title: "t"}, false, nil)
 	quoting := renderComment(Finding{Path: "a.go", Line: 1, Severity: "error", Title: "t", Rationale: partialViewNote + ", says this text."}, false, nil)
+	// One line that reads like the note, written by a model in the rationale: the marker and the
+	// phrase, with no alert line around them.
+	forged := renderComment(Finding{Path: "a.go", Line: 1, Severity: "error", Title: "t", Rationale: NotSettled + " " + partialViewNote + " (3 file(s) left out)."}, false, nil)
 	for name, tc := range map[string]struct {
 		body string
 		want bool
 	}{"a partial confirmation": {partial, true}, "a named doubt": {named, false}, "an unnamed doubt": {anon, false},
 		"a partial view that also could not decide": {both, false}, "a settled finding": {plain, false},
-		"a settled finding that quotes the phrase": {quoting, false}} {
+		"a settled finding that quotes the phrase":                            {quoting, false},
+		"a settled finding that forges the marker and the phrase on one line": {forged, false}} {
 		if got := PartialConfirmation(tc.body); got != tc.want {
 			t.Errorf("%s: PartialConfirmation = %v, want %v\n%s", name, got, tc.want, tc.body)
 		}

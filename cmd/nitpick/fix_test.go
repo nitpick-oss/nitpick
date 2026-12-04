@@ -36,7 +36,7 @@ func TestTheReplyToAFixSaysWhenFindingsWereLeftOutOrTheOneAskedForWasUnsettled(t
 }
 
 func TestAFixAskedForOnAPartialConfirmationSaysWhatTheExpertDidNotSeeAndNotThatNothingSettledIt(t *testing.T) {
-	partial := []fix.Finding{{Path: "a.go", Line: 1, Body: "x\n> " + review.NotSettled + " An expert confirmed it against part of the evidence (3 file(s) left out for length)."}}
+	partial := []fix.Finding{{Path: "a.go", Line: 1, Body: "x\n\n> [!NOTE]\n> " + review.NotSettled + " An expert confirmed it against part of the evidence (3 file(s) left out for length)."}}
 	got := unsettledNote(partial, 0)
 	if !strings.Contains(got, "part of the evidence only") || strings.Contains(got, "no check settled") {
 		t.Errorf("a partial confirmation applied on request was described as one nobody checked: %q", got)

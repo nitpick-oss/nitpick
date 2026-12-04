@@ -31,20 +31,28 @@ var severityMarks = map[config.Severity]string{
 // note by this text, so the render and the reader share one definition.
 const NotSettled = "Not settled."
 
-// partialViewNote opens the sentence a comment carries when an expert confirmed a finding against
+// partialViewNote is the sentence a comment carries when an expert confirmed a finding against
 // part of its evidence. It is the one kind of unsettled comment that review.autofix.fix_partial
-// may let through, so the writer here and the reader in PartialConfirmation share this text.
+// may let through.
 const partialViewNote = "An expert confirmed it against part of the evidence"
+
+// partialNotePrefix opens the alert that carries partialViewNote, up to the count it states. The
+// writer prints it and PartialConfirmation looks for it, so the two cannot drift. A rationale is
+// model text and reaches the comment unescaped, so matching the phrase alone would let one quote
+// it; the alert line, with its newline and its opening, is the shape a quotation inside a
+// paragraph does not have. That is a text-level defence: the guarantee that matters is that
+// an undecided finding never reads as partial, and it holds because its own note cannot be removed.
+const partialNotePrefix = "\n> [!NOTE]\n> " + NotSettled + " " + partialViewNote + " ("
 
 // undecidedNote is what every note written for a check that could not decide contains.
 const undecidedNote = "check could not decide: "
 
 // PartialConfirmation reports whether a published comment is unsettled only because an expert
-// confirmed it against part of its evidence. A comment that is not marked not settled is not one,
-// since its text may quote the phrase, and neither is one that also says a check could not decide:
-// nobody confirmed it, however much of the evidence was shown.
+// confirmed it against part of its evidence. A comment without that note is not one, and neither
+// is one that also says a check could not decide: nobody confirmed it, however much of the
+// evidence was shown.
 func PartialConfirmation(body string) bool {
-	return strings.Contains(body, NotSettled) && strings.Contains(body, partialViewNote) && !strings.Contains(body, undecidedNote)
+	return strings.Contains(body, partialNotePrefix) && !strings.Contains(body, undecidedNote)
 }
 
 // Render turns a report into a publishable review.
@@ -271,7 +279,7 @@ func composeComment(f Finding, emoji bool, read map[string][]string, invite bool
 	// tool's name.
 	if p := md.Text(strings.TrimSpace(f.PartialView)); p != "" {
 		// PartialConfirmation reads this wording back, so the writer and the reader move together.
-		fmt.Fprintf(&b, "\n> [!NOTE]\n> %s %s (%s). Reply `/nitpick fix` to have me fix it. It is fixed without being asked only where `review.autofix.fix_partial` is on.\n", NotSettled, partialViewNote, p)
+		fmt.Fprintf(&b, "%s%s). Reply `/nitpick fix` to have me fix it. It is fixed without being asked only where `review.autofix.fix_partial` is on.\n", partialNotePrefix, p)
 	}
 	if u := md.Text(strings.TrimSpace(f.Unresolved)); u != "" {
 		// The expert's name is set beside the reason on every path that writes
