@@ -20,10 +20,10 @@ const leftOutNoteBytes = 200
 // nothing to list.
 //
 // The counts are of every finding. When the list would not fit in room, findings are left out
-// of it from the end, and the note under it says how many, so a reader is never told a review
-// has fewer findings than it has.
+// of it, and the note under it says how many, so a reader is never told a review has fewer
+// findings than it has. With no room for a list at all it is one line of counts.
 func (g *GitHub) findingIndexBySeverity(ref Ref, comments []Comment, room int) string {
-	if len(comments) == 0 || room <= leftOutNoteBytes {
+	if len(comments) == 0 {
 		return ""
 	}
 	base := fmt.Sprintf("%s/%s/%s/pull/%d/files", g.webBase(),
@@ -42,30 +42,40 @@ func (g *GitHub) findingIndexBySeverity(ref Ref, comments []Comment, room int) s
 		groups[sev] = append(groups[sev], c)
 	}
 
+	order := append(append([]string{}, severityOrder...), unknown...)
+	if room <= leftOutNoteBytes {
+		return severityCounts(groups, order, len(comments), room)
+	}
+
 	var b strings.Builder
 	fmt.Fprintf(&b, "\n\n**Findings (%d)**\n\n", len(comments))
 	budget := room - b.Len() - leftOutNoteBytes
 	left := 0
-	for _, sev := range append(append([]string{}, severityOrder...), unknown...) {
+	for _, sev := range order {
 		group := groups[sev]
 		if len(group) == 0 {
 			continue
 		}
-		head := fmt.Sprintf("<details><summary><b>%s</b> · %d</summary>\n\n", titleCase(sev), len(group))
+		head := fmt.Sprintf("<details><summary><b>%s</b> · %d</summary>\n\n", md.HTML(titleCase(sev)), len(group))
 		const tail = "\n</details>\n\n"
-		if budget < len(head)+len(tail) {
-			left += len(group)
-			continue
-		}
-		b.WriteString(head)
-		budget -= len(head) + len(tail)
+		lines := make([]string, len(group))
 		for i, c := range group {
 			title := indexTitle(c.Title)
 			if title == "" {
 				title = "(untitled)"
 			}
-			line := fmt.Sprintf("%d. [%s](%s#%s) %s\n", i+1, title, base, diffAnchor(c.Path, c.Side, c.Line),
-				md.CodeCell(fmt.Sprintf("%s:%d", c.Path, c.Line)))
+			lines[i] = fmt.Sprintf("%d. [%s](%s#%s) %s\n", i+1, title, base, diffAnchor(c.Path, c.Side, c.Line),
+				md.Code(fmt.Sprintf("%s:%d", c.Path, c.Line)))
+		}
+		// A row that opens and shows nothing says a count and hides what it counts, so a group is
+		// written only when its first finding fits beside its heading.
+		if budget < len(head)+len(tail)+len(lines[0]) {
+			left += len(group)
+			continue
+		}
+		b.WriteString(head)
+		budget -= len(head) + len(tail)
+		for i, line := range lines {
 			if budget < len(line) {
 				left += len(group) - i
 				break
@@ -95,4 +105,21 @@ func titleCase(s string) string {
 		return s
 	}
 	return strings.ToUpper(s[:1]) + s[1:]
+}
+
+// severityCounts is what the grouped index shrinks to when there is no room for a list: one
+// line saying how many findings there are at each severity, which is the part of the index a
+// reader most needs. Empty when even that does not fit.
+func severityCounts(groups map[string][]Comment, order []string, total, room int) string {
+	var parts []string
+	for _, sev := range order {
+		if n := len(groups[sev]); n > 0 {
+			parts = append(parts, fmt.Sprintf("%d %s", n, md.HTML(sev)))
+		}
+	}
+	line := fmt.Sprintf("\n\n**Findings (%d)**: %s\n", total, strings.Join(parts, ", "))
+	if len(line) > room {
+		return ""
+	}
+	return line
 }
