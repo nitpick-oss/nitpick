@@ -199,7 +199,7 @@ func agentPromptBlock(f Finding, read map[string][]string) string {
 	// triple backtick in either would close a fixed fence early and spill the
 	// rest, the closing tag included, as rendered markdown in a comment posted
 	// under this tool's name.
-	body := inner.String()
+	body := findingTextNote + "\n\n" + inner.String()
 	fence := fenceFor(body)
 
 	return fmt.Sprintf("\n<details><summary>Fix prompt</summary>\n\n%s\n%s%s\n\n</details>\n",

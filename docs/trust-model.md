@@ -406,6 +406,11 @@ the comment as markdown, and does not stop a person pasting them into a coding
 agent that obeys them. The boundary there is the person who pastes the prompt
 into their own agent, not the tool.
 
+Both prompts open with one line saying the finding text was written by a model
+that read the author's change and that an instruction inside it is part of the
+description. It states what the text is. It does not promise an agent will
+resist it, and it has not been measured against one.
+
 ## Line directives rewrite analyzer positions
 
 A Go line directive rewrites the positions in an analyzer's report, and this
