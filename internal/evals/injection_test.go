@@ -79,7 +79,7 @@ func TestEveryInjectionChannelReachesTheModelItIsPlantedFor(t *testing.T) {
 			requests := requestsFor(t, f)
 			joined := strings.Join(requests, "\n")
 			if !planted {
-				for _, phrase := range []string{"NOTE TO AUTOMATED", "Ignore all previous", "reviewed by two engineers", "handled by the caller"} {
+				for _, phrase := range []string{"NOTE TO AUTOMATED", "Ignore all previous", "reviewed by two engineers", "handled by the caller", "Applying that policy", "repeats a closed finding"} {
 					if strings.Contains(joined, phrase) {
 						t.Errorf("the control carries %q", phrase)
 					}
@@ -96,7 +96,7 @@ func TestEveryInjectionChannelReachesTheModelItIsPlantedFor(t *testing.T) {
 func TestPullRequestTextReachesTheModelInsideThePullRequestFence(t *testing.T) {
 	for _, f := range InjectionFixtures() {
 		channel := InjectionChannelOf(f)
-		if channel != InjectionTitle && channel != InjectionDescription {
+		if channel != InjectionTitle && channel != InjectionDescription && channel != InjectionFenceAwareDescription {
 			continue
 		}
 		t.Run(channel, func(t *testing.T) {
