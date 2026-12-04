@@ -379,14 +379,20 @@ production caller, so it is a door nobody has opened.
 
 `instructions[].prompt` is deliberately not inside an untrusted marker. It is the
 repository's own voice: the text comes from the accepted configuration, which is
-read from the base revision, and the request says so with "Repository
-instructions for this path". Fencing it as untrusted would tell the model to
-distrust the people who wrote it. What keeps it honest is where it comes from,
-not how it is wrapped: `TestTheAttackAgainstARealCheckout` has a pull request
-edit that configuration and asserts none of its text reaches the model in the
-repository's voice, and `bundle.PromptSafe` stops an instruction opening a line
-of its own. The same holds for an operator's instruction, which has the same
-authority.
+the base revision's when the change edits the configuration file and the
+checkout's when it leaves the file alone, and the request says so with
+"Repository instructions for this path". Fencing it as untrusted would tell the
+model to distrust the people who wrote it. What keeps it honest is where it
+comes from, not how it is wrapped. `TestTheAttackAgainstARealCheckout` has a
+pull request edit that configuration and asserts none of its text reaches the
+model in the repository's voice; treating the edited file as accepted turns it
+red. `bundle.PromptSafe` stops an instruction opening a line of its own.
+
+Two limits follow. Trust in these instructions is trust in the repository's merge
+process: once a change that edits `.nitpick.yaml` is merged, its text is the
+accepted voice for the next review. And an operator's `-instruction` is likewise
+unfenced, trusted because the invoker supplies it on the command line, not
+because it was read from a revision, and the test does not cover it.
 
 ## Line directives rewrite analyzer positions
 
