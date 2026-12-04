@@ -127,6 +127,11 @@ failed, and the job log carries the error. It reads rulesets only: classic branc
 needs `administration: read`, which the App does not hold (the read returns 403), so a
 repository protected only that way is refused until the same rule is also set as a ruleset.
 
+`nitpick learn check -repository owner/repository` runs the same read ahead of time, with the
+credential in `NITPICK_GITHUB_TOKEN`, `GITHUB_TOKEN` or the App's environment variables. It prints `ok` or `FAIL` and exits non-zero
+on `FAIL`, and exits non-zero with a different message when the rules could not be read, so a
+script can tell a repository that is not ready from a check that did not run.
+
 The token needs `contents: write` and `pull-requests: write`, and the accept step runs in its
 own workflow so the read-only respond workflow never holds them. Findings of the security and
 data-loss classes are never learned from, and an entry that suppresses them is refused when the

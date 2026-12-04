@@ -94,6 +94,22 @@ that holds it is merged.
 | `-repository` | Owner/repository the entries must be bound to. Required. |
 | `-manifest` | Manifest file to read. |
 
+### `learn check`
+
+```sh
+nitpick learn check -repository acme/service
+```
+
+Say whether the repository's default branch has an active ruleset that requires an approving
+review, which `learn accept` needs before it opens a pull request. It prints `ok` or `FAIL`.
+A `FAIL` exits non-zero, and so does a read that could not be made, with a different message.
+It cannot see the bypass list, so a pass still leaves confirming the app is not on it to you.
+The credential is read from `NITPICK_GITHUB_TOKEN`, `GITHUB_TOKEN` or the App's variables.
+
+| Flag | Meaning |
+| --- | --- |
+| `-repository` | Owner/repository to check. Required. |
+
 ### `learn signals`
 
 ```sh

@@ -47,11 +47,11 @@ func readLearningJSON(name string, target any) error {
 
 func runLearnings(ctx context.Context, args []string, out io.Writer) error {
 	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help") {
-		_, err := fmt.Fprintln(out, "Usage: nitpick learn draft|accept|list|signals [flags]\n\nDraft one reference from classified feedback; accept one reviewed content hash.\nAcceptance emits one entry for the manifest; only a reviewed change in the trusted base activates it.")
+		_, err := fmt.Fprintln(out, "Usage: nitpick learn draft|accept|list|signals|check [flags]\n\nDraft one reference from classified feedback; accept one reviewed content hash.\nAcceptance emits one entry for the manifest; only a reviewed change in the trusted base activates it.")
 		return err
 	}
 	if len(args) == 0 {
-		return errors.New("usage: nitpick learn draft|accept|list|signals [flags]")
+		return errors.New("usage: nitpick learn draft|accept|list|signals|check [flags]")
 	}
 	switch args[0] {
 	case "draft":
@@ -62,8 +62,10 @@ func runLearnings(ctx context.Context, args []string, out io.Writer) error {
 		return runLearningList(ctx, args[1:], out)
 	case "signals":
 		return runLearningSignals(ctx, args[1:], out)
+	case "check":
+		return runLearningCheck(ctx, args[1:], out)
 	default:
-		return errors.New("usage: nitpick learn draft|accept|list|signals [flags]")
+		return errors.New("usage: nitpick learn draft|accept|list|signals|check [flags]")
 	}
 }
 
