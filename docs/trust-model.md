@@ -125,7 +125,10 @@ manifest loads.
 
 ### What a live run showed
 
-A run in a private organization repository, with the App installed on the whole
+A run in a private organization repository, not the shipped configuration (the
+learn workflow also allowed `CONTRIBUTOR`, set `NITPICK_TRUST_CONFIG_ENDPOINTS=1`
+and built from source, and `.nitpick.yaml` added `contributor` to
+`review.respond.from` and `review.respond.fix.from`), with the App installed on the whole
 organization and a ruleset on the default branch that required one human review
 and had no bypass actors, covered the whole flow. A reply under a correctness
 finding drafted an entry that was not active. The same reply under a security
@@ -138,20 +141,22 @@ draft and the default branch.
 
 Four things in that run are not obvious from the settings:
 
-- A commenter whose organization membership is private arrives in the event as
-  `CONTRIBUTOR`, although the REST API reports the same comment as `MEMBER`. The
+- In this run the commenter's replies arrived in the event as `CONTRIBUTOR`,
+  although the REST API reported the same comments as `MEMBER`. Private
+  organization membership is the likely cause, and it was not tested. The
   shipped workflow `if:`, `review.respond.from` and `review.respond.fix.from` all
   default to owner, member and collaborator, so that person's replies start
   nothing. Making the membership public, or commenting from a collaborator
-  account, fixes it. Adding `contributor` to those lists lets any past
+  account, may fix it; neither was tried. Adding `contributor` to those lists lets any past
   contributor spend the model's credit and ask for a manifest change, so it is
   not a default.
 - `review.learnings` is withheld from a repository's own `.nitpick.yaml` unless
   `NITPICK_TRUST_CONFIG_ENDPOINTS=1` is set in the job, and the reply says
   "Learning from replies is not enabled" until it is.
-- The accept step reads the policy of the base revision. A pull request branch
-  whose `.nitpick.yaml` differs from the default branch's can make it read the
-  wrong list, so bring the branch level with the default branch before accepting.
+- A comment on a pull request runs against the pull request's merge ref, and
+  that ref lagged the default branch. An edit to `review.respond.fix.from` on the
+  default branch did not reach the open pull request until the branch was synced,
+  and accepts before the sync were refused. Syncing the branch fixed it.
 - `nitpick-learn.yml` installs the latest release by default, and a release that
   predates the learning keys rejects them: "has keys this nitpick does not know".
   Pin `version` to a release that has them, or build from source.
