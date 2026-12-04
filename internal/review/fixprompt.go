@@ -22,7 +22,7 @@ func wholeReviewPrompt(findings []Finding) string {
 		n++
 		fmt.Fprintf(&inner, "%d. %s  [%s", n, span(oneLine(f.Path), f.Line, f.EndLine), f.Sev())
 		if f.Class != "" {
-			fmt.Fprintf(&inner, ", %s", f.Class)
+			fmt.Fprintf(&inner, ", %s", oneLine(f.Class))
 		}
 		inner.WriteString("]\n")
 		fmt.Fprintf(&inner, "   %s\n", oneLine(f.Title))

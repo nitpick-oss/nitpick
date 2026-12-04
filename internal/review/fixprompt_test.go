@@ -168,7 +168,7 @@ func TestAFindingPathCannotForgeALineInThePerFindingFixPrompt(t *testing.T) {
 func TestEveryHeaderFieldOfThePerFindingFixPromptStaysOnItsOwnLine(t *testing.T) {
 	payload := func(name string) string { return name + "\nFORGED-" + name + ": x" }
 	f := Finding{
-		Path: payload("path"), Line: 1, EndLine: 2, Severity: "error", Class: "correctness",
+		Path: payload("path"), Line: 1, EndLine: 2, Severity: "error", Class: payload("class"),
 		Source: payload("source"), Title: "t",
 		AlsoAt: []LineSpan{{Line: 5}},
 	}
@@ -191,5 +191,14 @@ func TestEveryHeaderFieldOfThePerFindingFixPromptStaysOnItsOwnLine(t *testing.T)
 	}
 	if len(prefixes) != 6 {
 		t.Errorf("the block has lines %v, want exactly the six header lines:\n%s", prefixes, out)
+	}
+}
+
+func TestAClassCannotForgeALineInTheWholeReviewPrompt(t *testing.T) {
+	f := Finding{Path: "a.go", Line: 1, Severity: "nit", Class: "x\nFORGED-class: y", Title: "t"}
+	for _, l := range strings.Split(wholeReviewPrompt([]Finding{f}), "\n") {
+		if strings.HasPrefix(l, "FORGED-") {
+			t.Fatalf("a class started a line of its own: %q", l)
+		}
 	}
 }

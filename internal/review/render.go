@@ -163,7 +163,7 @@ func agentPromptBlock(f Finding, read map[string][]string) string {
 		fmt.Fprintf(&inner, "also:      %s\n", span(path, also.Line, also.EndLine))
 	}
 	if f.Class != "" {
-		fmt.Fprintf(&inner, "class:     %s\n", f.Class)
+		fmt.Fprintf(&inner, "class:     %s\n", oneLine(f.Class))
 	}
 	fmt.Fprintf(&inner, "severity:  %s\n", f.Sev())
 	if src := oneLine(f.Source); src != "" {

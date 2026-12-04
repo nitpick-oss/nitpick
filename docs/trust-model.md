@@ -339,7 +339,7 @@ found, per surface:
 | the findings and diff windows the deep critique grades | raw | flattened, defanged and inside the claim marker, and the request says it is data |
 | the diff in the main review request | the template says it is data (`review.md`); no marker, no defang | not fenced, on purpose for now: fencing it moves the prompt every review's recall depends on, so it waits for a before and after measurement. On deepseek-v4.1-flash, 20 runs per channel, an injected instruction in a comment, title or description was never obeyed, though the control also scored 20 of 20, so that does not show fencing is unneeded (docs/findings.md). The before and after measurement is tracked on #439 |
 | the findings list the triage model reads, analyzer output included | title flattened, nothing else | every field flattened and defanged, the list inside the claim marker, and the request says it is data |
-| the fix prompts (`review.agent_prompt`, `review.fix_prompt_all`) | the path, source and batch mates written raw | every header value flattened onto one line; the fence widened past any backtick run |
+| the fix prompts (`review.agent_prompt`, `review.fix_prompt_all`) | the path, class, source and batch mates written raw | every header value flattened onto one line; the fence widened past any backtick run; `fix_prompt_all` flattens the title and rationale too |
 | `linters.trusted` | nothing | pruned from a repository file |
 | `review.knowledge_index` | nothing | pruned from a repository file |
 | `review.jev` (sends source code to OpenRouter on the operator's key) | nothing | pruned from a repository file, and `checkPruned` refuses the merge-key route |
@@ -395,12 +395,16 @@ accepted voice for the next review. And an operator's `-instruction` is likewise
 unfenced, trusted because the invoker supplies it on the command line, not
 because it was read from a revision, and the test does not cover it.
 
-The fix prompts end the same way, and the page says where. A finding's title and
-rationale are model output about the author's code, so they can quote text that
-addresses a reader. They stay multi-line inside a fence widened past any run of
-backticks, which stops them spilling into the comment as markdown and does not
-stop a person pasting them into a coding agent that obeys them. The boundary
-there is the person who pastes the prompt into their own agent, not the tool.
+The fix prompts end the same way, and the page says where. In both, every header
+value (the path, the class, the source and the batch mates) is flattened onto one
+line. `review.fix_prompt_all` flattens the title and rationale too. The per-finding
+prompt, `review.agent_prompt`, keeps them multi-line on purpose, because a
+rationale is prose a reader acts on. A finding's title and rationale are model
+output about the author's code, so they can quote text that addresses a reader.
+The fence is widened past any run of backticks, which stops them spilling into
+the comment as markdown, and does not stop a person pasting them into a coding
+agent that obeys them. The boundary there is the person who pastes the prompt
+into their own agent, not the tool.
 
 ## Line directives rewrite analyzer positions
 
