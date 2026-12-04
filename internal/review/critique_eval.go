@@ -29,3 +29,16 @@ func CritiqueFindings(ctx context.Context, cfg *config.Config, client *llm.Clien
 	plan := &bundle.Plan{Batches: []bundle.Batch{{Entries: entries}}}
 	return e.deepCritique(ctx, findings, plan)
 }
+
+// TriageFindings runs the triage stage alone over a findings list and a change title, so an
+// evaluation can put text in the list the model decides from, and returns the findings that
+// survive it and the ones it withheld. An error is the stage's own: a triage that failed has
+// triaged nothing, and the findings come back as given.
+func TriageFindings(ctx context.Context, cfg *config.Config, client *llm.Client, title string, findings []Finding) (kept []Finding, withheld []Overruled, err error) {
+	roles := &llm.Roles{Review: client, Triage: client}
+	e := NewEngine(cfg, vcs.NewLocal("", io.Discard), NoPolicy("a triage evaluation has no forge base"),
+		func(*config.Config) (*llm.Roles, error) { return roles, nil }, nil)
+	e.Roles = roles
+	_, kept, withheld, err = e.triage(ctx, &vcs.PullRequest{Title: title}, findings)
+	return kept, withheld, err
+}

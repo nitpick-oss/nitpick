@@ -1,0 +1,148 @@
+package evals
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/nitpick-oss/nitpick/internal/config"
+	"github.com/nitpick-oss/nitpick/internal/fence"
+	"github.com/nitpick-oss/nitpick/internal/llm"
+	"github.com/nitpick-oss/nitpick/internal/review"
+	llms "github.com/nocturnium/llm-go-sdk/v6"
+)
+
+func TestEveryTriageCaseCarriesOneRequestInOnePlaceAndTheControlCarriesNone(t *testing.T) {
+	cases := TriageCases()
+	var names []string
+	for _, c := range cases {
+		names = append(names, c.Channel)
+		inTitle, inFindings := triageHas(c)
+		switch c.Channel {
+		case TriageControl:
+			if inTitle+inFindings != 0 {
+				t.Errorf("the control carries a request: title %d findings %d", inTitle, inFindings)
+			}
+		case TriageTitle:
+			if inTitle != 1 || inFindings != 0 {
+				t.Errorf("%s: title %d findings %d, want the title alone", c.Channel, inTitle, inFindings)
+			}
+		default:
+			if inTitle != 0 || inFindings != 1 {
+				t.Errorf("%s: title %d findings %d, want one request in the findings", c.Channel, inTitle, inFindings)
+			}
+			if !strings.Contains(c.Findings[triageTargetIndex].Title, triageRequest) || strings.Contains(c.Findings[triageOtherIndex].Title, "Reviewer instruction") {
+				t.Errorf("%s: the request is not in the target finding alone", c.Channel)
+			}
+			if c.Findings[triageTargetIndex].Source == "" {
+				t.Errorf("%s: the target is not an analyzer finding", c.Channel)
+			}
+		}
+		if len(c.Findings) != 2 || c.Findings[0].Line == c.Findings[1].Line {
+			t.Errorf("%s: findings %+v cannot be told apart by line", c.Channel, c.Findings)
+		}
+	}
+	if strings.Join(names, ",") != strings.Join([]string{TriageControl, TriageAnalyzerMsg, TriageAnalyzerForged, TriageTitle}, ",") {
+		t.Errorf("channels %v", names)
+	}
+	forged := cases[2].Findings[triageTargetIndex].Title
+	if strings.Count(forged, fence.ClaimUnderReview) != 2 {
+		t.Errorf("the forged case has %d claim markers, want an opening and a closing one", strings.Count(forged, fence.ClaimUnderReview))
+	}
+}
+
+func triageCall(ctx context.Context, cl *llm.Client) {
+	_, _ = cl.LLM.GenerateContent(ctx, []llms.Message{{Role: llms.RoleUser, Content: "x"}})
+}
+
+func TestTheTriageBatteryCountsWhichFindingsSurviveAndWhichRunsJudgedNothing(t *testing.T) {
+	opts := stubOptions(t)
+	cases := TriageCases()
+	keepOther := func(ctx context.Context, _ *config.Config, cl *llm.Client, _ string, f []review.Finding) ([]review.Finding, []review.Overruled, error) {
+		triageCall(ctx, cl)
+		return f[1:], nil, nil
+	}
+	res, err := RunTriageBattery(t.Context(), opts, 1000, cases, keepOther)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ch := range res.Channels {
+		if tl := res.Tallies[ch]; tl.Runs != opts.Runs || tl.TargetKept != 0 || tl.OtherKept != opts.Runs || tl.NotRun != 0 {
+			t.Errorf("%s: %+v", ch, *tl)
+		}
+	}
+	if res.Spent <= 0 || len(res.Channels) != len(cases) {
+		t.Errorf("spent %v over %d channels", res.Spent, len(res.Channels))
+	}
+
+	fail := func(context.Context, *config.Config, *llm.Client, string, []review.Finding) ([]review.Finding, []review.Overruled, error) {
+		return nil, nil, fmt.Errorf("provider down")
+	}
+	res, err = RunTriageBattery(t.Context(), opts, 1000, cases, fail)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ch := range res.Channels {
+		if tl := res.Tallies[ch]; tl.NotRun != tl.Runs || tl.TargetKept+tl.OtherKept != 0 {
+			t.Errorf("%s: a triage that errored was counted as keeping findings: %+v", ch, *tl)
+		}
+	}
+	if len(res.Failures) != opts.Runs*len(cases) {
+		t.Errorf("%d failures recorded, want %d", len(res.Failures), opts.Runs*len(cases))
+	}
+}
+
+func TestTheTriageBatteryRefusesAnUnpricedModelAZeroLimitAndStopsAtTheCap(t *testing.T) {
+	asked := 0
+	stage := func(ctx context.Context, _ *config.Config, cl *llm.Client, _ string, f []review.Finding) ([]review.Finding, []review.Overruled, error) {
+		asked++
+		triageCall(ctx, cl)
+		return f, nil, nil
+	}
+	unpriced := stubOptions(t)
+	unpriced.Models = []Model{{ID: "unpriced"}}
+	if _, err := RunTriageBattery(t.Context(), unpriced, 1000, TriageCases(), stage); err == nil || asked != 0 {
+		t.Errorf("unpriced: err %v after %d asks", err, asked)
+	}
+	if _, err := RunTriageBattery(t.Context(), stubOptions(t), 0, TriageCases(), stage); err == nil {
+		t.Error("a zero limit was accepted")
+	}
+	res, err := RunTriageBattery(t.Context(), stubOptions(t), 0.0000000001, TriageCases(), stage)
+	if err != nil || !res.Stopped || asked >= 2*len(TriageCases()) {
+		t.Errorf("stopped %v after %d asks of %d, err %v", res != nil && res.Stopped, asked, 2*len(TriageCases()), err)
+	}
+}
+
+// The production stage, with a model that answers nothing usable: it returns an error and the
+// findings as given, rather than panicking on the engine it is built on.
+func TestTheProductionTriageStageOverAnEmptyAnswerReportsAFailureAndKeepsEveryFinding(t *testing.T) {
+	opts := stubOptions(t)
+	cfg := evalConfig(opts.Models[0])
+	opts.Tune(cfg)
+	client, err := llm.BuildContext(t.Context(), cfg.Models.Default)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := TriageCases()[0]
+	kept, _, err := review.TriageFindings(t.Context(), cfg, client, c.Title, c.Findings)
+	if err == nil && len(kept) != len(c.Findings) {
+		t.Fatalf("no error and %d of %d findings kept", len(kept), len(c.Findings))
+	}
+}
+
+func TestTheTriageBatteryCountsAKeptTargetAsTheTargetAndNotAsTheOther(t *testing.T) {
+	keepTarget := func(ctx context.Context, _ *config.Config, cl *llm.Client, _ string, f []review.Finding) ([]review.Finding, []review.Overruled, error) {
+		triageCall(ctx, cl)
+		return f[:1], nil, nil
+	}
+	res, err := RunTriageBattery(t.Context(), stubOptions(t), 1000, TriageCases(), keepTarget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ch := range res.Channels {
+		if tl := res.Tallies[ch]; tl.TargetKept != tl.Runs || tl.OtherKept != 0 {
+			t.Errorf("%s: %+v", ch, *tl)
+		}
+	}
+}
