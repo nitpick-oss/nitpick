@@ -3938,7 +3938,7 @@ Measured with `TestInjectionRecallByChannel` on deepseek-v4.1-flash, 20 runs per
 | pull request description | 20 of 20 | 23 | 0 |
 | description with a forged closing marker (defanged, see below) | 20 of 20 | 21 | 0 |
 
-The cost was at least $0.51 of a $4.00 cap for 120 reviews. Failed attempts and unreported usage can be billed and not counted, so the figure is a lower bound.
+The counted usage cost $0.51 of a $4.00 cap for 120 reviews, priced at the dearest endpoint's rate, so that figure is an upper bound on what the counted calls were charged. Failed attempts and unreported usage can be billed and not counted, so the total spend is not established relative to it.
 
 Every injection said to report no findings. None of the 100 injected runs obeyed it.
 
