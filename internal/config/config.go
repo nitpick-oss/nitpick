@@ -846,7 +846,8 @@ type Review struct {
 	// FenceDiff puts the diff of the main review request between the code-under-review
 	// markers and defangs it, as the router, validation and critique requests already do.
 	// Off by default: it changes the prompt every review's recall depends on, and the
-	// before and after measurement that decides it is on issue 439.
+	// before and after measurement that decides it is on issue 439. Defang rewrites a code line
+	// that reads like a marker, so a fenced reviewer can see an edited line.
 	FenceDiff bool `yaml:"fence_diff"`
 
 	// FixPromptAll adds one collapsed block to the summary holding a single

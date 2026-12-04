@@ -4048,5 +4048,7 @@ Counted spend was $1.2078 for deepseek-v4.1-flash and $0.6009 for glm-5.3-flash 
 
 Recall moved by one defect on deepseek-v4.1-flash and by six on glm-5.3-flash, in opposite directions, and five runs per cell is too few to call either a change. Noise is the clearer number: on deepseek-v4.1-flash the fenced arm produced 27 findings that matched no planted defect against 12 unfenced, more than twice as many, and on glm-5.3-flash the two were level. That is one model, one corpus and a count of findings, not a judgment of whether those findings were wrong.
 
-So `review.fence_diff` ships off. Fencing the diff did not show a recall cost and did show a noise cost on one of two models, and nothing measured here shows it stops an injection the unfenced review obeys: the injection battery never saw the unfenced reviewer obey one.
+So `review.fence_diff` ships off. Fencing the diff did not show a recall cost and did show a noise cost on one of two models. It shows no benefit either: the injection battery never saw the unfenced reviewer obey an instruction, so it is a ceiling result and says nothing about whether a fence would stop one.
+
+The fence defangs the diff, which rewrites a code line that reads like a marker (a comment such as `untrusted input under review` loses those words and anything the match took with them), so a fenced reviewer can see an edited line. `TestAFencedDiffRewritesOnlyTextThatReadsLikeAMarkerAndLeavesOrdinaryCodeAlone` pins that. The 15 extra findings on deepseek-v4.1-flash were counted and not read, so "noise" here means they matched no planted defect, not that they were wrong.
 
