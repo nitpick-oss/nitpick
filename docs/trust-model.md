@@ -379,7 +379,7 @@ Two things the audit looked at and this page does not change.
 production caller is `nitpick explain`, which passes a fixed placeholder line
 and no repository text, so it is a door nobody has opened. Accepted as it is:
 a caller that passes text from the pull request or the configuration would need
-to fence it first, and `docs/trust-model.md` is where that would have to be said.
+to fence it first, and this page is where that would have to be said.
 
 `instructions[].prompt` is deliberately not inside an untrusted marker. It is the
 repository's own voice: the text comes from the accepted configuration, which is
