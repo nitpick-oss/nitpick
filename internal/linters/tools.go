@@ -239,6 +239,9 @@ func errUnconfigured(name string) error {
 	return fmt.Errorf("%s is not configured; set linters.configs.%s to a configuration outside the repository", name, name)
 }
 
+// Reads reports whether the tool reads a file by its name or extension.
+func (t *catalogTool) Reads(file string) bool { return len(t.spec.targets([]string{file})) > 0 }
+
 func (t *catalogTool) Detect(_ context.Context, _ string, files []string) error {
 	if t.cfg.Err != nil {
 		return t.cfg.Err

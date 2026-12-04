@@ -380,6 +380,12 @@ const (
 	// is about this review's own configuration rather than about the tree, which
 	// is also why the change cannot cause it: a change may not supply the policy
 	// it is reviewed under.
+	// UncoveredBinary means git marks a file binary (a .gitattributes "binary" or "-diff", or a NUL
+	// byte) that an analyzer reads by its name or extension. The linters skip a binary file, so a
+	// .go or .py file marked so was never linted, and a clean roster line says nothing about it. A
+	// picture or an archive is read by no analyzer and is not named.
+	UncoveredBinary UncoveredReason = "marked binary by git, so no analyzer read it"
+
 	UncoveredNotSelected UncoveredReason = "not offered to an analyzer by this review's file selection, and no analyzed package covered it"
 
 	// UncoveredLanguageVersion means the module's go.mod declares a language

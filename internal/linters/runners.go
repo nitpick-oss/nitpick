@@ -1661,3 +1661,15 @@ func snippet(b []byte) string {
 	}
 	return s[:max] + "…"
 }
+
+// Reads reports whether the analyzer reads a file by its extension.
+func (g *golangciLint) Reads(file string) bool { return path.Ext(file) == ".go" }
+
+// Reads reports whether the analyzer reads a file by its extension.
+func (r *ruff) Reads(file string) bool {
+	ext := path.Ext(file)
+	return ext == ".py" || ext == ".pyi"
+}
+
+// Reads reports whether the analyzer reads a file by its extension.
+func (e *eslint) Reads(file string) bool { return slices.Contains(eslintExts, path.Ext(file)) }

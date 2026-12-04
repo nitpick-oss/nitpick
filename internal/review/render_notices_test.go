@@ -23,7 +23,7 @@ var growNotice = map[string]func(*Report){
 		}
 	},
 	"uncovered files": func(r *Report) {
-		reasons := []UncoveredReason{UncoveredBuildExcluded, UncoveredSuppressed, UncoveredNoModule, UncoveredCgoDisabled, UncoveredNotSelected, UncoveredLanguageVersion}
+		reasons := []UncoveredReason{UncoveredBuildExcluded, UncoveredSuppressed, UncoveredNoModule, UncoveredCgoDisabled, UncoveredNotSelected, UncoveredLanguageVersion, UncoveredBinary}
 		for i := range 3000 {
 			r.Uncovered = append(r.Uncovered, LinterUncovered{Linter: "golangci-lint", Path: aLongPath, Line: i + 1, Reason: reasons[i%len(reasons)]})
 		}

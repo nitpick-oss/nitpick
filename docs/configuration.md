@@ -1208,7 +1208,9 @@ the model finding nothing is what a clean review reports; an operator who
 wants the deterministic half counted says so. With it on, an analyzer that was
 skipped or failed holds the review at a comment, and so does a file
 `golangci-lint` read without checking, such as one a build constraint excluded
-or one the change suppressed.
+or one the change suppressed. A source file git marks binary (a `.gitattributes`
+`binary` or `-diff` line) counts too, since no analyzer reads a binary file;
+list it in `review.ignore` to accept that.
 
 ### Residual findings
 

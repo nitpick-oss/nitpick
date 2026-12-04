@@ -293,6 +293,7 @@ func (s *Set) Run(ctx context.Context, files diff.Files) ([]review.Finding, erro
 		s.log.Warn("skipping path that would be parsed as an analyzer flag", "path", p)
 		s.uncover([]review.LinterUncovered{{Linter: "analyzers", Path: p, Reason: review.UncoveredNotSelected}})
 	}
+	s.uncover(s.binaryUncovered(ctx, files))
 	if len(paths) == 0 {
 		return nil, nil
 	}
@@ -685,6 +686,40 @@ func classForRule(rule string) config.Class {
 	// An unrecognized linter is far more likely to be reporting a real defect
 	// than a style preference, and correctness is published at every level.
 	return config.ClassCorrectness
+}
+
+// pathReader is a runner that can say whether it reads a file by its name or extension, which is
+// not the same as whether it would run: semgrep takes whatever it is given and reads no picture.
+type pathReader interface {
+	Reads(path string) bool
+}
+
+// binaryUncovered names the files git marks binary that a runner able to run would otherwise have
+// read. reviewablePaths drops every binary file, so a .go file a .gitattributes line marks binary
+// reached no analyzer while the roster said the analyzer ran, and nothing else in the report
+// mentioned it (#428). Detect is asked about the one file so a runner that would not have run
+// anyway (no binary, not configured) keeps its own reason in the roster and is not named twice.
+func (s *Set) binaryUncovered(ctx context.Context, files diff.Files) []review.LinterUncovered {
+	var binary []string
+	for _, f := range files {
+		if f.Binary && f.Kind != diff.ChangeDeleted && !s.cfg.Ignored(f.Path) {
+			binary = append(binary, f.Path)
+		}
+	}
+	binary, _ = safePaths(binary)
+
+	var out []review.LinterUncovered
+	for _, p := range binary {
+		for _, r := range s.runners {
+			reads, ok := r.(pathReader)
+			if !ok || !reads.Reads(p) || r.Detect(ctx, s.repoRoot, []string{p}) != nil {
+				continue
+			}
+			out = append(out, review.LinterUncovered{Linter: r.Name(), Path: p, Reason: review.UncoveredBinary})
+			break
+		}
+	}
+	return out
 }
 
 // reviewablePaths returns the changed, non-ignored files worth analyzing.
