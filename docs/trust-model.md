@@ -333,6 +333,7 @@ found, per surface:
 | the diff and the thread excerpt in `converse` | nothing | now fenced and defanged |
 | the file bodies `fix` sends | a fixed delimiter | a marker chosen per request |
 | the PR title in the triage prompt | nothing | now flattened and defanged |
+| the findings and standing comments the residual approval judge reads | defang only, outside any marker | now inside the claim marker, and the template says it is data |
 | `linters.trusted` | nothing | pruned from a repository file |
 | `review.knowledge_index` | nothing | pruned from a repository file |
 | `review.jev` (sends source code to OpenRouter on the operator's key) | nothing | pruned from a repository file, and `checkPruned` refuses the merge-key route |
