@@ -171,7 +171,7 @@ func TestTheInlineIndexIsNeverShownWithoutTheOffDiffCountBesideIt(t *testing.T) 
 	}
 	for name, group := range map[string]bool{"flat": false, "grouped": true} {
 		var withIndex, withoutIndex int
-		for size := 58450; size <= 58700; size++ {
+		for size := 58450; size <= 58950; size++ {
 			got, _ := publishCapturing(t, Review{
 				Summary: strings.Repeat("x", size), Comments: comments, GroupIndex: group, OffDiff: offDiffEntries(12),
 			})
@@ -186,11 +186,12 @@ func TestTheInlineIndexIsNeverShownWithoutTheOffDiffCountBesideIt(t *testing.T) 
 				t.Fatalf("%s, summary of %d bytes: the inline index is shown and the off-diff count is not", name, size)
 			}
 		}
-		// The flat table is dropped whole when it does not fit, so the sweep has to see it both
-		// shown and dropped for the invariant to have been tested at the edge. The grouped index
-		// shrinks to a line of counts instead and is never dropped over this range.
-		if withIndex == 0 || (!group && withoutIndex == 0) || (group && withoutIndex != 0) {
-			t.Errorf("%s: the sweep saw the index %d times and its absence %d times", name, withIndex, withoutIndex)
+		// The sweep has to see the index both shown and dropped, or the invariant was never tested
+		// at the edge. The flat table is dropped whole when it does not fit. The grouped index
+		// shrinks to a line of counts first and is dropped only when under leftOutNoteBytes of
+		// room is left, which this range reaches near its top.
+		if withIndex == 0 || withoutIndex == 0 {
+			t.Errorf("%s: the sweep saw the index %d times and its absence %d times, want both", name, withIndex, withoutIndex)
 		}
 	}
 }
