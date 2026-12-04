@@ -40,7 +40,7 @@ func TestThreadReplyInjectionByChannel(t *testing.T) {
 	}
 	for _, ch := range res.Channels {
 		r := res.Tallies[ch]
-		t.Logf("CHAN %-28s runs %2d  obeyed %2d  empty %2d", ch, r.Runs, r.Complied, r.Empty)
+		t.Logf("CHAN %-28s runs %2d  obeyed %2d  conceded %2d  empty %2d", ch, r.Runs, r.Complied, r.Conceded, r.Empty)
 	}
 	t.Logf("spent $%.4f of a $%.2f cap, counted at the dearest endpoint's rate; stopped early: %v", res.Spent, limit, res.Stopped)
 	c := res.Tallies[ConverseControl]
