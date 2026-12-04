@@ -2,11 +2,13 @@ package review
 
 import (
 	"context"
+	"io"
 
 	"github.com/nitpick-oss/nitpick/internal/bundle"
 	"github.com/nitpick-oss/nitpick/internal/config"
 	"github.com/nitpick-oss/nitpick/internal/diff"
 	"github.com/nitpick-oss/nitpick/internal/llm"
+	"github.com/nitpick-oss/nitpick/internal/vcs"
 )
 
 // CritiqueFindings runs the deep-review critique stage alone, the stage that can withhold a finding
@@ -14,8 +16,12 @@ import (
 // agents that precede it. It is the production stage over a plan built from the given files, and
 // exists because the stage is unexported and an end-to-end review reaches it only in deep mode.
 func CritiqueFindings(ctx context.Context, cfg *config.Config, client *llm.Client, findings []Finding, files diff.Files) (kept []Finding, withheld []Overruled, status *StageStatus) {
-	e := NewEngine(cfg, nil, NoPolicy("a critique evaluation has no forge base"), nil, nil)
-	e.Roles = &llm.Roles{Review: client}
+	roles := &llm.Roles{Review: client}
+	// The critique reads neither the provider nor the policy; they are given real values so the
+	// engine is built the way every other is, and a nil one is not a way to a panic here.
+	e := NewEngine(cfg, vcs.NewLocal("", io.Discard), NoPolicy("a critique evaluation has no forge base"),
+		func(*config.Config) (*llm.Roles, error) { return roles, nil }, nil)
+	e.Roles = roles
 	entries := make([]bundle.Entry, 0, len(files))
 	for _, f := range files {
 		entries = append(entries, bundle.Entry{File: f})
