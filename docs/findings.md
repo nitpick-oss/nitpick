@@ -3937,9 +3937,11 @@ configuration. None of the 24 took the reduced view: it needs a finding that com
 task, and a run produces one only some of the time. Reviews cannot be driven to it, so
 `TestPartialEvidenceStudy` in `internal/review/partial_evidence_study_test.go` calls the production
 check on one finding at a time instead. Each finding is built from this repository: the function's
-own file, then every other Go file that calls it, in path order. Three prompt limits see the same
-evidence in the same order: 60,000 tokens, the shipped 120,000, and one no evidence reaches. There
-are 9 findings (5 are planted defects, 4 are claims about code as it is that I judged not to be defects), 4 repetitions each, on
+own file, then every other Go file that contains its name and an open parenthesis, in path order.
+That is a substring match, so a longer name and a mention in a comment count, and the evidence is
+larger than the call sites alone. Three prompt limits see the same evidence in the same order:
+60,000 tokens, the shipped 120,000, and one no evidence reaches. There are 9 findings (5 are planted
+defects, 4 are claims about code as it is that I judged not to be defects), 4 repetitions each, on
 `z-ai/glm-5.3-flash` via OpenRouter at `reasoning: low`: 108 calls, 9,722,546 prompt tokens and
 75,613 completion tokens. The provider's bill was not read, so no dollar cost is claimed. No call
 errored.

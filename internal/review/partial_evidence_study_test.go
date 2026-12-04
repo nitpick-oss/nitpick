@@ -15,7 +15,9 @@ package review
 // One finding is put to the production check path once per arm and repetition, with the same
 // evidence in the same order, and only the prompt limit differs: 60,000 tokens, the shipped
 // 120,000, and one no evidence reaches. The evidence is built here from this repository, the
-// finding's own file followed by every other Go file that calls the function, in path order. The
+// finding's own file followed by every other Go file that contains the function's name and an open
+// parenthesis, in path order. That is a substring match, so a longer name (IsValid for Valid) and a
+// mention in a comment count, and the evidence is larger than the call sites alone. The
 // engine builds its own from a design task, so the order and the rendering may differ from a real
 // review's, and what this measures is the check, not the engine. Four of the nine findings are
 // claims about code as it is, and I expected each to be refutable from the function's own file,
@@ -109,7 +111,7 @@ type partialArm struct {
 }
 
 // studyEvidence is the design evidence for a finding: the file itself, then every other Go file
-// under root that calls ident, in path order, as whole-file sections. content replaces the
+// under root that contains ident and an open parenthesis, in path order, as whole-file sections. content replaces the
 // file's own text so a planted defect is what the expert reads.
 func studyEvidence(root, own, content, ident string) (*TaskContext, string, error) {
 	var paths []string
