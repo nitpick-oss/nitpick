@@ -431,6 +431,28 @@ func TestSkipMarkersDefaultToTheTwoPhrases(t *testing.T) {
 	}
 }
 
+// An empty list is how a repository turns skipping off, so it has to survive loading as empty
+// and not fall back to the two default phrases.
+func TestAnEmptySkipMarkersListTurnsSkippingOffAndACustomListReplacesTheDefaults(t *testing.T) {
+	model := "models:\n  default:\n    provider: openrouter\n    model: x/y\n"
+	for name, tc := range map[string]struct {
+		yaml string
+		want string
+	}{
+		"empty":  {"review:\n  skip_markers: []\n", ""},
+		"custom": {"review:\n  skip_markers: [\"[no bot]\"]\n", "[no bot]"},
+		"unset":  {"review:\n  min_severity: info\n", "[skip review],[skip nitpick]"},
+	} {
+		cfg, err := Load(writeConfig(t, model+tc.yaml))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if got := strings.Join(cfg.Review.SkipMarkers, ","); got != tc.want {
+			t.Errorf("%s: skip_markers = %q, want %q", name, got, tc.want)
+		}
+	}
+}
+
 // The fallback overlays its parent, so naming a model does not mean restating
 // a provider, a timeout and a credential that have not changed.
 func TestAFallbackOverlaysItsParent(t *testing.T) {

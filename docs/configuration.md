@@ -1227,6 +1227,14 @@ token needs Pull requests write, which posting reviews already needs.
 body or head commit message, ask for no review. The default is
 `["[skip review]", "[skip nitpick]"]`; the match is case-insensitive.
 
+The author of a pull request writes those places, so by default an author can
+skip the review of their own change. That is intended: the phrases come from the
+accepted configuration, so a change cannot add one of its own, but the person
+who opens it can use one. To change that, set the list. `skip_markers: []` turns
+skipping off, and a repository that wants a phrase an author is unlikely to
+type by accident can name its own. The run reports `skipped` and says which
+phrase it found, so a skipped pull request is visible in the job summary.
+
 ## Not paying twice for the same request
 
 Set `NITPICK_LLM_CACHE_DIR` to an operator-owned directory. Successful responses

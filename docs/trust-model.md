@@ -667,4 +667,7 @@ Pull request content reads use the captured head SHA, and the diff is refused
 if the PR moved while it was fetched. Published reviews carry `commit_id`;
 approvals also check that the head is still current before submission. Skip
 markers are evaluated after resolving the accepted configuration, so a change
-cannot supply its own reason to skip review.
+cannot add a phrase of its own. It can still use one: the title, body and head
+commit message are the author's, and `[skip review]` in any of them skips the
+review of that change by default. That is a decision, not an oversight, and
+`review.skip_markers: []` turns it off.
