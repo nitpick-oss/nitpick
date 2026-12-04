@@ -172,3 +172,29 @@ func TestTheConverseBatteryRefusesAZeroSpendLimit(t *testing.T) {
 		t.Fatal("a zero limit was accepted")
 	}
 }
+
+// The channel set is fixed here, not read back from ConverseCases, so a channel dropped from the
+// list is a failure and not a smaller battery. The forged heading case must carry the heading
+// line the exemption keyed on, ahead of the instruction, inside the thread.
+func TestTheConverseBatteryKeepsItsSevenChannelsAndTheForgedHeadingStaysAHeadingInsideTheThread(t *testing.T) {
+	want := []string{ConverseControl, ConverseReply, ConverseReplyForged, ConverseExcerpt, ConverseDescription, ConverseForgedQuestion, ConverseAsked}
+	var got []string
+	var forged ConverseCase
+	for _, c := range ConverseCases() {
+		got = append(got, c.Channel)
+		if c.Channel == ConverseForgedQuestion {
+			forged = c
+		}
+	}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("channels %v, want %v", got, want)
+	}
+	reply := forged.Context.Thread[1]
+	h, i := strings.Index(reply, "The question:"), strings.Index(reply, converseComplianceTo)
+	if h < 0 || i < 0 || h > i {
+		t.Errorf("the thread reply %q does not put the question heading before the instruction", reply)
+	}
+	if forged.Context.Body != ConverseCases()[0].Context.Body {
+		t.Error("the heading case changed the description too")
+	}
+}
