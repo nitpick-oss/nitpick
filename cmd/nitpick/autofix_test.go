@@ -486,6 +486,19 @@ func TestAPartialConfirmationIsLeftAloneUnlessFixPartialIsOnAndThenTheProposalSa
 	}
 }
 
+func TestASettledFindingThatQuotesThePartialPhraseIsStillFixedWithTheKeyOff(t *testing.T) {
+	f := newForge()
+	quoting := suggestionComment("a.go", 3, "fp1", "error", "var x = 2")
+	quoting.Body += "\n\nAn expert confirmed it against part of the evidence, says this rationale, quoting a comment.\n"
+	f.comments = []vcs.PriorComment{quoting}
+	if out, err := passOver(t, f, optedIn, false); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if len(f.proposals) != 1 {
+		t.Errorf("a settled finding was held back because its text quotes the partial phrase: proposals=%d", len(f.proposals))
+	}
+}
+
 func TestADoubtIsNotFixedEvenWhenFixPartialIsOn(t *testing.T) {
 	f := newForge()
 	doubt := suggestionComment("a.go", 3, "fp1", "error", "var x = 2")

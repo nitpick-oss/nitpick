@@ -189,7 +189,9 @@ func autofixPass(ctx context.Context, gh autofixForge, cfg *config.Config, repo 
 	}
 	comments := make([]autofix.Comment, 0, len(prior.Comments))
 	for _, c := range prior.Comments {
-		partial := review.PartialConfirmation(c.Body)
+		// Gated on the marker the way Unsettled is: a rationale is model text and may quote the
+		// partial phrase, and a settled finding must not be held back for it.
+		partial := strings.Contains(c.Body, review.NotSettled) && review.PartialConfirmation(c.Body)
 		comments = append(comments, autofix.Comment{
 			Path: c.Path, Line: c.Line, StartLine: c.StartLine, Fingerprint: c.Fingerprint,
 			Class: c.Class, Severity: c.Severity, Body: c.Body,
