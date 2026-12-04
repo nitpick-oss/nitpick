@@ -94,3 +94,103 @@ func TestTurningTheIndexOffLeavesOutTheOffDiffListToo(t *testing.T) {
 		t.Fatalf("review.finding_index: false did not turn the list off:\n%s", got.Body)
 	}
 }
+
+func offDiffEntries(n int) []IndexEntry {
+	var out []IndexEntry
+	for i := range n {
+		out = append(out, IndexEntry{Path: "c.go", Line: i + 1, Title: strings.Repeat("a long title ", 6), Severity: "warning"})
+	}
+	return out
+}
+
+// A summary near its limit loses the list and keeps one line saying how many findings are outside
+// the diff, at every size where a line fits. The sweep is what shows both branches are reached.
+func TestASummaryTooFullForTheOffDiffListStillSaysHowManyAreOutsideTheDiff(t *testing.T) {
+	comments := []Comment{
+		{Path: "a.go", Line: 1, Side: SideRight, Severity: "error", Title: "Nil write", Body: "x"},
+		{Path: "b.go", Line: 2, Side: SideRight, Severity: "nit", Title: "Spelling", Body: "x"},
+	}
+	for name, group := range map[string]bool{"flat": false, "grouped": true} {
+		var listed, countOnly int
+		// To 58400: the summary carries about 420 bytes of its own, and the count line needs about 55
+		// of the 1000 under the limit; past that nothing fits and the index is left out whole.
+		for size := 56000; size <= 58400; size += 40 {
+			got, _ := publishCapturing(t, Review{
+				Summary: strings.Repeat("x", size), Comments: comments, GroupIndex: group, OffDiff: offDiffEntries(12),
+			})
+			switch {
+			case strings.Contains(got.Body, "<b>Outside the diff (12)</b>"):
+				listed++
+			case strings.Contains(got.Body, "**Outside the diff (12)**, not listed here."):
+				countOnly++
+			default:
+				t.Fatalf("%s, summary of %d bytes: the off-diff findings are not counted anywhere (body %d bytes)", name, size, len(got.Body))
+			}
+		}
+		if listed == 0 || countOnly == 0 {
+			t.Errorf("%s: the sweep reached the list %d times and the count line %d times, want both", name, listed, countOnly)
+		}
+	}
+}
+
+func TestInlineAndOffDiffFindingsAreCountedSeparatelyAndTheInlineHeadingSaysSo(t *testing.T) {
+	comments := []Comment{
+		{Path: "a.go", Line: 1, Side: SideRight, Severity: "error", Title: "Nil write", Body: "x"},
+		{Path: "b.go", Line: 2, Side: SideRight, Severity: "nit", Title: "Spelling", Body: "x"},
+	}
+	off := []IndexEntry{{Path: "c.go", Line: 7, Title: "Elsewhere", Severity: "warning"}}
+
+	grouped, _ := publishCapturing(t, Review{Summary: "s", Comments: comments, GroupIndex: true, OffDiff: off})
+	flat, _ := publishCapturing(t, Review{Summary: "s", Comments: comments, OffDiff: off})
+	for name, body := range map[string]string{"grouped": grouped.Body, "flat": flat.Body} {
+		for _, want := range []string{"Inline findings (2)", "Outside the diff (1)", "`c.go:7`"} {
+			if !strings.Contains(body, want) {
+				t.Errorf("%s: missing %q:\n%s", name, want, body)
+			}
+		}
+	}
+	for _, want := range []string{"<b>Error</b> · 1", "<b>Nit</b> · 1"} {
+		if !strings.Contains(grouped.Body, want) {
+			t.Errorf("the grouped counts lost %q:\n%s", want, grouped.Body)
+		}
+	}
+
+	plain, _ := publishCapturing(t, Review{Summary: "s", Comments: comments})
+	if strings.Contains(plain.Body, "Inline findings") || !strings.Contains(plain.Body, "Findings (2)") {
+		t.Errorf("the default heading changed:\n%s", plain.Body)
+	}
+}
+
+// The count line is reserved before the inline index is sized, so there is no summary size at
+// which the index is shown and the off-diff count is not. The window is about the width of the
+// count line, so the sweep goes a byte at a time across it.
+func TestTheInlineIndexIsNeverShownWithoutTheOffDiffCountBesideIt(t *testing.T) {
+	comments := []Comment{
+		{Path: "a.go", Line: 1, Side: SideRight, Severity: "error", Title: "Nil write", Body: "x"},
+		{Path: "b.go", Line: 2, Side: SideRight, Severity: "nit", Title: "Spelling", Body: "x"},
+	}
+	for name, group := range map[string]bool{"flat": false, "grouped": true} {
+		var withIndex, withoutIndex int
+		for size := 58450; size <= 58700; size++ {
+			got, _ := publishCapturing(t, Review{
+				Summary: strings.Repeat("x", size), Comments: comments, GroupIndex: group, OffDiff: offDiffEntries(12),
+			})
+			hasIndex := strings.Contains(got.Body, "Inline findings (")
+			hasCount := strings.Contains(got.Body, "Outside the diff (12)")
+			if hasIndex {
+				withIndex++
+			} else {
+				withoutIndex++
+			}
+			if hasIndex && !hasCount {
+				t.Fatalf("%s, summary of %d bytes: the inline index is shown and the off-diff count is not", name, size)
+			}
+		}
+		// The flat table is dropped whole when it does not fit, so the sweep has to see it both
+		// shown and dropped for the invariant to have been tested at the edge. The grouped index
+		// shrinks to a line of counts instead and is never dropped over this range.
+		if withIndex == 0 || (!group && withoutIndex == 0) || (group && withoutIndex != 0) {
+			t.Errorf("%s: the sweep saw the index %d times and its absence %d times", name, withIndex, withoutIndex)
+		}
+	}
+}

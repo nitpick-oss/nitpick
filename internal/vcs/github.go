@@ -495,14 +495,34 @@ func (g *GitHub) PublishReview(ctx context.Context, ref Ref, review Review) erro
 	// After the bound, and only whole: a cut index would end inside its
 	// <details> block and swallow the markers that follow. A summary already at
 	// its limit goes without the index, which is a convenience and not a record.
+	limit := maxSummaryBytes - reservedMarkerBytes
+	room := limit - len(body)
+	// The off-diff findings are budgeted as a part of their own. The inline index is kept only
+	// when their one-line count fits beside it, so a summary too full for the list still says how
+	// many findings are outside the diff; the full list is added only when it fits after that.
+	// The grouped builder already leaves leftOutNoteBytes free, more than the count line needs.
+	offFull, offCount := offDiffIndex(review.OffDiff), offDiffCount(review.OffDiff)
 	var index string
 	if review.GroupIndex {
-		index = g.findingIndexBySeverity(ref, comments, maxSummaryBytes-reservedMarkerBytes-len(body))
+		index = g.findingIndexBySeverity(ref, comments, room)
 	} else {
 		index = g.findingIndex(ref, comments)
 	}
-	index += offDiffIndex(review.OffDiff)
-	if !review.OmitIndex && index != "" && len(body)+len(index) <= maxSummaryBytes-reservedMarkerBytes {
+	// Labelled before it is measured: the new heading is longer, and a count line that fitted
+	// beside the unlabelled index would not fit beside this one.
+	if index != "" && offCount != "" {
+		index = labelInline(index)
+	}
+	if len(index)+len(offCount) > room {
+		index = ""
+	}
+	switch remaining := room - len(index); {
+	case offFull != "" && len(offFull) <= remaining:
+		index += offFull
+	case offCount != "" && len(offCount) <= remaining:
+		index += offCount
+	}
+	if !review.OmitIndex && index != "" {
 		// Above the footer, which the summary ends with: the list is part of the
 		// review, and the footer is its signature.
 		if i := strings.LastIndex(body, SummaryFooter); i >= 0 {

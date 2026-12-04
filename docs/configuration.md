@@ -801,8 +801,10 @@ list. It is off by default.
 With `review.finding_index_off_diff: true` the index also lists the findings whose
 evidence is not on a line the forge can comment on, under their own count, "Outside
 the diff". They have no thread, so each is listed with its location and not a link.
-More than twelve are cut from the end and a line says how many are not shown; the
-count in the heading is always the full count. Turning `review.finding_index` off
+The index heading then reads "Inline findings", so the two counts are not mistaken for
+one. More than twelve are cut from the end and a line says how many are not shown; the
+count in the heading is always the full count. A summary too full for the list keeps
+a one-line count of how many findings are outside the diff. Turning `review.finding_index` off
 leaves this list out too. It is off by default.
 
 With `review.fix_prompt_all: true` the summary gains one collapsed block holding a single
