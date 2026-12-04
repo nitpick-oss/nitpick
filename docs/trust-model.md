@@ -123,6 +123,43 @@ own workflow so the read-only respond workflow never holds them. Findings of the
 data-loss classes are never learned from, and an entry that suppresses them is refused when the
 manifest loads.
 
+### What a live run showed
+
+A run in a private organization repository, with the App installed on the whole
+organization and a ruleset on the default branch that required one human review
+and had no bypass actors, covered the whole flow. A reply under a correctness
+finding drafted an entry that was not active. The same reply under a security
+finding was refused. `learn accept <hash>` opened a draft pull request from a
+`nitpick/learn/` branch that changed only `.nitpick/learnings/manifest.json`.
+The App's own token then marked that draft ready for review and tried to merge
+it, and the merge was refused: "the base branch policy prohibits the merge".
+Marking it ready is not blocked, so the ruleset is the only thing between the
+draft and the default branch.
+
+Four things in that run are not obvious from the settings:
+
+- A commenter whose organization membership is private arrives in the event as
+  `CONTRIBUTOR`, although the REST API reports the same comment as `MEMBER`. The
+  shipped workflow `if:`, `review.respond.from` and `review.respond.fix.from` all
+  default to owner, member and collaborator, so that person's replies start
+  nothing. Making the membership public, or commenting from a collaborator
+  account, fixes it. Adding `contributor` to those lists lets any past
+  contributor spend the model's credit and ask for a manifest change, so it is
+  not a default.
+- `review.learnings` is withheld from a repository's own `.nitpick.yaml` unless
+  `NITPICK_TRUST_CONFIG_ENDPOINTS=1` is set in the job, and the reply says
+  "Learning from replies is not enabled" until it is.
+- The accept step reads the policy of the base revision. A pull request branch
+  whose `.nitpick.yaml` differs from the default branch's can make it read the
+  wrong list, so bring the branch level with the default branch before accepting.
+- `nitpick-learn.yml` installs the latest release by default, and a release that
+  predates the learning keys rejects them: "has keys this nitpick does not know".
+  Pin `version` to a release that has them, or build from source.
+
+This did not exercise the refusal when the pull request cannot be created, or
+the mapping of the `maintain` permission to write, since the account used held
+admin.
+
 ## Who may make the reviewer spend
 
 A stranger's comment must not be able to spend your model credit. A
