@@ -396,8 +396,8 @@ unfenced, trusted because the invoker supplies it on the command line, not
 because it was read from a revision, and the test does not cover it.
 
 The fix prompts end the same way, and the page says where. In both, every header
-value (the path, the class, the source and the batch mates) is flattened onto one
-line. `review.fix_prompt_all` flattens the title and rationale too. The per-finding
+value is flattened onto one line: the path and the class, and in the per-finding
+prompt also the source and the batch mates. `review.fix_prompt_all` flattens the title and rationale too. The per-finding
 prompt, `review.agent_prompt`, keeps them multi-line on purpose, because a
 rationale is prose a reader acts on. A finding's title and rationale are model
 output about the author's code, so they can quote text that addresses a reader.
