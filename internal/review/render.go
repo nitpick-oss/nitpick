@@ -40,10 +40,11 @@ const partialViewNote = "An expert confirmed it against part of the evidence"
 const undecidedNote = "check could not decide: "
 
 // PartialConfirmation reports whether a published comment is unsettled only because an expert
-// confirmed it against part of its evidence. A comment that also says a check could not decide
-// is not one: nobody confirmed it, however much of the evidence was shown.
+// confirmed it against part of its evidence. A comment that is not marked not settled is not one,
+// since its text may quote the phrase, and neither is one that also says a check could not decide:
+// nobody confirmed it, however much of the evidence was shown.
 func PartialConfirmation(body string) bool {
-	return strings.Contains(body, partialViewNote) && !strings.Contains(body, undecidedNote)
+	return strings.Contains(body, NotSettled) && strings.Contains(body, partialViewNote) && !strings.Contains(body, undecidedNote)
 }
 
 // Render turns a report into a publishable review.

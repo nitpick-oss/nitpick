@@ -139,11 +139,13 @@ func TestOnlyAConfirmationOnPartOfTheEvidenceReadsAsOneAndADoubtNeverDoes(t *tes
 	anon := renderComment(Finding{Path: "a.go", Line: 1, Severity: "error", Title: "t", Unresolved: "no"}, false, nil)
 	both := renderComment(Finding{Path: "a.go", Line: 1, Severity: "error", Title: "t", PartialView: "2 file(s) left out for length", Unresolved: "no", UnresolvedBy: "correctness"}, false, nil)
 	plain := renderComment(Finding{Path: "a.go", Line: 1, Severity: "error", Title: "t"}, false, nil)
+	quoting := renderComment(Finding{Path: "a.go", Line: 1, Severity: "error", Title: "t", Rationale: partialViewNote + ", says this text."}, false, nil)
 	for name, tc := range map[string]struct {
 		body string
 		want bool
 	}{"a partial confirmation": {partial, true}, "a named doubt": {named, false}, "an unnamed doubt": {anon, false},
-		"a partial view that also could not decide": {both, false}, "a settled finding": {plain, false}} {
+		"a partial view that also could not decide": {both, false}, "a settled finding": {plain, false},
+		"a settled finding that quotes the phrase": {quoting, false}} {
 		if got := PartialConfirmation(tc.body); got != tc.want {
 			t.Errorf("%s: PartialConfirmation = %v, want %v\n%s", name, got, tc.want, tc.body)
 		}
