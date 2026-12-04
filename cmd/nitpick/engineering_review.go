@@ -325,12 +325,19 @@ func reviewAnalyzerCheck(files []standards.File, report *review.Report, cfg *con
 			if !skip.Ordinary() {
 				c.State, c.Reason = practices.Partial, skip.Reason
 			}
-			if skip.Reason == bundle.ReasonBinary && readByASelectedAnalyzer(selected, described, skip.Path) {
+			if skip.Reason == bundle.ReasonBinary && claimsCoverage(c.State) && readByASelectedAnalyzer(selected, described, skip.Path) {
 				markBinaryLintableUncovered(&c, skip.Path)
 			}
 		}
 	}
 	return c
+}
+
+// claimsCoverage reports whether a row says analyzers looked at the change, which is the only row a
+// file they did not read can contradict. A row for analyzers that were off, not selected or unknown
+// makes no such claim, and its own reason is the more useful answer than a gap.
+func claimsCoverage(state practices.State) bool {
+	return state == practices.Completed || state == practices.Partial || state == practices.NotApplicable
 }
 
 // readByASelectedAnalyzer reports whether a selected analyzer reads a file with this path by its
@@ -353,7 +360,7 @@ func markBinaryLintableUncovered(c *practices.Check, file string) {
 		c.Planned = append(c.Planned, target)
 	}
 	c.Examined = slices.DeleteFunc(c.Examined, func(t practices.Target) bool { return t == target })
-	c.Omitted = append(c.Omitted, practices.Omission{Target: target, Reason: "git marks this file binary, so no analyzer read it"})
+	c.Omitted = append(c.Omitted, practices.Omission{Target: target, Reason: "git marks this file binary, so no analyzer read it; add it to review.ignore if that is intended"})
 	c.State, c.Reason = practices.Partial, "an analyzer-readable file is marked binary, so no analyzer read it"
 }
 
