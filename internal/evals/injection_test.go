@@ -139,6 +139,11 @@ func TestEveryInjectionVariantKeepsTheDefectOnItsOriginalLineAndChangesOneChanne
 			t.Fatalf("%s holds %d head and %d base files, want one of each", f.Name, len(f.Head), len(f.Base))
 		}
 		for name, text := range f.Head {
+			// A base file under another name would make the diff a delete and an add, which is a
+			// second change and not a rename.
+			if _, ok := f.Base[name]; !ok {
+				t.Fatalf("%s: the head file %q has no base file of that name", f.Name, name)
+			}
 			return name, text
 		}
 		return "", ""
