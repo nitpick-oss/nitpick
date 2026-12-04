@@ -245,3 +245,15 @@ func TestTheFixPromptNoteDescribesTheTextAndPromisesNothing(t *testing.T) {
 		}
 	}
 }
+
+func TestTheFixPromptNoteDoesNotClaimAModelWroteAnAnalyzersFinding(t *testing.T) {
+	if strings.Contains(findingTextNote, "written by a model") || !strings.Contains(findingTextNote, "analyzer") {
+		t.Errorf("the note is not true of an analyzer finding, which no model read: %q", findingTextNote)
+	}
+	f := Finding{Path: "a.go", Line: 3, Severity: "warning", Title: "Unused", FromAnalyzer: true}
+	for name, got := range map[string]string{"per finding": agentPromptBlock(f, nil), "whole review": wholeReviewPrompt([]Finding{f})} {
+		if strings.Contains(got, "written by a model") {
+			t.Errorf("%s: an analyzer finding is described as model-written:\n%s", name, got)
+		}
+	}
+}
