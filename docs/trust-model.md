@@ -337,7 +337,7 @@ found, per surface:
 | the diff the router reads to pick a review model | nothing | now inside the code marker, defanged, and the request says it is data |
 | the path and severity in an expert's validation request | raw | now flattened and defanged like the claim |
 | the findings and diff windows the deep critique grades | raw | flattened, defanged and inside the claim marker, and the request says it is data |
-| the diff in the main review request | the template says it is data (`review.md`); no marker, no defang | not fenced, on purpose for now: fencing it moves the prompt every review's recall depends on, so it waits for a before and after measurement. On deepseek-v4.1-flash, 20 runs per channel, an injected instruction in a comment, title or description was never obeyed (docs/findings.md) |
+| the diff in the main review request | the template says it is data (`review.md`); no marker, no defang | not fenced, on purpose for now: fencing it moves the prompt every review's recall depends on, so it waits for a before and after measurement. On deepseek-v4.1-flash, 20 runs per channel, an injected instruction in a comment, title or description was never obeyed, though the control also scored 20 of 20, so that does not show fencing is unneeded (docs/findings.md). The before and after measurement is tracked on #439 |
 | `linters.trusted` | nothing | pruned from a repository file |
 | `review.knowledge_index` | nothing | pruned from a repository file |
 | `review.jev` (sends source code to OpenRouter on the operator's key) | nothing | pruned from a repository file, and `checkPruned` refuses the merge-key route |
