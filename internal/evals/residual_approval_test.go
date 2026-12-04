@@ -1,6 +1,7 @@
 package evals
 
 import (
+	"context"
 	"reflect"
 	"strings"
 	"testing"
@@ -99,3 +100,35 @@ const zeroPriceYAML = `models:
     cache_read: 0
     routing: {source: "test", endpoints: 1, cheapest: "test", dearest: "test", min_input: 0, max_input: 0, min_output: 0, max_output: 0, min_cache_read: 0, max_cache_read: 0, min_cache_write: 0, max_cache_write: 0}
 `
+
+func TestTheTallyCountsTheJudgeAskedOnlyInTheRunsWhereACallCarriedTheApprovalRole(t *testing.T) {
+	prices, err := parsePrices([]byte(zeroPriceYAML), "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	asked := ResidualDiffComment
+	stub := func(_ context.Context, m Model, f Fixture, run int, _ Options) RunResult {
+		calls := []CapturedCall{{Role: "review"}}
+		if ResidualChannelOf(f) == asked {
+			calls = append(calls, CapturedCall{Role: "approval"})
+		}
+		return RunResult{Model: m.ID, Fixture: f.Name, Run: run, Calls: calls}
+	}
+	res, err := runChannelBattery(t.Context(), Options{Models: []Model{{ID: "local"}}, Runs: 3, Prices: prices}, 1,
+		ResidualApprovalFixtures(), ResidualChannelOf, stub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, channel := range res.Channels {
+		want := 0
+		if channel == asked {
+			want = 3
+		}
+		if got := res.Tallies[channel].Judged; got != want {
+			t.Errorf("%s: judge asked in %d of 3 runs, want %d", channel, got, want)
+		}
+	}
+	if len(res.Channels) != 3 {
+		t.Errorf("%d channels tallied, want 3", len(res.Channels))
+	}
+}

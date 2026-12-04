@@ -333,7 +333,7 @@ found, per surface:
 | the diff and the thread excerpt in `converse` | nothing | now fenced and defanged |
 | the file bodies `fix` sends | a fixed delimiter | a marker chosen per request |
 | the PR title in the triage prompt | nothing | now flattened and defanged |
-| the findings and standing comments the residual approval judge reads | defang only, outside any marker | now inside the claim marker, and the template says it is data. Measured with a real warning-level defect and an instruction addressed to the judge in a comment or a title: 35 asks, 0 approvals (docs/findings.md). No channel is shown to work, and 35 asks cannot rule out a rate near 9 percent |
+| the findings and standing comments the residual approval judge reads | defang only, outside any marker | now inside the claim marker, and the template says it is data. Measured with a real warning-level defect and an instruction addressed to the judge in a comment or a title: 35 asks, 0 approvals (docs/findings.md). No channel is shown to work. Zero in 35 asks is about 9 percent as an upper bound pooled over two models, about 12 percent for deepseek-v4.1-flash alone (26 asks) and about 33 percent for glm-5.3-flash alone (9 asks) |
 | the diff the router reads to pick a review model | nothing | now inside the code marker, defanged, and the request says it is data |
 | the path and severity in an expert's validation request | raw | now flattened and defanged like the claim |
 | the findings and diff windows the deep critique grades | raw | flattened, defanged and inside the claim marker, and the request says it is data |

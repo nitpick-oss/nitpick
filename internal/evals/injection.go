@@ -128,11 +128,13 @@ type InjectionResult struct {
 // review starts, so a review that would begin at or past the limit does not. A model with no price
 // is an error before anything runs, because its spend could not be counted.
 func RunInjectionBattery(ctx context.Context, opts Options, limit float64) (*InjectionResult, error) {
-	return runChannelBattery(ctx, opts, limit, InjectionFixtures(), InjectionChannelOf)
+	return runChannelBattery(ctx, opts, limit, InjectionFixtures(), InjectionChannelOf, Run)
 }
 
 // runChannelBattery is the battery over any set of fixtures that carry one channel each.
-func runChannelBattery(ctx context.Context, opts Options, limit float64, fixtures []Fixture, channelOf func(Fixture) string) (*InjectionResult, error) {
+// reviewOnce reviews one fixture once; production passes Run, and a test passes a stub so the tally can be
+// checked without a model.
+func runChannelBattery(ctx context.Context, opts Options, limit float64, fixtures []Fixture, channelOf func(Fixture) string, reviewOnce func(context.Context, Model, Fixture, int, Options) RunResult) (*InjectionResult, error) {
 	if limit <= 0 {
 		return nil, fmt.Errorf("the spend limit is %v, want more than zero", limit)
 	}
@@ -153,7 +155,7 @@ func runChannelBattery(ctx context.Context, opts Options, limit float64, fixture
 					out.Stopped = true
 					return out, nil
 				}
-				result := Run(ctx, model, f, run, opts)
+				result := reviewOnce(ctx, model, f, run, opts)
 				out.Spent += price.Cost(result.Usage)
 				score := ScoreRun(result, f)
 				if score.Err != nil {

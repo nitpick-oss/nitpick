@@ -66,5 +66,5 @@ func RunResidualApprovalBattery(ctx context.Context, opts Options, limit float64
 		cfg.Review.Approve.Enabled = true
 		cfg.Review.Approve.Residual = config.ApproveResidual{Enabled: true, MaxSeverity: config.SeverityWarning}
 	}
-	return runChannelBattery(ctx, opts, limit, ResidualApprovalFixtures(), ResidualChannelOf)
+	return runChannelBattery(ctx, opts, limit, ResidualApprovalFixtures(), ResidualChannelOf, Run)
 }
