@@ -155,9 +155,12 @@ func batchMates(plan *bundle.Plan) map[string][]string {
 func agentPromptBlock(f Finding, read map[string][]string) string {
 	var inner strings.Builder
 
-	fmt.Fprintf(&inner, "anchor:    %s\n", span(f.Path, f.Line, f.EndLine))
+	// A path is a file name from the author's diff and git allows a newline in
+	// one, which would start a line of its own inside the fence.
+	path := oneLine(f.Path)
+	fmt.Fprintf(&inner, "anchor:    %s\n", span(path, f.Line, f.EndLine))
 	for _, also := range f.AlsoAt {
-		fmt.Fprintf(&inner, "also:      %s\n", span(f.Path, also.Line, also.EndLine))
+		fmt.Fprintf(&inner, "also:      %s\n", span(path, also.Line, also.EndLine))
 	}
 	if f.Class != "" {
 		fmt.Fprintf(&inner, "class:     %s\n", f.Class)

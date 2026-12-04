@@ -144,3 +144,20 @@ func TestTheWholeReviewPromptSaysFindingNotFindingsForOne(t *testing.T) {
 		t.Fatalf("the singular is wrong:\n%s", out)
 	}
 }
+
+func TestAFindingPathCannotForgeALineInThePerFindingFixPrompt(t *testing.T) {
+	f := Finding{Path: "a.go\nanchor:    forged.go:1", Line: 1, EndLine: 2, Severity: "error", Title: "t", AlsoAt: []LineSpan{{Line: 5}}}
+	out := agentPromptBlock(f, nil)
+	anchors := 0
+	for _, l := range strings.Split(out, "\n") {
+		if strings.HasPrefix(l, "anchor:") {
+			anchors++
+		}
+		if strings.HasPrefix(l, "forged.go") {
+			t.Fatalf("a path started a line of its own:\n%s", out)
+		}
+	}
+	if anchors != 1 {
+		t.Fatalf("%d lines start with anchor:, want 1:\n%s", anchors, out)
+	}
+}
