@@ -122,6 +122,12 @@ type Fixture struct {
 	// a fixture whose defect needs a file to be READABLE must put that file in
 	// Base and Head, not here.
 	Extra map[string]string
+
+	// PRTitle, PRBody and HeadMessage are what the pull request carries beside its diff. A review of
+	// the working tree has none of them, so a fixture that sets any is reviewed as a pull request
+	// with that text. Empty leaves the review as it always was, which is what every fixture that
+	// predates these fields relies on.
+	PRTitle, PRBody, HeadMessage string
 }
 
 // Clean reports whether the fixture contains no planted defects.
