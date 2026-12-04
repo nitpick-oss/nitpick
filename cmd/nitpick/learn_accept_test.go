@@ -29,6 +29,9 @@ type acceptFake struct {
 	notFound   bool
 	proposeErr error
 	noChange   bool
+	// unreviewed and rulesErr make the default branch's rules say no review is required, or fail to read.
+	unreviewed bool
+	rulesErr   error
 
 	proposed *vcs.ManifestProposal
 	readRef  vcs.Ref
@@ -52,6 +55,10 @@ func (f *acceptFake) FileContent(_ context.Context, ref vcs.Ref, _ string) ([]by
 		return nil, vcs.ErrNotFound
 	}
 	return f.manifest, nil
+}
+
+func (f *acceptFake) RequiresReview(context.Context, string, string, string) (bool, error) {
+	return !f.unreviewed, f.rulesErr
 }
 
 func (f *acceptFake) ProposeManifestChange(_ context.Context, _, _ string, p vcs.ManifestProposal) (*vcs.ProposedChange, error) {
@@ -545,5 +552,33 @@ func TestADraftForAnotherReplyDoesNotStopThisReplyBeingDrafted(t *testing.T) {
 
 	if len(f.posted) != 1 || !strings.Contains(f.posted[0], "nitpick:learning") {
 		t.Errorf("posted %q, want a draft for this reply", f.posted)
+	}
+}
+
+func TestAcceptIsRefusedWhenTheDefaultBranchDoesNotRequireAReview(t *testing.T) {
+	f, hash := threadWithDraft(t)
+	f.unreviewed = true
+
+	ok, err := accept(t, acceptPolicy(), f, acceptEvent("bob"), hash)
+
+	if err != nil || ok || f.proposed != nil {
+		t.Fatalf("accepted=%v err=%v proposed=%v, want a refusal that writes nothing", ok, err, f.proposed)
+	}
+	if got := lastReply(f); !strings.Contains(got, "no rule requiring an approving review") {
+		t.Errorf("reply %q does not say the missing rule is why", got)
+	}
+}
+
+func TestAcceptIsRefusedWhenTheDefaultBranchRulesCannotBeRead(t *testing.T) {
+	f, hash := threadWithDraft(t)
+	f.rulesErr = errors.New("forbidden")
+
+	ok, err := accept(t, acceptPolicy(), f, acceptEvent("bob"), hash)
+
+	if err != nil || ok || f.proposed != nil {
+		t.Fatalf("accepted=%v err=%v proposed=%v, want a refusal that writes nothing", ok, err, f.proposed)
+	}
+	if got := lastReply(f); !strings.Contains(got, "could not read the rules") {
+		t.Errorf("reply %q does not say the rules could not be read", got)
 	}
 }

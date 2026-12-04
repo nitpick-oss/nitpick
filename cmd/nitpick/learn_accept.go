@@ -25,6 +25,7 @@ type acceptForge interface {
 	DefaultBranchHead(ctx context.Context, owner, repo string) (branch, sha string, err error)
 	FileContent(ctx context.Context, ref vcs.Ref, path string) ([]byte, error)
 	ProposeManifestChange(ctx context.Context, owner, repo string, p vcs.ManifestProposal) (*vcs.ProposedChange, error)
+	RequiresReview(ctx context.Context, owner, repo, branch string) (bool, error)
 }
 
 var reviewedHashPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -116,6 +117,17 @@ func runAcceptLearning(ctx context.Context, gh acceptForge, policy *config.Confi
 	branch, head, err := gh.DefaultBranchHead(ctx, ref.Owner, ref.Repo)
 	if err != nil {
 		return false, err
+	}
+	// An accepted learning is inactive until a person merges its pull request. That holds only when
+	// the default branch makes a pull request wait for a review, so without one the draft could be
+	// merged by the App that opened it and the person's accept would not be what activated it.
+	switch required, err := gh.RequiresReview(ctx, ref.Owner, ref.Repo, branch); {
+	case err != nil:
+		log.Warn("could not read the default branch's rules; refusing", "branch", branch, "error", err)
+		return say("I could not read the rules on `" + branch + "`, so nothing was proposed.")
+	case !required:
+		return say("Nothing was proposed: `" + branch + "` has no rule requiring an approving review, so this " +
+			"pull request could be merged without a person. Add a ruleset that requires one, with this app off its bypass list, and ask again.")
 	}
 	manifest := learnings.Manifest{Version: 1}
 	raw, err := gh.FileContent(ctx, vcs.Ref{Owner: ref.Owner, Repo: ref.Repo, Number: ref.Number, Head: head}, vcs.ManifestPath)

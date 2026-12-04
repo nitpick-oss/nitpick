@@ -177,3 +177,35 @@ func (g *GitHub) ProposeManifestChange(ctx context.Context, owner, repo string, 
 	}
 	return &ProposedChange{Branch: p.Branch, CommitSHA: commit.GetSHA(), Number: created.GetNumber(), URL: created.GetHTMLURL()}, nil
 }
+
+// RequiresReview reports whether an active repository rule makes a pull request into branch wait
+// for at least one approving review. A review is what keeps a draft this tool opened from being
+// merged by this tool: the App cannot approve its own pull request, so the rule holds only while
+// the App is not on a bypass list, which a read with the App's permissions cannot see. This is
+// therefore the necessary half of the check, and an operator still owns the bypass list.
+//
+// Only rulesets are read. Classic branch protection needs administration permission to read, which
+// the App does not hold, so a repository protected only that way reports false and is refused.
+func (g *GitHub) RequiresReview(ctx context.Context, owner, repo, branch string) (bool, error) {
+	if owner == "" || repo == "" || branch == "" {
+		return false, errors.New("github: owner, repo and branch are required")
+	}
+	rules, _, err := g.client.Repositories.GetRulesForBranch(ctx, owner, repo, branch, nil)
+	if err != nil {
+		return false, fmt.Errorf("github: read the rules for %s: %w", branch, err)
+	}
+	return rulesRequireReview(rules), nil
+}
+
+// rulesRequireReview is the decision RequiresReview makes, apart from the read.
+func rulesRequireReview(rules *github.BranchRules) bool {
+	if rules == nil {
+		return false
+	}
+	for _, r := range rules.PullRequest {
+		if r != nil && r.Parameters.RequiredApprovingReviewCount >= 1 {
+			return true
+		}
+	}
+	return false
+}
