@@ -96,8 +96,31 @@ func TestAConfirmationFromAPartialViewIsKeptAndSaysWhatTheExpertDidNotSee(t *tes
 		t.Errorf("PartialView=%q Unresolved=%q: a partial confirmation is checked, and says how much of the evidence it rested on", kept[0].PartialView, kept[0].Unresolved)
 	}
 	body := renderComment(kept[0], false, nil)
-	if !strings.Contains(body, NotSettled) || !strings.Contains(body, "part of the evidence") || !strings.Contains(body, "not fixed automatically") {
-		t.Errorf("the comment does not say the finding is not fixed automatically, in the words autofix reads:\n%s", body)
+	if !strings.Contains(body, NotSettled) || !strings.Contains(body, "part of the evidence") {
+		t.Errorf("the comment does not carry the words autofix reads:\n%s", body)
+	}
+	if !PartialConfirmation(body) {
+		t.Errorf("the comment a partial confirmation renders is not read back as one:\n%s", body)
+	}
+	if !strings.Contains(body, "/nitpick fix") || !strings.Contains(body, "review.autofix.fix_partial") {
+		t.Errorf("the comment does not say how to ask for the fix, or what lets it be fixed unasked:\n%s", body)
+	}
+}
+
+func TestOnlyAConfirmationOnPartOfTheEvidenceReadsAsOneAndADoubtNeverDoes(t *testing.T) {
+	partial := renderComment(Finding{Path: "a.go", Line: 1, Severity: "error", Title: "t", PartialView: "2 file(s) left out for length"}, false, nil)
+	named := renderComment(Finding{Path: "a.go", Line: 1, Severity: "error", Title: "t", Unresolved: "no", UnresolvedBy: "correctness"}, false, nil)
+	anon := renderComment(Finding{Path: "a.go", Line: 1, Severity: "error", Title: "t", Unresolved: "no"}, false, nil)
+	both := renderComment(Finding{Path: "a.go", Line: 1, Severity: "error", Title: "t", PartialView: "2 file(s) left out for length", Unresolved: "no", UnresolvedBy: "correctness"}, false, nil)
+	plain := renderComment(Finding{Path: "a.go", Line: 1, Severity: "error", Title: "t"}, false, nil)
+	for name, tc := range map[string]struct {
+		body string
+		want bool
+	}{"a partial confirmation": {partial, true}, "a named doubt": {named, false}, "an unnamed doubt": {anon, false},
+		"a partial view that also could not decide": {both, false}, "a settled finding": {plain, false}} {
+		if got := PartialConfirmation(tc.body); got != tc.want {
+			t.Errorf("%s: PartialConfirmation = %v, want %v\n%s", name, got, tc.want, tc.body)
+		}
 	}
 }
 

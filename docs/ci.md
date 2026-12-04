@@ -437,6 +437,7 @@ review:
     use_model: false           # only the replacement a finding already carries
     require_checks: true       # the default: propose only what the checks passed
     denied_paths: [internal/billing, "*.sql"]
+    fix_partial: false         # true also fixes a finding an expert confirmed on part of the evidence
 ```
 
 Two things turn it on, and a pull request can supply neither. The repository variable
@@ -462,14 +463,18 @@ What a pass does, in order:
    put to one is not in it. A finding on a function with so many callers that the
    evidence does not fit the expert's prompt is checked on part of it: the finding's own file and whatever
    else fits whole, with the expert told how many files were left out (not their names).
-   That view can corroborate the finding and cannot delete or lower it, and it is never
-   enough to fix it: a refutation or a re-rating is kept as doubt on the comment, a
-   confirmation is kept with a note that it rests on part of the evidence, and either way
-   the finding is not selected, since a fix would change the callers the expert did not see. When not even the finding's own
+   That view can corroborate the finding and cannot delete or lower it: a refutation or a
+   re-rating is kept as doubt on the comment, and a confirmation is kept with a note that
+   it rests on part of the evidence. A confirmation of that kind is not selected unless
+   `fix_partial` is on, since a fix would change the callers the expert did not see. With
+   `fix_partial: true` it is selected and the draft pull request names it and says the
+   expert saw part of the evidence. A doubt is never selected, whatever `fix_partial` is.
+   When not even the finding's own
    file fits, no expert is asked, the comment says the check did not run, and the review
    still completes, since a limit of the input is not a fault. Such a
    finding also never earns a residual approval. `@nitpick-review fix all` leaves it out
-   and says how many, and asking for it on its own thread applies it with a note.
+   and says how many. Replying `/nitpick fix` on its own thread applies it with a note,
+   whatever `fix_partial` is, and says when an expert saw only part of the evidence.
 2. It applies the exact replacement that a finding publishes as a suggestion, with no
    model. Several suggestions in one file are applied from the bottom up, and two that
    want the same lines are not both applied.

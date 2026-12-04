@@ -63,6 +63,14 @@ type Autofix struct {
 	// never run, which the pull request then says plainly.
 	RequireChecks *bool `yaml:"require_checks"`
 
+	// FixPartial lets autofix fix a finding that an expert confirmed against only part of its
+	// evidence, because the rest was over the prompt limit. The comment says "Not settled" and
+	// names how much was left out, and the fix pull request says the same. A finding no check
+	// could decide about is never fixed without being asked, whatever this is. Off by default:
+	// the unseen files are the callers a fix would change. A person can always ask for the fix
+	// in a reply with /nitpick fix.
+	FixPartial bool `yaml:"fix_partial"`
+
 	// DeniedPaths are globs that no automatic fix may change, added to the built-in list
 	// that covers workflows, the reviewer's own configuration, lock files, keys and
 	// credentials.

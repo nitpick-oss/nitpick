@@ -263,7 +263,10 @@ func unsettledNote(findings []fix.Finding, leftOut int) string {
 		return fmt.Sprintf(" I left out %d findings that no check settled. Ask on a finding's own thread to apply it anyway.", leftOut)
 	}
 	for _, f := range findings {
-		if strings.Contains(f.Body, review.NotSettled) {
+		switch {
+		case review.PartialConfirmation(f.Body):
+			return " Note that an expert confirmed this finding against part of the evidence only, so check the callers it did not see."
+		case strings.Contains(f.Body, review.NotSettled):
 			return " Note that no check settled this finding."
 		}
 	}

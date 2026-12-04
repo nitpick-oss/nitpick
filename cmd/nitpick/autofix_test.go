@@ -455,6 +455,50 @@ func TestAPassThatCannotReadItsRecordsWritesNothing(t *testing.T) {
 	}
 }
 
+func partialSuggestionComment(path string, line int, fp, sev, suggestion string) vcs.PriorComment {
+	c := suggestionComment(path, line, fp, sev, suggestion)
+	c.Body += "\n> [!NOTE]\n> " + review.NotSettled + " An expert confirmed it against part of the evidence (3 file(s) left out for length). Reply `/nitpick fix` to have me fix it.\n"
+	return c
+}
+
+func TestAPartialConfirmationIsLeftAloneUnlessFixPartialIsOnAndThenTheProposalSaysSo(t *testing.T) {
+	off := newForge()
+	off.comments = []vcs.PriorComment{partialSuggestionComment("a.go", 3, "fp1", "error", "var x = 2")}
+	out, err := passOver(t, off, optedIn, false)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if len(off.proposals) != 0 || !strings.Contains(out, "fix_partial") {
+		t.Errorf("with fix_partial off proposals=%+v out=%q, want nothing proposed and the key named", off.proposals, out)
+	}
+
+	on := newForge()
+	on.comments = []vcs.PriorComment{partialSuggestionComment("a.go", 3, "fp1", "error", "var x = 2")}
+	out, err = passOver(t, on, "review:\n  autofix: {enabled: true, require_checks: false, fix_partial: true}\n", false)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if len(on.proposals) != 1 {
+		t.Fatalf("with fix_partial on proposals=%d out=%q, want one", len(on.proposals), out)
+	}
+	if body := on.proposals[0].Body; !strings.Contains(body, "part of the evidence only") || !strings.Contains(body, "`a.go:3`") {
+		t.Errorf("the proposal does not say the finding rested on part of the evidence:\n%s", body)
+	}
+}
+
+func TestADoubtIsNotFixedEvenWhenFixPartialIsOn(t *testing.T) {
+	f := newForge()
+	doubt := suggestionComment("a.go", 3, "fp1", "error", "var x = 2")
+	doubt.Body += "\n> [!NOTE]\n> " + review.NotSettled + " The validation check could not decide: expert validation did not run\n"
+	f.comments = []vcs.PriorComment{doubt}
+	if _, err := passOver(t, f, "review:\n  autofix: {enabled: true, require_checks: false, fix_partial: true}\n", false); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.proposals) != 0 {
+		t.Errorf("a finding no check could decide about was fixed because fix_partial is on: %+v", f.proposals)
+	}
+}
+
 func TestAFindingWhoseExpertCheckDidNotRunIsNotFixedEvenWhenItCarriesASuggestion(t *testing.T) {
 	f := newForge()
 	unchecked := suggestionComment("a.go", 3, "fp1", "error", "var x = 2")

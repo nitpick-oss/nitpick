@@ -46,6 +46,13 @@ func Body(rep Report, number int, base, checks string) string {
 		fmt.Fprintf(&b, "- %s (%s), by %s\n", md.Code(fmt.Sprintf("%s:%d", it.Candidate.Finding.Path, it.Candidate.Finding.Line)), md.Code(it.Candidate.Finding.Fingerprint), it.By)
 	}
 	b.WriteString("\n")
+	if partial := partialFixed(rep.Fixed); len(partial) > 0 {
+		b.WriteString("An expert confirmed these findings against part of the evidence only, because the rest was over its prompt limit. The files it did not see are the callers this change may affect, so check them:\n")
+		for _, it := range partial {
+			fmt.Fprintf(&b, "- %s\n", md.Code(fmt.Sprintf("%s:%d", it.Candidate.Finding.Path, it.Candidate.Finding.Line)))
+		}
+		b.WriteString("\n")
+	}
 	if len(rep.Unfixed) > 0 {
 		b.WriteString("Not fixed:\n")
 		for _, it := range rep.Unfixed {
@@ -64,6 +71,17 @@ func Body(rep Report, number int, base, checks string) string {
 		fmt.Fprintf(&b, "%d finding(s) were not selected by the policy.\n", len(rep.Skipped))
 	}
 	return b.String()
+}
+
+// partialFixed is the fixed findings whose confirmation covered only part of their evidence.
+func partialFixed(fixed []Item) []Item {
+	var out []Item
+	for _, it := range fixed {
+		if it.Candidate.Partial {
+			out = append(out, it)
+		}
+	}
+	return out
 }
 
 // oneLine keeps a reason, which can hold model or check text, on one line of the body.

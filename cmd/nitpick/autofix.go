@@ -189,9 +189,11 @@ func autofixPass(ctx context.Context, gh autofixForge, cfg *config.Config, repo 
 	}
 	comments := make([]autofix.Comment, 0, len(prior.Comments))
 	for _, c := range prior.Comments {
+		partial := review.PartialConfirmation(c.Body)
 		comments = append(comments, autofix.Comment{
 			Path: c.Path, Line: c.Line, StartLine: c.StartLine, Fingerprint: c.Fingerprint,
-			Class: c.Class, Severity: c.Severity, Body: c.Body, Unsettled: strings.Contains(c.Body, review.NotSettled),
+			Class: c.Class, Severity: c.Severity, Body: c.Body,
+			Unsettled: strings.Contains(c.Body, review.NotSettled) && !partial, Partial: partial,
 		})
 	}
 	pol := autofixPolicy(ac)
@@ -306,7 +308,7 @@ func autofixRefusal(pr *vcs.PullRequest) string {
 func autofixPolicy(ac config.Autofix) autofix.Policy {
 	return autofix.Policy{
 		MinSeverity: strings.ToLower(strings.TrimSpace(ac.MinSeverity)), Classes: ac.Classes, MaxFindings: ac.MaxFindings,
-		MaxAttempts: ac.MaxAttempts, UseModel: ac.UseModel, Agentic: ac.Agentic && ac.UseModel, MaxRounds: ac.AgentRounds, AddTests: ac.AddsTests(), RequireChecks: ac.RequireChecks,
+		MaxAttempts: ac.MaxAttempts, UseModel: ac.UseModel, Agentic: ac.Agentic && ac.UseModel, MaxRounds: ac.AgentRounds, AddTests: ac.AddsTests(), RequireChecks: ac.RequireChecks, FixPartial: ac.FixPartial,
 	}
 }
 

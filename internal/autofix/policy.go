@@ -20,6 +20,10 @@ type Comment struct {
 	// Unsettled is set when a check could not decide about the finding or did not run, as
 	// its comment says. No one has confirmed it, so it is not fixed without being asked.
 	Unsettled bool
+	// Partial is set when the comment is unsettled only because an expert confirmed it against
+	// part of its evidence. It is never also Unsettled: a comment no check could decide about is
+	// refused first.
+	Partial bool
 }
 
 // Candidate is a finding the policy chose to fix.
@@ -28,6 +32,9 @@ type Candidate struct {
 	Severity  string
 	Class     string
 	StartLine int
+	// Partial is set when an expert confirmed the finding against part of its evidence only, so
+	// the proposal can say what the fix was not checked against.
+	Partial bool
 }
 
 // Skip is a finding the policy left alone, with the reason.
@@ -64,6 +71,8 @@ type Policy struct {
 	// AddTests lets the implementer add one regression test to an existing test file. It
 	// may add and never change a line that is there.
 	AddTests bool
+	// FixPartial lets a finding that an expert confirmed against part of its evidence be fixed.
+	FixPartial bool
 	// RequireChecks refuses to propose a change that the checks did not pass, or that no
 	// check was run for. Unset is true for an automatic fix.
 	RequireChecks *bool
@@ -158,6 +167,8 @@ func (p Policy) Select(comments []Comment) ([]Candidate, []Skip) {
 			skip(c, "a duplicate of a finding already considered")
 		case c.Unsettled:
 			skip(c, "a check could not decide about it, so it is not settled")
+		case c.Partial && !p.FixPartial:
+			skip(c, "an expert confirmed it against part of the evidence, and review.autofix.fix_partial is off")
 		case rank(c.Severity) < 0:
 			skip(c, "its severity is unknown")
 		case rank(c.Severity) < floor:
@@ -168,7 +179,7 @@ func (p Policy) Select(comments []Comment) ([]Candidate, []Skip) {
 			seen[key] = true
 			chosen = append(chosen, Candidate{
 				Finding:  fix.Finding{Path: c.Path, Line: c.Line, Body: c.Body, Fingerprint: c.Fingerprint},
-				Severity: strings.ToLower(c.Severity), Class: c.Class, StartLine: c.StartLine,
+				Severity: strings.ToLower(c.Severity), Class: c.Class, StartLine: c.StartLine, Partial: c.Partial,
 			})
 		}
 	}

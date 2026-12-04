@@ -105,6 +105,35 @@ func TestChecksAreRequiredForAnAutomaticFixUnlessTheOperatorSaysOtherwise(t *tes
 	}
 }
 
+func TestAPartialConfirmationIsFixedOnlyWhereTheRepositoryAllowsItAndADoubtNever(t *testing.T) {
+	partial := Comment{Path: "p.go", Line: 1, Fingerprint: "part", Severity: "error", Class: "correctness", Partial: true}
+	doubt := Comment{Path: "d.go", Line: 2, Fingerprint: "doubt", Severity: "error", Class: "correctness", Unsettled: true}
+	both := Comment{Path: "b.go", Line: 3, Fingerprint: "both", Severity: "error", Class: "correctness", Unsettled: true, Partial: true}
+
+	chosen, skipped := (Policy{}).Select([]Comment{partial, doubt})
+	if len(chosen) != 0 || len(skipped) != 2 {
+		t.Fatalf("with fix_partial off chosen=%+v skipped=%+v, want nothing chosen", chosen, skipped)
+	}
+	for _, s := range skipped {
+		if s.Path == "p.go" && !strings.Contains(s.Reason, "fix_partial") {
+			t.Errorf("the reason for leaving a partial confirmation does not name the key that would allow it: %q", s.Reason)
+		}
+	}
+
+	chosen, skipped = (Policy{FixPartial: true}).Select([]Comment{partial, doubt, both})
+	if len(chosen) != 1 || chosen[0].Finding.Path != "p.go" || !chosen[0].Partial {
+		t.Fatalf("with fix_partial on chosen=%+v, want only the partial confirmation, marked partial", chosen)
+	}
+	if len(skipped) != 2 {
+		t.Errorf("skipped=%+v, want the doubt and the comment that is both left alone", skipped)
+	}
+	for _, s := range skipped {
+		if !strings.Contains(s.Reason, "not settled") {
+			t.Errorf("a comment a check could not decide about was left for another reason: %q", s.Reason)
+		}
+	}
+}
+
 func TestAFindingNoExpertSettledIsNotSelectedAndSaysWhy(t *testing.T) {
 	settled := Comment{Path: "a.go", Line: 3, Fingerprint: "ok", Severity: "error", Class: "correctness"}
 	unsettled := Comment{Path: "b.go", Line: 4, Fingerprint: "doubt", Severity: "error", Class: "correctness", Unsettled: true}

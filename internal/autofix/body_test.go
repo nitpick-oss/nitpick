@@ -44,6 +44,22 @@ func TestTheBodyDoesNotClaimChecksThatDidNotRunAndSaysNobodyAskedForTheChange(t 
 	}
 }
 
+func TestTheBodyNamesTheFixedFindingsAnExpertConfirmedOnPartOfTheEvidenceOnly(t *testing.T) {
+	whole := item("a.go", 1, "fp1", "model")
+	cut := item("b.go", 2, "fp2", "model")
+	cut.Candidate.Partial = true
+	body := Body(Report{Fixed: []Item{whole, cut}, Checked: true}, 7, "abc123", "checks ran")
+	if !strings.Contains(body, "part of the evidence only") || !strings.Contains(body, "- `b.go:2`\n") {
+		t.Errorf("the body does not name the finding that rested on part of the evidence:\n%s", body)
+	}
+	if strings.Contains(body, "- `a.go:1`\n\n") || strings.Count(body, "part of the evidence only") != 1 {
+		t.Errorf("the body lists a finding that was checked on all of it, or repeats the note:\n%s", body)
+	}
+	if strings.Contains(Body(Report{Fixed: []Item{whole}, Checked: true}, 7, "abc123", "checks ran"), "part of the evidence") {
+		t.Error("a proposal of findings checked on all the evidence carries the partial note")
+	}
+}
+
 func TestAReasonThatHoldsNewlinesOrMarkupStaysOnOneLineOfTheBody(t *testing.T) {
 	rep := Report{Fixed: []Item{item("a.go", 1, "fp", "model")},
 		Unfixed: []Item{{Candidate: Candidate{Finding: fix.Finding{Path: "b.go", Line: 2}}, Reason: "the checks failed:\n## Heading\n```\n" + strings.Repeat("x", 1000)}}}

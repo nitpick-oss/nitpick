@@ -1585,6 +1585,11 @@ DeniedPaths are globs that no automatic fix may change, added to the built-in li
 boolean, default `false`.
 Enabled lets `nitpick autofix` run.
 
+### `review.autofix.fix_partial`
+
+boolean, default `false`.
+FixPartial lets autofix fix a finding that an expert confirmed against only part of its evidence, because the rest was over the prompt limit.
+
 ### `review.autofix.max_attempts`
 
 integer, default `0`.
