@@ -70,40 +70,75 @@ type mcpTools struct {
 	log  *slog.Logger
 }
 
+// callsModel annotates a tool that reads the repository and may call the
+// configured model provider. It changes nothing on disk, and its answer varies
+// between calls, so it is neither idempotent nor closed-world.
+func callsModel(title string) *mcp.ToolAnnotations {
+	open := true
+	return &mcp.ToolAnnotations{Title: title, ReadOnlyHint: true, OpenWorldHint: &open}
+}
+
+// localOnly annotates a tool that reads local files and nothing else, so the
+// same input gives the same answer and nothing leaves the machine.
+func localOnly(title string) *mcp.ToolAnnotations {
+	closed := false
+	return &mcp.ToolAnnotations{Title: title, ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: &closed}
+}
+
 // newMCPServer builds the server with its tools registered.
 func newMCPServer(root string, log *slog.Logger) *mcp.Server {
 	t := &mcpTools{root: root, log: log}
-	server := mcp.NewServer(&mcp.Implementation{Name: "nitpick", Version: version}, nil)
+	server := mcp.NewServer(&mcp.Implementation{Name: "nitpick", Title: "nitpick", Version: version}, &mcp.ServerOptions{
+		Instructions: "Review code in the local repository.\n" +
+			"- Before committing or opening a PR: review.\n" +
+			"- Audit a tree or directory with no diff: full_review (repo_score for a per-thousand-lines scorecard).\n" +
+			"- Maintainability or readability: code_smell. Generated-looking code: ai_slop (no_model is free).\n" +
+			"- Vulnerabilities, secrets, advisories: security_scan.\n" +
+			"- Why a setting behaves as it does: explain_config.\n" +
+			"Model-backed tools cost a model call; pass paths to keep them cheap.",
+	})
 	mcp.AddTool(server, &mcp.Tool{
-		Name: "review",
+		Name:        "review",
+		Title:       "Review a change",
+		Annotations: callsModel("Review a change"),
 		Description: "Review a change in a local repository with the configured model: the uncommitted working tree by default, or base..head. " +
 			"Returns the walkthrough, every finding with path, line, severity, class and rationale, the analyzer roster, and whether the configured gate failed. " +
 			"Costs one model review of the change. Nothing is published; the caller decides what to do with the findings.",
 	}, t.review)
 	mcp.AddTool(server, &mcp.Tool{
-		Name: "full_review",
+		Name:        "full_review",
+		Title:       "Review a whole repository",
+		Annotations: callsModel("Review a whole repository"),
 		Description: "Review a whole repository, or the paths given, as if every file were new: bugs, security risks, known advisories from the dependency scanner, and AI slop, " +
 			"with a remediation plan ordered most severe first and a coverage notice. The default is the whole tree with the model on every batch, which is the expensive lift; " +
 			"pass paths or a token budget for a first look. Optionally filter the returned findings to given classes.",
 	}, t.fullReview)
 	mcp.AddTool(server, &mcp.Tool{
-		Name: "repo_score",
+		Name:        "repo_score",
+		Title:       "Score a repository",
+		Annotations: callsModel("Score a repository"),
 		Description: "The full review plus a scorecard: slop, bug and security findings per thousand lines, by language, weighted by severity. " +
 			"For comparing a repository with itself over time, or two repositories; a single number is not a judgement.",
 	}, t.repoScore)
 	mcp.AddTool(server, &mcp.Tool{
-		Name: "code_smell",
+		Name:        "code_smell",
+		Title:       "Find code smells",
+		Annotations: callsModel("Find code smells"),
 		Description: "Maintainability, style and slop findings for the paths given (or the whole tree): what would cost the next reader, with the remediation plan. " +
 			"A full review filtered to those classes; pass paths to keep it cheap.",
 	}, t.codeSmell)
 	mcp.AddTool(server, &mcp.Tool{
-		Name: "ai_slop",
+		Name:        "ai_slop",
+		Title:       "Find AI slop",
+		Annotations: callsModel("Find AI slop"),
 		Description: "AI slop for the paths given (or the whole tree), with a score and fixes. Two instruments: the tells, which need no model (em dashes, en dashes as separators, arrows in prose, filler qualifiers, chat prose, comments that restate their line, doc comments longer than what they document), each with its fix; " +
 			"and, unless no_model is set, the model's twelve slop rules through the review engine (a docstring that describes behaviour the code does not have, a swallowed error, a tautological guard, generic names, and so on). " +
 			"Returns tells by rule, the model's findings with suggestions, both per thousand lines, findings outside the slop class the review made (hidden), and recommendations ordered by count. Pass paths to keep the model's pass cheap; no_model is free.",
 	}, t.aiSlop)
 	mcp.AddTool(server, &mcp.Tool{
-		Name: "security_scan",
+		Name:        "security_scan",
+		Title:       "Scan for security issues",
+		Annotations: callsModel("Scan for security issues"),
 		Description: "Security scan of the paths given (or the whole tree). Required deterministic scanners always run (osv-scanner, gitleaks, and catalog-applicable tools such as golangci-lint with gosec, zizmor, checkov, brakeman); " +
 			"an optional model pass is filtered to class security (non-security findings are hidden, not dropped). " +
 			"complete=true means required instruments finished — not that every language had a SAST (Python/JS need Semgrep configured). " +
@@ -112,6 +147,8 @@ func newMCPServer(root string, log *slog.Logger) *mcp.Server {
 	}, t.securityScan)
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "explain_config",
+		Title:       "Explain the configuration",
+		Annotations: localOnly("Explain the configuration"),
 		Description: "The resolved nitpick configuration for a repository: config source, models per role, validation, gating, budget, analyzers, persona, and the instructions that apply to a given path.",
 	}, t.explainConfig)
 	return server

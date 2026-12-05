@@ -535,7 +535,10 @@ func TestGetReviewReturnsWhyAnIncompleteReviewDidNotFinish(t *testing.T) {
 	if err != nil || got.IsError {
 		t.Fatalf("get_review: %v %+v", err, got)
 	}
-	if text := got.Content[0].(*mcp.TextContent).Text; !strings.Contains(text, `"incomplete":[{"kind":"stage","name":"triage","detail":"timeout"}]`) {
-		t.Fatalf("get_review = %s", text)
+	var rv struct {
+		Incomplete []IncompleteReason `json:"incomplete"`
+	}
+	if err := json.Unmarshal([]byte(got.Content[0].(*mcp.TextContent).Text), &rv); err != nil || len(rv.Incomplete) != 1 || rv.Incomplete[0] != (IncompleteReason{Kind: "stage", Name: "triage", Detail: "timeout"}) {
+		t.Fatalf("get_review incomplete = %+v (%v), want the triage timeout", rv.Incomplete, err)
 	}
 }

@@ -2,10 +2,11 @@ package insights
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -43,7 +44,8 @@ type Window struct {
 // HotspotsInput is the input of list_hotspots.
 type HotspotsInput struct {
 	Window
-	Limit int `json:"limit,omitempty" jsonschema:"most files to return, 1 to 500; default 20"`
+	Limit  int    `json:"limit,omitempty" jsonschema:"most files to return, 1 to 500; default 20"`
+	Cursor string `json:"cursor,omitempty" jsonschema:"next_cursor from the previous page"`
 }
 
 // FindingsInput is the input of list_findings.
@@ -53,6 +55,7 @@ type FindingsInput struct {
 	Class       string `json:"class,omitempty" jsonschema:"only findings of this class, such as bug or security"`
 	MinSeverity string `json:"min_severity,omitempty" jsonschema:"nit, info, warning, error or critical"`
 	Limit       int    `json:"limit,omitempty" jsonschema:"most findings to return, 1 to 500; default 50"`
+	Cursor      string `json:"cursor,omitempty" jsonschema:"next_cursor from the previous page"`
 }
 
 // ReviewInput is the input of get_review.
@@ -60,85 +63,181 @@ type ReviewInput struct {
 	ID string `json:"id" jsonschema:"a review id from list_findings"`
 }
 
+// Output shapes. Each tool returns one of these, so tools/list publishes an
+// outputSchema and a client can read structuredContent without parsing text.
+
+// OverviewOutput is the result of get_overview.
+type OverviewOutput struct {
+	Overview Overview `json:"overview"`
+	Series   []Point  `json:"series"`
+}
+
+// HotspotsOutput is the result of list_hotspots. Total counts every matching
+// file, so a list cut at the limit is not mistaken for all of them.
+type HotspotsOutput struct {
+	Hotspots   []Hotspot `json:"hotspots"`
+	Total      int       `json:"total"`
+	NextCursor string    `json:"next_cursor,omitempty" jsonschema:"pass as cursor to read the next page; absent on the last page"`
+}
+
+// FindingsOutput is the result of list_findings.
+type FindingsOutput struct {
+	Findings   []FindingRow `json:"findings"`
+	Total      int          `json:"total"`
+	NextCursor string       `json:"next_cursor,omitempty" jsonschema:"pass as cursor to read the next page; absent on the last page"`
+}
+
+// SubmittedOutput is the result of submit_review.
+type SubmittedOutput struct {
+	ID        string `json:"id"`
+	Findings  int    `json:"findings"`
+	Truncated int    `json:"truncated"`
+}
+
+// readOnly marks a tool that changes nothing and reaches nothing outside the
+// hub's own store, which lets a host run it without asking.
+func readOnly(title string) *mcp.ToolAnnotations {
+	closed := false
+	return &mcp.ToolAnnotations{Title: title, ReadOnlyHint: true, OpenWorldHint: &closed}
+}
+
 func (c *Component) mcpServer(who caller) *mcp.Server {
-	s := mcp.NewServer(&mcp.Implementation{Name: "nitpick-insights", Version: "1"}, &mcp.ServerOptions{
-		Instructions: "Findings that nitpick reviews reported, by repository and file. Use list_hotspots to find where bugs keep appearing, list_findings to read them, and get_review for one run.",
+	s := mcp.NewServer(&mcp.Implementation{Name: "nitpick-insights", Title: "nitpick insights", Version: "1"}, &mcp.ServerOptions{
+		Instructions: "Findings that nitpick reviews reported, by repository and file.\n" +
+			"- Where do bugs keep appearing: list_hotspots.\n" +
+			"- What are the findings in a file, class or severity: list_findings.\n" +
+			"- How is a repository doing overall, or how many reviews did not finish: get_overview.\n" +
+			"- Everything one run found and why it stopped: get_review, with an id from list_findings.\n" +
+			"Lists carry total and next_cursor; pass next_cursor back as cursor for the next page.",
 	})
-	mcp.AddTool(s, &mcp.Tool{Name: "get_overview", Description: "Counts of reviews, findings and repositories in a window, and how many reviews did not finish."},
-		func(ctx context.Context, _ *mcp.CallToolRequest, in Window) (*mcp.CallToolResult, any, error) {
+	mcp.AddTool(s, &mcp.Tool{Name: "get_overview", Title: "Overview of a window", Annotations: readOnly("Overview of a window"),
+		Description: "Counts of reviews, findings and repositories in a window, how many reviews did not finish, and a per-day series. Start here for a repository's health. To read the findings themselves use list_findings."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, in Window) (*mcp.CallToolResult, OverviewOutput, error) {
 			q, err := c.window(in)
 			if err != nil {
-				return nil, nil, err
+				return nil, OverviewOutput{}, err
 			}
 			v, err := c.store.View(ctx, q)
 			if err != nil {
-				return nil, nil, err
+				return nil, OverviewOutput{}, err
 			}
-			return jsonResult(map[string]any{"overview": v.Overview(q), "series": v.Series(q)})
+			return nil, OverviewOutput{Overview: v.Overview(q), Series: v.Series(q)}, nil
 		})
-	mcp.AddTool(s, &mcp.Tool{Name: "list_hotspots", Description: "Files ranked by how many findings, how severe and how recent. Trend compares the window with the one before it."},
-		func(ctx context.Context, _ *mcp.CallToolRequest, in HotspotsInput) (*mcp.CallToolResult, any, error) {
+	mcp.AddTool(s, &mcp.Tool{Name: "list_hotspots", Title: "Files where findings cluster", Annotations: readOnly("Files where findings cluster"),
+		Description: "Files ranked by how many findings, how severe and how recent. Trend compares the window with the one before it. Use it to choose where to look; it does not return the findings, list_findings does."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, in HotspotsInput) (*mcp.CallToolResult, HotspotsOutput, error) {
 			q, err := c.window(in.Window)
 			if err != nil {
-				return nil, nil, err
+				return nil, HotspotsOutput{}, err
 			}
 			n, err := capLimit(in.Limit, 20)
 			if err != nil {
-				return nil, nil, err
+				return nil, HotspotsOutput{}, err
+			}
+			off, err := readCursor(in.Cursor)
+			if err != nil {
+				return nil, HotspotsOutput{}, err
 			}
 			v, err := c.store.View(ctx, q)
 			if err != nil {
-				return nil, nil, err
+				return nil, HotspotsOutput{}, err
 			}
-			hs := v.Hotspots(q)
-			total := len(hs)
-			if len(hs) > n {
-				hs = hs[:n]
-			}
-			return jsonResult(map[string]any{"hotspots": hs, "total": total})
+			rows, next := cutPage(v.Hotspots(q), off, n)
+			return nil, HotspotsOutput{Hotspots: rows, Total: next.total, NextCursor: next.cursor}, nil
 		})
-	mcp.AddTool(s, &mcp.Tool{Name: "list_findings", Description: "Findings from reviews, newest first. total says how many matched, so a cut-short list is not mistaken for all of them."},
-		func(ctx context.Context, _ *mcp.CallToolRequest, in FindingsInput) (*mcp.CallToolResult, any, error) {
+	mcp.AddTool(s, &mcp.Tool{Name: "list_findings", Title: "Findings from reviews", Annotations: readOnly("Findings from reviews"),
+		Description: "Findings from reviews, newest first. total says how many matched, so a cut-short list is not mistaken for all of them. Filter by path, class or min_severity. For the findings of one run use get_review."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, in FindingsInput) (*mcp.CallToolResult, FindingsOutput, error) {
 			q, err := c.window(in.Window)
 			if err != nil {
-				return nil, nil, err
+				return nil, FindingsOutput{}, err
 			}
 			n, err := capLimit(in.Limit, 50)
 			if err != nil {
-				return nil, nil, err
+				return nil, FindingsOutput{}, err
+			}
+			off, err := readCursor(in.Cursor)
+			if err != nil {
+				return nil, FindingsOutput{}, err
 			}
 			if in.MinSeverity != "" && rank(in.MinSeverity) < 0 {
-				return nil, nil, fmt.Errorf("min_severity must be one of %s", strings.Join(Severities, ", "))
+				return nil, FindingsOutput{}, fmt.Errorf("min_severity must be one of %s", strings.Join(Severities, ", "))
 			}
 			v, err := c.store.View(ctx, q)
 			if err != nil {
-				return nil, nil, err
+				return nil, FindingsOutput{}, err
 			}
-			rows, total := v.Findings(FindingQuery{Query: q, Path: in.Path, Class: in.Class, MinSeverity: in.MinSeverity, Limit: n})
-			return jsonResult(map[string]any{"findings": rows, "total": total})
+			rows, next := cutPage(v.AllFindings(FindingQuery{Query: q, Path: in.Path, Class: in.Class, MinSeverity: in.MinSeverity}), off, n)
+			return nil, FindingsOutput{Findings: rows, Total: next.total, NextCursor: next.cursor}, nil
 		})
-	mcp.AddTool(s, &mcp.Tool{Name: "get_review", Description: "One review with all its findings."},
-		func(ctx context.Context, _ *mcp.CallToolRequest, in ReviewInput) (*mcp.CallToolResult, any, error) {
+	mcp.AddTool(s, &mcp.Tool{Name: "get_review", Title: "One review", Annotations: readOnly("One review"),
+		Description: "One review with all its findings, and why it did not finish if it did not. Takes an id from list_findings; it cannot search."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, in ReviewInput) (*mcp.CallToolResult, Review, error) {
 			rv, ok, err := c.store.Review(ctx, in.ID)
 			if err != nil {
-				return nil, nil, err
+				return nil, Review{}, err
 			}
 			if !ok {
-				return nil, nil, errors.New("no such review")
+				return nil, Review{}, errors.New("no such review: pass an id from list_findings")
 			}
-			return jsonResult(rv)
+			return nil, rv, nil
 		})
 	if who.Write {
-		mcp.AddTool(s, &mcp.Tool{Name: "submit_review", Description: "Report a review that ran. The same review sent twice is kept once."},
-			func(ctx context.Context, _ *mcp.CallToolRequest, in Submission) (*mcp.CallToolResult, any, error) {
+		open, notDestructive := true, false
+		mcp.AddTool(s, &mcp.Tool{Name: "submit_review", Title: "Report a review that ran",
+			Annotations: &mcp.ToolAnnotations{Title: "Report a review that ran", DestructiveHint: &notDestructive, IdempotentHint: true, OpenWorldHint: &open},
+			Description: "Report a review that ran, as `nitpick review -format json` printed it. The same review sent twice is kept once. It adds to the hub's record and changes nothing already there."},
+			func(ctx context.Context, _ *mcp.CallToolRequest, in Submission) (*mcp.CallToolResult, SubmittedOutput, error) {
 				kept, err := c.store.Add(ctx, in.Review(who.Name))
 				if err != nil {
-					return nil, nil, err
+					return nil, SubmittedOutput{}, err
 				}
-				return jsonResult(map[string]any{"id": kept.ID, "findings": len(kept.Findings), "truncated": kept.Truncated})
+				return nil, SubmittedOutput{ID: kept.ID, Findings: len(kept.Findings), Truncated: kept.Truncated}, nil
 			})
 	}
 	return s
+}
+
+// pageTail is where a page stopped: how many matched, and the cursor to resume.
+type pageTail struct {
+	total  int
+	cursor string
+}
+
+// cutPage cuts one page from a fully sorted list. The cursor is the offset of
+// the next row, opaque to the caller. A cursor read after the list changed
+// still yields a page, because the hub's list is recomputed per call and a
+// stale offset only shifts the window, never errors.
+func cutPage[T any](all []T, off, n int) ([]T, pageTail) {
+	end := pageTail{total: len(all)}
+	if off > len(all) {
+		off = len(all)
+	}
+	rows := all[off:]
+	if len(rows) > n {
+		rows = rows[:n]
+		end.cursor = writeCursor(off + n)
+	}
+	return rows, end
+}
+
+func writeCursor(off int) string {
+	return base64.RawURLEncoding.EncodeToString([]byte("o" + strconv.Itoa(off)))
+}
+
+func readCursor(c string) (int, error) {
+	if c == "" {
+		return 0, nil
+	}
+	b, err := base64.RawURLEncoding.DecodeString(c)
+	if err != nil || len(b) < 2 || b[0] != 'o' {
+		return 0, errors.New("cursor is not one this server returned: use next_cursor from the previous page")
+	}
+	off, err := strconv.Atoi(string(b[1:]))
+	if err != nil || off < 0 {
+		return 0, errors.New("cursor is not one this server returned: use next_cursor from the previous page")
+	}
+	return off, nil
 }
 
 func (c *Component) window(in Window) (Query, error) {
@@ -160,12 +259,4 @@ func capLimit(n, def int) (int, error) {
 		return 0, errors.New("limit must be a whole number from 1 to 500")
 	}
 	return n, nil
-}
-
-func jsonResult(v any) (*mcp.CallToolResult, any, error) {
-	b, err := json.Marshal(v)
-	if err != nil {
-		return nil, nil, fmt.Errorf("encode the result: %w", err)
-	}
-	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(b)}}}, nil, nil
 }

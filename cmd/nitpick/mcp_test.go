@@ -187,3 +187,34 @@ func TestReviewTextCarriesTheCitation(t *testing.T) {
 		t.Errorf("an uncited withheld finding did not render cleanly:\n%s", plain)
 	}
 }
+
+func TestEveryLocalToolIsReadOnlyAndSaysWhetherItReachesAModel(t *testing.T) {
+	session := mcpSession(t, t.TempDir())
+	res, err := session.ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range res.Tools {
+		a := tool.Annotations
+		if tool.Title == "" || a == nil || a.Title == "" || !a.ReadOnlyHint || a.OpenWorldHint == nil {
+			t.Errorf("%s needs a title, readOnlyHint and an explicit openWorldHint: %+v", tool.Name, a)
+			continue
+		}
+		// A tool that can call the model provider is open world; the one that
+		// reads local files only is closed and gives the same answer twice.
+		local := tool.Name == "explain_config"
+		if *a.OpenWorldHint == local || a.IdempotentHint != local {
+			t.Errorf("%s: openWorld=%v idempotent=%v, want openWorld=%v idempotent=%v", tool.Name, *a.OpenWorldHint, a.IdempotentHint, !local, local)
+		}
+	}
+}
+
+func TestTheLocalServerRoutesAnAgentToTheRightTool(t *testing.T) {
+	session := mcpSession(t, t.TempDir())
+	text := session.InitializeResult().Instructions
+	for _, name := range []string{"review", "full_review", "repo_score", "code_smell", "ai_slop", "security_scan", "explain_config"} {
+		if !strings.Contains(text, name) {
+			t.Errorf("instructions never route to %s: %q", name, text)
+		}
+	}
+}

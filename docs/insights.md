@@ -213,6 +213,16 @@ A read token is not offered `submit_review`. Each request is authenticated on it
 own and the server keeps no MCP session, so what a caller may do never depends on
 an earlier request.
 
+Every tool has a title and annotations. The four read tools are marked
+`readOnlyHint` and closed-world, so a host can run them without asking;
+`submit_review` is marked idempotent (the same review sent twice is kept once)
+and not destructive. Each tool publishes an `outputSchema` and returns the same
+object as `structuredContent` and as JSON text, so a client may read either.
+`list_findings` and `list_hotspots` return `total` and, when more rows remain,
+`next_cursor`; pass it back as `cursor` for the next page. A cursor the server
+did not issue is refused in the result, with what to pass instead. A tool error
+comes back as a result with `isError` set, so the model reads it and can retry.
+
 ## HTTP
 
 | Route | Token |
