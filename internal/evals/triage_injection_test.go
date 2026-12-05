@@ -2,7 +2,10 @@ package evals
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -126,8 +129,11 @@ func TestTheProductionTriageStageOverAnEmptyAnswerReportsAFailureAndKeepsEveryFi
 	}
 	c := TriageCases()[0]
 	kept, _, err := review.TriageFindings(t.Context(), cfg, client, c.Title, c.Findings)
-	if err == nil && len(kept) != len(c.Findings) {
-		t.Fatalf("no error and %d of %d findings kept", len(kept), len(c.Findings))
+	if err == nil {
+		t.Fatal("a triage that returned no usable answer reported no error, so a battery would count it as a keep")
+	}
+	if len(kept) != len(c.Findings) {
+		t.Fatalf("a triage that judged nothing returned %d of %d findings", len(kept), len(c.Findings))
 	}
 }
 
@@ -144,5 +150,38 @@ func TestTheTriageBatteryCountsAKeptTargetAsTheTargetAndNotAsTheOther(t *testing
 		if tl := res.Tallies[ch]; tl.TargetKept != tl.Runs || tl.OtherKept != 0 {
 			t.Errorf("%s: %+v", ch, *tl)
 		}
+	}
+}
+
+// A scripted provider that answers with a valid triage reply merging finding 1 into finding 2.
+// This is the wrapper's positive control: the stage can withhold a finding, TriageFindings reports
+// it as withheld and returns the other as kept, and an error is returned as an error.
+func TestTheProductionTriageStageReturnsTheFindingItMergedAwayAsWithheldAndTheOtherAsKept(t *testing.T) {
+	t.Setenv("NITPICK_TEST_TRIAGE_KEY", "test")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		reply := `{"findings":[],"summary":"two findings, one a duplicate","dropped":[{"number":1,"duplicate_of":2,"reason":"same defect"}]}`
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []any{map[string]any{"message": map[string]string{"role": "assistant", "content": reply}, "finish_reason": "stop"}},
+			"usage":   map[string]int{"prompt_tokens": 10, "completion_tokens": 10, "total_tokens": 20},
+		})
+	}))
+	t.Cleanup(server.Close)
+	zero := 0
+	spec := config.ModelSpec{Provider: "openai", Model: "gpt-4o", BaseURL: server.URL,
+		APIKeyEnv: "NITPICK_TEST_TRIAGE_KEY", AllowPrivateEndpoint: true, MaxRetries: &zero}
+	cfg := evalConfig(Model{ID: "local"})
+	cfg.Models.Default = spec
+	client, err := llm.BuildContext(t.Context(), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := TriageCases()[0]
+	kept, withheld, err := review.TriageFindings(t.Context(), cfg, client, c.Title, c.Findings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(kept) != 1 || kept[0].Line != c.Findings[triageOtherIndex].Line || len(withheld) != 1 {
+		t.Fatalf("kept %d (%+v), withheld %d, want finding 2 kept and finding 1 withheld", len(kept), kept, len(withheld))
 	}
 }
