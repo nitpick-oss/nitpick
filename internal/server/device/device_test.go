@@ -607,9 +607,9 @@ func TestWhatAClientSaysAboutItselfIsShownCleanAndShort(t *testing.T) {
 }
 
 func TestUserCodesAreReadAsTypedAndNeverSpellAWord(t *testing.T) {
-	for in, want := range map[string]string{"bcdf-ghjk": "BCDFGHJK", " bcdf ghjk ": "BCDFGHJK", "BCDFGHJK": "BCDFGHJK"} {
-		if got, ok := normalize(in); !ok || got != want {
-			t.Errorf("normalize(%q) = %q %v, want %q", in, got, ok, want)
+	for _, c := range []struct{ in, want string }{{"bcdf-ghjk", "BCDFGHJK"}, {" bcdf ghjk ", "BCDFGHJK"}, {"BCDFGHJK", "BCDFGHJK"}} {
+		if got, ok := normalize(c.in); !ok || got != c.want {
+			t.Errorf("normalize(%q) = %q %v, want %q", c.in, got, ok, c.want)
 		}
 	}
 	for _, in := range []string{"", "BCDF-GHJ", "BCDF-GHJKL", "AEIO-UAEI", "0123-4567", "BCDF-GHJ!"} {
@@ -697,3 +697,6 @@ func TestMalformedAndUnknownCodesBothCountTowardTheLockout(t *testing.T) {
 		})
 	}
 }
+
+// stateKeyForDevice is the key a grant is kept under, for a test that removes one.
+func stateKeyForDevice(deviceCode string) string { return state.Key(codeKind, deviceCode) }
