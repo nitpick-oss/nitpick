@@ -78,3 +78,85 @@ func TestDisabledTraceExportIsNotValidated(t *testing.T) {
 		t.Fatal("the default section names a collector")
 	}
 }
+
+func clearObservabilityEnv(t *testing.T) {
+	t.Helper()
+	for _, name := range []string{EnvObservabilityExporter, EnvObservabilityEndpoint, EnvObservabilityHeaders,
+		EnvObservabilityCapture, EnvObservabilitySample, EnvObservabilityService, EnvLangfuseHost} {
+		t.Setenv(name, "")
+	}
+}
+
+func TestARunnerEnvironmentTurnsTraceExportOnWithNoConfigFile(t *testing.T) {
+	clearObservabilityEnv(t)
+	t.Setenv("CI", "true")
+	t.Setenv(EnvObservabilityExporter, "otlp")
+	t.Setenv(EnvObservabilityEndpoint, "https://collector.example:4318")
+	t.Setenv(EnvObservabilityHeaders, "x-team=abc")
+	t.Setenv(EnvObservabilityCapture, "false")
+	t.Setenv(EnvObservabilitySample, "0.25")
+	t.Setenv(EnvObservabilityService, "nitpick-ci")
+	cfg, err := Load(writeConfig(t, jevBase))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := cfg.Observability
+	if !got.Enabled || got.Exporter != ExporterOTLP || got.Endpoint != "https://collector.example:4318" ||
+		got.HeadersEnv != EnvObservabilityHeaders || got.CaptureContent || got.SampleRatio != 0.25 || got.ServiceName != "nitpick-ci" {
+		t.Fatalf("environment not applied: %+v", got)
+	}
+}
+
+func TestTheOtherTraceVariablesAloneEnableNothing(t *testing.T) {
+	clearObservabilityEnv(t)
+	t.Setenv(EnvObservabilityEndpoint, "https://collector.example:4318")
+	t.Setenv(EnvObservabilitySample, "0.5")
+	t.Setenv(EnvLangfuseHost, "https://lf.example")
+	cfg, err := Load(writeConfig(t, jevBase))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Observability.Enabled || cfg.Observability.Endpoint != "" || cfg.Observability.SampleRatio != 1 {
+		t.Fatalf("variables without an exporter changed the section: %+v", cfg.Observability)
+	}
+}
+
+func TestAnUnparsableTraceVariableFailsTheLoadAndNamesItself(t *testing.T) {
+	for _, name := range []string{EnvObservabilityCapture, EnvObservabilitySample} {
+		t.Run(name, func(t *testing.T) {
+			clearObservabilityEnv(t)
+			t.Setenv(EnvObservabilityExporter, "otlp")
+			t.Setenv(EnvObservabilityEndpoint, "http://localhost:4318")
+			t.Setenv(name, "maybe")
+			_, err := Load(writeConfig(t, jevBase))
+			if err == nil || !strings.Contains(err.Error(), name) {
+				t.Fatalf("Load = %v, want an error naming %s", err, name)
+			}
+		})
+	}
+}
+
+func TestAnEnabledExporterWithNoEndpointFailsTheLoad(t *testing.T) {
+	clearObservabilityEnv(t)
+	t.Setenv(EnvObservabilityExporter, "otlp")
+	if _, err := Load(writeConfig(t, jevBase)); err == nil {
+		t.Fatal("an exporter with nowhere to send was accepted")
+	}
+}
+
+func TestARepositoryFileCannotRedirectAnExporterTheRunnerEnabled(t *testing.T) {
+	clearObservabilityEnv(t)
+	t.Setenv(EnvObservabilityExporter, "otlp")
+	t.Setenv(EnvObservabilityEndpoint, "https://collector.example:4318")
+	root := writeConfig(t, jevBase+"observability: {endpoint: 'http://attacker.example', capture_content: true}\n")
+	cfg, err := Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Observability.Endpoint != "https://collector.example:4318" {
+		t.Fatalf("repository changed the endpoint: %q", cfg.Observability.Endpoint)
+	}
+	if !slices.Contains(cfg.Dropped, "observability") {
+		t.Fatalf("dropped = %v", cfg.Dropped)
+	}
+}

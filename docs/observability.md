@@ -10,8 +10,9 @@ adds no dashboard: the backend you send it to is the dashboard.
 
 ## Turning it on
 
-Off by default. Put the section in your [user-level config file](configuration.md),
-never in a repository's `.nitpick.yaml`. A repository file cannot enable it or
+Off by default. On a workstation, put the section in your
+[user-level config file](configuration.md); in CI, use the Action's inputs or
+environment variables, below. Never put it in a repository's `.nitpick.yaml`. A repository file cannot enable it or
 point it anywhere, because with content capture on the exporter sends the
 reviewed source to whatever it names. nitpick drops the section from a repository
 file and says so in the run's `Dropped` list.
@@ -44,6 +45,28 @@ an empty dashboard.
 Langfuse accepts OTLP at `<host>/api/public/otel`, so the `langfuse` exporter is
 the `otlp` one with that path, Basic authentication from the two keys, and the
 attribute names Langfuse reads for input and output.
+
+## In CI
+
+The user-level file is not read on a runner, so a CI job turns it on from the
+environment, which `nitpick` reads after the repository's file has been pruned.
+With the GitHub Action, set the `observability-*` and `langfuse-*` inputs listed
+in [CI](ci.md#the-notary-insights-and-traces). Without it, set the variables
+yourself:
+
+| Variable | Meaning |
+| --- | --- |
+| `NITPICK_OBSERVABILITY_EXPORTER` | `otlp` or `langfuse`. Setting it is what turns export on; the others do nothing alone. |
+| `NITPICK_OBSERVABILITY_ENDPOINT` | collector base URL for `otlp` |
+| `NITPICK_OBSERVABILITY_HEADERS` | `key=value,key=value` for `otlp` |
+| `LANGFUSE_HOST`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` | the `langfuse` exporter, under the names Langfuse's own SDKs use |
+| `NITPICK_OBSERVABILITY_CAPTURE_CONTENT` | `false` for metadata only |
+| `NITPICK_OBSERVABILITY_SAMPLE_RATIO` | 0 to 1 |
+| `NITPICK_OBSERVABILITY_SERVICE_NAME` | the `service.name` |
+
+A value that does not parse, or an exporter with no endpoint, stops the run at
+startup and names the variable. A pull request from a fork has no secrets: the
+Action then skips export with a notice and the review goes ahead.
 
 ## What a trace contains
 

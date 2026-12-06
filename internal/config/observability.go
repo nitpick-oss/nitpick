@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
+	"strconv"
 	"strings"
 )
 
@@ -106,4 +108,69 @@ func validateCollectorURL(field, raw string) error {
 		return fmt.Errorf("%s must not carry credentials; use the *_env settings", field)
 	}
 	return nil
+}
+
+// Environment variables a trusted runner uses to turn trace export on where no
+// user-level file applies, which is every CI job: the user file is skipped
+// there and a repository file may not supply the section. The environment is
+// read after the repository's file has been pruned, so a pull request cannot
+// reach it. Setting the exporter is what switches the section on.
+const (
+	EnvObservabilityExporter = "NITPICK_OBSERVABILITY_EXPORTER"
+	EnvObservabilityEndpoint = "NITPICK_OBSERVABILITY_ENDPOINT"
+	// EnvObservabilityHeaders holds the otlp exporter's "key=value,key=value"
+	// headers. Config names a variable rather than holding the value, so this
+	// sets headers_env to this name.
+	EnvObservabilityHeaders = "NITPICK_OBSERVABILITY_HEADERS"
+	EnvObservabilityCapture = "NITPICK_OBSERVABILITY_CAPTURE_CONTENT"
+	EnvObservabilitySample  = "NITPICK_OBSERVABILITY_SAMPLE_RATIO"
+	EnvObservabilityService = "NITPICK_OBSERVABILITY_SERVICE_NAME"
+	// EnvLangfuseHost is the name Langfuse's own SDKs read for the base URL.
+	EnvLangfuseHost = "LANGFUSE_HOST"
+)
+
+// applyObservabilityEnv switches the section on from the environment. It does
+// nothing unless the exporter variable is set, so the other variables alone
+// never enable anything. A value that does not parse is kept as an error for
+// Validate, because applyEnv has no way to return one and a silent fallback to
+// the default would send content the operator meant to bound.
+func (c *Config) applyObservabilityEnv(getenv func(string) string) {
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	get := func(name string) string { return strings.TrimSpace(getenv(name)) }
+	exporter := get(EnvObservabilityExporter)
+	if exporter == "" {
+		return
+	}
+	o := &c.Observability
+	o.Enabled, o.Exporter = true, exporter
+	if v := get(EnvObservabilityEndpoint); v != "" {
+		o.Endpoint = v
+	}
+	if get(EnvObservabilityHeaders) != "" {
+		o.HeadersEnv = EnvObservabilityHeaders
+	}
+	if v := get(EnvLangfuseHost); v != "" {
+		o.Langfuse.Host = v
+	}
+	if v := get(EnvObservabilityService); v != "" {
+		o.ServiceName = v
+	}
+	if v := get(EnvObservabilityCapture); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			c.envErrs = append(c.envErrs, fmt.Errorf("%s must be true or false", EnvObservabilityCapture))
+		} else {
+			o.CaptureContent = b
+		}
+	}
+	if v := get(EnvObservabilitySample); v != "" {
+		f, err := strconv.ParseFloat(v, 64)
+		if err != nil {
+			c.envErrs = append(c.envErrs, fmt.Errorf("%s must be a number between 0 and 1", EnvObservabilitySample))
+		} else {
+			o.SampleRatio = f
+		}
+	}
 }

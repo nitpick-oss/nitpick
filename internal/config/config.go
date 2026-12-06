@@ -95,6 +95,10 @@ type Config struct {
 	// their config, and if that word was wrong the key is a typo doing nothing.
 	Unknown []string `yaml:"-"`
 
+	// envErrs are environment values that did not parse. applyEnv cannot return
+	// an error, so Validate reports them.
+	envErrs []error
+
 	// User is the user-level configuration file this one was overlaid onto,
 	// empty when none applied. See internal/config/user.go.
 	User string `yaml:"-"`

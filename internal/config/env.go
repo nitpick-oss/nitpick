@@ -38,6 +38,7 @@ func (c *Config) applyEnv(getenv func(string) string) {
 	if strings.TrimSpace(d.BaseURL) == "" {
 		d.BaseURL = strings.TrimSpace(getenv(EnvBaseURL))
 	}
+	c.applyObservabilityEnv(getenv)
 }
 
 // WithReviewModelOverrides returns c with trusted runner model choices applied.

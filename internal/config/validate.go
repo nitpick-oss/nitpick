@@ -48,6 +48,7 @@ func onlyNoModel(err error) bool {
 func (c *Config) Validate() error {
 	var errs []error
 
+	errs = append(errs, c.envErrs...)
 	errs = append(errs, c.Models.validate()...)
 	errs = append(errs, c.Review.validate()...)
 	errs = append(errs, c.Linters.validate()...)
