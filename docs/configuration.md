@@ -1088,6 +1088,14 @@ followed by a ruleset name, with no traversal, no scheme and no whitespace. It
 is the one analyzer setting that reaches a command line without a path check,
 because a registry reference is a network fetch rather than a file.
 
+## Exporting traces
+
+`observability` sends a trace of each review run to an OpenTelemetry collector or
+to Langfuse. It is off by default and, like `review.jev`, ignored when it comes
+from a repository's own `.nitpick.yaml`: with `capture_content` on, the reviewed
+source goes wherever the section points. Set it in the user-level file. The keys
+and what a trace contains are in [Observability](observability.md).
+
 ## Keys this version does not recognise
 
 An unrecognised key fails the run rather than being ignored, which is right for

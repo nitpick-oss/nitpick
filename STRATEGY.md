@@ -58,6 +58,8 @@ silently applies.
 - **G5**: GitLab, only after verified demand and a test instance.
 - **G7**: optional PR-body summary, low priority, needs a safe update API.
 - **D8**: proposed deep-review evaluation, not registered and not approved.
+- **O1**: export a review run's own trace to OpenTelemetry or Langfuse. Operator-only,
+  off by default; no dashboards and no ingest of other agents' traces.
 
 ## Non-goals
 

@@ -115,6 +115,7 @@ nav:
       - The nitpick server: docs/server.md
       - Access control and provisioning: docs/access.md
       - Insights: docs/insights.md
+      - Observability: docs/observability.md
       - How a review runs: docs/how-a-review-runs.md
       - Trust model: docs/trust-model.md
       - Security policy: docs/security.md

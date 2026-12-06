@@ -13,9 +13,9 @@ Find a key with site search or your browser's Find command. The page runs
 through its sections in alphabetical order:
 
 [execution](#execution), [instructions](#instructions), [linters](#linters),
-[models](#models), [persona](#persona), [practices](#practices),
-[review](#review), [security](#security), [standards](#standards) and
-[validation](#validation).
+[models](#models), [observability](#observability), [persona](#persona),
+[practices](#practices), [review](#review), [security](#security),
+[standards](#standards) and [validation](#validation).
 
 Regenerate with `nitpick config-reference -o docs/configuration-reference.md`,
 which `make docs` runs and CI checks. That check diffs this file against
@@ -1388,6 +1388,58 @@ Temperature is passed through unchanged. Unset leaves the role's default, which 
 
 duration, default `10m0s`.
 Timeout bounds one call, retries excluded.
+
+## observability
+
+### `observability.capture_content`
+
+boolean, default `true`.
+CaptureContent includes prompts and model outputs on generation spans, after secret redaction.
+
+### `observability.enabled`
+
+boolean, default `false`.
+Enabled turns the exporter on.
+
+### `observability.endpoint`
+
+string, default `none`.
+Endpoint is the collector's base URL for the otlp exporter, for example http://localhost:4318.
+
+### `observability.exporter`
+
+string, default `otlp`.
+Exporter selects otlp (any OTLP/HTTP collector) or langfuse, which fills in Langfuse's OTLP path and Basic auth from the langfuse block.
+
+### `observability.headers_env`
+
+string, default `none`.
+HeadersEnv names an environment variable holding comma-separated key=value headers for the otlp exporter.
+
+### `observability.langfuse.host`
+
+string, default `https://cloud.langfuse.com`.
+Host is the Langfuse base URL.
+
+### `observability.langfuse.public_key_env`
+
+string, default `LANGFUSE_PUBLIC_KEY`.
+PublicKeyEnv names the environment variable holding the project's public key.
+
+### `observability.langfuse.secret_key_env`
+
+string, default `LANGFUSE_SECRET_KEY`.
+SecretKeyEnv names the environment variable holding the project's secret key.
+
+### `observability.sample_ratio`
+
+number, default `1`.
+SampleRatio is the fraction of review runs exported, between 0 and 1.
+
+### `observability.service_name`
+
+string, default `nitpick`.
+ServiceName is how a backend groups these traces.
 
 ## persona
 
