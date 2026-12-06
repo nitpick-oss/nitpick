@@ -280,6 +280,86 @@ than the repository root.
 | `analyzers` | empty | catalog names to install, comma separated; `auto` selects ones for changed languages; empty uses runner tools |
 | `command` | `review` | `review`, `fast-review`, `deep-review`, or `respond`; `deep-review` needs the repository checked out and costs about 2.5 times as much as `review` on the benchmark model |
 | `args` | none | flags passed to `review`, `fast-review` and `deep-review` |
+| `notary-url` | none | notary to replay recorded reviews from and record this one to. Needs `notary-token` or `notary-oidc-audience`. `review`, `fast-review` and `deep-review` only |
+| `notary-token` | none | token from the server's Tokens page; pass a secret |
+| `notary-oidc-audience` | none | authenticate with the job's identity token for this audience instead of a token; the job needs `permissions: id-token: write` |
+| `require-notary` | `false` | label the review UNOFFICIAL and do not post it unless a notary kept its record |
+| `fresh` | `false` | clear the notary's record for these inputs and review again; spends the saved model calls |
+| `clear-by` | token name | name kept in the record's history when `fresh` clears it |
+| `insights-url` | none | nitpick-server URL to report findings to. Needs `insights-token` |
+| `insights-token` | none | write token for the insights component; pass a secret |
+| `insights-repo` | pull request's repository | repository name to report under |
+| `observability-exporter` | none | `otlp` or `langfuse`; empty exports nothing |
+| `observability-endpoint` | none | collector base URL for `otlp`; spans go to `<endpoint>/v1/traces` |
+| `observability-headers` | none | `key=value,key=value` headers for `otlp`; pass a secret |
+| `langfuse-host` | `https://cloud.langfuse.com` | Langfuse base URL |
+| `langfuse-public-key`, `langfuse-secret-key` | none | Langfuse project keys; pass secrets |
+| `observability-capture-content` | `true` | `false` sends metadata only, with no prompt text and no answers |
+| `observability-sample-ratio` | `1` | fraction of runs exported, 0 to 1; a run is kept or dropped whole |
+| `observability-service-name` | `nitpick` | the `service.name` traces are grouped under |
+
+### The notary, insights and traces
+
+A run that spends model calls on every push can stop paying for work it has
+already done, report what it found, and show where its time and money went. All
+three read from a [nitpick server](server.md) or a collector you run, and none is
+on unless you set its URL or exporter.
+
+```yaml
+permissions:
+  contents: read
+  pull-requests: write
+  id-token: write            # only for notary-oidc-audience
+
+steps:
+  - uses: actions/checkout@v4
+  - uses: nitpick-oss/nitpick@v1
+    with:
+      notary-url: https://np.example.com
+      notary-oidc-audience: nitpick-notary      # or notary-token: ${{ secrets.NITPICK_NOTARY_TOKEN }}
+      insights-url: https://np.example.com
+      insights-token: ${{ secrets.NITPICK_INSIGHTS_TOKEN }}
+      observability-exporter: langfuse
+      langfuse-public-key: ${{ secrets.LANGFUSE_PUBLIC_KEY }}
+      langfuse-secret-key: ${{ secrets.LANGFUSE_SECRET_KEY }}
+```
+
+- **The notary** replays a recorded review for the same inputs and keeps this
+  one, so a rerun, or a run cut off partway, asks the model only for what is
+  missing. The record is keyed by the whole resolved configuration, so keep the
+  model inputs stable between runs or replays will miss. Details are in
+  [the notary](notary.md). `require-notary` makes a review that no notary kept
+  UNOFFICIAL and withholds it. `fresh` clears the record and reviews again: use it
+  on a manual run, since on every push it throws the saving away.
+- **Insights** reports the findings so the server can show where bugs
+  concentrate. A failure to report is a warning and never fails the review.
+  See [insights](insights.md).
+- **Traces** send the run, its stages and every model request to an
+  OpenTelemetry collector or Langfuse, as described in
+  [observability](observability.md). With `observability-capture-content` left on,
+  the prompts (the diff and the files sent to the model) and the answers go to
+  the collector, with secrets redacted by pattern, which is not a guarantee. Set
+  it to `false` to send metadata only.
+
+These apply to `review`, `fast-review` and `deep-review`. `respond` and
+`autofix` build their own model clients, so they are not traced either, and
+setting a notary, insights or observability input on them logs a warning and
+does nothing. An input that cannot work, such as
+`notary-url` with no credential or `fresh` with no notary, stops the run with
+`result: error` and a message that names the input.
+
+**Pull requests from forks** get no secrets and no identity token. A run that
+has a URL but no credential logs a notice and goes ahead without that
+component, so the review still posts. Only a missing credential is forgiven:
+a malformed input is still an error.
+
+**Where configuration comes from.** The user-level config file is not read in CI,
+and a repository's own `.nitpick.yaml` may not supply the `observability`
+section, so these inputs are the only way to turn the features on. They are set
+by the workflow, which a pull request from the same repository can edit; for
+repositories that take pull requests from people you do not trust, keep the
+credentials in secrets the workflow only reaches on `pull_request_target` or on
+a trusted branch.
 
 ### What a run does
 

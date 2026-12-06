@@ -144,6 +144,107 @@ inputs:
     description: Additional flags passed verbatim to review, fast-review and deep-review.
     required: false
 
+  notary-url:
+    description: >-
+      Notary to replay recorded reviews from and record this one to, for
+      example https://np.example.com. A rerun, or a run interrupted partway,
+      then asks the model only for answers the notary does not hold. Needs
+      notary-token or notary-oidc-audience. Applies to review, fast-review and
+      deep-review. See docs/notary.md.
+    required: false
+  notary-token:
+    description: >-
+      Token for the notary, from the server's Tokens page. Pass a secret; never
+      a literal. It is exported as NITPICK_NOTARY_TOKEN only when set, so a token
+      already in the job environment is left alone. A pull request from a fork
+      has no secrets: the run then goes ahead without the notary.
+    required: false
+  notary-oidc-audience:
+    description: >-
+      Authenticate to the notary with the job's GitHub identity token for this
+      audience instead of a token. The job needs permissions: id-token: write.
+      Not available to a pull request from a fork. Used only when no token is
+      set.
+    required: false
+  require-notary:
+    description: >-
+      Label the review UNOFFICIAL and do not post it unless a notary kept its
+      record. Without notary-url this withholds every review, which is the
+      point of it.
+    required: false
+    default: "false"
+  fresh:
+    description: >-
+      Clear the notary's record for these inputs and review again. It spends the
+      model calls the record saved, so use it on a manual run and not on every
+      push. Needs notary-url.
+    required: false
+    default: "false"
+  clear-by:
+    description: >-
+      Name kept in the record's history when fresh clears it. Defaults to the
+      token's name. Needs notary-url.
+    required: false
+
+  insights-url:
+    description: >-
+      nitpick-server URL to report this review's findings to, so it can track
+      where bugs concentrate over time. Needs insights-token. A failure to
+      report is a warning and never fails the review. See docs/insights.md.
+    required: false
+  insights-token:
+    description: >-
+      Write token for the insights component. Pass a secret; never a literal.
+      A pull request from a fork has no secrets: the run then reports nothing.
+    required: false
+  insights-repo:
+    description: >-
+      Repository name to report under. Defaults to the pull request's, then
+      GITHUB_REPOSITORY. Needs insights-url.
+    required: false
+
+  observability-exporter:
+    description: >-
+      Export a trace of the run, with its stages and every model request, to
+      "otlp" (any OpenTelemetry collector that takes OTLP over HTTP) or
+      "langfuse". Empty exports nothing. With capture content on, the prompts
+      (the diff and files sent to the model) and the answers go to the
+      collector, secrets redacted. See docs/observability.md.
+    required: false
+  observability-endpoint:
+    description: >-
+      Collector base URL for the otlp exporter, for example
+      http://collector:4318. Spans go to <endpoint>/v1/traces.
+    required: false
+  observability-headers:
+    description: >-
+      Headers for the otlp exporter, as key=value pairs separated by commas.
+      Usually carries a credential: pass a secret; never a literal.
+    required: false
+  langfuse-host:
+    description: Langfuse base URL. Defaults to https://cloud.langfuse.com.
+    required: false
+  langfuse-public-key:
+    description: Langfuse project public key. Pass a secret.
+    required: false
+  langfuse-secret-key:
+    description: Langfuse project secret key. Pass a secret; never a literal.
+    required: false
+  observability-capture-content:
+    description: >-
+      Set to "false" to send metadata only: model, tokens, cost and timing, no
+      prompt text and no answers. Empty keeps the default, which sends content.
+    required: false
+  observability-sample-ratio:
+    description: >-
+      Fraction of runs exported, from 0 to 1. A run is kept or dropped whole.
+      Empty exports every run.
+    required: false
+  observability-service-name:
+    description: >-
+      The service.name your backend groups traces under. Defaults to nitpick.
+    required: false
+
 outputs:
   result:
     description: >-
@@ -434,6 +535,28 @@ runs:
         NITPICK_SKIP_DRAFTS: ${{ inputs.skip-drafts }}
         NITPICK_ALLOW_DEGRADED_TRIAGE: ${{ inputs.allow-degraded-triage }}
         NITPICK_ARGS: ${{ inputs.args }}
+        # Read by scripts/action-server.sh, which turns them into flags and into
+        # the variables internal/config reads. A separate prefix, so an empty
+        # input cannot overwrite a variable the job already set.
+        ACTION_PATH: ${{ github.action_path }}
+        NITPICK_IN_NOTARY_URL: ${{ inputs.notary-url }}
+        NITPICK_IN_NOTARY_TOKEN: ${{ inputs.notary-token }}
+        NITPICK_IN_NOTARY_OIDC_AUDIENCE: ${{ inputs.notary-oidc-audience }}
+        NITPICK_IN_REQUIRE_NOTARY: ${{ inputs.require-notary }}
+        NITPICK_IN_FRESH: ${{ inputs.fresh }}
+        NITPICK_IN_CLEAR_BY: ${{ inputs.clear-by }}
+        NITPICK_IN_INSIGHTS_URL: ${{ inputs.insights-url }}
+        NITPICK_IN_INSIGHTS_TOKEN: ${{ inputs.insights-token }}
+        NITPICK_IN_INSIGHTS_REPO: ${{ inputs.insights-repo }}
+        NITPICK_IN_OBS_EXPORTER: ${{ inputs.observability-exporter }}
+        NITPICK_IN_OBS_ENDPOINT: ${{ inputs.observability-endpoint }}
+        NITPICK_IN_OBS_HEADERS: ${{ inputs.observability-headers }}
+        NITPICK_IN_LANGFUSE_HOST: ${{ inputs.langfuse-host }}
+        NITPICK_IN_LANGFUSE_PUBLIC_KEY: ${{ inputs.langfuse-public-key }}
+        NITPICK_IN_LANGFUSE_SECRET_KEY: ${{ inputs.langfuse-secret-key }}
+        NITPICK_IN_OBS_CAPTURE_CONTENT: ${{ inputs.observability-capture-content }}
+        NITPICK_IN_OBS_SAMPLE_RATIO: ${{ inputs.observability-sample-ratio }}
+        NITPICK_IN_OBS_SERVICE_NAME: ${{ inputs.observability-service-name }}
         EVENT_NAME: ${{ github.event_name }}
         NITPICK_COMMAND: ${{ inputs.command }}
         EVENT_BEFORE: ${{ github.event.before }}
@@ -470,6 +593,17 @@ runs:
         if [ "$NITPICK_ALLOW_DEGRADED_TRIAGE" = "true" ]; then
           flags+=(-allow-degraded-triage)
         fi
+
+        # Sourced, not run, so the variables it exports reach the command below.
+        # shellcheck source=scripts/action-server.sh
+        . "$ACTION_PATH/scripts/action-server.sh"
+        for step in action_observability_env action_server_flags; do
+          if ! "$step"; then
+            echo "result=error" >> "$GITHUB_OUTPUT"
+            exit 2
+          fi
+        done
+        flags+=(${server_flags+"${server_flags[@]}"})
 
         if [ "$NITPICK_COMMAND" = "respond" ]; then
           # A comment event: the payload names the pull request and the

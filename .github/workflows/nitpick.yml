@@ -90,9 +90,22 @@ jobs:
           # no secret the review runs and reports nowhere: -insights with an
           # empty credential is an error, so the flag is passed only when set.
           NITPICK_INSIGHTS_TOKEN: ${{ secrets.NITPICK_INSIGHTS_TOKEN }}
+          # A notary token from the same Tokens page. With it a rerun replays
+          # the answers already paid for; without it every push asks the model
+          # again. Passed only when set, as above.
+          NITPICK_NOTARY_TOKEN: ${{ secrets.NITPICK_NOTARY_TOKEN }}
+          # Trace export to Langfuse. The exporter is switched on by the secret
+          # being present, because a pull request from a fork gets no secrets
+          # and an exporter with no keys stops the review at startup.
+          NITPICK_OBSERVABILITY_EXPORTER: ${{ secrets.LANGFUSE_SECRET_KEY && 'langfuse' || '' }}
+          LANGFUSE_PUBLIC_KEY: ${{ secrets.LANGFUSE_PUBLIC_KEY }}
+          LANGFUSE_SECRET_KEY: ${{ secrets.LANGFUSE_SECRET_KEY }}
         run: |
           args=(-skip-draft -fail-on none)
           if [ -n "$NITPICK_INSIGHTS_TOKEN" ]; then
             args+=(-insights https://np.dziat.com)
+          fi
+          if [ -n "$NITPICK_NOTARY_TOKEN" ]; then
+            args+=(-notary https://np.dziat.com)
           fi
           go run ./cmd/nitpick review "${args[@]}"
