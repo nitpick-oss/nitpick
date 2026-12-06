@@ -63,6 +63,9 @@ type Config struct {
 	// Execution attaches optional check evidence to fix proposals.
 	Execution Execution `yaml:"execution"`
 
+	// Server is the nitpick server `nitpick login` signed this machine in to.
+	Server Server `yaml:"server"`
+
 	// Observability exports a trace of each review run to OpenTelemetry or Langfuse.
 	Observability Observability `yaml:"observability"`
 

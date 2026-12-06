@@ -284,3 +284,43 @@ func HasCredential(provider string) bool {
 	key, ok := defaultKeystoreLookup(context.Background(), strings.TrimSpace(provider))
 	return ok && strings.TrimSpace(key) != ""
 }
+
+// Keystore keeps arbitrary secrets in the same operating-system keystore as the provider
+// keys, under accounts that are not provider names (a provider name has no colon, so the
+// two cannot collide). Reads are bounded like every other keystore read here: a locked
+// keyring that waits on an unlock prompt must not stall the command that asked.
+type Keystore struct{}
+
+// Get reads a secret. A secret that is not there is found=false and no error.
+func (Keystore) Get(ctx context.Context, account string) (value string, found bool, err error) {
+	v, err := keystoreLookup(ctx, KeyringService, account)
+	switch {
+	case errors.Is(err, keyring.ErrNotFound):
+		return "", false, nil
+	case err != nil:
+		return "", false, fmt.Errorf("read %s from the keystore: %w", account, err)
+	}
+	return v, v != "", nil
+}
+
+// Set stores a secret, replacing any under the account.
+func (Keystore) Set(account, value string) error {
+	if strings.TrimSpace(account) == "" || value == "" {
+		return errors.New("an account and a value are required")
+	}
+	if err := keyringSet(KeyringService, account, value); err != nil {
+		return fmt.Errorf("store %s in the keystore: %w", account, err)
+	}
+	return nil
+}
+
+// Delete removes a secret and says whether there was one.
+func (Keystore) Delete(account string) (existed bool, err error) {
+	switch err := keyringDelete(KeyringService, account); {
+	case errors.Is(err, keyring.ErrNotFound):
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("remove %s from the keystore: %w", account, err)
+	}
+	return true, nil
+}

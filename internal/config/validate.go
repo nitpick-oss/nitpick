@@ -59,6 +59,7 @@ func (c *Config) Validate() error {
 	errs = append(errs, c.Security.validate()...)
 	errs = append(errs, c.Execution.validate())
 	errs = append(errs, c.Observability.validate())
+	errs = append(errs, c.Server.validate())
 
 	for i, ins := range c.Instructions {
 		if strings.TrimSpace(ins.Path) == "" {

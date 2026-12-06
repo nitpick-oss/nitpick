@@ -344,6 +344,7 @@ found, per surface:
 | `review.knowledge_index` | nothing | pruned from a repository file |
 | `review.jev` (sends source code to OpenRouter on the operator's key) | nothing | pruned from a repository file, and `checkPruned` refuses the merge-key route |
 | `observability` (sends spans, and with `capture_content` the prompts and model outputs, to an OTLP collector or Langfuse) | nothing | pruned from a repository file, and `checkPruned` refuses the merge-key route. Off by default; an operator who turns it on sends reviewed source to that collector unless `capture_content` is false |
+| `server.url` (where `nitpick login` sent this machine; its tokens go there on every review) | nothing | pruned from a repository file, and `checkPruned` refuses the merge-key route. Plain http is refused unless the host is loopback |
 | `semgrep_config` registry reference | `HasPrefix("p/")` | a shape: no traversal, scheme or whitespace |
 | `linters.golangci_config` and the other analyzer paths | the decoded value | already right, see below |
 | `persona.custom` | the prune, and `checkPruned` behind it | already right |

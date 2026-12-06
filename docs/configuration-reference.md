@@ -15,7 +15,7 @@ through its sections in alphabetical order:
 [execution](#execution), [instructions](#instructions), [linters](#linters),
 [models](#models), [observability](#observability), [persona](#persona),
 [practices](#practices), [review](#review), [security](#security),
-[standards](#standards) and [validation](#validation).
+[server](#server), [standards](#standards) and [validation](#validation).
 
 Regenerate with `nitpick config-reference -o docs/configuration-reference.md`,
 which `make docs` runs and CI checks. That check diffs this file against
@@ -2098,6 +2098,13 @@ FailOn is the lowest finding severity that fails a complete security run. One of
 
 boolean, default `true`.
 Model turns the optional security model pass on.
+
+## server
+
+### `server.url`
+
+string, default `none`.
+URL is the server's address, such as https://np.example.com.
 
 ## standards
 

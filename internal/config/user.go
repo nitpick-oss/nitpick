@@ -56,6 +56,30 @@ const EnvUserConfig = "NITPICK_USER_CONFIG"
 // EnvNoUserConfig switches the user-level file off for one run.
 const EnvNoUserConfig = "NITPICK_NO_USER_CONFIG"
 
+// UserConfigDir is the directory the user-level file lives in, wherever this run reads one
+// or not. `nitpick login` keeps its credential file beside it, and it must not move when a
+// run is in CI or has the file switched off: the credential is where the person that
+// signed in left it. Empty when there is no home to put one in.
+func UserConfigDir(getenv func(string) string) string {
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	if explicit := strings.TrimSpace(getenv(EnvUserConfig)); explicit != "" {
+		return filepath.Dir(explicit)
+	}
+	if xdg := strings.TrimSpace(getenv("XDG_CONFIG_HOME")); xdg != "" {
+		return filepath.Join(xdg, "nitpick")
+	}
+	home := strings.TrimSpace(getenv("HOME"))
+	if home == "" {
+		var err error
+		if home, err = os.UserHomeDir(); err != nil || strings.TrimSpace(home) == "" {
+			return ""
+		}
+	}
+	return filepath.Join(home, ".config", "nitpick")
+}
+
 // UserConfigPath resolves the user-level configuration file for this run.
 //
 // found is false when no user-level file applies at all, which is a different
