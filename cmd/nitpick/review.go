@@ -542,6 +542,13 @@ func newEngine(ctx context.Context, f *reviewFlags, repo string, cfg *config.Con
 		&config.BasePolicy{RepoRoot: repo, Loaded: cfg, Provider: provider},
 		func(policy *config.Config) (*llm.Roles, error) { return llm.BuildRolesContext(ctx, policy) },
 		log)
+	// From the file the operator loaded, not the policy a change resolved: where
+	// traces go is not something a pull request gets to choose.
+	tracer, err := tracerFor(cfg.Observability, log)
+	if err != nil {
+		return nil, err
+	}
+	engine.Tracer = tracer
 	var usage engineeringUsage
 	buildModels := engine.Models
 	engine.Models = func(policy *config.Config) (*llm.Roles, error) {
@@ -549,6 +556,9 @@ func newEngine(ctx context.Context, f *reviewFlags, repo string, cfg *config.Con
 		roles, err := buildModels(config.WithReviewModelOverrides(policy, nil))
 		if err == nil {
 			usage.attach(roles)
+			if tracer != nil {
+				roles.UseTracer(tracer)
+			}
 		}
 		return roles, err
 	}

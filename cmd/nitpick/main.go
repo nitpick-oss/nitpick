@@ -48,6 +48,9 @@ func run() int {
 	// leaving them to run to completion.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// Deferred after stop, so it runs first on the way out of run and the
+	// spans of an interrupted review still leave.
+	defer flushTraces()
 
 	var err error
 	switch cmd := os.Args[1]; cmd {

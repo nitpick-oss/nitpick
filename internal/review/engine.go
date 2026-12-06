@@ -28,6 +28,7 @@ import (
 	"github.com/nitpick-oss/nitpick/internal/llm"
 	"github.com/nitpick-oss/nitpick/internal/practices"
 	"github.com/nitpick-oss/nitpick/internal/prompt"
+	"github.com/nitpick-oss/nitpick/internal/telemetry"
 	"github.com/nitpick-oss/nitpick/internal/vcs"
 	"github.com/nitpick-oss/nitpick/internal/wire"
 )
@@ -74,8 +75,13 @@ type Engine struct {
 
 	// ObserveCall includes non-SDK model requests in the same accounting log.
 	ObserveCall func(llm.CallRecord)
-	learnings   *learningsRun
-	executions  *executionRun
+
+	// Tracer receives a span for the run, one for each pipeline stage, and
+	// (through the model clients) one for each model request. Nil records
+	// nothing.
+	Tracer     telemetry.Tracer
+	learnings  *learningsRun
+	executions *executionRun
 
 	Config   *config.Config
 	Roles    *llm.Roles
@@ -885,6 +891,19 @@ func (r *Report) Failed(failOn config.Severity) bool {
 
 // Review runs the full pipeline and publishes the result.
 func (e *Engine) Review(ctx context.Context, ref vcs.Ref) (*Report, error) {
+	ctx, span := e.tracer().Start(ctx, "review", telemetry.KindRun, runAttrs(ref)...)
+	report, err := e.runReview(ctx, ref)
+	if report != nil {
+		span.Set(telemetry.Int("nitpick.findings", len(report.Findings)),
+			telemetry.Int("nitpick.stages_failed", len(report.Stages)))
+	}
+	span.End(err)
+	return report, err
+}
+
+// runReview is Review's body. It is separate so the run span closes on every
+// one of the early returns below without each of them having to know about it.
+func (e *Engine) runReview(ctx context.Context, ref vcs.Ref) (*Report, error) {
 	ctx = llm.WithCallRole(ctx, "review")
 	if e.ObserveCall != nil {
 		ctx = llm.WithCallObserver(ctx, e.ObserveCall)
@@ -1147,11 +1166,15 @@ func (e *Engine) Review(ctx context.Context, ref vcs.Ref) (*Report, error) {
 		styleWG.Add(1)
 		go func() {
 			defer styleWG.Done()
-			style, styleErr = e.analyzeStyle(ctx, pr, plan, sem)
+			styleCtx, endStyle := e.stage(ctx, "style")
+			style, styleErr = e.analyzeStyle(styleCtx, pr, plan, sem)
+			endStyle(styleErr)
 		}()
 	}
 
-	findings, unreviewed, escalated, err := e.analyze(ctx, pr, plan, sem)
+	generateCtx, endGenerate := e.stage(ctx, "generation")
+	findings, unreviewed, escalated, err := e.analyze(generateCtx, pr, plan, sem)
+	endGenerate(err)
 	report.AssessedDesignTasks = append([]string(nil), e.assessedDesignTasks...)
 	styleWG.Wait()
 	report.Incomplete = append(report.Incomplete, unreviewed...)
@@ -1183,7 +1206,9 @@ func (e *Engine) Review(ctx context.Context, ref vcs.Ref) (*Report, error) {
 	// configuration reads its ignore list and would go quiet on exactly the
 	// paths the change asked it to.
 	if runner := e.linters(); runner != nil {
-		lint, err, reused := e.runLinters(ctx, runner, files)
+		lintCtx, endLint := e.stage(ctx, "analyzers")
+		lint, err, reused := e.runLinters(lintCtx, runner, files)
+		endLint(err)
 		if reused {
 			report.ReusedAnalyzerStages++
 		}
@@ -1238,14 +1263,18 @@ func (e *Engine) Review(ctx context.Context, ref vcs.Ref) (*Report, error) {
 	switch {
 	case e.Deep:
 		var deepStages []StageStatus
-		findings, withheldByTriage, deepStages = e.deepSelect(ctx, findings, plan)
+		deepCtx, endDeep := e.stage(ctx, "deep-select")
+		findings, withheldByTriage, deepStages = e.deepSelect(deepCtx, findings, plan)
+		endDeep(nil)
 		report.Stages = append(report.Stages, deepStages...)
 	case e.SkipTriage:
 		// Findings are already locally deduplicated below. A fast pass spends
 		// its request budget on changed files, and says it omitted model triage.
 		findings = dedupe(findings)
 	default:
-		summary, findings, withheldByTriage, err = e.triage(ctx, pr, findings)
+		triageCtx, endTriage := e.stage(ctx, "triage")
+		summary, findings, withheldByTriage, err = e.triage(triageCtx, pr, findings)
+		endTriage(err)
 	}
 	switch {
 	case errors.Is(err, errStageDegraded):
@@ -1269,7 +1298,9 @@ func (e *Engine) Review(ctx context.Context, ref vcs.Ref) (*Report, error) {
 			}
 		}
 		if len(model) > 0 {
-			kept, dropped, failed := e.deepCritique(ctx, model, plan)
+			critiqueCtx, endCritique := e.stage(ctx, "critique")
+			kept, dropped, failed := e.deepCritique(critiqueCtx, model, plan)
+			endCritique(nil)
 			findings = slices.Concat(analyzer, kept)
 			withheldByTriage = append(withheldByTriage, dropped...)
 			if failed != nil {
@@ -1319,7 +1350,9 @@ func (e *Engine) Review(ctx context.Context, ref vcs.Ref) (*Report, error) {
 	// unplaceable finding is ever paid for. It runs before the gate because a
 	// severity verdict has to be able to move a finding across the gate's
 	// threshold in either direction.
-	findings, overruled, validationFailures, expertAnswers := e.validateFindings(ctx, findings, plan)
+	validateCtx, endValidate := e.stage(ctx, "validation")
+	findings, overruled, validationFailures, expertAnswers := e.validateFindings(validateCtx, findings, plan)
+	endValidate(nil)
 	report.Stages = append(report.Stages, validationFailures...)
 	report.ExpertAnswers = expertAnswers
 	e.snapshot(Snapshot{Stage: "validation", Findings: findings, Withheld: overruled})
@@ -1327,7 +1360,9 @@ func (e *Engine) Review(ctx context.Context, ref vcs.Ref) (*Report, error) {
 	// Its withheld findings join the expert ones, so a reader sees one list of
 	// what was held back and why.
 	var unverified []Overruled
-	findings, unverified, evidence, verifyFailures := e.verifyFindings(ctx, ref, findings, plan)
+	verifyCtx, endVerify := e.stage(ctx, "verification")
+	findings, unverified, evidence, verifyFailures := e.verifyFindings(verifyCtx, ref, findings, plan)
+	endVerify(nil)
 	report.Stages = append(report.Stages, verifyFailures...)
 	e.snapshot(Snapshot{Stage: "verification", Findings: findings, Withheld: unverified})
 	overruled = append(overruled, unverified...)
@@ -1335,7 +1370,9 @@ func (e *Engine) Review(ctx context.Context, ref vcs.Ref) (*Report, error) {
 	// check read. It sees only what the check kept, so it is never paid to score
 	// a finding that has already been withheld.
 	var scored []Overruled
-	findings, scored, jevFailures := e.jevFilter(ctx, ref, pr, findings, plan, evidence)
+	jevCtx, endJev := e.stage(ctx, "decision-filter")
+	findings, scored, jevFailures := e.jevFilter(jevCtx, ref, pr, findings, plan, evidence)
+	endJev(nil)
 	report.Stages = append(report.Stages, jevFailures...)
 	overruled = append(overruled, scored...)
 	findings = append(findings, advisories...)
