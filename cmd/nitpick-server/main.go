@@ -28,7 +28,9 @@ import (
 	"github.com/nitpick-oss/nitpick/internal/server"
 	"github.com/nitpick-oss/nitpick/internal/server/access"
 	"github.com/nitpick-oss/nitpick/internal/server/auth"
+	"github.com/nitpick-oss/nitpick/internal/server/device"
 	"github.com/nitpick-oss/nitpick/internal/server/settings"
+	"github.com/nitpick-oss/nitpick/internal/server/state"
 )
 
 type tokenFlags []notary.Token
@@ -428,6 +430,14 @@ func assemble(ctx context.Context, o *options, log *slog.Logger) (server.Config,
 		return zero, nil, err
 	}
 	cfg.warnAboutGroupRules(log)
+	if enabled["device"] {
+		c, err := buildDevice(cfg, enabled, providers, db, acc, log)
+		if err != nil {
+			closeStore()
+			return zero, nil, err
+		}
+		components = append(components, c)
+	}
 	if enabled["access"] {
 		if !cfg.grantsRole(string(access.RoleAdmin)) || len(providers) == 0 {
 			closeStore()
@@ -453,6 +463,34 @@ func assemble(ctx context.Context, o *options, log *slog.Logger) (server.Config,
 		Sessions: sessionConfig(resolved),
 		Logger:   log,
 	}, closeStore, nil
+}
+
+// buildDevice builds the device sign-in. It is refused when no one could approve: a sign-in
+// that can never be approved starts, answers, and does nothing, which is worse than a server
+// that will not start. The tokens it makes are the least that let a person's machine use what
+// is on: an insights writer, and a provisional notary client, which cannot clear a record or
+// replace a complete one.
+func buildDevice(cfg *fileConfig, enabled map[string]bool, providers []server.Provider, db *database.DB, acc *access.Store, log *slog.Logger) (*device.Component, error) {
+	var approver server.Role
+	switch {
+	case enabled["insights"]:
+		approver = server.Role(insights.RoleView)
+	case enabled["access"]:
+		approver = access.RoleAdmin
+	default:
+		return nil, errors.New("device: turn on the insights or the access component, so that a signed-in person can approve a sign-in")
+	}
+	if len(providers) == 0 || !cfg.grantsRole(string(approver)) {
+		return nil, fmt.Errorf("device: give a role rule that grants the %s role to someone who can sign in, or no one could approve a sign-in", approver)
+	}
+	var grants []device.Grant
+	if enabled["insights"] {
+		grants = append(grants, device.Grant{Component: "insights", Role: string(insights.RoleWrite)})
+	}
+	if enabled["notary"] {
+		grants = append(grants, device.Grant{Component: "notary", Role: string(notary.RoleProvisional)})
+	}
+	return device.NewComponent(state.New(db), acc, acc, device.Options{Approver: approver, Grants: grants, TokenDays: cfg.Device.TokenDays}, log)
 }
 
 // buildSCIM builds the SCIM component and the directory the server asks about the

@@ -20,6 +20,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/nitpick-oss/nitpick/internal/server"
+	"github.com/nitpick-oss/nitpick/internal/server/access"
 	"github.com/nitpick-oss/nitpick/internal/server/auth"
 	"github.com/nitpick-oss/nitpick/internal/server/settings"
 )
@@ -99,6 +100,13 @@ type fileConfig struct {
 		Retention *time.Duration `yaml:"retention"`
 	} `yaml:"audit"`
 
+	// Device settles the device component, which lets `nitpick login` sign a command
+	// line in. It is on when "device" is in components, and these are its settings.
+	Device struct {
+		// TokenDays is how long the tokens a sign-in makes last. Unset is 90.
+		TokenDays int `yaml:"token_days"`
+	} `yaml:"device"`
+
 	// SCIM turns the server's people and groups over to a provisioning feed.
 	SCIM *struct {
 		// Provider is the sign-in provider the feed governs.
@@ -156,7 +164,7 @@ func loadConfig(path string) (*fileConfig, error) {
 }
 
 // knownComponents are the components this binary can run.
-var knownComponents = map[string]bool{"notary": true, "insights": true, "access": true, "scim": true}
+var knownComponents = map[string]bool{"notary": true, "insights": true, "access": true, "scim": true, "device": true}
 
 func (c *fileConfig) check() error {
 	seen := map[string]bool{}
@@ -168,6 +176,12 @@ func (c *fileConfig) check() error {
 			return fmt.Errorf("components: %q is listed twice", name)
 		}
 		seen[name] = true
+	}
+	if d := c.Device.TokenDays; d < 0 || d > access.MaxExpiryDays {
+		return fmt.Errorf("device: token_days must be from 1 to %d", access.MaxExpiryDays)
+	} else if d != 0 && !seen["device"] {
+		// A setting for a component that is off is a setting the person thinks is in force.
+		return errors.New("device: token_days is set but the device component is not in components")
 	}
 	if c.Session.Idle < 0 || c.Session.Absolute < 0 {
 		return errors.New("session: timeouts must not be negative")
