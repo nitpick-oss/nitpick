@@ -27,6 +27,7 @@ from "could not run" (2). Use `-dry-run` with
 | Enforce conventions, commits, security, or prose in CI | [`repo-standards`](#repo-standards), [`commits`](#commits), [`security`](#security), or [`slop`](#slop) |
 | Move to a newer release, or check whether there is one | [`upgrade`](#upgrade) |
 | Configure a provider, editor integration, or a new repository | [`auth`](#auth), [`mcp`](#mcp), or [`init`](#init) |
+| Use your team's notary and insights server from this machine, or from CI | [`login`](#login) |
 | Inspect configuration or generated reference material | [`explain-config`](#explain-config) or [`config-reference`](#config-reference) |
 
 ## `learn`
@@ -514,6 +515,90 @@ Removes the credential for the positional provider.
 ### `auth list`
 
 Lists providers with a stored credential.
+
+## `login`
+
+```sh
+nitpick login -url https://np.example.com
+nitpick login status
+nitpick login workflow
+nitpick logout
+```
+
+Signs this machine in to a nitpick server. The command prints a code and an
+address, opens the address in a browser if it can, and waits. Someone who is
+already signed in to the server opens the page, checks that the code matches,
+and approves it. The server then gives this machine tokens of its own for the
+notary and for insights, and the command keeps them in the system keystore (or,
+where there is none, in a file only you can read) and writes `server.url` to
+your user-level configuration. From then on `review`, `fast-review` and
+`deep-review` replay and record on that notary and report to that insights
+server with no flags.
+
+The tokens are made for one person on one machine. They have the insights
+`write` role and the notary `provisional` role, which cannot clear a record or
+replace a finished one. They appear on the server's Tokens page under the
+approver's name and are revoked there. They last 90 days unless the server sets
+`device.token_days`. The server must list `device` in `components`.
+
+A flag always wins over the stored sign-in. A `-notary` address, a
+`-notary-oidc-audience`, or a token in `NITPICK_NOTARY_TOKEN` (and the same for
+insights) means you chose how to reach that component, so the stored token is
+not used for it and is never sent to an address you did not sign in to.
+
+The server address must be https, except for a loopback address such as
+`http://127.0.0.1:8484`, because every request carries a token.
+
+| flag | meaning |
+| --- | --- |
+| `-url` | the server to sign in to, such as `https://np.example.com` |
+| `-name` | the name shown to whoever approves (default `nitpick login`) |
+| `-no-browser` | print the address and do not try to open it |
+| `-no-config` | keep the credential but do not write `server.url` to the user-level configuration |
+
+### `login status`
+
+Says which server you are signed in to, who approved it, which tokens are held
+and when they expire. It never prints a token. With no `-url` it reports on the
+server in your configuration.
+
+| flag | meaning |
+| --- | --- |
+| `-url` | the server to report on (default: the one in your configuration) |
+
+### `login workflow`
+
+Writes `.github/workflows/nitpick.yml` that runs the Action against the same
+server, with the `notary-*` and `insights-*` inputs set, and lists the
+repository secrets to create. It never changes a workflow that already exists:
+it prints the lines to add to your nitpick step instead, unless you pass
+`-force`. The tokens `login` gave this machine are yours alone and are not for a
+repository secret: make CI tokens on the server's Tokens page, or use
+`-oidc-audience` to authenticate with the job's own identity.
+
+| flag | meaning |
+| --- | --- |
+| `-repo` | the repository to write in (default `.`) |
+| `-url` | the server the workflow uses (default: the one in your configuration) |
+| `-oidc-audience` | authenticate the notary with the job's identity token for this audience, not a stored token |
+| `-force` | replace an existing `nitpick.yml` |
+| `-stdout` | print the workflow and write nothing |
+
+## `logout`
+
+```sh
+nitpick logout
+nitpick logout -url https://np.example.com -keep-config
+```
+
+Forgets the stored sign-in for a server, and removes `server.url` if it names
+that server. The tokens themselves keep working until someone revokes them on
+the server's Tokens page.
+
+| flag | meaning |
+| --- | --- |
+| `-url` | the server to sign out of (default: the one in your configuration) |
+| `-keep-config` | leave `server.url` in the user-level configuration |
 
 ## `init`
 

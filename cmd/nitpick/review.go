@@ -328,6 +328,7 @@ func reviewWithScope(ctx context.Context, name string, args []string, scope func
 		}
 	}
 
+	f.insights.useServer(cfg, log)
 	if err := f.insights.check(); err != nil {
 		return err
 	}
@@ -584,6 +585,7 @@ func newEngine(ctx context.Context, f *reviewFlags, repo string, cfg *config.Con
 	engine.Rounds = roundsOverride(f)
 	engine.Resume = true
 	engine.RepoRoot = repo
+	f.notary.useServer(cfg, log)
 	if err := f.notary.apply(engine); err != nil {
 		return nil, err
 	}

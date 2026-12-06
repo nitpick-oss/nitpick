@@ -1088,6 +1088,16 @@ followed by a ruleset name, with no traversal, no scheme and no whitespace. It
 is the one analyzer setting that reaches a command line without a path check,
 because a registry reference is a network fetch rather than a file.
 
+## Signing in to a server
+
+`server.url` names the nitpick server that `nitpick login` signed this machine in to. With
+it set and a sign-in stored, `review` replays and records on that server's notary and
+reports to its insights with no flags. It is written by `nitpick login` and removed by
+`nitpick logout`, and like `review.jev` it is ignored when it comes from a repository's own
+`.nitpick.yaml`: the tokens go wherever it points. A flag, or a token in
+`NITPICK_NOTARY_TOKEN` or `NITPICK_INSIGHTS_TOKEN`, always wins over it. See
+[`login`](reference/cli.md#login).
+
 ## Exporting traces
 
 `observability` sends a trace of each review run to an OpenTelemetry collector or

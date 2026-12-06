@@ -1,0 +1,310 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/nitpick-oss/nitpick/internal/config"
+	"github.com/nitpick-oss/nitpick/internal/llm"
+	"github.com/nitpick-oss/nitpick/internal/login"
+)
+
+// loginEnv is what the login commands touch outside the process, so a test can sign in
+// against a fake server with no keystore, no browser and no real configuration.
+type loginEnv struct {
+	out    io.Writer
+	client *login.Client
+	store  *login.Store
+	open   func(address string) error
+	// configPath is the user-level file, and whether this run may use one.
+	configPath func() (string, bool)
+	hostname   func() string
+	now        func() time.Time
+}
+
+func defaultLoginEnv(out io.Writer) *loginEnv {
+	return &loginEnv{
+		out:        out,
+		client:     login.NewClient(),
+		store:      login.NewStore(llm.Keystore{}, login.DefaultDir()),
+		open:       login.OpenBrowser,
+		configPath: func() (string, bool) { return config.UserConfigPath(nil) },
+		hostname: func() string {
+			h, _ := os.Hostname()
+			return h
+		},
+		now: time.Now,
+	}
+}
+
+// runLogin signs this machine in to a nitpick server, or, with a word first, reports on
+// the sign-in or writes the workflow that uses it.
+func runLogin(ctx context.Context, args []string) error {
+	env := defaultLoginEnv(os.Stdout)
+	if len(args) > 0 {
+		switch args[0] {
+		case "status":
+			return env.status(args[1:])
+		case "workflow":
+			return env.workflow(args[1:])
+		}
+	}
+	return env.signIn(ctx, args)
+}
+
+func (e *loginEnv) printf(format string, a ...any) { _, _ = fmt.Fprintf(e.out, format, a...) }
+
+func loginFlags(name string, out io.Writer) *flag.FlagSet {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.SetOutput(out)
+	return fs
+}
+
+// configuredServer is the address a person last signed in to, from their user-level file.
+func (e *loginEnv) configuredServer() string {
+	if path, ok := e.configPath(); ok {
+		return config.ReadServerURL(path)
+	}
+	return ""
+}
+
+func (e *loginEnv) signIn(ctx context.Context, args []string) error {
+	fs := loginFlags("login", os.Stderr)
+	fs.Usage = func() {
+		_, _ = fmt.Fprintln(fs.Output(), "Usage: nitpick login -url ADDRESS [flags]\n\n"+
+			"Signs this machine in to a nitpick server. It shows a code, you approve it in a browser\n"+
+			"where you are already signed in to the server, and this machine receives tokens of its\n"+
+			"own for the notary and insights. Afterwards 'nitpick review' uses both with no flags.\n\n"+
+			"Other forms:\n  nitpick login status [-url ADDRESS]\n  nitpick login workflow [flags]\n\nFlags:")
+		fs.PrintDefaults()
+	}
+	var (
+		address   = fs.String("url", "", "the server to sign in to, such as https://np.example.com")
+		name      = fs.String("name", "nitpick login", "the name shown to whoever approves the request")
+		noBrowser = fs.Bool("no-browser", false, "print the address and do not try to open it")
+		noConfig  = fs.Bool("no-config", false, "keep the credential but do not write server.url to the user-level configuration")
+	)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected argument %q; the server is given with -url", fs.Arg(0))
+	}
+	server, err := config.NormalizeServerURL(*address)
+	if err != nil {
+		if *address == "" {
+			return errors.New("give the server to sign in to with -url, for example: nitpick login -url https://np.example.com")
+		}
+		return err
+	}
+	configFile := ""
+	if !*noConfig {
+		path, ok := e.configPath()
+		if !ok {
+			return errors.New("the user-level configuration is switched off here (CI, or NITPICK_NO_USER_CONFIG), so there is nowhere to record the server.\n" +
+				"Name a file with NITPICK_USER_CONFIG, or pass -no-config to keep only the credential")
+		}
+		configFile = path
+	}
+
+	code, err := e.client.Start(ctx, server, *name, e.hostname())
+	if errors.Is(err, login.ErrNotEnabled) {
+		return fmt.Errorf("%s does not offer sign-in from the command line.\nAsk whoever runs it to add the device component, or have them make you tokens on its Tokens page", server)
+	}
+	if err != nil {
+		return err
+	}
+	e.printf("Open this address in a browser where you are signed in to %s:\n\n  %s\n\n", server, code.VerifyURL)
+	e.printf("Check that the code on the page is %s, then approve it.\n", code.UserCode)
+	if !*noBrowser {
+		_ = e.open(code.VerifyURL)
+	}
+	e.printf("Waiting for approval (the code expires in %s). Press Ctrl-C to cancel.\n", code.ExpiresIn.Round(time.Minute))
+
+	result, err := e.client.Poll(ctx, server, code)
+	switch {
+	case errors.Is(err, login.ErrDenied):
+		return errors.New("the request was denied. Nothing was changed")
+	case errors.Is(err, login.ErrExpired):
+		return errors.New("the code expired before it was approved. Run nitpick login again")
+	case errors.Is(err, context.Canceled):
+		return errors.New("cancelled. Nothing was changed")
+	case err != nil:
+		return err
+	}
+
+	creds := login.CredentialsFrom(server, result, e.now())
+	where, err := e.store.Save(creds)
+	if err != nil {
+		return fmt.Errorf("you were approved, but the credential could not be kept: %w", err)
+	}
+	e.printf("\nSigned in to %s as %s.\n", server, result.ApprovedBy)
+	e.printf("  tokens kept in %s", where)
+	if creds.ExpiresAt != nil {
+		e.printf(", valid until %s", creds.ExpiresAt.Local().Format("2006-01-02"))
+	}
+	e.printf("\n")
+	if configFile != "" {
+		if err := config.SetServerURL(configFile, server); err != nil {
+			return fmt.Errorf("you are signed in, but server.url could not be written to %s: %w\nPass -notary and -insights yourself, or fix the file and run this again", configFile, err)
+		}
+		e.printf("  server.url set in %s\n\n", configFile)
+		e.printf("'nitpick review' now replays and records on the notary and reports to insights here.\n")
+	} else {
+		e.printf("\nserver.url was not written, so pass -notary %s and -insights %s to use them.\n", server, server)
+	}
+	e.printf("To use the same server from CI, run: nitpick login workflow\n")
+	return nil
+}
+
+func (e *loginEnv) status(args []string) error {
+	fs := loginFlags("login status", os.Stderr)
+	address := fs.String("url", "", "the server to report on (default: the one in your configuration)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	raw := *address
+	if raw == "" {
+		raw = e.configuredServer()
+	}
+	if raw == "" {
+		e.printf("Not signed in to any server. Run: nitpick login -url https://your-server\n")
+		return nil
+	}
+	server, err := config.NormalizeServerURL(raw)
+	if err != nil {
+		return err
+	}
+	creds, ok, err := e.store.Load(context.Background(), server)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		e.printf("Not signed in to %s. Run: nitpick login -url %s\n", server, server)
+		return nil
+	}
+	e.printf("Server:     %s\nApproved by: %s\n", server, creds.ApprovedBy)
+	for _, t := range []struct{ what, have string }{{"notary", creds.Notary}, {"insights", creds.Insights}} {
+		state := "no token"
+		if t.have != "" {
+			state = "token held"
+		}
+		e.printf("  %-9s %s\n", t.what, state)
+	}
+	switch {
+	case creds.ExpiresAt == nil:
+		e.printf("Expires:     never\n")
+	case creds.Expired(e.now()):
+		e.printf("Expired:     %s. Run: nitpick login -url %s\n", creds.ExpiresAt.Local().Format("2006-01-02"), server)
+	default:
+		e.printf("Expires:     %s\n", creds.ExpiresAt.Local().Format("2006-01-02"))
+	}
+	return nil
+}
+
+func (e *loginEnv) workflow(args []string) error {
+	fs := loginFlags("login workflow", os.Stderr)
+	var (
+		repo     = fs.String("repo", ".", "the repository to write .github/workflows/nitpick.yml in")
+		address  = fs.String("url", "", "the server the workflow uses (default: the one in your configuration)")
+		audience = fs.String("oidc-audience", "", "authenticate the notary with the job's identity token for this audience, not a stored token")
+		force    = fs.Bool("force", false, "replace an existing nitpick.yml")
+		toStdout = fs.Bool("stdout", false, "print the workflow and write nothing")
+	)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	raw := *address
+	if raw == "" {
+		raw = e.configuredServer()
+	}
+	server, err := config.NormalizeServerURL(raw)
+	if err != nil {
+		if raw == "" {
+			return errors.New("give the server with -url, or run nitpick login first")
+		}
+		return err
+	}
+	opts := login.WorkflowOptions{Server: server, OIDCAudience: strings.TrimSpace(*audience)}
+
+	if *toStdout {
+		e.printf("%s", login.Workflow(opts))
+		return nil
+	}
+	path := filepath.Join(*repo, ".github", "workflows", "nitpick.yml")
+	if _, err := os.Stat(path); err == nil && !*force {
+		e.printf("%s already exists, so it was not changed.\nAdd these lines to its nitpick step's `with:` block:\n\n%s\n", path, login.Snippet(opts))
+	} else {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(path, []byte(login.Workflow(opts)), 0o644); err != nil {
+			return err
+		}
+		e.printf("Wrote %s\n\n", path)
+	}
+	e.printf("Add these as repository secrets (Settings, Secrets and variables, Actions):\n")
+	for _, s := range login.Secrets(opts) {
+		e.printf("  %s\n", s)
+	}
+	e.printf("\nMake the two server tokens on %s/ui/admin/tokens: insights with role write, and\nnotary with role authoritative (or provisional, which cannot replace a finished record).\n", server)
+	e.printf("The tokens nitpick login gave this machine are yours alone: do not copy them into a secret.\n")
+	if opts.OIDCAudience != "" {
+		e.printf("\nThe server must accept the job's identity: start it with -oidc-audience %s and an -oidc-allow rule for this repository.\n", opts.OIDCAudience)
+	}
+	return nil
+}
+
+// runLogout forgets the credential for a server, and the server.url that pointed at it.
+func runLogout(args []string) error {
+	return defaultLoginEnv(os.Stdout).logout(args)
+}
+
+func (e *loginEnv) logout(args []string) error {
+	fs := loginFlags("logout", os.Stderr)
+	var (
+		address    = fs.String("url", "", "the server to sign out of (default: the one in your configuration)")
+		keepConfig = fs.Bool("keep-config", false, "leave server.url in the user-level configuration")
+	)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	raw := *address
+	if raw == "" {
+		raw = e.configuredServer()
+	}
+	if raw == "" {
+		return errors.New("give the server to sign out of with -url")
+	}
+	server, err := config.NormalizeServerURL(raw)
+	if err != nil {
+		return err
+	}
+	where, err := e.store.Delete(server)
+	if err != nil {
+		return err
+	}
+	if where.Keyring || where.File != "" {
+		e.printf("Removed the credential for %s from %s.\n", server, where)
+	} else {
+		e.printf("There was no credential for %s on this machine.\n", server)
+	}
+	if !*keepConfig {
+		if path, ok := e.configPath(); ok {
+			if removed, err := config.ClearServerURL(path, server); err != nil {
+				return err
+			} else if removed {
+				e.printf("Removed server.url from %s.\n", path)
+			}
+		}
+	}
+	e.printf("The tokens still work until someone revokes them on the server's Tokens page.\n")
+	return nil
+}

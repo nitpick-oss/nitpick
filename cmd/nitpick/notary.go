@@ -22,6 +22,8 @@ type notaryFlags struct {
 	clearBy      string
 	fresh        bool
 	require      bool
+	// stored is the token nitpick login kept, used only when useServer chose the notary.
+	stored string
 }
 
 func (n *notaryFlags) register(fs *flag.FlagSet) {
@@ -53,6 +55,8 @@ func (n *notaryFlags) apply(engine *review.Engine) error {
 	switch token := strings.TrimSpace(os.Getenv(EnvNotaryToken)); {
 	case token != "":
 		store, err = wire.NewHTTPStore(n.url, token)
+	case n.stored != "":
+		store, err = wire.NewHTTPStore(n.url, n.stored)
 	case n.oidcAudience != "":
 		store, err = wire.NewHTTPStoreWithSource(n.url, wire.GitHubOIDCToken(n.oidcAudience))
 	default:

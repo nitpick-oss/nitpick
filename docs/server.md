@@ -475,6 +475,50 @@ hash, and a path may not go up a directory. A review that does not fit, such as 
 posted with a repository name that is not `owner/name`, shows its ref as text with no link.
 Links open in a new tab and give the page they open nothing of the hub's.
 
+## Signing in from the command line
+
+With `device` in `components`, a person can sign a machine in with `nitpick login`
+instead of an administrator making them tokens by hand:
+
+```yaml
+components: [notary, insights, access, device]
+device:
+  token_days: 90                # how long a sign-in lasts; the default
+```
+
+```sh
+nitpick login -url https://np.example.com
+```
+
+The command shows a code and opens `/ui/device?code=...`. A person who is signed in to
+the hub checks the code and the name of the machine, and approves. The machine then
+receives two tokens of its own: insights `write` and notary `provisional`. A
+provisional token can record and replay reviews, and cannot clear a record or replace a
+finished one, so a laptop cannot undo what CI recorded. The roles are fixed by this
+configuration; the client does not ask for them.
+
+Who may approve is the role that already means "may read this server's data": `insights`
+when that component is on, otherwise `admin`. A sign-in alone grants nothing, as
+everywhere else. The server refuses to start the component if no role rule grants that
+role to someone who can sign in, because a sign-in nobody could approve would start and
+do nothing.
+
+The tokens are ordinary machine tokens. They appear on the Tokens page under the
+approver's name, in the form `device <host> <approver> <id>`, and revoking one there
+stops it on its next request. Making them is audited (`device.request`, `device.approve`,
+`device.deny`, `device.redeem`) without the secrets.
+
+How it is kept safe:
+
+- A grant lives ten minutes in the shared state and is redeemed once, in the step that
+  deletes it, so any number of polls or replicas race for one set of tokens.
+- Approving only marks the grant. The tokens are made when the client, which alone holds
+  the device code, asks for them. No secret is stored at any point.
+- The user code is eight letters with no vowels. Five wrong codes from one approver in
+  fifteen minutes lock that approver out; the count is shared across replicas.
+- At most 500 grants wait at once, because the two routes the client uses need no session.
+- A client that polls faster than the interval is told to slow down, as RFC 8628 says.
+
 ## Deploying
 
 The image and chart are published to `ghcr.io` as `nitpick-server` when a release tag

@@ -28,6 +28,8 @@ type insightsFlags struct {
 	repo    string
 	token   string
 	timeout time.Duration
+	// stored is the token nitpick login kept, used only when useServer chose the server.
+	stored string
 }
 
 func (i *insightsFlags) register(fs *flag.FlagSet) {
@@ -48,6 +50,9 @@ func (i *insightsFlags) check() error {
 		return fmt.Errorf("-insights: %w", err)
 	}
 	i.token = strings.TrimSpace(os.Getenv(EnvInsightsToken))
+	if i.token == "" {
+		i.token = i.stored
+	}
 	if i.token == "" {
 		return fmt.Errorf("-insights needs a credential: set %s", EnvInsightsToken)
 	}

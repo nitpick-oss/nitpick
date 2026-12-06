@@ -84,6 +84,10 @@ func run() int {
 		err = runMCP(ctx, os.Args[2:])
 	case "auth":
 		err = runAuth(os.Args[2:], os.Stdin, os.Stdout)
+	case "login":
+		err = runLogin(ctx, os.Args[2:])
+	case "logout":
+		err = runLogout(os.Args[2:])
 	case "upgrade":
 		err = runUpgrade(ctx, os.Args[2:], os.Stdout)
 	case "setup":
@@ -181,6 +185,9 @@ Usage:
   nitpick setup [flags]            Register the MCP server with every agent client found here (claude-code, codex, opencode, ...)
   nitpick init [flags]             Write a .nitpick.yaml for this repository
   nitpick auth set <provider>      Store a provider credential in the OS keystore
+  nitpick login -url <server>      Sign this machine in to a nitpick server, then review uses its notary and insights
+  nitpick login workflow [flags]   Write a GitHub workflow that uses the same server
+  nitpick logout [flags]           Forget the sign-in
   nitpick explain-config [flags]   Show the resolved configuration and prompts
   nitpick providers                List available model providers
   nitpick learn draft|accept [flags]

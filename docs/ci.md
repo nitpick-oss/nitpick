@@ -361,6 +361,12 @@ repositories that take pull requests from people you do not trust, keep the
 credentials in secrets the workflow only reaches on `pull_request_target` or on
 a trusted branch.
 
+**A workflow that already uses the server.** After `nitpick login`, `nitpick login workflow`
+writes this workflow for you (see [`login`](reference/cli.md#login)). The tokens
+`nitpick login` gives a machine are for that person's machine and are not for a repository
+secret; make CI tokens on the server's Tokens page, or authenticate with
+`notary-oidc-audience`.
+
 ### What a run does
 
 The release binary for the runner is downloaded and its
