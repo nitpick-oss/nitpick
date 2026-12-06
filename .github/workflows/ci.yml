@@ -333,8 +333,8 @@ jobs:
       # that it can be tested here; the step in action.yml only calls it.
       - name: Shellcheck and test the action's input handling
         run: |
-          shellcheck -x -s bash \
-            scripts/action-server.sh scripts/test-action-server.sh
+          shellcheck -s bash scripts/action-server.sh
+          shellcheck -s bash scripts/test-action-server.sh
           ./scripts/test-action-server.sh
       # yamllint disable-line rule:line-length
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0

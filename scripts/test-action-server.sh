@@ -2,6 +2,9 @@
 # Drives scripts/action-server.sh the way action.yml does, one case per
 # behaviour. Each case runs in a subshell with a clean NITPICK_IN_* environment.
 set -uo pipefail
+# action-server.sh is sourced below with `source=/dev/null`: shellcheck checks it
+# on its own, and a directive that names the file only resolves under `-x`, which
+# the repository's analyzer gate does not pass.
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 fail=0
 
@@ -15,7 +18,7 @@ run() {
     # Clear everything the action sets, so a case names what it needs.
     while IFS= read -r v; do unset "$v"; done < <(compgen -v | grep -E '^(NITPICK_IN_|NITPICK_NOTARY_TOKEN$|NITPICK_INSIGHTS_TOKEN$|NITPICK_OBSERVABILITY_|LANGFUSE_|IS_FORK$|NITPICK_COMMAND$)')
     for kv in "$@"; do export "${kv?}"; done
-    # shellcheck source=scripts/action-server.sh
+    # shellcheck source=/dev/null
     . "$here/action-server.sh"
     action_server_flags
     s1=$?
@@ -48,7 +51,7 @@ absent() {
   out="$(
     while IFS= read -r v; do unset "$v"; done < <(compgen -v | grep -E '^(NITPICK_IN_|NITPICK_NOTARY_TOKEN$|NITPICK_INSIGHTS_TOKEN$|NITPICK_OBSERVABILITY_|LANGFUSE_|IS_FORK$|NITPICK_COMMAND$)')
     for kv in "$@"; do export "${kv?}"; done
-    # shellcheck source=scripts/action-server.sh
+    # shellcheck source=/dev/null
     . "$here/action-server.sh"
     action_server_flags
     action_observability_env
