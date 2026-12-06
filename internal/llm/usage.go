@@ -2,7 +2,9 @@ package llm
 
 import (
 	"context"
+	"errors"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -20,6 +22,9 @@ type CallRecord struct {
 	Failed     bool        `json:"failed"`
 	Usage      *llms.Usage `json:"usage"`
 }
+
+// errStreamIncomplete marks a stream that ended without its final chunk.
+var errStreamIncomplete = errors.New("stream ended before it finished")
 
 type callRoleKey struct{}
 type callObserverKey struct{}
@@ -60,6 +65,7 @@ type observedLLM struct {
 	model     string
 	mu        sync.RWMutex
 	observers []func(CallRecord)
+	trace     traceHolder
 }
 
 func (o *observedLLM) Provider() llms.Provider { return o.inner.Provider() }
@@ -70,7 +76,9 @@ func (o *observedLLM) GenerateContent(ctx context.Context, msgs []llms.Message, 
 	observers := slices.Clone(o.observers)
 	o.mu.RUnlock()
 	started := time.Now().UTC()
+	ctx, span := o.trace.generation(ctx, string(o.Provider()), o.model)
 	resp, err := o.inner.GenerateContent(ctx, msgs, opts...)
+	o.trace.finishGeneration(span, msgs, resp, err)
 	if len(observers) == 0 {
 		return resp, err
 	}
@@ -92,8 +100,10 @@ func (o *observedLLM) GenerateContent(ctx context.Context, msgs []llms.Message, 
 
 func (o *observedLLM) Stream(ctx context.Context, msgs []llms.Message, opts ...llms.CallOption) (<-chan llms.StreamChunk, error) {
 	started := time.Now().UTC()
+	ctx, span := o.trace.generation(ctx, string(o.Provider()), o.model)
 	input, err := o.inner.Stream(ctx, msgs, opts...)
 	if err != nil {
+		o.trace.finishGeneration(span, msgs, nil, err)
 		o.recordStream(ctx, started, nil, true)
 		return nil, err
 	}
@@ -102,7 +112,21 @@ func (o *observedLLM) Stream(ctx context.Context, msgs []llms.Message, opts ...l
 		defer close(output)
 		var usage *llms.Usage
 		failed := true
-		defer func() { o.recordStream(ctx, started, usage, failed) }()
+		var text strings.Builder
+		defer func() {
+			var final *llms.Response
+			if usage != nil {
+				final = &llms.Response{Content: text.String(), Usage: *usage}
+			} else {
+				final = &llms.Response{Content: text.String()}
+			}
+			var streamErr error
+			if failed {
+				streamErr = errStreamIncomplete
+			}
+			o.trace.finishGeneration(span, msgs, final, streamErr)
+			o.recordStream(ctx, started, usage, failed)
+		}()
 		for {
 			select {
 			case <-ctx.Done():
@@ -111,6 +135,7 @@ func (o *observedLLM) Stream(ctx context.Context, msgs []llms.Message, opts ...l
 				if !ok {
 					return
 				}
+				text.WriteString(chunk.Content)
 				if chunk.Usage != nil {
 					copied := *chunk.Usage
 					usage = &copied

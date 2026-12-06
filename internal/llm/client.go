@@ -26,6 +26,7 @@ import (
 	_ "github.com/nocturnium/llm-go-sdk/v6/pkg/providers/all" // register every provider with llms.New
 
 	"github.com/nitpick-oss/nitpick/internal/config"
+	"github.com/nitpick-oss/nitpick/internal/telemetry"
 )
 
 // defaultMaxRetries bounds transient-failure retries when the config is silent.
@@ -86,6 +87,9 @@ type Client struct {
 
 	// ledgered is the notary's hook. Nil until UseLedger is first called.
 	ledgered *ledgerLLM
+
+	// tracer is kept so a ledger attached after UseTracer reports too.
+	tracer telemetry.Tracer
 }
 
 // Provider returns the configured provider name.
@@ -290,6 +294,8 @@ type Roles struct {
 	// ledger is applied to clients built after UseLedger, so a route's model
 	// is recorded like the default one.
 	ledger Ledger
+	// tracer is applied the same way, so a route's model is traced too.
+	tracer telemetry.Tracer
 }
 
 // Each calls fn for every client the roles hold, the named ones first and
@@ -351,6 +357,9 @@ func (r *Roles) For(spec config.ModelSpec) (*Client, error) {
 	}
 	if r.ledger != nil {
 		c.UseLedger(r.ledger)
+	}
+	if r.tracer != nil {
+		c.UseTracer(r.tracer)
 	}
 	if r.clients == nil {
 		r.clients = map[string]*Client{}

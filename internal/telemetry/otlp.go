@@ -156,6 +156,8 @@ func observationType(k Kind) string {
 		return "generation"
 	case KindTool:
 		return "tool"
+	case KindEvent:
+		return "event"
 	default:
 		return "span"
 	}

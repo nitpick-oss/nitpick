@@ -33,6 +33,7 @@ type Ledger interface {
 type ledgerLLM struct {
 	inner  llms.LLM
 	ledger atomic.Pointer[ledgerBox]
+	trace  traceHolder
 }
 
 type ledgerBox struct{ l Ledger }
@@ -54,6 +55,7 @@ func (l *ledgerLLM) GenerateContent(ctx context.Context, msgs []llms.Message, op
 		return l.inner.GenerateContent(ctx, msgs, opts...)
 	}
 	if resp, hit := box.l.Lookup(ctx, key); hit {
+		l.trace.hit(ctx, "ledger")
 		return resp, nil
 	}
 	resp, err := l.inner.GenerateContent(ctx, msgs, opts...)
@@ -87,6 +89,7 @@ func (l *ledgerLLM) requestKey(ctx context.Context, msgs []llms.Message, opts []
 func (l *ledgerLLM) over(inner llms.LLM) llms.LLM {
 	next := &ledgerLLM{inner: inner}
 	next.ledger.Store(l.ledger.Load())
+	next.trace.set(l.trace.get())
 	return next
 }
 
@@ -99,6 +102,7 @@ func (c *Client) UseLedger(l Ledger) {
 			return
 		}
 		c.ledgered = &ledgerLLM{inner: c.LLM}
+		c.ledgered.trace.set(c.tracer)
 		c.LLM = c.ledgered
 	}
 	c.ledgered.ledger.Store(&ledgerBox{l: l})

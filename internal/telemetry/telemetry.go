@@ -27,6 +27,9 @@ const (
 	KindGeneration Kind = "generation"
 	// KindTool is one lookup a model asked for.
 	KindTool Kind = "tool"
+	// KindEvent is an instant with no duration, such as an answer served from a
+	// record instead of a model.
+	KindEvent Kind = "event"
 )
 
 // Attr is one span attribute. Value is a string, bool, int, int64 or float64;

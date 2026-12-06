@@ -39,6 +39,7 @@ type replayLLM struct {
 	dir             string
 	hits            atomic.Int64
 	misses          atomic.Int64
+	trace           traceHolder
 }
 
 type replayEntry struct {
@@ -108,6 +109,7 @@ func (r *replayLLM) GenerateContent(ctx context.Context, msgs []llms.Message, op
 	}
 	if resp := r.read(key); resp != nil {
 		r.hits.Add(1)
+		r.trace.hit(ctx, "replay")
 		return resp, nil
 	}
 	path := r.path(key)
@@ -128,6 +130,7 @@ func (r *replayLLM) GenerateContent(ctx context.Context, msgs []llms.Message, op
 	// releases its lock even when that process crashes.
 	if resp := r.read(key); resp != nil {
 		r.hits.Add(1)
+		r.trace.hit(ctx, "replay")
 		return resp, nil
 	}
 	if err := ctx.Err(); err != nil {
