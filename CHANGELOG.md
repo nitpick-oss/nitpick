@@ -1,5 +1,14 @@
 # Changelog
 
+## [3.5.0](https://github.com/nitpick-oss/nitpick/compare/v3.4.0...v3.5.0) (2026-12-06)
+
+
+### Features
+
+* **action:** add notary, insights and observability inputs ([#475](https://github.com/nitpick-oss/nitpick/issues/475)) ([fb3f3cb](https://github.com/nitpick-oss/nitpick/commit/fb3f3cb1ed7cca9ba76f80b23d9e410c2fbaf669))
+* **login:** sign a command line in to a nitpick server ([#476](https://github.com/nitpick-oss/nitpick/issues/476)) ([5d0d27d](https://github.com/nitpick-oss/nitpick/commit/5d0d27daefb24f3909c785cd814fb89ddc69dc81))
+* **telemetry:** export review traces to OpenTelemetry and Langfuse ([#473](https://github.com/nitpick-oss/nitpick/issues/473)) ([fc47bb1](https://github.com/nitpick-oss/nitpick/commit/fc47bb1ce83aab6d6009033d812e7e7aaa4451c0))
+
 ## [3.4.0](https://github.com/nitpick-oss/nitpick/compare/v3.3.0...v3.4.0) (2026-12-04)
 
 
