@@ -117,12 +117,16 @@ function metaTag(name: string, value: string): string {
   return `<meta name="${name}" content="${escaped}">`
 }
 
+/** The one sign-in the mock holds, so the approval page has something to show. */
+const MOCK_DEVICE_CODE = 'BCDF-GHJK'
+
 export function createMock(now = Date.now()) {
   const f = build(now)
   const bindings = [...f.bindings]
   let nextBinding = Math.max(...bindings.map((b) => b.id)) + 1
   const tokens = [...f.tokens]
   let nextToken = Math.max(...tokens.map((t) => t.id)) + 1
+  let deviceDecided = false
 
   function answer(method: string, url: URL, body: unknown): Reply | undefined {
     const p = url.pathname
@@ -219,6 +223,17 @@ export function createMock(now = Date.now()) {
         return row ? ok(f.recordView(row)) : { status: 404, body: { error: `no record ${hash}` } }
       }
 
+      // One request waits, so the approval page can be tried by opening /ui/device?code=BCDF-GHJK.
+      // Any other code is not one, as the real route answers.
+      if (p === '/v1/device/pending') {
+        const code = (q.get('user_code') ?? '').toUpperCase()
+        if (code !== MOCK_DEVICE_CODE || deviceDecided) return { status: 404, body: { error: 'unknown_code' } }
+        return ok({
+          user_code: MOCK_DEVICE_CODE, client_name: 'nitpick login', hostname: 'laptop-01', token_days: 90,
+          grants: [{ component: 'insights', role: 'write' }, { component: 'notary', role: 'provisional' }],
+        })
+      }
+
       if (p === '/v1/admin/bindings') return ok({ bindings })
       if (p === '/v1/admin/tokens') return ok({ tokens })
       if (p === '/v1/admin/settings') return ok({ settings: f.settings, unknown_stored: [] })
@@ -235,6 +250,14 @@ export function createMock(now = Date.now()) {
         const events = rows.slice(0, limit)
         return ok({ events, next: rows.length > limit ? events[events.length - 1].id : 0 })
       }
+    }
+
+    if (method === 'POST' && p === '/v1/device/decision') {
+      const b = (body ?? {}) as { user_code?: string; approve?: boolean }
+      if ((b.user_code ?? '').toUpperCase() !== MOCK_DEVICE_CODE) return { status: 404, body: { error: 'unknown_code' } }
+      if (deviceDecided) return { status: 409, body: { error: 'already_decided' } }
+      deviceDecided = true
+      return ok({ status: b.approve ? 'approved' : 'denied' })
     }
 
     // One binding for each role the request names, as the real route makes them.

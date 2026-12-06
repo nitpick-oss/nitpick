@@ -590,3 +590,24 @@ describe('the mock overview grouped by week or month', () => {
     expect(reply?.status).toBe(400)
   })
 })
+
+describe('the device sign-in', () => {
+  const ask = (mock: ReturnType<typeof createMock>, method: string, target: string, body?: object) => mock.answer(method, new URL(target, 'http://mock'), body)
+
+  it('holds one request to try the approval page on, and refuses any other code as the server does', () => {
+    const mock = createMock(NOW)
+    const held = ask(mock, 'GET', '/v1/device/pending?user_code=bcdf-ghjk')
+    if (!held) throw new Error('the mock does not answer the device lookup')
+    expect(held.status).toBe(200)
+    expect((held.body as { grants: unknown[] }).grants).toHaveLength(2)
+    expect(ask(mock, 'GET', '/v1/device/pending?user_code=BBBB-BBBB')).toMatchObject({ status: 404, body: { error: 'unknown_code' } })
+    expect(ask(mock, 'POST', '/v1/device/decision', { user_code: 'BBBB-BBBB', approve: true })).toMatchObject({ status: 404 })
+  })
+
+  it('takes one decision, then says the request is answered', () => {
+    const mock = createMock(NOW)
+    expect(ask(mock, 'POST', '/v1/device/decision', { user_code: 'BCDF-GHJK', approve: true })).toMatchObject({ status: 200, body: { status: 'approved' } })
+    expect(ask(mock, 'POST', '/v1/device/decision', { user_code: 'BCDF-GHJK', approve: false })).toMatchObject({ status: 409, body: { error: 'already_decided' } })
+    expect(ask(mock, 'GET', '/v1/device/pending?user_code=BCDF-GHJK')).toMatchObject({ status: 404 })
+  })
+})

@@ -12,7 +12,7 @@ export const session = {
   name: 'Jordan',
   provider: 'github',
   roles: ['insights', 'authoritative', 'admin'],
-  components: ['insights', 'notary', 'access'],
+  components: ['insights', 'notary', 'access', 'device'],
   csrf: 'mock',
 }
 

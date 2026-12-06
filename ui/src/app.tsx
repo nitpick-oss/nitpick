@@ -15,6 +15,7 @@ const AdminAccess = lazy(() => import('@/pages/admin/access'))
 const AdminAudit = lazy(() => import('@/pages/admin/audit'))
 const AdminSettings = lazy(() => import('@/pages/admin/settings'))
 const AdminTokens = lazy(() => import('@/pages/admin/tokens'))
+const Device = lazy(() => import('@/pages/device'))
 const Findings = lazy(() => import('@/pages/findings'))
 const Hotspots = lazy(() => import('@/pages/hotspots'))
 const Overview = lazy(() => import('@/pages/overview'))
@@ -84,6 +85,7 @@ export function App() {
                     <Route path="admin/settings" element={<AdminSettings />} />
                   </>
                 )}
+                {hasComponent('device') && <Route path="device" element={<Device />} />}
                 {notary && (
                   <>
                     <Route path="notary" element={<Records />} />
