@@ -404,6 +404,7 @@ var untrustedElsewhere = []struct{ block, key string }{
 	{"review", "jev"},
 	{"review", "learnings"},
 	{"", "execution"},
+	{"", "observability"},
 }
 
 // untrustedField is untrustedSpecKeys as a set, plus the keys the prune

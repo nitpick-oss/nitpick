@@ -63,6 +63,9 @@ type Config struct {
 	// Execution attaches optional check evidence to fix proposals.
 	Execution Execution `yaml:"execution"`
 
+	// Observability exports a trace of each review run to OpenTelemetry or Langfuse.
+	Observability Observability `yaml:"observability"`
+
 	// Source records where the configuration was loaded from. It is empty when
 	// only built-in defaults were used.
 	Source string `yaml:"-"`
