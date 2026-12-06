@@ -113,18 +113,8 @@ func TestAnOperatorWhoAskedForTracesIsToldAtStartupWhenNoneCanBeSent(t *testing.
 func TestAReviewRunByTheCommandReachesTheCollectorWithItsModelCalls(t *testing.T) {
 	t.Cleanup(flushTraces)
 	got, srv := newSink(t)
-	userDir := t.TempDir()
-	// TestMain switches the user-level file off so a developer's own settings
-	// cannot leak into a test. This one is about that file, so it opts back in.
-	t.Setenv(config.EnvNoUserConfig, "")
-	t.Setenv("XDG_CONFIG_HOME", userDir)
-	if err := os.MkdirAll(filepath.Join(userDir, "nitpick"), 0o755); err != nil {
-		t.Fatal(err)
-	}
 	userCfg := "observability:\n  enabled: true\n  exporter: otlp\n  endpoint: " + srv.URL + "\n  capture_content: false\n"
-	if err := os.WriteFile(filepath.Join(userDir, "nitpick", config.UserFile), []byte(userCfg), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	useUserConfig(t, userCfg)
 
 	model := newFakeModel(t)
 	repo := gitRepo(t, model)
@@ -153,18 +143,9 @@ func TestAReviewRunByTheCommandReachesTheCollectorWithItsModelCalls(t *testing.T
 func TestAReviewWithTracingOffSendsNothingEvenWithACollectorRunning(t *testing.T) {
 	t.Cleanup(flushTraces)
 	got, srv := newSink(t)
-	userDir := t.TempDir()
-	t.Setenv(config.EnvNoUserConfig, "")
-	t.Setenv("XDG_CONFIG_HOME", userDir)
-	if err := os.MkdirAll(filepath.Join(userDir, "nitpick"), 0o755); err != nil {
-		t.Fatal(err)
-	}
 	// Same file as the test above with the one switch off: the collector is
 	// named and reachable, so only the switch explains the silence.
-	userCfg := "observability:\n  enabled: false\n  exporter: otlp\n  endpoint: " + srv.URL + "\n"
-	if err := os.WriteFile(filepath.Join(userDir, "nitpick", config.UserFile), []byte(userCfg), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	useUserConfig(t, "observability:\n  enabled: false\n  exporter: otlp\n  endpoint: "+srv.URL+"\n")
 	model := newFakeModel(t)
 	if _, err := reviewJSON(t, gitRepo(t, model)); err != nil {
 		t.Fatalf("review: %v", err)
@@ -176,4 +157,19 @@ func TestAReviewWithTracingOffSendsNothingEvenWithACollectorRunning(t *testing.T
 	if model.calls.Load() == 0 {
 		t.Fatal("the review made no model calls, so the silence above proves nothing")
 	}
+}
+
+// useUserConfig puts body in a user-level file and names it explicitly. TestMain
+// switches the user file off so a developer's own settings cannot leak into a
+// test, and a CI runner sets CI=true, which skips the file wherever it is
+// looked for. Naming it is the one route both leave open, so the test behaves
+// the same on a laptop and on a runner.
+func useUserConfig(t *testing.T, body string) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), config.UserFile)
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(config.EnvNoUserConfig, "")
+	t.Setenv(config.EnvUserConfig, path)
 }
