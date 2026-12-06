@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -135,7 +136,7 @@ func TestActionPassesNotaryAndInsightsInputsToTheBinary(t *testing.T) {
 			env = append(env, name+"=")
 		}
 		cmd := exec.Command("bash", "-c", script)
-		cmd.Env = append(env, set...)
+		cmd.Env = slices.Concat(env, set)
 		out, err := cmd.CombinedOutput()
 		args, _ := os.ReadFile(capture)
 		vars, _ := os.ReadFile(capture + ".env")

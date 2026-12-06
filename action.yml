@@ -155,9 +155,9 @@ inputs:
   notary-token:
     description: >-
       Token for the notary, from the server's Tokens page. Pass a secret; never
-      a literal. It is exported as NITPICK_NOTARY_TOKEN only when set, so a token
-      already in the job environment is left alone. A pull request from a fork
-      has no secrets: the run then goes ahead without the notary.
+      a literal. It is exported as NITPICK_NOTARY_TOKEN only when set, so a
+      token already in the job environment is left alone. A pull request from
+      a fork has no secrets: the run then goes ahead without the notary.
     required: false
   notary-oidc-audience:
     description: >-
@@ -554,7 +554,8 @@ runs:
         NITPICK_IN_LANGFUSE_HOST: ${{ inputs.langfuse-host }}
         NITPICK_IN_LANGFUSE_PUBLIC_KEY: ${{ inputs.langfuse-public-key }}
         NITPICK_IN_LANGFUSE_SECRET_KEY: ${{ inputs.langfuse-secret-key }}
-        NITPICK_IN_OBS_CAPTURE_CONTENT: ${{ inputs.observability-capture-content }}
+        NITPICK_IN_OBS_CAPTURE_CONTENT: >-
+          ${{ inputs.observability-capture-content }}
         NITPICK_IN_OBS_SAMPLE_RATIO: ${{ inputs.observability-sample-ratio }}
         NITPICK_IN_OBS_SERVICE_NAME: ${{ inputs.observability-service-name }}
         EVENT_NAME: ${{ github.event_name }}

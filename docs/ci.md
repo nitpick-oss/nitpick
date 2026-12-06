@@ -316,7 +316,7 @@ steps:
   - uses: nitpick-oss/nitpick@v1
     with:
       notary-url: https://np.example.com
-      notary-oidc-audience: nitpick-notary      # or notary-token: ${{ secrets.NITPICK_NOTARY_TOKEN }}
+      notary-oidc-audience: np.example.com   # or notary-token: ${{ secrets.NITPICK_NOTARY_TOKEN }}
       insights-url: https://np.example.com
       insights-token: ${{ secrets.NITPICK_INSIGHTS_TOKEN }}
       observability-exporter: langfuse

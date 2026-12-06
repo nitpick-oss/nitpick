@@ -97,7 +97,8 @@ jobs:
           # Trace export to Langfuse. The exporter is switched on by the secret
           # being present, because a pull request from a fork gets no secrets
           # and an exporter with no keys stops the review at startup.
-          NITPICK_OBSERVABILITY_EXPORTER: ${{ secrets.LANGFUSE_SECRET_KEY && 'langfuse' || '' }}
+          NITPICK_OBSERVABILITY_EXPORTER: >-
+            ${{ secrets.LANGFUSE_SECRET_KEY && 'langfuse' || '' }}
           LANGFUSE_PUBLIC_KEY: ${{ secrets.LANGFUSE_PUBLIC_KEY }}
           LANGFUSE_SECRET_KEY: ${{ secrets.LANGFUSE_SECRET_KEY }}
         run: |
