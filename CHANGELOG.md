@@ -1,5 +1,17 @@
 # Changelog
 
+## [3.5.1](https://github.com/nitpick-oss/nitpick/compare/v3.5.0...v3.5.1) (2026-12-07)
+
+
+### Fixes
+
+* **ui:** draw the usage charts in a color that shows on a dark card ([#479](https://github.com/nitpick-oss/nitpick/issues/479)) ([3697da0](https://github.com/nitpick-oss/nitpick/commit/3697da056858b2bd3a2b7b65c34563fff5ee4696))
+
+
+### Documentation
+
+* **notary:** say which subject a repository's identity rule must match ([#478](https://github.com/nitpick-oss/nitpick/issues/478)) ([e1abc16](https://github.com/nitpick-oss/nitpick/commit/e1abc16efd79f26eb0e0847beaf574058b151196))
+
 ## [3.5.0](https://github.com/nitpick-oss/nitpick/compare/v3.4.0...v3.5.0) (2026-12-06)
 
 
