@@ -139,6 +139,21 @@ decides the role. `*` matches any run of characters, `/` and `:` included. A
 subject no rule matches is refused, so an empty list admits nobody, and the
 two flags must be given together. Static tokens keep working beside it.
 
+**Check which subject your repository signs with.** GitHub can sign a
+repository's tokens with its immutable subject, in which the names carry numeric
+ids, such as `repo:acme@1234/app@5678:ref:refs/heads/main`. A rule written with
+the plain names, `repo:acme/app:...`, then matches nothing. The server refuses the
+token like any other that no rule matches, and it logs nothing, so the symptom is
+a review that runs without the notary. Read the form your repository uses, and
+put its `sub_claim_prefix` in the rule:
+
+```sh
+gh api repos/acme/app/actions/oidc/customization/sub
+```
+
+The immutable form is the safer one to write a rule for: a repository that is
+renamed or deleted and re-created under its old name does not inherit it.
+
 ## Deploying one
 
 Tokens for a deployment are given as hashes, so a configuration file or a

@@ -257,7 +257,8 @@ func (e *loginEnv) workflow(args []string) error {
 	e.printf("\nMake the two server tokens on %s/ui/admin/tokens: insights with role write, and\nnotary with role authoritative (or provisional, which cannot replace a finished record).\n", server)
 	e.printf("The tokens nitpick login gave this machine are yours alone: do not copy them into a secret.\n")
 	if opts.OIDCAudience != "" {
-		e.printf("\nThe server must accept the job's identity: start it with -oidc-audience %s and an -oidc-allow rule for this repository.\n", opts.OIDCAudience)
+		e.printf("\nThe server must accept the job's identity: start it with -oidc-audience %s and an -oidc-allow rule for this repository.\n"+
+			"Write the rule with the subject your repository signs with, which gh api repos/OWNER/REPO/actions/oidc/customization/sub shows (sub_claim_prefix). A rule on the plain name matches nothing if the repository uses the immutable subject, and the server refuses without saying so.\n", opts.OIDCAudience)
 	}
 	return nil
 }
