@@ -5,11 +5,11 @@ import { Button } from '@/components/ui/button'
 import { ChartContainer, ChartTooltip, ChartTooltipContent, type ChartConfig } from '@/components/ui/chart'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { formatCompact, formatDay, formatMonth, formatNumber } from '@/lib/format'
+import type { Measure } from '@/lib/measures'
 import type { Bucket, DayPoint } from '@/lib/types'
 import { bucketLabel } from './daily-chart'
 
-/** What a chart of one reported figure reads from a point: the figure, and how many reviews reported it. */
-export type Measure = 'tokens' | 'lines' | 'reviews'
+export type { Measure }
 
 const FIELDS: Record<Measure, { label: string; value: (d: DayPoint) => number | undefined; reporting: (d: DayPoint) => number | undefined }> = {
   tokens: { label: 'Tokens', value: (d) => d.tokens, reporting: (d) => d.token_reviews },
@@ -44,7 +44,7 @@ export function UsageChart({ series, bucket = 'day', measure }: { series: DayPoi
   const note = missing ? `, ${missing} of ${rows.length} with no figure reported` : ''
   return (
     <div className="space-y-3">
-      <ChartContainer config={config(measure)} className="aspect-auto h-56 w-full" role="img" aria-label={`${label} per ${bucket}, ${rows.length} ${bucket}s, at most ${formatNumber(most)} a ${bucket}${note}`}>
+      <ChartContainer config={config(measure)} className="chart-usage aspect-auto h-56 w-full" role="img" aria-label={`${label} per ${bucket}, ${rows.length} ${bucket}s, at most ${formatNumber(most)} a ${bucket}${note}`}>
         <BarChart data={rows} margin={{ left: 0, right: 8, top: 8 }} barCategoryGap="18%">
           <CartesianGrid vertical={false} />
           <XAxis dataKey="day" tickLine={false} axisLine={false} tickMargin={8} minTickGap={24} tickFormatter={(d: string) => (bucket === 'month' ? formatMonth(d) : formatDay(d))} />

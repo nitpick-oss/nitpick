@@ -220,6 +220,14 @@
   --color-nit: var(--chart-sev-nit);
 }
 
+/* The usage charts (reviews, tokens, lines) draw one series each, in the first chart color. A bar
+   whose fill names a variable nothing defines is painted black, which vanishes on a dark card. */
+.chart-usage {
+  --color-reviews: var(--chart-1);
+  --color-tokens: var(--chart-1);
+  --color-lines: var(--chart-1);
+}
+
 /* What Base UI's inline <style> would have said (see CSPProvider in main.tsx). */
 .base-ui-disable-scrollbar {
   scrollbar-width: none;

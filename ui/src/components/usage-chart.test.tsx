@@ -2,6 +2,7 @@ import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it } from 'vitest'
 import type { DayPoint } from '@/lib/types'
+import { MEASURES } from '@/lib/measures'
 import { measureRows, UsageChart } from './usage-chart'
 
 const point = (d: string, reviews: number, tokenReviews: number, tokens: number): DayPoint => ({
@@ -95,5 +96,12 @@ describe('the chart of reviews', () => {
     expect(head).toEqual(['Day', 'Reviews'])
     const rows = within(screen.getByRole('table')).getAllByRole('row').slice(1)
     expect(within(rows[1]).getAllByRole('cell')[1]).toHaveTextContent('0')
+  })
+
+  // Series colors come from a class in index.css, because the page's policy forbids the inline style
+  // that would otherwise set them. A chart without the class is drawn in the SVG default, black.
+  it.each(MEASURES)('carries the color class on the %s chart', (measure) => {
+    const { container } = render(<UsageChart measure={measure} series={[point('2026-12-01', 1, 1, 1)]} />)
+    expect(container.querySelector('[data-slot="chart"]')?.className).toContain('chart-usage')
   })
 })
