@@ -60,6 +60,9 @@ silently applies.
 - **D8**: proposed deep-review evaluation, not registered and not approved.
 - **O1**: export a review run's own trace to OpenTelemetry or Langfuse. Operator-only,
   off by default; no dashboards and no ingest of other agents' traces.
+- **O2**: an LLM gateway in nitpick-server. Administrators register providers in the hub,
+  the local CLI sends its model requests through the server, and the server enforces spend
+  caps over configurable windows that can be raised. Operator-only, off until configured.
 
 ## Non-goals
 
