@@ -142,7 +142,6 @@ export default function Overview() {
       <Card>
         <CardHeader>
           <CardTitle>Findings per {bucket}</CardTitle>
-          <CardDescription>One block per severity in each bar, most severe at the base. The table lists every count.</CardDescription>
           <CardAction>
             <ToggleGroup value={[bucket]} onValueChange={(v) => v[0] && set({ bucket: v[0] })} variant="outline" size="sm" spacing={0} aria-label="Group the chart by">
               {BUCKETS.map((b) => (
