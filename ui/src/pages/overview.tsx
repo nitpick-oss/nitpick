@@ -181,7 +181,6 @@ export default function Overview() {
       <Card>
         <CardHeader>
           <CardTitle>Lines reviewed per {bucket}</CardTitle>
-          <CardDescription>Added lines in the diff each run took. Only reviews that reported a scope are counted.</CardDescription>
         </CardHeader>
         <CardContent>
           {!ov.data ? (
