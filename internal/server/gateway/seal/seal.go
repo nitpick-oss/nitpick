@@ -184,6 +184,13 @@ func New(current Key, previous ...Key) (*Sealer, error) {
 	return s, nil
 }
 
+// Knows reports whether a key id is one this Sealer can open. A value sealed under a key it does
+// not know cannot be opened, and a server that finds one at start-up should say so then.
+func (s *Sealer) Knows(id string) bool {
+	_, ok := s.byID[id]
+	return ok
+}
+
 // CurrentID is the id of the key new values are sealed under.
 func (s *Sealer) CurrentID() string { return s.current.id }
 

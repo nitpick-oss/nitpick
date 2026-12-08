@@ -107,6 +107,17 @@ type fileConfig struct {
 		TokenDays int `yaml:"token_days"`
 	} `yaml:"device"`
 
+	// Gateway settles the gateway component, which lets a locally run nitpick send its model
+	// requests through the server. It is on when "gateway" is in components.
+	Gateway struct {
+		// MasterKeyFile holds the 32-byte key, as base64, that provider API keys are sealed under.
+		// Make one with: nitpick-server gateway-keygen
+		MasterKeyFile string `yaml:"master_key_file"`
+		// PreviousKeyFiles are earlier master keys, kept only to open what they sealed until
+		// nitpick-server rotate-gateway-key has moved it.
+		PreviousKeyFiles []string `yaml:"previous_key_files"`
+	} `yaml:"gateway"`
+
 	// SCIM turns the server's people and groups over to a provisioning feed.
 	SCIM *struct {
 		// Provider is the sign-in provider the feed governs.
@@ -164,7 +175,7 @@ func loadConfig(path string) (*fileConfig, error) {
 }
 
 // knownComponents are the components this binary can run.
-var knownComponents = map[string]bool{"notary": true, "insights": true, "access": true, "scim": true, "device": true}
+var knownComponents = map[string]bool{"notary": true, "insights": true, "access": true, "scim": true, "device": true, "gateway": true}
 
 func (c *fileConfig) check() error {
 	seen := map[string]bool{}
@@ -182,6 +193,21 @@ func (c *fileConfig) check() error {
 	} else if d != 0 && !seen["device"] {
 		// A setting for a component that is off is a setting the person thinks is in force.
 		return errors.New("device: token_days is set but the device component is not in components")
+	}
+	g := c.Gateway
+	switch {
+	case seen["gateway"] && g.MasterKeyFile == "":
+		return errors.New("gateway: master_key_file is required: provider keys are sealed under it. Make one with: nitpick-server gateway-keygen")
+	case seen["gateway"] && !seen["access"]:
+		return errors.New("gateway: turn on the access component too, which serves the hub's admin role that manages providers")
+	case !seen["gateway"] && (g.MasterKeyFile != "" || len(g.PreviousKeyFiles) > 0):
+		// A setting for a component that is off is a setting the person thinks is in force.
+		return errors.New("gateway: master_key_file is set but the gateway component is not in components")
+	}
+	for _, f := range g.PreviousKeyFiles {
+		if f == "" || f == g.MasterKeyFile {
+			return errors.New("gateway: previous_key_files must name other files than master_key_file")
+		}
 	}
 	if c.Session.Idle < 0 || c.Session.Absolute < 0 {
 		return errors.New("session: timeouts must not be negative")
@@ -324,6 +350,16 @@ func (c *fileConfig) components() []string {
 		return []string{"notary"}
 	}
 	return c.Components
+}
+
+// enabled reports whether a component is turned on.
+func (c *fileConfig) enabled(name string) bool {
+	for _, n := range c.components() {
+		if n == name {
+			return true
+		}
+	}
+	return false
 }
 
 // grantsRole reports whether any role rule gives the role to someone. A deny rule takes

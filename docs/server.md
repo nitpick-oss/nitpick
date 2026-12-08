@@ -519,6 +519,86 @@ How it is kept safe:
 - At most 500 grants wait at once, because the two routes the client uses need no session.
 - A client that polls faster than the interval is told to slow down, as RFC 8628 says.
 
+## The model gateway (preview)
+
+With `gateway` in `components`, administrators register model providers in the server, and a
+locally run `nitpick` will send its requests through the server instead of holding provider keys.
+This release has the administrator's side only: providers, the models they may serve, and what
+each model costs. The server does not yet forward a request, and no spend cap is enforced yet, so
+turning it on changes nothing for a running review.
+
+```yaml
+components: [notary, insights, access, gateway]
+gateway:
+  master_key_file: /etc/nitpick-secrets/gateway-master-key
+  previous_key_files: []        # only while rotating, see below
+```
+
+The gateway needs `access` as well, because the admin role that manages it comes from there. The
+server will not start without `master_key_file`.
+
+### The master key and the provider keys
+
+A provider's API key is entered once, over the admin API (the hub page for it comes later), and is
+kept in the database sealed with AES-256-GCM under a master key that you supply in a file. It is
+never shown again: the API lists only whether a key is set and its last four characters, and none
+for a key shorter than sixteen characters. Replacing a key is the only way to change it.
+
+```sh
+nitpick-server gateway-keygen > /etc/nitpick-secrets/gateway-master-key
+```
+
+What this protects: a copy of the database (a backup, a replica, a stolen disk) holds ciphertext
+and reveals no key. The database together with the master key reveals every key, and so does the
+running server, which holds both. It is encryption at rest with the key kept apart, and not a
+vault. Keep the master key out of the database's backups. Each value is also bound to its provider,
+so a ciphertext copied onto another provider's row does not open there.
+
+The server reports a key file that other accounts can read, and still starts: a Kubernetes secret
+mount is group-readable by default. It refuses to start if any provider's key is sealed under a master
+key that no configured file provides, and names the provider and the key id.
+
+To replace the master key, put the new key first in `master_key_file` and the old one in
+`previous_key_files`, restart, run the rotation, then remove the old file:
+
+```sh
+nitpick-server rotate-gateway-key -config server.yaml
+# 3 provider keys are now sealed under key 4f1c9a07e2b35d68
+```
+
+The rotation reseals every key in one transaction, so a key that cannot be opened leaves all of them
+as they were, and it is harmless to run again. The server logs a warning at start-up while any key is
+still under an earlier master key.
+
+### Providers, models and prices
+
+A provider has a kind (`openai`, `openrouter`, `deepseek`, `groq`, `togetherai`, `fireworks`,
+`mistral`, `cerebras`, `perplexity`, `zai`, `ollama` or `custom`), a base URL and a key. Every kind is
+reached through an OpenAI-compatible endpoint. The base URL is always given, and never defaulted,
+because a wrong guess would send a key to a host you did not choose. The usual URL for each kind is
+offered as a suggestion by `GET /v1/gateway/admin/options`.
+
+A public provider must use https and must not name a private address, `localhost` or an internal
+domain. Mark a provider private to reach a model server on your own network, where http and a private
+address are allowed and no key is needed. The check is by name and literal address. Stopping a name that
+later resolves to a private address is done where the connection is made, which comes with the part
+that forwards requests.
+
+A model has an alias, which is what callers ask for (by default `kind:model`, lower-cased), the
+upstream model name, and a price. The price is the first of these that exists:
+
+1. the price an administrator set for the model, in dollars per million tokens;
+2. the price in the SDK's catalog, for the kinds it covers (OpenAI, DeepSeek, Groq, Together, Fireworks,
+   Mistral, Cerebras, Perplexity and Z.ai). The SDK dates none of its prices, so the hub shows which
+   SDK release they came from;
+3. none, and then the model cannot be called, because a dollar cap has nothing to count it with.
+
+OpenRouter, `ollama` and `custom` models have no catalog entry and need a price. An explicit price of zero
+is a price: a model on your own hardware does cost nothing a token.
+
+Every change is in the audit trail (`gateway.provider.*`, `gateway.model.*`, `gateway.key.rotate`)
+with who made it, and none of them carries a key.
+
 ## Deploying
 
 The image and chart are published to `ghcr.io` as `nitpick-server` when a release tag

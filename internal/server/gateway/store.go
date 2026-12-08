@@ -1,0 +1,720 @@
+// Package gateway is the part of nitpick-server that lets a locally run nitpick send its
+// model requests through the server. Administrators register providers here, with their API
+// keys sealed in the database, and say which models may be called and what each costs.
+//
+// This file is the record of those things. The calls themselves, and the spend caps that
+// bound them, are built on it and live beside it.
+package gateway
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+	"time"
+	"unicode"
+
+	"gorm.io/gorm"
+
+	"github.com/nitpick-oss/nitpick/internal/database"
+	"github.com/nitpick-oss/nitpick/internal/server"
+	"github.com/nitpick-oss/nitpick/internal/server/gateway/seal"
+)
+
+// providerRow is one upstream an administrator registered. The key is sealed; the hint is
+// the last four characters of it, kept so a person can tell two keys apart, and only for a
+// key long enough that four characters are a small part of it.
+type providerRow struct {
+	ID           uint      `gorm:"primaryKey;autoIncrement"`
+	Name         string    `gorm:"size:64;not null;uniqueIndex:idx_gateway_provider_name"`
+	Kind         string    `gorm:"size:32;not null"`
+	BaseURL      string    `gorm:"size:300;not null"`
+	SealedKey    string    `gorm:"size:1024;not null"`
+	KeyHint      string    `gorm:"size:8;not null"`
+	Enabled      bool      `gorm:"not null"`
+	AllowPrivate bool      `gorm:"not null"`
+	CreatedBy    string    `gorm:"size:200"`
+	CreatedAt    time.Time `gorm:"precision:6;not null"`
+	UpdatedAt    time.Time `gorm:"precision:6;not null"`
+}
+
+func (providerRow) TableName() string { return "gateway_providers" }
+
+// modelRow is one model callers may ask for. The alias is the name callers use. It is kept
+// lower-case because MySQL compares strings without regard to case and Postgres does not,
+// and two aliases that differ only in case must not be allowed on one and refused on the other.
+type modelRow struct {
+	ID              uint      `gorm:"primaryKey;autoIncrement"`
+	ProviderID      uint      `gorm:"not null;index:idx_gateway_model_provider"`
+	Alias           string    `gorm:"size:200;not null;uniqueIndex:idx_gateway_model_alias"`
+	UpstreamModel   string    `gorm:"size:200;not null"`
+	Enabled         bool      `gorm:"not null"`
+	PriceInput      *float64  `gorm:"type:double precision"`
+	PriceOutput     *float64  `gorm:"type:double precision"`
+	PriceCacheRead  *float64  `gorm:"type:double precision"`
+	PriceCacheWrite *float64  `gorm:"type:double precision"`
+	MaxOutputTokens *int      `gorm:""`
+	CreatedBy       string    `gorm:"size:200"`
+	CreatedAt       time.Time `gorm:"precision:6;not null"`
+	UpdatedAt       time.Time `gorm:"precision:6;not null"`
+}
+
+func (modelRow) TableName() string { return "gateway_models" }
+
+// Unreadable lists the providers whose key is sealed under a master key this server was not
+// given. Each would fail every call it served, so start-up refuses rather than discover it per request.
+func (s *Store) Unreadable(ctx context.Context) ([]string, error) {
+	ps, err := s.Providers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, p := range ps {
+		if p.KeySet && !s.sealer.Knows(p.SealedUnder) {
+			out = append(out, fmt.Sprintf("%s (sealed under key %s)", p.Name, p.SealedUnder))
+		}
+	}
+	return out, nil
+}
+
+// Models are the tables the gateway keeps, for the migration.
+func Models() []any { return []any{&providerRow{}, &modelRow{}} }
+
+// Errors a caller tells apart. ErrInvalid carries a message that is safe to show: it
+// describes the input and never repeats a key.
+var (
+	ErrInvalid  = errors.New("invalid")
+	ErrNotFound = errors.New("not found")
+	ErrConflict = errors.New("already exists")
+)
+
+func invalid(format string, a ...any) error {
+	return fmt.Errorf("%w: %s", ErrInvalid, fmt.Sprintf(format, a...))
+}
+
+// Store keeps providers and models.
+type Store struct {
+	db     *database.DB
+	sealer *seal.Sealer
+	audit  server.Auditor
+	// OnError is told of a failure that is reported and not returned.
+	OnError func(op string, err error)
+}
+
+// NewStore returns a store over db. The tables must have been migrated with Models. audit
+// receives an event for each change, and none of them carries a key.
+func NewStore(db *database.DB, sealer *seal.Sealer, audit server.Auditor) (*Store, error) {
+	if db == nil || sealer == nil {
+		return nil, errors.New("the gateway store needs a database and a sealer")
+	}
+	return &Store{db: db, sealer: sealer, audit: audit}, nil
+}
+
+func (s *Store) fail(op string, err error) {
+	if s.OnError != nil {
+		s.OnError(op, err)
+	}
+}
+
+func (s *Store) event(ctx context.Context, by, action, target, outcome, detail string) {
+	if s.audit == nil {
+		return
+	}
+	s.audit.Record(ctx, server.AuditEvent{Actor: by, Action: action, Target: target, Outcome: outcome, Detail: detail})
+}
+
+func (s *Store) record(ctx context.Context, by, action, target, detail string) {
+	s.event(ctx, by, action, target, "ok", detail)
+}
+
+// deny records a change that was refused. The detail is the refusal, which describes the input
+// and never repeats it, so it is safe in the trail.
+func (s *Store) deny(ctx context.Context, by, action, target string, err error) {
+	s.event(ctx, by, action, target, "denied", err.Error())
+}
+
+// Health reports whether the tables can be read. It does not open the stored keys: one provider
+// whose key is damaged must not take the whole server out of rotation, and start-up already
+// refuses a key that no configured master key can open (see Unreadable).
+func (s *Store) Health(ctx context.Context) error {
+	var n int64
+	if err := s.db.WithContext(ctx).Model(&providerRow{}).Count(&n).Error; err != nil {
+		return fmt.Errorf("read the providers: %w", err)
+	}
+	return nil
+}
+
+var (
+	nameRE  = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
+	aliasRE = regexp.MustCompile(`^[a-z0-9][a-z0-9._:/@+-]{0,199}$`)
+)
+
+func providerPurpose(name string) string { return "gateway.provider:" + name }
+
+func clip(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return strings.ToValidUTF8(s[:n], "")
+}
+
+// checkKey refuses a value that cannot be an API key. The messages describe the problem and
+// never repeat what was given.
+func checkKey(key string) error {
+	switch {
+	case len(key) < 8 || len(key) > 2048:
+		return invalid("the API key must be 8 to 2048 characters")
+	case strings.HasPrefix(strings.ToLower(key), "bearer "):
+		return invalid("give the key itself, without the word Bearer")
+	}
+	for _, r := range key {
+		if r > unicode.MaxASCII || unicode.IsSpace(r) || unicode.IsControl(r) {
+			return invalid("the API key must be printable characters with no spaces")
+		}
+	}
+	return nil
+}
+
+func hintOf(key string) string {
+	if len(key) < 16 {
+		return ""
+	}
+	return key[len(key)-4:]
+}
+
+// NewProvider is what an administrator gives to register a provider.
+type NewProvider struct {
+	Name         string
+	Kind         Kind
+	BaseURL      string
+	APIKey       string
+	AllowPrivate bool
+}
+
+// Provider is a registered provider as the admin API lists it. It never carries the key, the
+// sealed value, or anything that could be turned back into either.
+type Provider struct {
+	ID            uint      `json:"id"`
+	Name          string    `json:"name"`
+	Kind          Kind      `json:"kind"`
+	BaseURL       string    `json:"base_url"`
+	Enabled       bool      `json:"enabled"`
+	AllowPrivate  bool      `json:"allow_private"`
+	KeySet        bool      `json:"key_set"`
+	KeyHint       string    `json:"key_hint"`
+	SealedUnder   string    `json:"sealed_under"`
+	NeedsRotation bool      `json:"needs_rotation"`
+	Models        int       `json:"models"`
+	CreatedBy     string    `json:"created_by"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
+}
+
+func (s *Store) providerOf(r providerRow, models int) Provider {
+	p := Provider{ID: r.ID, Name: r.Name, Kind: Kind(r.Kind), BaseURL: r.BaseURL, Enabled: r.Enabled, AllowPrivate: r.AllowPrivate,
+		KeySet: r.SealedKey != "", KeyHint: r.KeyHint, Models: models, CreatedBy: r.CreatedBy, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt}
+	if r.SealedKey != "" {
+		if id, err := seal.KeyID(r.SealedKey); err == nil {
+			p.SealedUnder = id
+			p.NeedsRotation = id != s.sealer.CurrentID()
+		}
+	}
+	return p
+}
+
+// checkProvider validates a provider's name, kind and base URL together, and returns the base
+// URL as it is stored.
+func checkProvider(name string, kind Kind, baseURL string, allowPrivate bool) (string, error) {
+	switch {
+	case !nameRE.MatchString(name):
+		return "", invalid("the name must be lower-case letters, digits and hyphens, and start with a letter or digit, up to 63 characters")
+	case !ValidKind(kind):
+		return "", invalid("the kind must be one of %v", Kinds())
+	}
+	url, err := ValidateBaseURL(baseURL, allowPrivate)
+	if err != nil {
+		return "", invalid("%s", err)
+	}
+	return url, nil
+}
+
+// checkKeyRule asks whether a provider has the key it needs. A key is required unless the
+// provider is private, where a local model server commonly has none. newKey is what a request
+// supplies and stored says whether one is already sealed, so a change that leaves the key alone
+// is judged by the key that is there.
+func checkKeyRule(newKey string, stored, allowPrivate bool) error {
+	if newKey != "" {
+		return checkKey(newKey)
+	}
+	if !stored && !allowPrivate {
+		return invalid("an API key is required unless the provider is marked private")
+	}
+	return nil
+}
+
+// CreateProvider registers a provider and seals its key. The key is not returned and cannot
+// be read back by anyone: replacing it is the only way to change it.
+func (s *Store) CreateProvider(ctx context.Context, in NewProvider, by string) (Provider, error) {
+	in.Name = strings.TrimSpace(in.Name)
+	in.APIKey = strings.TrimSpace(in.APIKey)
+	baseURL, err := checkProvider(in.Name, in.Kind, in.BaseURL, in.AllowPrivate)
+	if err != nil {
+		return Provider{}, err
+	}
+	if err := checkKeyRule(in.APIKey, false, in.AllowPrivate); err != nil {
+		return Provider{}, err
+	}
+	now := time.Now().UTC()
+	row := providerRow{Name: in.Name, Kind: string(in.Kind), BaseURL: baseURL, Enabled: true, AllowPrivate: in.AllowPrivate,
+		CreatedBy: clip(by, 200), CreatedAt: now, UpdatedAt: now}
+	if in.APIKey != "" {
+		if row.SealedKey, err = s.sealer.Seal(providerPurpose(in.Name), []byte(in.APIKey)); err != nil {
+			return Provider{}, fmt.Errorf("seal the key: %w", err)
+		}
+		row.KeyHint = hintOf(in.APIKey)
+	}
+	if err := s.db.WithContext(ctx).Create(&row).Error; err != nil {
+		if database.IsDuplicate(err) {
+			return Provider{}, fmt.Errorf("%w: a provider named %q", ErrConflict, in.Name)
+		}
+		return Provider{}, fmt.Errorf("write the provider: %w", err)
+	}
+	s.record(ctx, by, "gateway.provider.create", in.Name, "kind="+string(in.Kind))
+	return s.providerOf(row, 0), nil
+}
+
+// Providers lists every provider, oldest first, with how many models each has.
+func (s *Store) Providers(ctx context.Context) ([]Provider, error) {
+	var rows []providerRow
+	if err := s.db.WithContext(ctx).Order("id").Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("read the providers: %w", err)
+	}
+	var counts []struct {
+		ProviderID uint
+		N          int
+	}
+	if err := s.db.WithContext(ctx).Model(&modelRow{}).Select("provider_id, count(*) as n").Group("provider_id").Scan(&counts).Error; err != nil {
+		return nil, fmt.Errorf("count the models: %w", err)
+	}
+	per := map[uint]int{}
+	for _, c := range counts {
+		per[c.ProviderID] = c.N
+	}
+	out := make([]Provider, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, s.providerOf(r, per[r.ID]))
+	}
+	return out, nil
+}
+
+// ProviderPatch changes a provider. A nil field is left alone.
+type ProviderPatch struct {
+	Enabled      *bool
+	BaseURL      *string
+	AllowPrivate *bool
+	APIKey       *string
+}
+
+// UpdateProvider changes a provider and returns it. The fields are checked together as they
+// would be after the change, so marking a provider not private is refused while its base URL
+// is still a private one.
+func (s *Store) UpdateProvider(ctx context.Context, id uint, p ProviderPatch, by string) (Provider, error) {
+	var out Provider
+	var changed []string
+	err := s.db.Transact(ctx, func(tx *gorm.DB) error {
+		changed = changed[:0]
+		var row providerRow
+		if err := tx.First(&row, "id = ?", id).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrNotFound
+			}
+			return fmt.Errorf("read the provider: %w", err)
+		}
+		if p.Enabled != nil && *p.Enabled != row.Enabled {
+			row.Enabled = *p.Enabled
+			changed = append(changed, fmt.Sprintf("enabled=%t", row.Enabled))
+		}
+		if p.AllowPrivate != nil && *p.AllowPrivate != row.AllowPrivate {
+			row.AllowPrivate = *p.AllowPrivate
+			changed = append(changed, fmt.Sprintf("allow_private=%t", row.AllowPrivate))
+		}
+		oldURL := row.BaseURL
+		if p.BaseURL != nil {
+			row.BaseURL = *p.BaseURL
+		}
+		key := ""
+		if p.APIKey != nil {
+			key = strings.TrimSpace(*p.APIKey)
+		}
+		baseURL, err := checkProvider(row.Name, Kind(row.Kind), row.BaseURL, row.AllowPrivate)
+		if err != nil {
+			return err
+		}
+		if err := checkKeyRule(key, row.SealedKey != "", row.AllowPrivate); err != nil {
+			return err
+		}
+		if baseURL != oldURL {
+			changed = append(changed, "base_url")
+		}
+		row.BaseURL = baseURL
+		if key != "" {
+			sealed, err := s.sealer.Seal(providerPurpose(row.Name), []byte(key))
+			if err != nil {
+				return fmt.Errorf("seal the key: %w", err)
+			}
+			row.SealedKey, row.KeyHint = sealed, hintOf(key)
+			changed = append(changed, "key")
+		}
+		row.UpdatedAt = time.Now().UTC()
+		if err := tx.Save(&row).Error; err != nil {
+			return fmt.Errorf("write the provider: %w", err)
+		}
+		var n int64
+		if err := tx.Model(&modelRow{}).Where("provider_id = ?", id).Count(&n).Error; err != nil {
+			return fmt.Errorf("count the models: %w", err)
+		}
+		out = s.providerOf(row, int(n))
+		return nil
+	})
+	if err != nil {
+		return Provider{}, err
+	}
+	if len(changed) > 0 {
+		s.record(ctx, by, "gateway.provider.update", out.Name, strings.Join(changed, ","))
+	}
+	return out, nil
+}
+
+// DeleteProvider removes a provider and its models. Spend already recorded against them
+// is kept by name, not by id, so it outlives them.
+func (s *Store) DeleteProvider(ctx context.Context, id uint, by string) error {
+	var name string
+	err := s.db.Transact(ctx, func(tx *gorm.DB) error {
+		var row providerRow
+		if err := tx.First(&row, "id = ?", id).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrNotFound
+			}
+			return fmt.Errorf("read the provider: %w", err)
+		}
+		name = row.Name
+		if err := tx.Delete(&modelRow{}, "provider_id = ?", id).Error; err != nil {
+			return fmt.Errorf("delete the models: %w", err)
+		}
+		return tx.Delete(&providerRow{}, "id = ?", id).Error
+	})
+	if err != nil {
+		return err
+	}
+	s.record(ctx, by, "gateway.provider.delete", name, "")
+	return nil
+}
+
+// OpenKey returns a provider's API key in the clear. It is for the code that makes the upstream
+// request and holds the key for the length of that call: nothing that answers an administrator
+// calls it. A provider with no key, such as a local model server, returns "".
+func (s *Store) OpenKey(ctx context.Context, id uint) (string, error) {
+	var row providerRow
+	if err := s.db.WithContext(ctx).First(&row, "id = ?", id).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return "", ErrNotFound
+		}
+		return "", fmt.Errorf("read the provider: %w", err)
+	}
+	if row.SealedKey == "" {
+		return "", nil
+	}
+	plain, err := s.sealer.Open(providerPurpose(row.Name), row.SealedKey)
+	if err != nil {
+		return "", fmt.Errorf("open the key of provider %s: %w", row.Name, err)
+	}
+	return string(plain), nil
+}
+
+// RotateKeys reseals every key under the current master key, in one transaction, so a key that
+// cannot be opened leaves every row as it was. It reports how many it moved and is harmless to
+// run again.
+func (s *Store) RotateKeys(ctx context.Context, by string) (int, error) {
+	moved := 0
+	err := s.db.Transact(ctx, func(tx *gorm.DB) error {
+		moved = 0
+		var rows []providerRow
+		if err := tx.Order("id").Find(&rows).Error; err != nil {
+			return fmt.Errorf("read the providers: %w", err)
+		}
+		for _, r := range rows {
+			if r.SealedKey == "" {
+				continue
+			}
+			need, err := s.sealer.NeedsRotation(r.SealedKey)
+			if err != nil {
+				return fmt.Errorf("provider %s: %w", r.Name, err)
+			}
+			if !need {
+				continue
+			}
+			sealed, err := s.sealer.Reseal(providerPurpose(r.Name), r.SealedKey)
+			if err != nil {
+				return fmt.Errorf("provider %s: %w", r.Name, err)
+			}
+			if err := tx.Model(&providerRow{}).Where("id = ?", r.ID).Update("sealed_key", sealed).Error; err != nil {
+				return fmt.Errorf("write provider %s: %w", r.Name, err)
+			}
+			moved++
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	s.record(ctx, by, "gateway.key.rotate", s.sealer.CurrentID(), fmt.Sprintf("%d keys", moved))
+	return moved, nil
+}
+
+// NewModel is what an administrator gives to allow a model.
+type NewModel struct {
+	ProviderID      uint
+	Alias           string
+	UpstreamModel   string
+	Enabled         bool
+	Price           *Card
+	MaxOutputTokens *int
+}
+
+// ModelInfo is a model as the admin API lists it, with the price it would be held to and the
+// SDK's own price beside it, so an administrator can see what they are overriding.
+type ModelInfo struct {
+	ID              uint      `json:"id"`
+	ProviderID      uint      `json:"provider_id"`
+	Provider        string    `json:"provider"`
+	Kind            Kind      `json:"kind"`
+	Alias           string    `json:"alias"`
+	UpstreamModel   string    `json:"upstream_model"`
+	Enabled         bool      `json:"enabled"`
+	ProviderEnabled bool      `json:"provider_enabled"`
+	Price           *Card     `json:"price"`
+	Catalog         *Card     `json:"catalog"`
+	Effective       Effective `json:"effective"`
+	MaxOutputTokens *int      `json:"max_output_tokens"`
+	Callable        bool      `json:"callable"`
+	CreatedBy       string    `json:"created_by"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
+}
+
+func adminCard(r modelRow) *Card {
+	if r.PriceInput == nil || r.PriceOutput == nil {
+		return nil
+	}
+	c := Card{Input: *r.PriceInput, Output: *r.PriceOutput}
+	if r.PriceCacheRead != nil {
+		c.CacheRead = *r.PriceCacheRead
+	}
+	if r.PriceCacheWrite != nil {
+		c.CacheWrite = *r.PriceCacheWrite
+	}
+	return &c
+}
+
+func modelInfo(r modelRow, p providerRow) ModelInfo {
+	admin := adminCard(r)
+	eff := ResolvePrice(Kind(p.Kind), r.UpstreamModel, admin)
+	info := ModelInfo{ID: r.ID, ProviderID: r.ProviderID, Provider: p.Name, Kind: Kind(p.Kind), Alias: r.Alias, UpstreamModel: r.UpstreamModel,
+		Enabled: r.Enabled, ProviderEnabled: p.Enabled, Price: admin, Effective: eff, MaxOutputTokens: r.MaxOutputTokens,
+		Callable: r.Enabled && p.Enabled && eff.Card != nil, CreatedBy: r.CreatedBy, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt}
+	if c, ok := Catalog(Kind(p.Kind), r.UpstreamModel); ok {
+		info.Catalog = &c
+	}
+	return info
+}
+
+func checkModel(alias, upstream string, max *int) error {
+	switch {
+	case upstream == "" || len(upstream) > 200 || strings.ContainsFunc(upstream, unicode.IsControl):
+		return invalid("the upstream model must be 1 to 200 printable characters")
+	case !aliasRE.MatchString(alias):
+		return invalid("the alias must be lower-case letters, digits and . _ : / @ + -, up to 200 characters")
+	case max != nil && (*max < 1 || *max > 10_000_000):
+		return invalid("max_output_tokens must be from 1 to 10000000")
+	}
+	return nil
+}
+
+func priceColumns(c *Card) (in, out, cr, cw *float64) {
+	if c == nil {
+		return nil, nil, nil, nil
+	}
+	i, o, r, w := c.Input, c.Output, c.CacheRead, c.CacheWrite
+	return &i, &o, &r, &w
+}
+
+// CreateModel allows a model. With no alias the alias is "kind:upstream", lower-cased, which is
+// what the command line asks for by default.
+func (s *Store) CreateModel(ctx context.Context, in NewModel, by string) (ModelInfo, error) {
+	in.UpstreamModel = strings.TrimSpace(in.UpstreamModel)
+	if in.Price != nil {
+		if err := in.Price.Check(); err != nil {
+			return ModelInfo{}, invalid("%s", err)
+		}
+	}
+	var out ModelInfo
+	err := s.db.Transact(ctx, func(tx *gorm.DB) error {
+		var p providerRow
+		if err := tx.First(&p, "id = ?", in.ProviderID).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return invalid("there is no provider %d", in.ProviderID)
+			}
+			return fmt.Errorf("read the provider: %w", err)
+		}
+		alias := strings.ToLower(strings.TrimSpace(in.Alias))
+		if alias == "" {
+			alias = strings.ToLower(p.Kind + ":" + in.UpstreamModel)
+		}
+		if err := checkModel(alias, in.UpstreamModel, in.MaxOutputTokens); err != nil {
+			return err
+		}
+		now := time.Now().UTC()
+		row := modelRow{ProviderID: p.ID, Alias: alias, UpstreamModel: in.UpstreamModel, Enabled: in.Enabled, MaxOutputTokens: in.MaxOutputTokens,
+			CreatedBy: clip(by, 200), CreatedAt: now, UpdatedAt: now}
+		row.PriceInput, row.PriceOutput, row.PriceCacheRead, row.PriceCacheWrite = priceColumns(in.Price)
+		if err := tx.Create(&row).Error; err != nil {
+			if database.IsDuplicate(err) {
+				return fmt.Errorf("%w: a model with the alias %q", ErrConflict, alias)
+			}
+			return fmt.Errorf("write the model: %w", err)
+		}
+		out = modelInfo(row, p)
+		return nil
+	})
+	if err != nil {
+		return ModelInfo{}, err
+	}
+	s.record(ctx, by, "gateway.model.create", out.Alias, "price="+out.Effective.Source)
+	return out, nil
+}
+
+// Models lists every model with its provider and effective price, by alias.
+func (s *Store) Models(ctx context.Context) ([]ModelInfo, error) {
+	var rows []modelRow
+	if err := s.db.WithContext(ctx).Order("alias").Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("read the models: %w", err)
+	}
+	var provs []providerRow
+	if err := s.db.WithContext(ctx).Find(&provs).Error; err != nil {
+		return nil, fmt.Errorf("read the providers: %w", err)
+	}
+	byID := map[uint]providerRow{}
+	for _, p := range provs {
+		byID[p.ID] = p
+	}
+	out := make([]ModelInfo, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, modelInfo(r, byID[r.ProviderID]))
+	}
+	return out, nil
+}
+
+// ModelPatch changes a model. A nil field is left alone; ClearPrice and ClearMaxOutput remove
+// what is set, since a nil pointer cannot say "none".
+type ModelPatch struct {
+	Enabled         *bool
+	UpstreamModel   *string
+	Price           *Card
+	ClearPrice      bool
+	MaxOutputTokens *int
+	ClearMaxOutput  bool
+}
+
+// UpdateModel changes a model and returns it. Setting a price and clearing it in one request
+// is refused: it has no meaning.
+func (s *Store) UpdateModel(ctx context.Context, id uint, p ModelPatch, by string) (ModelInfo, error) {
+	if p.Price != nil && p.ClearPrice {
+		return ModelInfo{}, invalid("give a price or clear it, not both")
+	}
+	if p.MaxOutputTokens != nil && p.ClearMaxOutput {
+		return ModelInfo{}, invalid("give max_output_tokens or clear it, not both")
+	}
+	if p.Price != nil {
+		if err := p.Price.Check(); err != nil {
+			return ModelInfo{}, invalid("%s", err)
+		}
+	}
+	var out ModelInfo
+	var changed []string
+	err := s.db.Transact(ctx, func(tx *gorm.DB) error {
+		changed = changed[:0]
+		var row modelRow
+		if err := tx.First(&row, "id = ?", id).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrNotFound
+			}
+			return fmt.Errorf("read the model: %w", err)
+		}
+		var prov providerRow
+		if err := tx.First(&prov, "id = ?", row.ProviderID).Error; err != nil {
+			return fmt.Errorf("read the provider: %w", err)
+		}
+		if p.Enabled != nil && *p.Enabled != row.Enabled {
+			row.Enabled = *p.Enabled
+			changed = append(changed, fmt.Sprintf("enabled=%t", row.Enabled))
+		}
+		if p.UpstreamModel != nil {
+			row.UpstreamModel = strings.TrimSpace(*p.UpstreamModel)
+			changed = append(changed, "upstream_model")
+		}
+		switch {
+		case p.Price != nil:
+			row.PriceInput, row.PriceOutput, row.PriceCacheRead, row.PriceCacheWrite = priceColumns(p.Price)
+			changed = append(changed, "price")
+		case p.ClearPrice:
+			row.PriceInput, row.PriceOutput, row.PriceCacheRead, row.PriceCacheWrite = nil, nil, nil, nil
+			changed = append(changed, "price cleared")
+		}
+		switch {
+		case p.MaxOutputTokens != nil:
+			row.MaxOutputTokens = p.MaxOutputTokens
+			changed = append(changed, "max_output_tokens")
+		case p.ClearMaxOutput:
+			row.MaxOutputTokens = nil
+			changed = append(changed, "max_output_tokens cleared")
+		}
+		if err := checkModel(row.Alias, row.UpstreamModel, row.MaxOutputTokens); err != nil {
+			return err
+		}
+		row.UpdatedAt = time.Now().UTC()
+		if err := tx.Save(&row).Error; err != nil {
+			return fmt.Errorf("write the model: %w", err)
+		}
+		out = modelInfo(row, prov)
+		return nil
+	})
+	if err != nil {
+		return ModelInfo{}, err
+	}
+	if len(changed) > 0 {
+		s.record(ctx, by, "gateway.model.update", out.Alias, strings.Join(changed, ","))
+	}
+	return out, nil
+}
+
+// DeleteModel removes a model.
+func (s *Store) DeleteModel(ctx context.Context, id uint, by string) error {
+	var alias string
+	err := s.db.Transact(ctx, func(tx *gorm.DB) error {
+		var row modelRow
+		if err := tx.First(&row, "id = ?", id).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrNotFound
+			}
+			return fmt.Errorf("read the model: %w", err)
+		}
+		alias = row.Alias
+		return tx.Delete(&modelRow{}, "id = ?", id).Error
+	})
+	if err != nil {
+		return err
+	}
+	s.record(ctx, by, "gateway.model.delete", alias, "")
+	return nil
+}

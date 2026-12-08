@@ -29,6 +29,7 @@ import (
 	"github.com/nitpick-oss/nitpick/internal/server/access"
 	"github.com/nitpick-oss/nitpick/internal/server/auth"
 	"github.com/nitpick-oss/nitpick/internal/server/device"
+	"github.com/nitpick-oss/nitpick/internal/server/gateway"
 	"github.com/nitpick-oss/nitpick/internal/server/settings"
 	"github.com/nitpick-oss/nitpick/internal/server/state"
 )
@@ -177,6 +178,14 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		if a == "-healthcheck" || a == "--healthcheck" {
 			return healthcheck(args, stderr)
 		}
+	}
+	if len(args) > 0 && args[0] == "gateway-keygen" {
+		return runGatewayKeygen(stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == "rotate-gateway-key" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return runRotateGatewayKey(ctx, args[1:], stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "import" {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -338,6 +347,9 @@ func assemble(ctx context.Context, o *options, log *slog.Logger) (server.Config,
 	if enabled["scim"] {
 		models = append(models, scim.Models()...)
 	}
+	if enabled["gateway"] {
+		models = append(models, gateway.Models()...)
+	}
 	if err := db.Migrate(ctx, models...); err != nil {
 		_ = db.Close()
 		return zero, nil, err
@@ -405,6 +417,14 @@ func assemble(ctx context.Context, o *options, log *slog.Logger) (server.Config,
 			continue
 		case "access":
 			// Built after the others, once every role is known.
+			continue
+		case "gateway":
+			c, err := buildGateway(ctx, cfg, db, acc, log)
+			if err != nil {
+				closeStore()
+				return zero, nil, err
+			}
+			components = append(components, c)
 			continue
 		}
 		if name != "notary" {
