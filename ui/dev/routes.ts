@@ -305,6 +305,12 @@ export function createMock(now = Date.now()) {
       const id = Number(idText)
       const b = (body ?? {}) as Record<string, unknown>
       const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null)
+      // What a model's price is and whether it can be called both follow from the model and its provider, so they
+      // are worked out again whenever either changes.
+      const priced = (m: GatewayModel) => {
+        m.effective = m.price ? { source: 'admin', card: m.price } : m.catalog ? { source: 'catalog', card: m.catalog } : { source: 'none', card: null }
+        m.callable = m.enabled && m.provider_enabled && m.effective.card !== null
+      }
 
       if (method === 'GET') {
         if (what === 'options') return ok(gatewayOptions)
@@ -350,7 +356,11 @@ export function createMock(now = Date.now()) {
             row.needs_rotation = false
           }
         }
-        for (const m of gw.models) if (m.provider_id === row.id) m.provider_enabled = row.enabled
+        for (const m of gw.models) {
+          if (m.provider_id !== row.id) continue
+          m.provider_enabled = row.enabled
+          priced(m)
+        }
         return ok(row)
       }
       if (method === 'DELETE' && what === 'providers') {
@@ -359,10 +369,6 @@ export function createMock(now = Date.now()) {
         gw.providers.splice(i, 1)
         gw.models = gw.models.filter((m) => m.provider_id !== id)
         return { status: 204, body: undefined }
-      }
-      const priced = (m: GatewayModel) => {
-        m.effective = m.price ? { source: 'admin', card: m.price } : m.catalog ? { source: 'catalog', card: m.catalog } : { source: 'none', card: null }
-        m.callable = m.enabled && m.provider_enabled && m.effective.card !== null
       }
       const cardOf = (v: unknown): { card: GatewayModel['price']; error?: string } => {
         const c = (v ?? {}) as Record<string, unknown>

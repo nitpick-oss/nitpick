@@ -662,6 +662,27 @@ describe('a refused update to the mock changes nothing, as on the server', () =>
     expect(first(mock, '/v1/gateway/admin/models', 'models')).toBe(before)
   })
 
+  it('says a provider\'s models can no longer be called when it is turned off, and can again when it is turned on', () => {
+    const mock = createMock(NOW)
+    const callable = () =>
+      (ask(mock, 'GET', '/v1/gateway/admin/models').body as { models: { provider_id: number; callable: boolean; provider_enabled: boolean }[] }).models.filter((m) => m.provider_id === 1)
+    expect(callable().length).toBeGreaterThan(0)
+    expect(callable().every((m) => m.callable && m.provider_enabled)).toBe(true)
+    ask(mock, 'PUT', '/v1/gateway/admin/providers/1', { enabled: false })
+    expect(callable().every((m) => !m.callable && !m.provider_enabled)).toBe(true)
+    ask(mock, 'PUT', '/v1/gateway/admin/providers/1', { enabled: true })
+    expect(callable().every((m) => m.callable && m.provider_enabled)).toBe(true)
+    // A model with no price is not callable, and a provider coming back does not make it so.
+    type Listed = { id: number; provider_id: number; callable: boolean; effective: { source: string } }
+    const listed = () => (ask(mock, 'GET', '/v1/gateway/admin/models').body as { models: Listed[] }).models
+    const unpriced = listed().find((m) => m.effective.source === 'none')
+    if (!unpriced) throw new Error('the sample data has no model without a price')
+    expect(unpriced.callable).toBe(false)
+    ask(mock, 'PUT', `/v1/gateway/admin/providers/${unpriced.provider_id}`, { enabled: false })
+    ask(mock, 'PUT', `/v1/gateway/admin/providers/${unpriced.provider_id}`, { enabled: true })
+    expect(listed().find((m) => m.id === unpriced.id)?.callable).toBe(false)
+  })
+
   it('still applies an update that is fine', () => {
     const mock = createMock(NOW)
     expect(ask(mock, 'PUT', '/v1/gateway/admin/providers/1', { enabled: false, api_key: 'sk-0123456789ab' }).status).toBe(200)

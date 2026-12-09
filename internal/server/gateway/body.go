@@ -370,9 +370,6 @@ func inline(raw json.RawMessage, field string) bool {
 	}
 	switch field {
 	case "url", "file_data":
-		if _, ref := obj["file_id"]; ref {
-			return false
-		}
 		return isDataURL(v)
 	case "data":
 		return base64Text.MatchString(strings.TrimSpace(v))
