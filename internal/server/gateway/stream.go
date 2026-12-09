@@ -31,7 +31,7 @@ func (c *Component) streamCall(w http.ResponseWriter, r *http.Request, cl *call,
 		openAIError(w, http.StatusInternalServerError, "server_error", "gateway_error", "the gateway could not build the request")
 		return
 	}
-	resp, err := upstreamClient(cl.route.AllowPrivate, callTimeout).Do(req)
+	resp, err := upstreamClient(cl.route.AllowPrivate).Do(req)
 	if err != nil {
 		c.store.fail("call the provider", err)
 		c.giveBack(cl)
@@ -77,6 +77,15 @@ func (c *Component) streamCall(w http.ResponseWriter, r *http.Request, cl *call,
 		if len(line) == 0 {
 			_ = rc.Flush()
 		}
+	}
+	// The scanner stops on a provider that broke its stream, and on a chunk over the line limit, as it does
+	// on a clean end, and only its error says which. A broken stream is logged and the caller is told, in
+	// the form an OpenAI-compatible client reads an error from a stream, so it does not take a short answer
+	// for a finished one. A caller that hung up cancels the request, which also ends the scan with an error:
+	// that is no fault of the provider's, and there is no one left to tell.
+	if err := sc.Err(); err != nil && r.Context().Err() == nil {
+		c.store.fail("read the provider's stream", err)
+		_, _ = w.Write([]byte("data: {\"error\":{\"message\":\"the provider's stream broke before it finished\",\"type\":\"server_error\",\"code\":\"provider_stream_error\"}}\n\n"))
 	}
 	_ = rc.Flush()
 	if seen == nil {

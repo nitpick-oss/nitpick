@@ -99,8 +99,10 @@ func (s *Store) UsageReport(ctx context.Context, from, to time.Time, subject str
 		return Report{}, fmt.Errorf("count the estimated calls: %w", err)
 	}
 	// Days are summed in Go from the rows' own timestamps, because SQL's date functions differ
-	// between Postgres and MySQL and a day here is always a UTC day.
-	var rowsByTime []struct {
+	// between Postgres and MySQL and a day here is always a UTC day. The rows are read as a stream and
+	// folded as they come, so the days always add up to the totals above, however many rows there are,
+	// and memory holds one entry for each day and not one for each call.
+	type ledgerPoint struct {
 		CreatedAt                 time.Time
 		InputTokens, OutputTokens int64
 		CostMicro                 int64
@@ -109,12 +111,18 @@ func (s *Store) UsageReport(ctx context.Context, from, to time.Time, subject str
 	if subject != "" {
 		dq = dq.Where("subject = ?", subject)
 	}
-	if err := dq.Select("created_at, input_tokens, output_tokens, cost_micro").Order("created_at").Limit(200000).Scan(&rowsByTime).Error; err != nil {
+	cursor, err := dq.Select("created_at, input_tokens, output_tokens, cost_micro").Order("created_at").Rows()
+	if err != nil {
 		return Report{}, fmt.Errorf("sum the ledger by day: %w", err)
 	}
+	defer func() { _ = cursor.Close() }()
 	byDay := map[string]*usageSum{}
 	var order []string
-	for _, r := range rowsByTime {
+	for cursor.Next() {
+		var r ledgerPoint
+		if err := s.db.WithContext(ctx).ScanRows(cursor, &r); err != nil {
+			return Report{}, fmt.Errorf("read the ledger by day: %w", err)
+		}
 		k := r.CreatedAt.UTC().Format("2006-01-02")
 		d := byDay[k]
 		if d == nil {
@@ -126,6 +134,9 @@ func (s *Store) UsageReport(ctx context.Context, from, to time.Time, subject str
 		d.InputTokens += r.InputTokens
 		d.OutputTokens += r.OutputTokens
 		d.CostMicro += r.CostMicro
+	}
+	if err := cursor.Err(); err != nil {
+		return Report{}, fmt.Errorf("read the ledger by day: %w", err)
 	}
 	days := make([]usageSum, 0, len(order))
 	for _, k := range order {

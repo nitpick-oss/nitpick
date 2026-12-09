@@ -350,7 +350,7 @@ func (c *Component) plainCall(w http.ResponseWriter, r *http.Request, cl *call, 
 		openAIError(w, http.StatusInternalServerError, "server_error", "gateway_error", "the gateway could not build the request")
 		return
 	}
-	resp, err := upstreamClient(cl.route.AllowPrivate, callTimeout).Do(req)
+	resp, err := upstreamClient(cl.route.AllowPrivate).Do(req)
 	if err != nil {
 		c.store.fail("call the provider", err)
 		c.giveBack(cl)

@@ -251,6 +251,8 @@ export type SettingRow = {
 /** A provisioned machine credential as the server lists it. It never carries the secret. */
 export type MachineToken = {
   id: number
+  /** The person the token's gateway spend is counted against: an approver, or "token:" and the name of one made by hand. */
+  owner?: string
   component: string
   name: string
   role: string

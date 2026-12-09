@@ -220,3 +220,39 @@ func TestATokenIsItsOwnOwnerUnlessASignInNamedAPerson(t *testing.T) {
 		}
 	})
 }
+
+func TestTheListingShowsWhoATokensSpendCountsAgainst(t *testing.T) {
+	databasetest.Each(t, models(), func(t *databasetest.Sub) {
+		s := tokenStore(t)
+		if _, _, err := s.CreateToken(bg, NewTokenRequest{Component: "insights", Name: "ci", Role: "write"}, "oidc:root"); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := s.CreateToken(bg, NewTokenRequest{Component: "insights", Name: "laptop", Role: "write", Owner: "oidc:ana"}, "oidc:ana"); err != nil {
+			t.Fatal(err)
+		}
+		list, err := s.Tokens(bg)
+		if err != nil || len(list) != 2 {
+			t.Fatalf("tokens = %+v %v", list, err)
+		}
+		got := map[string]string{}
+		for _, tok := range list {
+			got[tok.Name] = tok.Owner
+		}
+		if got["ci"] != "token:ci" || got["laptop"] != "oidc:ana" {
+			t.Errorf("owners = %v, want token:ci for the hand-made one and oidc:ana for the person's", got)
+		}
+		// The listing and the lookup a component makes must agree on who a token speaks for.
+		_, secret, _ := s.CreateToken(bg, NewTokenRequest{Component: "insights", Name: "third", Role: "read", Owner: "oidc:bob"}, "x")
+		found, ok, _ := s.LookupToken(bg, "insights", sumOf(secret))
+		var listed string
+		all, _ := s.Tokens(bg)
+		for _, tok := range all {
+			if tok.Name == "third" {
+				listed = tok.Owner
+			}
+		}
+		if !ok || found.Owner != listed || listed != "oidc:bob" {
+			t.Errorf("lookup says %q and the listing says %q", found.Owner, listed)
+		}
+	})
+}

@@ -542,7 +542,8 @@ role. With a gateway token, `login` also sets `server.gateway: true` in your
 configuration, unless you already wrote that key either way. Model requests then
 go through the server, which holds the provider keys and counts what each call
 costs against its spend caps. A model that names its own `api_key_env`,
-`base_url` or `credential_command` is yours and keeps using it. They appear on the server's Tokens page under the
+`api_key_keyring`, `credential_command` or `base_url`, and a model of a local provider (`ollama`,
+`llamacpp`), is yours and keeps using it. They appear on the server's Tokens page under the
 approver's name and are revoked there. They last 90 days unless the server sets
 `device.token_days`. The server must list `device` in `components`.
 
@@ -631,14 +632,14 @@ nitpick logout
 nitpick logout -url https://np.example.com -keep-config
 ```
 
-Forgets the stored sign-in for a server, and removes `server.url` if it names
-that server. The tokens themselves keep working until someone revokes them on
+Forgets the stored sign-in for a server, and removes `server.url`, and `server.gateway`
+with it, if it names that server. The tokens themselves keep working until someone revokes them on
 the server's Tokens page.
 
 | flag | meaning |
 | --- | --- |
 | `-url` | the server to sign out of (default: the one in your configuration) |
-| `-keep-config` | leave `server.url` in the user-level configuration |
+| `-keep-config` | leave `server.url` and `server.gateway` in the user-level configuration |
 
 ## `init`
 

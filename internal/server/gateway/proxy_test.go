@@ -751,7 +751,9 @@ func TestRequestsAtTheCapThroughTheGatewayNeverJointlyExceedIt(t *testing.T) {
 			}()
 		}
 		deadline := time.Now().Add(20 * time.Second)
-		for refused.Load() < 5 && time.Now().Before(deadline) {
+		// Every refusal is in, and every admitted call has reached the provider. Counting only the
+		// refusals would let the check run while an admitted call was still on its way there.
+		for (refused.Load() < 5 || g.up.count() < 3) && time.Now().Before(deadline) {
 			time.Sleep(10 * time.Millisecond)
 		}
 		if held := g.up.count(); held != 3 {
@@ -1147,6 +1149,152 @@ func TestARequestIsHeldAtTheLargestOutputLimitItNames(t *testing.T) {
 			}
 			if c.want == 200 {
 				g.rig.db.WithContext(bg).Exec("DELETE FROM gateway_ledger")
+			}
+		}
+	})
+}
+
+func TestAStreamTheProviderBreaksIsReportedAndNotTakenForAFinishedOne(t *testing.T) {
+	// One chunk longer than the relay reads in a line, which ends the scan with an error and not with an end.
+	broken := func(tb testing.TB) *upstream {
+		tb.Helper()
+		return newUpstream(tb, func(w http.ResponseWriter, _ *http.Request, _ []byte) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"he\"}}]}\n\n")
+			_, _ = fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":\"%s\"}}]}\n\n", strings.Repeat("x", maxStreamLine+1024))
+		})
+	}
+	eachGateway(t, broken, cheap, func(t *databasetest.Sub, g *gwSite) {
+		var mu sync.Mutex
+		var ops []string
+		g.rig.store.OnError = func(op string, _ error) {
+			mu.Lock()
+			ops = append(ops, op)
+			mu.Unlock()
+		}
+		code, body, _ := g.post("/v1/gateway/chat/completions", g.secret, chatBody("x", map[string]any{"stream": true, "max_tokens": 100}))
+		if code != 200 {
+			t.Fatalf("stream = %d", code)
+		}
+		mu.Lock()
+		logged := strings.Join(ops, "; ")
+		mu.Unlock()
+		if !strings.Contains(logged, "read the provider's stream") {
+			t.Errorf("the operator was not told the provider's stream broke; logged: %q", logged)
+		}
+		if !strings.Contains(body, `"he"`) || !strings.Contains(body, `"provider_stream_error"`) {
+			t.Errorf("the caller saw a broken stream with no error event (%d bytes): %.200s", len(body), body)
+		}
+		if strings.Contains(body, "[DONE]") {
+			t.Error("a broken stream was ended as if it had finished")
+		}
+		rep, _ := g.rig.store.UsageReport(bg, time.Now().Add(-time.Hour), time.Now().Add(time.Hour), "")
+		if rep.Calls != 1 || rep.Estimated != 1 {
+			t.Errorf("ledger = %+v, want one estimated call: a stream that broke may have been billed", rep)
+		}
+		if count(t, g.rig, "gateway_holds") != 0 {
+			t.Error("a broken stream left a hold")
+		}
+	})
+}
+
+func TestACleanStreamIsNotGivenAnErrorEvent(t *testing.T) {
+	chunks := []string{`{"choices":[{"delta":{"content":"ok"}}]}`}
+	usage := `{"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":10}}`
+	eachGateway(t, sseUpstream(chunks, usage), cheap, func(t *databasetest.Sub, g *gwSite) {
+		_, body, _ := g.post("/v1/gateway/chat/completions", g.secret, chatBody("x", map[string]any{"stream": true}))
+		if strings.Contains(body, "provider_stream_error") || !strings.Contains(body, "[DONE]") {
+			t.Errorf("a clean stream = %s", body)
+		}
+	})
+}
+
+func TestTheUpstreamClientsAreSharedSoConnectionsAreReusedAndKeptApart(t *testing.T) {
+	privateA, privateB := upstreamClient(true), upstreamClient(true)
+	publicA, publicB := upstreamClient(false), upstreamClient(false)
+	if privateA != privateB || publicA != publicB {
+		t.Error("each call built a new client: no connection is ever reused and idle ones pile up")
+	}
+	if privateA == publicA {
+		t.Error("the private and public clients are one: the private one has no dial check and the other must")
+	}
+	for _, allow := range []bool{true, false} {
+		c := upstreamClient(allow)
+		if c.CheckRedirect == nil {
+			t.Errorf("a client for allowPrivate=%v follows redirects", allow)
+		}
+		tr, ok := c.Transport.(*http.Transport)
+		if !ok || tr.MaxIdleConnsPerHost < 2 || tr.DialContext == nil {
+			t.Errorf("a client for allowPrivate=%v has no connection pool: %+v", allow, c.Transport)
+		}
+	}
+}
+
+func TestACallerWhoHangsUpMidStreamIsNotReportedAsAProviderFault(t *testing.T) {
+	// Each engine gets its own channels: the test runs once for each, and a channel closed by the first
+	// run cannot be closed by the second.
+	var release, started chan struct{}
+	var chanMu sync.Mutex
+	blocking := func(tb testing.TB) *upstream {
+		tb.Helper()
+		rel, st := make(chan struct{}), make(chan struct{}, 1)
+		chanMu.Lock()
+		release, started = rel, st
+		chanMu.Unlock()
+		return newUpstream(tb, func(w http.ResponseWriter, r *http.Request, _ []byte) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"he\"}}]}\n\n")
+			w.(http.Flusher).Flush()
+			select {
+			case st <- struct{}{}:
+			default:
+			}
+			select {
+			case <-rel:
+			case <-r.Context().Done():
+			case <-time.After(20 * time.Second):
+			}
+		})
+	}
+	eachGateway(t, blocking, cheap, func(t *databasetest.Sub, g *gwSite) {
+		var mu sync.Mutex
+		var ops []string
+		g.rig.store.OnError = func(op string, _ error) {
+			mu.Lock()
+			ops = append(ops, op)
+			mu.Unlock()
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		req, _ := http.NewRequestWithContext(ctx, "POST", g.ts.URL+"/v1/gateway/chat/completions", bytes.NewReader(mustJSON(chatBody("x", map[string]any{"stream": true, "max_tokens": 100}))))
+		req.Header.Set("Authorization", "Bearer "+g.secret)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := g.anon.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		buf := make([]byte, 64)
+		if _, err := resp.Body.Read(buf); err != nil {
+			t.Fatalf("no first chunk: %v", err)
+		}
+		chanMu.Lock()
+		st, rel := started, release
+		chanMu.Unlock()
+		<-st
+		cancel() // the caller hangs up while the gateway is waiting on the provider
+		_ = resp.Body.Close()
+		deadline := time.Now().Add(15 * time.Second)
+		for count(t, g.rig, "gateway_ledger") == 0 && time.Now().Before(deadline) {
+			time.Sleep(20 * time.Millisecond)
+		}
+		close(rel)
+		if count(t, g.rig, "gateway_ledger") != 1 || count(t, g.rig, "gateway_holds") != 0 {
+			t.Fatalf("the call was not settled after the caller left: %d ledger rows, %d holds", count(t, g.rig, "gateway_ledger"), count(t, g.rig, "gateway_holds"))
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		for _, op := range ops {
+			if strings.Contains(op, "provider's stream") {
+				t.Errorf("a caller who hung up was logged as a broken provider stream: %v", ops)
 			}
 		}
 	})

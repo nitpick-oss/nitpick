@@ -29,6 +29,19 @@ describe('the tokens page', () => {
     expect(within(rows[2]).getByText('zz99')).toBeInTheDocument()
   })
 
+  it('says whose spend a token counts against when that is a person and not the token itself', async () => {
+    stubFetch({
+      'GET /v1/admin/tokens': () => json({ tokens: [token({ id: 1, name: 'laptop', owner: 'oidc:ana' }), token({ id: 2, name: 'ci', owner: 'token:ci' }), token({ id: 3, name: 'old' })] }),
+      'GET /v1/admin/options': () => json(options),
+    })
+    render(<AdminTokens />)
+    await screen.findByText('laptop')
+    const rows = screen.getAllByRole('row')
+    expect(within(rows[1]).getByText('spends as oidc:ana')).toBeInTheDocument()
+    expect(within(rows[2]).queryByText(/spends as/)).not.toBeInTheDocument()
+    expect(within(rows[3]).queryByText(/spends as/)).not.toBeInTheDocument()
+  })
+
   // The server lists every token, so the page slices them. Twenty are shown, and the other
   // three must be one press away from either end of the table.
   it('pages the tokens, with the same pager above the table and below it', async () => {

@@ -182,12 +182,25 @@ func TestGatewayStatusShowsEachCapWhatIsLeftAndTheModelsAndSendsOnlyTheGatewayTo
 	}
 }
 
-func TestGatewayStatusSaysWhenNoCapAppliesAndWhenNotSignedInOrExpiredOrWithoutAGatewayToken(t *testing.T) {
+func TestGatewayStatusSaysNoCapAppliesWhenTheServerReportsNone(t *testing.T) {
+	env, out := gatewayRig(t, "https://np.example.com", "npt_gw")
+	env.http = &http.Client{Transport: fixed(`{"person":"oidc:ana","budgets":[],"data":[]}`)}
+	if err := env.status(context.Background(), []string{"-url", "https://np.example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"oidc:ana", "No spend cap applies to you.", "0 model(s) may be called"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("status lacks %q:\n%s", want, out.String())
+		}
+	}
+	if strings.Contains(out.String(), "spent") || strings.Contains(out.String(), "left") {
+		t.Errorf("a person with no cap was shown a spend line:\n%s", out.String())
+	}
+}
+
+func TestGatewayStatusSaysWhenNotSignedInOrExpiredOrWithoutAGatewayToken(t *testing.T) {
 	var hits []string
 	srv := fakeServer(t, &hits)
-	env, out := gatewayRig(t, srv.URL, "npt_gw")
-	env.http = &http.Client{Transport: rewriteTo(srv.URL, `{"person":"oidc:ana","budgets":[]}`)}
-	_ = out
 	for name, c := range map[string]struct {
 		rig  func() *gatewayEnv
 		want string
@@ -224,8 +237,6 @@ type fixed string
 func (f fixed) RoundTrip(*http.Request) (*http.Response, error) {
 	return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(string(f)))}, nil
 }
-
-func rewriteTo(_ string, body string) http.RoundTripper { return fixed(body) }
 
 func TestGatewayRequestAsksAndReportsTheServersRefusalInItsOwnWords(t *testing.T) {
 	var hits []string

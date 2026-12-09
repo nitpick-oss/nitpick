@@ -665,3 +665,93 @@ func TestAnotherPersonsLapsedHoldDoesNotCountAgainstTheServerCap(t *testing.T) {
 		}
 	})
 }
+
+func TestADefaultBudgetShowsTheMostOnePersonHasUsedAndNotTheServersTotal(t *testing.T) {
+	eachRig(t, func(t *databasetest.Sub, r *rig) {
+		setBudget(t, r, ScopeDefault, "", WindowDay, 10)
+		setBudget(t, r, ScopeServer, "", WindowDay, 100)
+		// carol's spend is the largest of the three, and is moved out of the window below, so counting it would
+		// raise the figure the default budget shows.
+		for who, cost := range map[string]Money{"ana": 3 * usd, "bob": 5 * usd, "carol": 9 * usd} {
+			h, _ := reserve(t, r, who, cost)
+			settle(t, r, h, who, cost)
+		}
+		reserve(t, r, "ana", 2*usd) // a hold that is the most any one person holds
+		reserve(t, r, "bob", 1*usd)
+		// Spend before the window began is not counted.
+		start, _, _ := WindowDay.Bounds(time.Now())
+		if err := r.db.WithContext(bg).Table("gateway_ledger").Where("subject = ?", "carol").Update("created_at", start.Add(-time.Second)).Error; err != nil {
+			t.Fatal(err)
+		}
+		bs, err := r.store.Budgets(bg)
+		if err != nil || len(bs) != 2 {
+			t.Fatalf("budgets = %+v %v", bs, err)
+		}
+		byScope := map[string]Budget{}
+		for _, b := range bs {
+			byScope[b.Scope] = b
+		}
+		def, server := byScope[ScopeDefault], byScope[ScopeServer]
+		if def.SpentUSD != 5 || def.HeldUSD != 2 {
+			t.Errorf("default budget = spent %v held %v, want the most one person used (bob's $5) and held (ana's $2), and not the $8 everyone spent", def.SpentUSD, def.HeldUSD)
+		}
+		if server.SpentUSD != 8 || server.HeldUSD != 3 {
+			t.Errorf("server budget = spent %v held %v, want everyone's $8 and $3", server.SpentUSD, server.HeldUSD)
+		}
+	})
+}
+
+func TestADefaultBudgetOfAQuietPeriodShowsZeroNotAnError(t *testing.T) {
+	eachRig(t, func(t *databasetest.Sub, r *rig) {
+		setBudget(t, r, ScopeDefault, "", WindowDay, 10)
+		bs, err := r.store.Budgets(bg)
+		if err != nil || len(bs) != 1 || bs[0].SpentUSD != 0 || bs[0].HeldUSD != 0 {
+			t.Errorf("budgets = %+v %v, want one with nothing spent", bs, err)
+		}
+	})
+}
+
+func TestTheByDayReportAddsUpToTheTotalsWhateverTheNumberOfCalls(t *testing.T) {
+	if testing.Short() {
+		t.Skip("writes a ledger of more than 200000 rows")
+	}
+	eachRig(t, func(t *databasetest.Sub, r *rig) {
+		// More rows than the cap this report once had, over three days, so a cap on the day sums cannot
+		// hide behind a small ledger. Each row costs one millionth of a dollar.
+		const rows = 200_010
+		now := time.Now().UTC()
+		batch := make([]ledgerRow, 0, 5000)
+		flush := func() {
+			if len(batch) == 0 {
+				return
+			}
+			if err := r.db.WithContext(bg).Create(&batch).Error; err != nil {
+				t.Fatal(err)
+			}
+			batch = batch[:0]
+		}
+		for i := 0; i < rows; i++ {
+			batch = append(batch, ledgerRow{CreatedAt: now.Add(-time.Duration(i%3) * 24 * time.Hour).Add(-time.Duration(i%1000) * time.Millisecond), Subject: "ana", Provider: "p", Model: "m", InputTokens: 1, OutputTokens: 1, CostMicro: 1, PriceSource: SourceCatalog, Outcome: OutcomeOK})
+			if len(batch) == cap(batch) {
+				flush()
+			}
+		}
+		flush()
+		rep, err := r.store.UsageReport(bg, now.Add(-5*24*time.Hour), now.Add(time.Hour), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var calls int64
+		var cost float64
+		for _, d := range rep.Days {
+			calls += d.Calls
+			cost += d.CostUSD
+		}
+		if rep.Calls != rows || calls != rows || len(rep.Days) != 3 {
+			t.Errorf("calls: total %d, days add up to %d over %d days, want all %d over 3: the breakdown dropped rows", rep.Calls, calls, len(rep.Days), rows)
+		}
+		if want := float64(rows) / 1e6; cost < want-1e-9 || cost > want+1e-9 {
+			t.Errorf("cost: days add up to %v, want %v", cost, want)
+		}
+	})
+}

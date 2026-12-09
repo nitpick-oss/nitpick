@@ -53,7 +53,10 @@ func (tokenRow) TableName() string { return "machine_tokens" }
 // Token is a provisioned credential as the admin API lists it. It never carries the
 // secret or its hash: the secret is shown once, when the token is made.
 type Token struct {
-	ID         uint       `json:"id"`
+	ID uint `json:"id"`
+	// Owner is the person the token's gateway spend is counted against: whoever approved a device
+	// sign-in, or for a token made by hand, the token itself ("token:" and its name).
+	Owner      string     `json:"owner"`
 	Component  string     `json:"component"`
 	Name       string     `json:"name"`
 	Role       string     `json:"role"`
@@ -65,7 +68,16 @@ type Token struct {
 }
 
 func tokenOf(r tokenRow) Token {
-	return Token{ID: r.ID, Component: r.Component, Name: r.Name, Role: r.Role, Hint: r.Hint, CreatedBy: r.CreatedBy, CreatedAt: r.CreatedAt, ExpiresAt: r.ExpiresAt, LastUsedAt: r.LastUsedAt}
+	return Token{ID: r.ID, Owner: ownerOf(r), Component: r.Component, Name: r.Name, Role: r.Role, Hint: r.Hint, CreatedBy: r.CreatedBy, CreatedAt: r.CreatedAt, ExpiresAt: r.ExpiresAt, LastUsedAt: r.LastUsedAt}
+}
+
+// ownerOf is who a token speaks for. It is the same answer LookupToken gives a component, so the
+// listing shows what a spend cap counts.
+func ownerOf(r tokenRow) string {
+	if r.Owner != "" {
+		return r.Owner
+	}
+	return "token:" + r.Name
 }
 
 // ErrInvalidToken wraps every refusal of a token's content.
@@ -240,11 +252,7 @@ func (s *Store) LookupToken(ctx context.Context, component string, sum [32]byte)
 		return server.MachineToken{}, false, fmt.Errorf("look up the token: %w", err)
 	}
 	s.touch(ctx, row, now)
-	owner := row.Owner
-	if owner == "" {
-		owner = "token:" + row.Name
-	}
-	return server.MachineToken{Name: row.Name, Role: row.Role, ID: row.ID, Owner: owner}, true, nil
+	return server.MachineToken{Name: row.Name, Role: row.Role, ID: row.ID, Owner: ownerOf(row)}, true, nil
 }
 
 // touch records that a token was used, at most once a minute. A failure is reported and

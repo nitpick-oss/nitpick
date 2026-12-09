@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"strings"
 
@@ -53,11 +54,17 @@ func GatewayAlias(provider, model string) string {
 	return provider + ":" + model
 }
 
+// localProviders reach a model server on the person's own machine by design, with no credential and no
+// address written down. The gateway's server cannot reach that machine, and the model costs nothing a
+// call, so a spec naming one is the person's own arrangement as much as one that names a key.
+var localProviders = map[string]bool{"ollama": true, "llamacpp": true}
+
 // carriesOwnCredential reports whether a spec names where its key comes from or where its
 // requests go. Such a spec is the person's own arrangement, and the gateway does not take it over.
 func carriesOwnCredential(spec config.ModelSpec) bool {
 	return strings.TrimSpace(spec.APIKeyEnv) != "" || strings.TrimSpace(spec.APIKeyKeyring) != "" ||
-		len(spec.CredentialCommand) > 0 || strings.TrimSpace(spec.BaseURL) != ""
+		len(spec.CredentialCommand) > 0 || strings.TrimSpace(spec.BaseURL) != "" ||
+		localProviders[strings.ToLower(strings.TrimSpace(spec.Provider))]
 }
 
 // ErrNoGateway is returned for the nitpick provider when no sign-in carries the gateway.
@@ -91,7 +98,7 @@ func gatewayConfig(spec config.ModelSpec, r GatewayRoute) llms.Config {
 		// The address is the one the person signed in to, set in their own configuration and
 		// pruned from a repository's. A server on a private network is a normal place for it.
 		AllowPrivateIPs: true,
-		AllowHTTP:       strings.HasPrefix(r.Server, "http://"),
+		AllowHTTP:       plainHTTPToLoopback(r.Server),
 	}
 }
 
@@ -138,4 +145,20 @@ func AsBudgetRefusal(err error) (*BudgetRefusal, bool) {
 		return nil, false
 	}
 	return &BudgetRefusal{Message: api.Message}, true
+}
+
+// plainHTTPToLoopback is true only for an http address on this machine. A sign-in token travels with every
+// request, so plain http is allowed no further than the configuration allows it: server.url refuses it for
+// any host that is not loopback, and this holds the same line if a value reaches here some other way.
+func plainHTTPToLoopback(server string) bool {
+	u, err := url.Parse(server)
+	if err != nil || u.Scheme != "http" {
+		return false
+	}
+	host := u.Hostname()
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }

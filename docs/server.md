@@ -746,7 +746,9 @@ alias `openrouter:anthropic/claude-sonnet-4`, and an administrator who registere
 change to anyone's file. A model can also be written as `provider: nitpick` with the alias as `model`.
 
 - A model that names its own `api_key_env`, `api_key_keyring`, `credential_command` or `base_url` is
-  the person's own arrangement and is not taken over.
+  the person's own arrangement and is not taken over. Nor is a model of a local provider (`ollama`,
+  `llamacpp`): the server cannot reach the person's machine. To send one through the gateway, write
+  `provider: nitpick` and the alias as the `model`.
 - The token is sent to the one address the person signed in to. A key for a provider is never sent to
   the server.
 - `server.gateway` is read from the person's own file and never from a repository's. It is not read on

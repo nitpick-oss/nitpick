@@ -69,6 +69,7 @@ export default function AdminTokens() {
       cell: (t) => (
         <div className="text-xs">
           <div className="break-all">{t.created_by || 'the server'}</div>
+          {t.owner && t.owner !== `token:${t.name}` && <div className="text-muted-foreground break-all">spends as {t.owner}</div>}
           <When at={t.created_at} />
         </div>
       ),

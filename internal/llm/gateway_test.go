@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -202,8 +203,8 @@ func TestABudgetRefusalIsNotRetriedAndIsClassifiedWithTheServersOwnWords(t *test
 	if !ok || refusal.Message != words {
 		t.Fatalf("AsBudgetRefusal = %+v %v, want the server's words", refusal, ok)
 	}
-	if refusal.Error() == "" || !errors.Is(error(refusal), error(refusal)) {
-		t.Error("the refusal has no text")
+	if !strings.Contains(refusal.Error(), words) {
+		t.Errorf("the refusal's text %q does not carry the server's words", refusal.Error())
 	}
 }
 
@@ -298,5 +299,52 @@ func TestARefusalAlreadyClassifiedIsStillOneAndWrappingDoesNotHideIt(t *testing.
 	// A typed nil is no refusal, and a caller reads the message of whatever it is given.
 	if got, ok := AsBudgetRefusal((*BudgetRefusal)(nil)); ok || got != nil {
 		t.Errorf("a typed nil was taken for a refusal: %v %v", got, ok)
+	}
+}
+
+func TestAModelOfALocalProviderIsNotTakenOverByTheGateway(t *testing.T) {
+	g := newFakeGateway(t, okAnswer)
+	ctx := WithGateway(t.Context(), routeTo(g, "npt_x"))
+	for _, provider := range []string{"ollama", "llamacpp", "Ollama", " llamacpp "} {
+		spec := config.ModelSpec{Provider: provider, Model: "llama3"}
+		if !carriesOwnCredential(spec) {
+			t.Errorf("%q was not taken for the person's own arrangement", provider)
+		}
+		if _, routed, err := routeFor(ctx, spec); routed || err != nil {
+			t.Errorf("%q was routed through the gateway (routed=%v err=%v): the server cannot reach this machine", provider, routed, err)
+		}
+	}
+	// A hosted provider is, and so is the nitpick provider naming an alias for a local model.
+	if _, routed, _ := routeFor(ctx, config.ModelSpec{Provider: "openai", Model: "m"}); !routed {
+		t.Error("a hosted provider was not routed")
+	}
+	if _, routed, _ := routeFor(ctx, config.ModelSpec{Provider: "nitpick", Model: "ollama:llama3"}); !routed {
+		t.Error("the nitpick provider was not routed")
+	}
+}
+
+func TestPlainHTTPIsAllowedOnlyToThisMachine(t *testing.T) {
+	for server, want := range map[string]bool{
+		"http://127.0.0.1:8484":        true,
+		"http://localhost:8484":        true,
+		"http://LOCALHOST":             true,
+		"http://[::1]:8484":            true,
+		"http://np.example.com":        false,
+		"http://10.0.0.5":              false,
+		"http://127.0.0.1.example.com": false,
+		"http://localhost.example.com": false,
+		"https://127.0.0.1:8484":       false,
+		"https://np.example.com":       false,
+		"":                             false,
+		"not a url":                    false,
+		"ftp://127.0.0.1":              false,
+	} {
+		if got := plainHTTPToLoopback(server); got != want {
+			t.Errorf("plainHTTPToLoopback(%q) = %v, want %v", server, got, want)
+		}
+		cfg := gatewayConfig(config.ModelSpec{Provider: "openai", Model: "m"}, GatewayRoute{Server: server, Token: "t"})
+		if cfg.AllowHTTP != want {
+			t.Errorf("AllowHTTP for %q = %v, want %v", server, cfg.AllowHTTP, want)
+		}
 	}
 }

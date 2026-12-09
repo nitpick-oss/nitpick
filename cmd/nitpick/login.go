@@ -283,7 +283,7 @@ func (e *loginEnv) logout(args []string) error {
 	fs := loginFlags("logout", os.Stderr)
 	var (
 		address    = fs.String("url", "", "the server to sign out of (default: the one in your configuration)")
-		keepConfig = fs.Bool("keep-config", false, "leave server.url in the user-level configuration")
+		keepConfig = fs.Bool("keep-config", false, "leave server.url and server.gateway in the user-level configuration")
 	)
 	if err := fs.Parse(args); err != nil {
 		return err

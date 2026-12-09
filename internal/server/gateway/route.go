@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -169,11 +170,27 @@ func (s *Store) Standings(ctx context.Context, subject string) ([]Standing, erro
 	return out, nil
 }
 
-// upstreamClient makes the calls the gateway forwards. It never follows a redirect, because a
-// redirect would carry the provider's key to a host the administrator did not choose, and it
-// refuses to connect to a private address unless the provider is marked private, so a name that
-// resolved to a public address when it was registered cannot later be turned on the network inside.
-func upstreamClient(allowPrivate bool, timeout time.Duration) *http.Client {
+// upstreamClients are the two clients the gateway forwards calls with, built once and shared. A client
+// per call would open a new connection and pay a new TLS handshake for every model call, and would leave
+// each call's idle connections open until they time out. One per kind of provider keeps them in a pool.
+var upstreamClients = [2]func() *http.Client{
+	sync.OnceValue(func() *http.Client { return newUpstreamClient(false, callTimeout) }),
+	sync.OnceValue(func() *http.Client { return newUpstreamClient(true, callTimeout) }),
+}
+
+// upstreamClient is the shared client for a provider that is, or is not, marked private.
+func upstreamClient(allowPrivate bool) *http.Client {
+	if allowPrivate {
+		return upstreamClients[1]()
+	}
+	return upstreamClients[0]()
+}
+
+// newUpstreamClient makes the client a call is forwarded with. It never follows a redirect, because a
+// redirect would carry the provider's key to a host the administrator did not choose, and it refuses to
+// connect to a private address unless the provider is marked private, so a name that resolved to a public
+// address when it was registered cannot later be turned on the network inside.
+func newUpstreamClient(allowPrivate bool, timeout time.Duration) *http.Client {
 	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
 	if !allowPrivate {
 		dialer.Control = func(_, address string, _ syscall.RawConn) error {
@@ -191,8 +208,9 @@ func upstreamClient(allowPrivate bool, timeout time.Duration) *http.Client {
 		DialContext:           dialer.DialContext,
 		TLSHandshakeTimeout:   10 * time.Second,
 		ResponseHeaderTimeout: timeout,
-		MaxIdleConns:          20,
-		IdleConnTimeout:       60 * time.Second,
+		MaxIdleConns:          100,
+		MaxIdleConnsPerHost:   16,
+		IdleConnTimeout:       90 * time.Second,
 	}
 	return &http.Client{
 		Transport:     tr,
