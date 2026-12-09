@@ -229,7 +229,7 @@ export const gatewayOptions: GatewayOptions = {
     { kind: 'custom', suggested_base_url: '', catalog: false, local: false },
   ],
   catalog_version: 'v6.16.1',
-  current_key: '4f1c9a07e2b35d68',
+  current_key: 'aaaa0000bbbb1111',
 }
 
 /** The gateway's sample data, from the clock when the mock starts. */
@@ -237,7 +237,7 @@ export function buildGateway(now: number) {
   const ago = (ms: number) => new Date(now - ms).toISOString()
   const ahead = (ms: number) => new Date(now + ms).toISOString()
   const providers: GatewayProvider[] = [
-    { id: 1, name: 'openai', kind: 'openai', base_url: 'https://api.openai.com/v1', enabled: true, allow_private: false, key_set: true, key_hint: '7f3a', sealed_under: '4f1c9a07e2b35d68', needs_rotation: false, models: 2, created_by: 'github:jdziat', created_at: ago(30 * DAY), updated_at: ago(2 * DAY) },
+    { id: 1, name: 'openai', kind: 'openai', base_url: 'https://api.openai.com/v1', enabled: true, allow_private: false, key_set: true, key_hint: '7f3a', sealed_under: 'aaaa0000bbbb1111', needs_rotation: false, models: 2, created_by: 'github:jdziat', created_at: ago(30 * DAY), updated_at: ago(2 * DAY) },
     { id: 2, name: 'openrouter', kind: 'openrouter', base_url: 'https://openrouter.ai/api/v1', enabled: true, allow_private: false, key_set: true, key_hint: 'c0de', sealed_under: '91ab22c0e17d4f03', needs_rotation: true, models: 2, created_by: 'github:jdziat', created_at: ago(20 * DAY), updated_at: ago(20 * DAY) },
     { id: 3, name: 'local', kind: 'ollama', base_url: 'http://10.0.4.7:11434/v1', enabled: false, allow_private: true, key_set: false, key_hint: '', sealed_under: '', needs_rotation: false, models: 1, created_by: 'github:jdziat', created_at: ago(3 * DAY), updated_at: ago(3 * DAY) },
   ]

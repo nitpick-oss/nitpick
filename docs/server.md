@@ -632,6 +632,20 @@ The limit can be raised three ways, each in the audit trail:
    what was asked for, or denies (`/v1/gateway/admin/requests`). A request is decided once, and a
    person may have five waiting.
 
+A request is refused before it is sent when it carries an option whose cost the gateway cannot bound:
+`models` (routing across several models), `plugins`, or `web_search_options`. A request for several
+answers (`n`, or `best_of`) is held at the price of all of them, and a cost a provider reports as zero
+beside tokens it counted is charged at the card, since a call is not free because its provider says so.
+
+Who a cap counts is worth knowing:
+
+- A person's cap is held by whoever approved their `nitpick login`. A person who approves a sign-in for
+  another machine or another person funds that sign-in's model spend from their own cap.
+- A token made by hand on the Tokens page is its own person, named `token:` and the token's name. An
+  administrator can make several, each with the default cap. The server's own cap still binds them all.
+- A person budget matches the name exactly, such as `oidc:ana`. A misspelled name leaves the person on the
+  default budget, or on none. The Usage page lists the names that have spent.
+
 The ledger holds one row per call: who, which model, token counts, cost, where the price came from.
 It holds no prompt and no answer. `GET /v1/gateway/admin/usage` sums it by person, model and day.
 
@@ -668,6 +682,17 @@ and a provider's rate limit or fault keeps its own status so that the client ret
 message about the request itself, such as a prompt over the model's limit, is passed on, shortened. A
 call the provider refused costs nothing and writes no ledger row. A call that reports no usage, or a
 stream that ends without it, is charged its reservation and the row is marked `estimated`.
+
+### Turning it off
+
+Taking `gateway` out of `components` stops the routes. Its tables stay, so turning it back on loses
+nothing, and no new gateway token is made at sign-in. A person whose configuration still says
+`server.gateway: true` then has reviews that stop and say what to run, since a review does not fall back
+to their own keys. They set `server.gateway: false` to use those keys, or sign in again once it is on.
+
+A reservation that is never answered, because the server stopped mid-call, stops counting after ten minutes
+and leaves no record. A call that outlives its reservation is still recorded. Watch the share of calls
+whose outcome is `estimated` on the Usage page: it is the calls a provider gave no usage for.
 
 ### The pages in the hub
 

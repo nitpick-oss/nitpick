@@ -103,10 +103,35 @@ func TestACallCostsItsTokensTimesTheRateRoundedUp(t *testing.T) {
 func TestAnEstimateCountsEveryByteAsAnInputTokenAndTheWholeAnswerCeiling(t *testing.T) {
 	card := Card{Input: 3, Output: 15, CacheWrite: 3.75}
 	// 1000 bytes at the dearer of the input and cache-write rates, plus 200 output tokens.
-	if got := card.Estimate(1000, 200); got != Money(1000*3.75+200*15) {
+	if got := card.Estimate(1000, 200, 1); got != Money(1000*3.75+200*15) {
 		t.Errorf("estimate = %d", got)
 	}
-	if got := (Card{Input: 3, Output: 15}).Estimate(0, 0); got != 0 {
+	if got := (Card{Input: 3, Output: 15}).Estimate(0, 0, 1); got != 0 {
 		t.Errorf("an empty request estimated %d", got)
+	}
+}
+
+func TestAnEstimateCountsTheOutputOnceForEveryAnswerAskedForAndNeverOverflows(t *testing.T) {
+	card := Card{Input: 0, Output: 1000}
+	one := card.Estimate(0, 50, 1)
+	if got := card.Estimate(0, 50, 4); got != 4*one {
+		t.Errorf("four answers = %d, want four times %d", got, one)
+	}
+	if got := card.Estimate(0, 50, 0); got != one {
+		t.Errorf("no answers = %d, want it read as one: %d", got, one)
+	}
+	// The input is read once whatever the number of answers.
+	priced := Card{Input: 2, Output: 0}
+	if a, b := priced.Estimate(1000, 0, 1), priced.Estimate(1000, 0, 9); a != b || a != 2000 {
+		t.Errorf("input = %d and %d, want 2000 for both", a, b)
+	}
+	for name, got := range map[string]Money{
+		"a huge count":   card.Estimate(0, 1000, math.MaxInt),
+		"a huge ceiling": card.Estimate(0, math.MaxInt, math.MaxInt),
+		"both":           (Card{Input: 1e12, Output: 1e12}).Estimate(math.MaxInt, math.MaxInt, math.MaxInt),
+	} {
+		if got != MaxMoney {
+			t.Errorf("%s = %d, want it held at MaxMoney (%d) so a cap refuses it and nothing wraps negative", name, got, MaxMoney)
+		}
 	}
 }

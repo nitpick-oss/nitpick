@@ -53,12 +53,21 @@ func (c Card) Cost(u Usage) Money {
 }
 
 // Estimate is the most a request can cost: every byte of it counted as an input token, which
-// is more than any tokenizer produces, plus the largest answer the model may give. A request
-// near a cap can therefore be refused when it would have fitted. That is the price of a cap
-// that holds when requests run at once.
-func (c Card) Estimate(inputBytes, maxOutput int) Money {
+// is more than any tokenizer produces, plus the largest answer the model may give, once for each
+// answer the request asks for. A request near a cap can therefore be refused when it would have
+// fitted. That is the price of a cap that holds when requests run at once. The figure never passes
+// MaxMoney, so a request that asks for an absurd number of answers is refused by the cap and does
+// not overflow.
+func (c Card) Estimate(inputBytes, maxOutput, answers int) Money {
+	if answers < 1 {
+		answers = 1
+	}
 	rate := math.Max(c.Input, c.CacheWrite)
-	return Money(math.Ceil(float64(inputBytes)*rate + float64(maxOutput)*c.Output))
+	v := math.Ceil(float64(inputBytes)*rate + float64(maxOutput)*float64(answers)*c.Output)
+	if !finite(v) || v > float64(MaxMoney) {
+		return MaxMoney
+	}
+	return Money(v)
 }
 
 // Scopes a budget may have.

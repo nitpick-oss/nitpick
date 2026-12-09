@@ -155,6 +155,13 @@ func (c *Component) forward(w http.ResponseWriter, r *http.Request, kind string)
 		openAIError(w, http.StatusBadRequest, "invalid_request_error", "no_model", "the request names no model")
 		return
 	}
+	if kind == "chat" {
+		if k := unboundedOption(fields); k != "" {
+			openAIError(w, http.StatusBadRequest, "invalid_request_error", "unpriceable_option",
+				"the option "+quote(k)+" can cost more than the gateway can bound, so it is not sent through it")
+			return
+		}
+	}
 	route, err := c.store.Resolve(r.Context(), alias)
 	switch {
 	case errors.Is(err, ErrNoSuchModel):
@@ -203,6 +210,23 @@ func (c *Component) forward(w http.ResponseWriter, r *http.Request, kind string)
 	c.plainCall(w, r, cl, key)
 }
 
+// unboundedOptions are request fields that make the provider do more than one answer's worth of work
+// at a price the request does not state: routing across several models, plugins such as web search,
+// and the web-search tool's per-call fee. A reservation made for one answer cannot cover them, so a
+// request that carries one is refused and not sent.
+var unboundedOptions = []string{"models", "plugins", "web_search_options"}
+
+// unboundedOption names the first such field a body carries with a value, or "" when it carries none.
+// A field set to null asks for nothing and is let through.
+func unboundedOption(fields map[string]json.RawMessage) string {
+	for _, k := range unboundedOptions {
+		if raw, ok := fields[k]; ok && string(bytes.TrimSpace(raw)) != "null" {
+			return k
+		}
+	}
+	return ""
+}
+
 func quote(s string) string {
 	if len(s) > 80 {
 		s = s[:80]
@@ -213,7 +237,7 @@ func quote(s string) string {
 // estimate is the most the call can cost, for the reservation.
 func (c *Component) estimate(cl *call) Money {
 	if cl.kind == "embeddings" {
-		return cl.route.Price.Estimate(len(cl.raw), 0)
+		return cl.route.Price.Estimate(len(cl.raw), 0, 1)
 	}
 	out := DefaultOutputCeiling
 	if cl.route.MaxOutputTokens > 0 {
@@ -226,7 +250,22 @@ func (c *Component) estimate(cl *call) Money {
 			break
 		}
 	}
-	return cl.route.Price.Estimate(len(cl.raw), out)
+	// n answers are billed as n answers. The input is counted once, and the output once for each.
+	return cl.route.Price.Estimate(len(cl.raw), out, completions(cl.body))
+}
+
+// completions is how many answers a request asks the provider for: its n, or best_of when that is
+// more, and at least one. A field that is not a whole number counts as one, which the provider will
+// refuse or ignore, and nothing is billed for what it refuses.
+func completions(body map[string]json.RawMessage) int {
+	most := 1
+	for _, k := range []string{"n", "best_of"} {
+		var n int
+		if raw, ok := body[k]; ok && json.Unmarshal(raw, &n) == nil && n > most {
+			most = n
+		}
+	}
+	return most
 }
 
 // refuseBudget answers a request that did not fit. The status is not one the SDK retries.
@@ -335,6 +374,10 @@ func (c *Component) plainCall(w http.ResponseWriter, r *http.Request, cl *call, 
 	c.settle(cl, u, cost, source, outcome)
 
 	answer = withCost(answer, cost)
+	// The server's write timeout runs from when the request was read, and a slow answer has used it
+	// up. The call was made and charged, so the answer is written under a fresh one: dropping it
+	// would charge the person and make the SDK send the request again.
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(streamIdle))
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Nitpick-Cost-USD", fmt.Sprintf("%.6f", cost.Dollars()))
@@ -353,7 +396,10 @@ func (c *Component) priced(cl *call, ub *usageBody) (Usage, Money, string, strin
 	if cl.kind == "embeddings" {
 		u = Usage{Input: ub.PromptTokens}
 	}
-	if m, ok := reportedCost(*ub); ok {
+	// A reported cost of zero beside tokens that were used is a provider that does not bill the
+	// gateway's account for them (a free tier, a key of the caller's own) or one that is wrong. The
+	// caps count what a call is worth, so it falls to the card.
+	if m, ok := reportedCost(*ub); ok && m > 0 {
 		return u, m, SourceReported, OutcomeOK
 	}
 	if ub.PromptTokens == 0 && ub.CompletionTokens == 0 {

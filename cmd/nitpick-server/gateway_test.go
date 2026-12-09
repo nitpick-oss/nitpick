@@ -111,7 +111,7 @@ func seedProvider(t *testing.T, dbURL string, sealer *seal.Sealer, name string) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.CreateProvider(ctx, gateway.NewProvider{Name: name, Kind: gateway.KindOpenAI, BaseURL: gateway.SuggestedBaseURL(gateway.KindOpenAI), APIKey: "sk-live-0123456789abcdef-" + name}, "test"); err != nil {
+	if _, err := st.CreateProvider(ctx, gateway.NewProvider{Name: name, Kind: gateway.KindOpenAI, BaseURL: gateway.SuggestedBaseURL(gateway.KindOpenAI), APIKey: "not-a-real-key-" + name}, "test"); err != nil {
 		t.Fatal(err)
 	}
 }

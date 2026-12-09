@@ -76,14 +76,14 @@ describe('the providers page', () => {
     const key = screen.getByLabelText('API key')
     expect(key).toHaveAttribute('type', 'password')
     expect(screen.getByRole('button', { name: 'Add the provider' })).toBeDisabled()
-    await user.type(key, 'sk-live-0123456789abcdef')
+    await user.type(key, 'fake-key-for-the-test')
     await user.click(screen.getByRole('button', { name: 'Add the provider' }))
     await waitFor(() => expect(net.of('POST', '/v1/gateway/admin/providers')).toHaveLength(1))
     const sent = net.of('POST', '/v1/gateway/admin/providers')[0]
-    expect(sent.body).toEqual({ name: 'openai', kind: 'openai', base_url: 'https://api.openai.com/v1', api_key: 'sk-live-0123456789abcdef', allow_private: false })
+    expect(sent.body).toEqual({ name: 'openai', kind: 'openai', base_url: 'https://api.openai.com/v1', api_key: 'fake-key-for-the-test', allow_private: false })
     expect(sent.headers['X-CSRF-Token']).toBe('tok-7')
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
-    expect(document.body.textContent).not.toContain('sk-live-0123456789abcdef')
+    expect(document.body.textContent).not.toContain('fake-key-for-the-test')
   })
 
   it('does not replace an address the person typed with the suggestion, and a local kind needs no key', async () => {
@@ -120,7 +120,7 @@ describe('the providers page', () => {
     await user.click(await screen.findByRole('option', { name: 'openai' }))
     await user.clear(screen.getByLabelText('Address'))
     await user.type(screen.getByLabelText('Address'), 'http://nope')
-    await user.type(screen.getByLabelText('API key'), 'sk-live-0123456789abcdef')
+    await user.type(screen.getByLabelText('API key'), 'fake-key-for-the-test')
     await user.click(screen.getByRole('button', { name: 'Add the provider' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('must be an https address')
     expect(screen.getByRole('dialog')).toBeInTheDocument()

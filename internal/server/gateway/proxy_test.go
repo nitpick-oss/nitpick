@@ -958,3 +958,109 @@ func TestTheStandingShowsADefaultBudgetAndAnOwnBudgetReplacesItForItsWindow(t *t
 		}
 	})
 }
+
+func TestARequestThatAsksForSeveralAnswersIsHeldAtSeveralAnswers(t *testing.T) {
+	eachGateway(t, answers(10, 10, ""), &Card{Input: 0, Output: 1000}, func(t *databasetest.Sub, g *gwSite) {
+		// One answer of 50 tokens at $1000 per million is $0.05, and the cap is $0.10.
+		setBudget(t, g.rig, ScopePerson, "oidc:ana", WindowDay, 0.10)
+		for name, c := range map[string]struct {
+			extra map[string]any
+			want  int
+		}{
+			"no n":                   {map[string]any{"max_tokens": 50}, 200},
+			"n of one":               {map[string]any{"max_tokens": 50, "n": 1}, 200},
+			"n of three":             {map[string]any{"max_tokens": 50, "n": 3}, 402},
+			"best_of of three":       {map[string]any{"max_tokens": 50, "best_of": 3}, 402},
+			"an absurd n":            {map[string]any{"max_tokens": 50, "n": 1000000000000}, 402},
+			"n that is not a number": {map[string]any{"max_tokens": 50, "n": "many"}, 200},
+		} {
+			before := g.up.count()
+			code, body, _ := g.post("/v1/gateway/chat/completions", g.secret, chatBody("x", c.extra))
+			if code != c.want {
+				t.Errorf("%s: %d %s, want %d", name, code, body, c.want)
+			}
+			if c.want == 402 && g.up.count() != before {
+				t.Errorf("%s: a refused request reached the provider", name)
+			}
+			if c.want == 200 {
+				// Give the room back so the next case starts from the same cap.
+				g.rig.db.WithContext(bg).Exec("DELETE FROM gateway_ledger")
+			}
+		}
+	})
+}
+
+func TestARequestWithAnOptionThatCannotBePricedIsRefusedBeforeAnythingIsReservedOrSent(t *testing.T) {
+	eachGateway(t, answers(10, 10, ""), cheap, func(t *databasetest.Sub, g *gwSite) {
+		for name, extra := range map[string]map[string]any{
+			"several models":    {"models": []string{"a", "b"}},
+			"an empty models":   {"models": []string{}},
+			"plugins":           {"plugins": []map[string]any{{"id": "web"}}},
+			"web search option": {"web_search_options": map[string]any{}},
+		} {
+			code, body, _ := g.post("/v1/gateway/chat/completions", g.secret, chatBody("x", extra))
+			if code != http.StatusBadRequest || !strings.Contains(body, `"unpriceable_option"`) {
+				t.Errorf("%s: %d %s, want 400 unpriceable_option", name, code, body)
+			}
+		}
+		if g.up.count() != 0 || count(t, g.rig, "gateway_holds") != 0 || count(t, g.rig, "gateway_ledger") != 0 {
+			t.Error("a refused option reached the provider, a hold or the ledger")
+		}
+		// A field set to null asks for nothing.
+		if code, body, _ := g.post("/v1/gateway/chat/completions", g.secret, chatBody("x", map[string]any{"models": nil, "plugins": nil})); code != 200 {
+			t.Errorf("null options = %d %s, want 200", code, body)
+		}
+		// Embeddings take none of these fields, so they are not looked for.
+		if code, _, _ := g.post("/v1/gateway/embeddings", g.secret, map[string]any{"model": gatewayModel, "input": "x", "models": []string{"a"}}); code == http.StatusBadRequest {
+			t.Error("the chat-only check refused an embeddings request")
+		}
+	})
+}
+
+func TestAReportedCostOfZeroBesideTokensThatWereUsedIsChargedAtTheCard(t *testing.T) {
+	eachGateway(t, answers(1000, 500, `,"cost":0`), cheap, func(t *databasetest.Sub, g *gwSite) {
+		g.post("/v1/gateway/chat/completions", g.secret, chatBody("x", nil))
+		rep, _ := g.rig.store.UsageReport(bg, time.Now().Add(-time.Hour), time.Now().Add(time.Hour), "")
+		if rep.TotalUSD != 0.002 {
+			t.Errorf("charged $%v for a call reported as free, want the card's $0.002: a call is not free because the provider says so", rep.TotalUSD)
+		}
+		var src string
+		g.rig.db.WithContext(bg).Table("gateway_ledger").Select("price_source").Scan(&src)
+		if src == SourceReported {
+			t.Errorf("price source = %q, a zero report is not a reported cost", src)
+		}
+	})
+}
+
+func TestAPlainAnswerThatTookLongerThanTheServersWriteTimeoutIsStillDelivered(t *testing.T) {
+	slow := func(tb testing.TB) *upstream {
+		tb.Helper()
+		return newUpstream(tb, func(w http.ResponseWriter, r *http.Request, b []byte) {
+			time.Sleep(900 * time.Millisecond)
+			chatAnswer(10, 10, "")(w, r, b)
+		})
+	}
+	eachGateway(t, slow, cheap, func(t *databasetest.Sub, g *gwSite) {
+		// The gateway's handler on a server whose write timeout the answer outlasts, as a reasoning
+		// model's does on the real server's two minutes.
+		comp := NewComponent(g.rig.store, tokenStub{tok: server.MachineToken{Name: "t", Role: string(RoleUse), ID: 9, Owner: "oidc:ana"}})
+		ts := httptest.NewUnstartedServer(http.HandlerFunc(comp.chat))
+		ts.Config.WriteTimeout = 300 * time.Millisecond
+		ts.Start()
+		defer ts.Close()
+		req, _ := http.NewRequest("POST", ts.URL, bytes.NewReader(mustJSON(chatBody("x", nil))))
+		req.Header.Set("Authorization", "Bearer anything")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("the answer was dropped after the call was made: %v", err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		body, err := io.ReadAll(resp.Body)
+		if err != nil || resp.StatusCode != 200 || !strings.Contains(string(body), `"cost"`) {
+			t.Errorf("answer = %d %q (%v), want 200 with its cost", resp.StatusCode, body, err)
+		}
+		if count(t, g.rig, "gateway_ledger") != 1 {
+			t.Error("the call was not recorded")
+		}
+	})
+}

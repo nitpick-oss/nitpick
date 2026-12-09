@@ -148,7 +148,7 @@ func TestAProvidersKeyIsSealedInTheDatabaseAndInEveryAnswerAndEveryAuditEvent(t 
 
 func TestAShortKeyShowsNoHintBecauseFourCharactersWouldBeMostOfIt(t *testing.T) {
 	eachRig(t, func(t *databasetest.Sub, r *rig) {
-		short, err := r.store.CreateProvider(bg, NewProvider{Name: "short", Kind: KindOpenAI, BaseURL: SuggestedBaseURL(KindOpenAI), APIKey: "abcd1234efgh"}, "x")
+		short, err := r.store.CreateProvider(bg, NewProvider{Name: "short", Kind: KindOpenAI, BaseURL: SuggestedBaseURL(KindOpenAI), APIKey: "aaaaaaaaaaaa"}, "x")
 		if err != nil || short.KeyHint != "" || !short.KeySet {
 			t.Fatalf("a 12-character key: %+v %v, want a key set and no hint", short, err)
 		}
