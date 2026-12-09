@@ -95,7 +95,7 @@ func (c *Component) askForMore(w http.ResponseWriter, r *http.Request) {
 	case err == nil:
 		writeJSON(w, http.StatusCreated, req)
 	case errors.Is(err, ErrInvalid):
-		openAIError(w, http.StatusBadRequest, "invalid_request_error", "bad_request", err.Error())
+		openAIError(w, http.StatusBadRequest, "invalid_request_error", "bad_request", sentence(err))
 	case errors.Is(err, ErrConflict):
 		openAIError(w, http.StatusConflict, "invalid_request_error", "too_many_requests_open", err.Error())
 	default:

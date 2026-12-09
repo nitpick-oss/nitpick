@@ -138,6 +138,21 @@ function slotProblem(scope: string, subject: string, window: string): string | u
   return 'the scope must be server, person or default'
 }
 
+/** The server's rule for any amount of money it is given, before the rule of what the amount is for. */
+function amountProblem(v: number): string | undefined {
+  if (!Number.isFinite(v) || v < 0) return 'an amount must be zero or more dollars'
+  if (v > MAX_USD) return 'an amount over $' + MAX_USD + ' is a mistake'
+  return undefined
+}
+
+/** The server's rule for the amount and the end of a raise, which a raise and the approval of a request share. */
+function raiseTermsProblem(add: number | null, ends: number, now: number): string | undefined {
+  if (add === null || add <= 0) return 'a raise must be more than $0 and at most $10000000'
+  if (!Number.isFinite(ends) || ends <= now) return 'a raise must end in the future'
+  if (ends > now + 366 * 86_400_000) return 'a raise may last at most 366 days; set the limit on the budget for longer'
+  return undefined
+}
+
 /** The server's rule for an API key it is given, as the first sentence it would answer with, or undefined. */
 function keyProblem(key: string): string | undefined {
   if (key.length < 8 || key.length > 2048) return 'the API key must be 8 to 2048 characters'
@@ -406,7 +421,9 @@ export function createMock(now = Date.now()) {
         const limit = num(b.limit_usd)
         const slot = slotProblem(scope, subject, window)
         if (slot) return bad(slot)
-        if (limit === null || limit < 0 || limit > MAX_USD) return bad('an amount must be zero or more dollars, and at most $10000000')
+        if (limit === null) return bad('a budget needs a limit_usd, which may be 0')
+        const amount = amountProblem(limit)
+        if (amount) return bad(amount)
         const have = gw.budgets.find((x) => x.scope === scope && x.subject === subject && x.window === window)
         if (have) {
           have.limit_usd = limit
@@ -435,10 +452,10 @@ export function createMock(now = Date.now()) {
         if (b.scope === 'default') return bad('a raise is for the server or for one person: raise a person\'s own slot, or change the default')
         const slot = slotProblem(String(b.scope), String(b.subject ?? ''), String(b.window))
         if (slot) return bad(slot)
-        if (add === null || add <= 0 || add > MAX_USD) return bad('a raise must be more than $0 and at most $10000000')
-        if (!Number.isFinite(ends) || ends <= now) return bad('a raise must end in the future')
-        if (ends > now + 366 * 86_400_000) return bad('a raise may last at most 366 days; set the limit on the budget for longer')
-        return { status: 201, body: raiseFrom(String(b.scope), String(b.subject ?? ''), String(b.window), add, new Date(ends).toISOString(), String(b.reason ?? ''), null) }
+        if (add !== null && amountProblem(add)) return bad(amountProblem(add) as string)
+        const terms = raiseTermsProblem(add, ends, now)
+        if (terms) return bad(terms)
+        return { status: 201, body: raiseFrom(String(b.scope), String(b.subject ?? ''), String(b.window), add as number, new Date(ends).toISOString(), String(b.reason ?? ''), null) }
       }
       if (method === 'DELETE' && what === 'raises') {
         const row = gw.raises.find((x) => x.id === id)
@@ -458,9 +475,10 @@ export function createMock(now = Date.now()) {
         if (action === 'approve') {
           const add = num(b.add_usd)
           const ends = Date.parse(String(b.expires_at))
-          if (add === null || add <= 0) return bad('a raise must be more than $0 and at most $10000000')
-          if (!Number.isFinite(ends) || ends <= now) return bad('a raise must end in the future')
-          row.raise_id = raiseFrom('person', row.subject, row.window, add, new Date(ends).toISOString(), `request ${row.id}`, row.id).id
+          if (add !== null && amountProblem(add)) return bad(amountProblem(add) as string)
+          const terms = raiseTermsProblem(add, ends, now)
+          if (terms) return bad(terms)
+          row.raise_id = raiseFrom('person', row.subject, row.window, add as number, new Date(ends).toISOString(), `request ${row.id}`, row.id).id
           row.status = 'approved'
         } else {
           row.status = 'denied'

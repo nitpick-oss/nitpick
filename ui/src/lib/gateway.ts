@@ -104,7 +104,7 @@ export function raiseProblem(d: RaiseDraft): string {
   if (a === null || a <= 0) return 'The amount is more than $0.'
   if (a > MAX_USD) return `An amount over $${MAX_USD.toLocaleString()} is a mistake.`
   if (parseRaiseDays(d.days) === null) return `A raise lasts from 1 to ${MAX_RAISE_DAYS} days. For longer, change the limit.`
-  if (d.reason.length > 500) return 'The reason is at most 500 characters.'
+  if (d.reason.trim().length > 500) return 'The reason is at most 500 characters.'
   return ''
 }
 

@@ -314,3 +314,106 @@ func TestAPremiumTierNeverTakesTheReservationPastTheMaximum(t *testing.T) {
 		t.Errorf("tier 1 and tier 0 differ: %d and %d", a, b)
 	}
 }
+
+func TestAFileOrAudioPartMustHoldItsDataInTheRequestAndNotAnAddress(t *testing.T) {
+	msg := func(part string) map[string]json.RawMessage {
+		return body(t, `{"model":"m","messages":[{"role":"user","content":[`+part+`]}]}`)
+	}
+	for name, c := range map[string]struct {
+		part string
+		ok   bool
+	}{
+		"file data that is a data URL":       {`{"type":"file","file":{"file_data":"data:application/pdf;base64,JVBERi0=","filename":"a.pdf"}}`, true},
+		"file data in capitals":              {`{"type":"file","file":{"file_data":"DATA:application/pdf;base64,JVBERi0="}}`, true},
+		"file data that is an https address": {`{"type":"file","file":{"file_data":"https://e.com/x.pdf"}}`, false},
+		"file data that is an http address":  {`{"type":"file","file":{"file_data":"http://e.com/x.pdf"}}`, false},
+		"file data that is bare base64":      {`{"type":"file","file":{"file_data":"JVBERi0="}}`, false},
+		"file data with a file id too":       {`{"type":"file","file":{"file_data":"data:application/pdf;base64,AA","file_id":"f"}}`, false},
+		"audio that is base64":               {`{"type":"input_audio","input_audio":{"data":"UklGRiQAAABXQVZF","format":"wav"}}`, true},
+		"audio that is url-safe base64":      {`{"type":"input_audio","input_audio":{"data":"UklGRi-_AAA=","format":"wav"}}`, true},
+		"audio that is an https address":     {`{"type":"input_audio","input_audio":{"data":"https://e.com/a.wav","format":"wav"}}`, false},
+		"audio with a scheme and no slashes": {`{"type":"input_audio","input_audio":{"data":"data:audio/wav;base64,AAAA","format":"wav"}}`, false},
+		"audio with spaces":                  {`{"type":"input_audio","input_audio":{"data":"not base64 at all","format":"wav"}}`, false},
+		"audio that is empty":                {`{"type":"input_audio","input_audio":{"data":"  ","format":"wav"}}`, false},
+	} {
+		_, err := CheckBody("chat", msg(c.part))
+		if (err == nil) != c.ok {
+			t.Errorf("%s: err = %v, want accepted=%v", name, err, c.ok)
+		}
+	}
+}
+
+func TestAPartAMessageAndAToolMayNotCarryAReferenceTheyDoNotDeclare(t *testing.T) {
+	url := `{"url":"https://e.com/a.png"}`
+	for name, js := range map[string]string{
+		"a text part that also holds an image":   `{"model":"m","messages":[{"role":"user","content":[{"type":"text","text":"hi","image_url":` + url + `}]}]}`,
+		"an image part that also holds a file":   `{"model":"m","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,AA"},"file":{"file_id":"f"}}]}]}`,
+		"an image whose object names an address": `{"model":"m","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,AA","file_url":"https://e.com/a"}}]}]}`,
+		"a file whose object names a file id":    `{"model":"m","messages":[{"role":"user","content":[{"type":"file","file":{"file_data":"data:application/pdf;base64,AA","file_id":"f"}}]}]}`,
+		"audio whose object names an address":    `{"model":"m","messages":[{"role":"user","content":[{"type":"input_audio","input_audio":{"data":"AAAA","format":"wav","url":"https://e.com/a.wav"}}]}]}`,
+		"a message that carries an image":        `{"model":"m","messages":[{"role":"user","content":"hi","image_url":` + url + `}]}`,
+		"a message that carries a file id":       `{"model":"m","messages":[{"role":"user","content":"hi","file_id":"f"}]}`,
+		"a message that carries audio":           `{"model":"m","messages":[{"role":"assistant","content":null,"audio":{"id":"a"}}]}`,
+		"a reference key in other case":          `{"model":"m","messages":[{"role":"user","content":"hi","Image_URL":` + url + `}]}`,
+		"a tool with a search setting beside it": `{"model":"m","messages":[],"tools":[{"type":"function","function":{"name":"f"},"web_search":{"enabled":true}}]}`,
+		"a tool with a second function":          `{"model":"m","messages":[],"tools":[{"type":"function","function":{"name":"f"},"function_call":{"name":"g"}}]}`,
+		"a part key in other case":               `{"model":"m","messages":[{"role":"user","content":[{"type":"text","text":"hi","IMAGE_URL":` + url + `}]}]}`,
+	} {
+		if _, err := CheckBody("chat", body(t, js)); err == nil {
+			t.Errorf("%s was accepted", name)
+		}
+	}
+	for name, js := range map[string]string{
+		"cache_control on a text part":     `{"model":"m","messages":[{"role":"user","content":[{"type":"text","text":"hi","cache_control":{"type":"ephemeral"}}]}]}`,
+		"cache_control on a tool":          `{"model":"m","messages":[],"tools":[{"type":"function","function":{"name":"f"},"cache_control":{"type":"ephemeral"}}]}`,
+		"an assistant message with calls":  `{"model":"m","messages":[{"role":"assistant","content":null,"tool_calls":[{"id":"c","type":"function","function":{"name":"f","arguments":"{}"}}]}]}`,
+		"a tool message":                   `{"model":"m","messages":[{"role":"tool","tool_call_id":"c","content":"result"}]}`,
+		"a named message":                  `{"model":"m","messages":[{"role":"user","name":"ana","content":"hi"}]}`,
+		"reasoning echoed on an assistant": `{"model":"m","messages":[{"role":"assistant","content":"x","reasoning_content":"thought","reasoning_details":[{"type":"reasoning.text"}]}]}`,
+		"a detail on an image":             `{"model":"m","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,AA","detail":"low"}}]}]}`,
+	} {
+		if _, err := CheckBody("chat", body(t, js)); err != nil {
+			t.Errorf("%s was refused: %v", name, err)
+		}
+	}
+}
+
+func TestAKeyThatAppearsTwiceInOneObjectIsFoundWhereverItIs(t *testing.T) {
+	for name, c := range map[string]struct {
+		js  string
+		key string
+	}{
+		"at the top":               {`{"n":3,"n":1}`, "n"},
+		"in a nested object":       {`{"a":{"url":"https://e.com/a.png","url":"data:x"}}`, "url"},
+		"deep in a message part":   {`{"messages":[{"content":[{"type":"image_url","image_url":{"url":"https://e","url":"data:x"}}]}]}`, "url"},
+		"in other case":            {`{"image_url":{"url":"https://e","URL":"data:x"}}`, "URL"},
+		"written with an escape":   {`{"model":"m","model":"n"}`, "model"},
+		"a scalar repeated":        {`{"a":1,"a":2}`, "a"},
+		"after a nested value":     {`{"a":{"b":1},"c":[1,2],"a":3}`, "a"},
+		"inside a list of objects": {`{"x":[{"k":1},{"k":2,"k":3}]}`, "k"},
+	} {
+		got, dup := DuplicateKey([]byte(c.js))
+		if !dup || got != c.key {
+			t.Errorf("%s: DuplicateKey = %q %v, want %q", name, got, dup, c.key)
+		}
+	}
+	for name, js := range map[string]string{
+		"the same key in two objects":        `{"a":{"url":1},"b":{"url":2}}`,
+		"the same key in two list items":     `{"messages":[{"role":"user"},{"role":"assistant"}]}`,
+		"a key that is also a value":         `{"a":"a","b":"a"}`,
+		"a nested key like its parent":       `{"a":{"a":{"a":1}}}`,
+		"an empty object and empty list":     `{"a":{},"b":[]}`,
+		"scalars after a nested object":      `{"a":{"x":1},"b":2,"c":3,"d":4}`,
+		"scalars after a nested list":        `{"a":[1,2],"b":2,"c":3,"d":4}`,
+		"a nested object between scalars":    `{"a":1,"b":{"c":2},"d":3,"e":{"f":4},"g":5}`,
+		"keys that differ by more than case": `{"url":1,"urls":2,"u_r_l":3}`,
+		"scalars in a list":                  `[1,1,"a","a",null,null]`,
+		"a realistic request":                `{"model":"m","messages":[{"role":"user","content":[{"type":"text","text":"hi"},{"type":"image_url","image_url":{"url":"data:image/png;base64,AA"}}]}],"max_tokens":10}`,
+		"not JSON":                           `{"a":`,
+		"nothing":                            ``,
+	} {
+		if got, dup := DuplicateKey([]byte(js)); dup {
+			t.Errorf("%s: DuplicateKey reported %q", name, got)
+		}
+	}
+}

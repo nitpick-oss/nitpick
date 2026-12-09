@@ -650,9 +650,16 @@ Some limits inside the fields it does let through:
   honours is its own affair and it spends a reasoning budget from the same output.
 - `service_tier` may be `auto`, `default`, `flex`, `priority` or `fast`. A premium tier is held at twice the
   reservation.
-- An image, an audio clip or a file must be sent inside the request (`data:` address, `data`, `file_data`).
-  One the provider fetches itself by URL or id is refused: a hundred bytes of address can bill thousands of
-  tokens, and the byte count the reservation uses cannot see them.
+- An image and a file must be sent inside the request as a `data:` address (`image_url.url`, `file.file_data`),
+  and audio as base64 text (`input_audio.data`). One the provider fetches itself, by a URL or a file id, is
+  refused: a hundred bytes of address can bill thousands of tokens, and the byte count the reservation uses
+  cannot see them. A message's `content` must be a string, null, or a list in which every element is an object.
+- A message part, and the object it holds, carry only the keys they declare (a text part is `type`, `text` and
+  `cache_control`), a function tool is only `type`, `function` and `cache_control`, and a message may not carry
+  `image_url`, `file`, `audio` or a similar key of its own. A lenient provider reads a stray one as the thing it
+  names.
+- A key that appears twice in one object anywhere in the request is refused, without regard to case. Decoders
+  disagree about which of two equal keys wins, and the gateway forwards nested objects as they came.
 - `provider` routing (`only`, `order`, `max_price`) can send a call to a dearer endpoint of the same model
   than the one the card prices. The reservation does not see that spread. The call is settled at the cost its
   provider reports, so a cap is passed by at most one burst of such calls, and the next request counts the

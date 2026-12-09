@@ -147,6 +147,11 @@ func (c *Component) forward(w http.ResponseWriter, r *http.Request, kind string)
 		openAIError(w, http.StatusRequestEntityTooLarge, "invalid_request_error", "body_too_large", "the request body is over the limit")
 		return
 	}
+	if key, twice := DuplicateKey(body); twice {
+		openAIError(w, http.StatusBadRequest, "invalid_request_error", "duplicate_field",
+			"the field "+quote(key)+" appears twice in one object, and a provider may read the other one")
+		return
+	}
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(body, &fields); err != nil || fields == nil {
 		openAIError(w, http.StatusBadRequest, "invalid_request_error", "bad_json", "the body is not a JSON object")
@@ -384,12 +389,22 @@ func (c *Component) plainCall(w http.ResponseWriter, r *http.Request, cl *call, 
 	// The server's write timeout runs from when the request was read, and a slow answer has used it
 	// up. The call was made and charged, so the answer is written under a fresh one: dropping it
 	// would charge the person and make the SDK send the request again.
-	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(streamIdle))
+	c.extendWriteDeadline(http.NewResponseController(w), new(bool))
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Nitpick-Cost-USD", fmt.Sprintf("%.6f", cost.Dollars()))
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(answer)
+}
+
+// extendWriteDeadline gives an answer a fresh deadline to be written in. The server's own runs from the
+// moment the request was read, and a slow call has used it up. A writer that cannot move its deadline is
+// reported once for the answer, through warned, since the answer may then be cut after the call was charged.
+func (c *Component) extendWriteDeadline(rc *http.ResponseController, warned *bool) {
+	if err := rc.SetWriteDeadline(time.Now().Add(streamIdle)); err != nil && !*warned {
+		*warned = true
+		c.store.fail("extend the write deadline of an answer", err)
+	}
 }
 
 // priced turns a usage object into what the ledger records. A reported cost is used first, then

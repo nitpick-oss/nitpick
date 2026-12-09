@@ -1299,3 +1299,95 @@ func TestACallerWhoHangsUpMidStreamIsNotReportedAsAProviderFault(t *testing.T) {
 		}
 	})
 }
+
+func TestARequestWithAKeyThatAppearsTwiceIsRefusedBeforeAnythingIsReservedOrSent(t *testing.T) {
+	eachGateway(t, answers(10, 10, ""), cheap, func(t *databasetest.Sub, g *gwSite) {
+		for name, js := range map[string]string{
+			"a nested duplicate": `{"model":"` + gatewayModel + `","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://e.com/a.png","url":"data:image/png;base64,AA"}}]}]}`,
+			"a top-level one":    `{"model":"` + gatewayModel + `","messages":[],"n":3,"n":1}`,
+			"one in other case":  `{"model":"` + gatewayModel + `","messages":[],"max_tokens":5,"MAX_TOKENS":9999999}`,
+		} {
+			code, body, _ := g.post("/v1/gateway/chat/completions", g.secret, js)
+			if code != http.StatusBadRequest || !strings.Contains(body, `"duplicate_field"`) {
+				t.Errorf("%s: %d %s, want 400 duplicate_field", name, code, body)
+			}
+		}
+		if g.up.count() != 0 || count(t, g.rig, "gateway_holds") != 0 || count(t, g.rig, "gateway_ledger") != 0 {
+			t.Error("a refused request reached the provider, a hold or the ledger")
+		}
+		if code, body, _ := g.post("/v1/gateway/chat/completions", g.secret, chatBody("x", nil)); code != 200 {
+			t.Errorf("an ordinary request = %d %s, want 200", code, body)
+		}
+	})
+}
+
+func TestAWriterThatCannotMoveItsDeadlineIsReportedOnceForTheAnswer(t *testing.T) {
+	for name, c := range map[string]struct {
+		up     func(testing.TB) *upstream
+		extra  map[string]any
+		stream bool
+	}{
+		"a plain answer": {answers(10, 10, ""), nil, false},
+		"a stream":       {sseUpstream([]string{`{"choices":[{"delta":{"content":"a"}}]}`, `{"choices":[{"delta":{"content":"b"}}]}`, `{"choices":[{"delta":{"content":"c"}}]}`}, `{"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":10}}`), map[string]any{"stream": true}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			eachGateway(t, c.up, cheap, func(t *databasetest.Sub, g *gwSite) {
+				var mu sync.Mutex
+				var ops []string
+				g.rig.store.OnError = func(op string, _ error) {
+					mu.Lock()
+					ops = append(ops, op)
+					mu.Unlock()
+				}
+				comp := NewComponent(g.rig.store, tokenStub{tok: server.MachineToken{Name: "t", Role: string(RoleUse), ID: 9, Owner: "oidc:ana"}})
+				// A recorder is a writer with no deadline to move, as one wrapped by a layer that hides it is.
+				rec := httptest.NewRecorder()
+				req := httptest.NewRequest("POST", "/v1/gateway/chat/completions", bytes.NewReader(mustJSON(chatBody("x", c.extra))))
+				req.Header.Set("Authorization", "Bearer anything")
+				comp.chat(rec, req)
+				if rec.Code != 200 {
+					t.Fatalf("answer = %d %s", rec.Code, rec.Body.String())
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				n := 0
+				for _, op := range ops {
+					if strings.Contains(op, "extend the write deadline") {
+						n++
+					}
+				}
+				if n != 1 {
+					t.Errorf("the operator was told %d times that the deadline could not be extended, want once for the answer: %v", n, ops)
+				}
+				if count(t, g.rig, "gateway_ledger") != 1 {
+					t.Error("the call was not recorded")
+				}
+			})
+		})
+	}
+}
+
+func TestAPersonWhoAsksForMoreIsToldWhatIsWrongInASentenceWithNoKindInFrontOfIt(t *testing.T) {
+	eachGateway(t, answers(10, 10, ""), cheap, func(t *databasetest.Sub, g *gwSite) {
+		for want, body := range map[string]map[string]any{
+			"the window must be one of hour, day, week or month": {"window": "year", "want_usd": 5},
+			"ask for more than $0 and at most $10000000":         {"window": "day", "want_usd": 0},
+			"an amount over $10000000 is a mistake":              {"window": "day", "want_usd": 10000001},
+		} {
+			code, out, _ := g.post("/v1/gateway/requests", g.secret, body)
+			var e struct {
+				Error struct {
+					Message string `json:"message"`
+					Code    string `json:"code"`
+				} `json:"error"`
+			}
+			if code != http.StatusBadRequest || json.Unmarshal([]byte(out), &e) != nil {
+				t.Errorf("%v: %d %s, want 400", body, code, out)
+				continue
+			}
+			if e.Error.Message != want {
+				t.Errorf("%v: message = %q, want %q", body, e.Error.Message, want)
+			}
+		}
+	})
+}

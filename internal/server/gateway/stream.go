@@ -56,6 +56,7 @@ func (c *Component) streamCall(w http.ResponseWriter, r *http.Request, cl *call,
 	var cost Money
 	var source, outcome string
 	var u Usage
+	warned := false
 	sc := bufio.NewScanner(resp.Body)
 	sc.Buffer(make([]byte, 0, 64<<10), maxStreamLine)
 	for sc.Scan() {
@@ -70,7 +71,7 @@ func (c *Component) streamCall(w http.ResponseWriter, r *http.Request, cl *call,
 				line = append([]byte("data: "), withCost(rest, cost)...)
 			}
 		}
-		_ = rc.SetWriteDeadline(time.Now().Add(streamIdle))
+		c.extendWriteDeadline(rc, &warned)
 		if _, err := w.Write(append(line, '\n')); err != nil {
 			break
 		}

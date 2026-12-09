@@ -1,0 +1,319 @@
+{
+  "about": "What the gateway's admin API answers to a request it refuses, word for word. The server's tests and the hub's mock are both held to this file, so the sentences an administrator reads in the mock are the ones the server gives. expires_in_days becomes expires_at, counted from the time of the test; {pending} is the id of a request waiting for a decision.",
+  "cases": [
+    {
+      "name": "a raise with an unknown scope",
+      "method": "POST",
+      "path": "/raises",
+      "body": {
+        "scope": "banana",
+        "subject": "",
+        "window": "day",
+        "add_usd": 1,
+        "expires_in_days": 1
+      },
+      "status": 400,
+      "error": "the scope must be server, person or default"
+    },
+    {
+      "name": "a raise with an unknown window",
+      "method": "POST",
+      "path": "/raises",
+      "body": {
+        "scope": "server",
+        "subject": "",
+        "window": "year",
+        "add_usd": 1,
+        "expires_in_days": 1
+      },
+      "status": 400,
+      "error": "the window must be one of hour, day, week or month"
+    },
+    {
+      "name": "a raise for a person with no name",
+      "method": "POST",
+      "path": "/raises",
+      "body": {
+        "scope": "person",
+        "subject": "",
+        "window": "day",
+        "add_usd": 1,
+        "expires_in_days": 1
+      },
+      "status": 400,
+      "error": "a person is named by 1 to 200 characters with no space at either end"
+    },
+    {
+      "name": "a raise for the server that names a person",
+      "method": "POST",
+      "path": "/raises",
+      "body": {
+        "scope": "server",
+        "subject": "ana",
+        "window": "day",
+        "add_usd": 1,
+        "expires_in_days": 1
+      },
+      "status": 400,
+      "error": "a server budget is not for one person"
+    },
+    {
+      "name": "a raise of the default",
+      "method": "POST",
+      "path": "/raises",
+      "body": {
+        "scope": "default",
+        "subject": "",
+        "window": "day",
+        "add_usd": 1,
+        "expires_in_days": 1
+      },
+      "status": 400,
+      "error": "a raise is for the server or for one person: raise a person's own slot, or change the default"
+    },
+    {
+      "name": "a raise of too much",
+      "method": "POST",
+      "path": "/raises",
+      "body": {
+        "scope": "server",
+        "subject": "",
+        "window": "day",
+        "add_usd": 10000001,
+        "expires_in_days": 1
+      },
+      "status": 400,
+      "error": "an amount over $10000000 is a mistake"
+    },
+    {
+      "name": "a raise of a negative amount",
+      "method": "POST",
+      "path": "/raises",
+      "body": {
+        "scope": "server",
+        "subject": "",
+        "window": "day",
+        "add_usd": -1,
+        "expires_in_days": 1
+      },
+      "status": 400,
+      "error": "an amount must be zero or more dollars"
+    },
+    {
+      "name": "a raise of nothing",
+      "method": "POST",
+      "path": "/raises",
+      "body": {
+        "scope": "server",
+        "subject": "",
+        "window": "day",
+        "add_usd": 0,
+        "expires_in_days": 1
+      },
+      "status": 400,
+      "error": "a raise must be more than $0 and at most $10000000"
+    },
+    {
+      "name": "a raise that ends in the past",
+      "method": "POST",
+      "path": "/raises",
+      "body": {
+        "scope": "server",
+        "subject": "",
+        "window": "day",
+        "add_usd": 1,
+        "expires_in_days": -1
+      },
+      "status": 400,
+      "error": "a raise must end in the future"
+    },
+    {
+      "name": "a raise that lasts past a year",
+      "method": "POST",
+      "path": "/raises",
+      "body": {
+        "scope": "server",
+        "subject": "",
+        "window": "day",
+        "add_usd": 1,
+        "expires_in_days": 400
+      },
+      "status": 400,
+      "error": "a raise may last at most 366 days; set the limit on the budget for longer"
+    },
+    {
+      "name": "a budget with an unknown scope",
+      "method": "PUT",
+      "path": "/budgets",
+      "body": {
+        "scope": "banana",
+        "subject": "",
+        "window": "day",
+        "limit_usd": 1
+      },
+      "status": 400,
+      "error": "the scope must be server, person or default"
+    },
+    {
+      "name": "a budget with an unknown window",
+      "method": "PUT",
+      "path": "/budgets",
+      "body": {
+        "scope": "server",
+        "subject": "",
+        "window": "year",
+        "limit_usd": 1
+      },
+      "status": 400,
+      "error": "the window must be one of hour, day, week or month"
+    },
+    {
+      "name": "a budget for a person with no name",
+      "method": "PUT",
+      "path": "/budgets",
+      "body": {
+        "scope": "person",
+        "subject": "",
+        "window": "day",
+        "limit_usd": 1
+      },
+      "status": 400,
+      "error": "a person is named by 1 to 200 characters with no space at either end"
+    },
+    {
+      "name": "a default budget that names a person",
+      "method": "PUT",
+      "path": "/budgets",
+      "body": {
+        "scope": "default",
+        "subject": "ana",
+        "window": "day",
+        "limit_usd": 1
+      },
+      "status": 400,
+      "error": "a default budget is not for one person"
+    },
+    {
+      "name": "a budget of too much",
+      "method": "PUT",
+      "path": "/budgets",
+      "body": {
+        "scope": "server",
+        "subject": "",
+        "window": "day",
+        "limit_usd": 10000001
+      },
+      "status": 400,
+      "error": "an amount over $10000000 is a mistake"
+    },
+    {
+      "name": "a budget of a negative amount",
+      "method": "PUT",
+      "path": "/budgets",
+      "body": {
+        "scope": "server",
+        "subject": "",
+        "window": "day",
+        "limit_usd": -1
+      },
+      "status": 400,
+      "error": "an amount must be zero or more dollars"
+    },
+    {
+      "name": "a budget with no limit",
+      "method": "PUT",
+      "path": "/budgets",
+      "body": {
+        "scope": "server",
+        "subject": "",
+        "window": "day"
+      },
+      "status": 400,
+      "error": "a budget needs a limit_usd, which may be 0"
+    },
+    {
+      "name": "a private provider with a short key",
+      "method": "POST",
+      "path": "/providers",
+      "body": {
+        "name": "p",
+        "kind": "openai",
+        "base_url": "https://api.openai.com/v1",
+        "api_key": "abc",
+        "allow_private": true
+      },
+      "status": 400,
+      "error": "the API key must be 8 to 2048 characters"
+    },
+    {
+      "name": "a provider with no key that is not private",
+      "method": "POST",
+      "path": "/providers",
+      "body": {
+        "name": "p",
+        "kind": "openai",
+        "base_url": "https://api.openai.com/v1",
+        "allow_private": false
+      },
+      "status": 400,
+      "error": "an API key is required unless the provider is marked private"
+    },
+    {
+      "name": "a key that starts with Bearer",
+      "method": "POST",
+      "path": "/providers",
+      "body": {
+        "name": "p",
+        "kind": "openai",
+        "base_url": "https://api.openai.com/v1",
+        "api_key": "Bearer sk-0123456789ab"
+      },
+      "status": 400,
+      "error": "give the key itself, without the word Bearer"
+    },
+    {
+      "name": "an approval of too much",
+      "method": "POST",
+      "path": "/requests/{pending}/approve",
+      "body": {
+        "add_usd": 10000001,
+        "expires_in_days": 1
+      },
+      "status": 400,
+      "error": "an amount over $10000000 is a mistake"
+    },
+    {
+      "name": "an approval of nothing",
+      "method": "POST",
+      "path": "/requests/{pending}/approve",
+      "body": {
+        "add_usd": 0,
+        "expires_in_days": 1
+      },
+      "status": 400,
+      "error": "a raise must be more than $0 and at most $10000000"
+    },
+    {
+      "name": "an approval that ends in the past",
+      "method": "POST",
+      "path": "/requests/{pending}/approve",
+      "body": {
+        "add_usd": 1,
+        "expires_in_days": -1
+      },
+      "status": 400,
+      "error": "a raise must end in the future"
+    },
+    {
+      "name": "an approval that lasts past a year",
+      "method": "POST",
+      "path": "/requests/{pending}/approve",
+      "body": {
+        "add_usd": 1,
+        "expires_in_days": 400
+      },
+      "status": 400,
+      "error": "a raise may last at most 366 days; set the limit on the budget for longer"
+    }
+  ]
+}

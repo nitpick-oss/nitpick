@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 )
@@ -174,9 +175,39 @@ func checkTools(raw json.RawMessage) *ErrBody {
 		if json.Unmarshal(t["type"], &kind) != nil || kind != "function" {
 			return refuse("only function tools are sent on: a provider's own tools are billed by use at a price a spend cap cannot see")
 		}
+		// A function tool is a type and a function. A key beside them, such as a provider's search settings,
+		// is read by a lenient provider as the tool it names.
+		for k := range t {
+			if !toolKeys[k] {
+				return refuse("the field %s of a tool is not sent on", quote(k))
+			}
+		}
 	}
 	return nil
 }
+
+// toolKeys are the keys of a function tool that are let through. cache_control marks a prompt for caching.
+var toolKeys = set("type", "function", "cache_control")
+
+// partKeys lists the keys each kind of message part may carry. objectKeys lists the keys of the object a
+// part holds. Any other key is refused. A lenient provider reads a stray key as the thing it names, and a
+// text part with an image_url beside it would send an image the request does not contain.
+var partKeys = map[string]map[string]bool{
+	"text":        set("type", "text", "cache_control"),
+	"image_url":   set("type", "image_url", "cache_control"),
+	"input_audio": set("type", "input_audio", "cache_control"),
+	"file":        set("type", "file", "cache_control"),
+}
+var objectKeys = map[string]map[string]bool{
+	"image_url":   set("url", "detail"),
+	"input_audio": set("data", "format"),
+	"file":        set("file_data", "filename"),
+}
+
+// referenceKeys are names a message may not carry. Each one holds, or points at, something the provider
+// fetches or keeps, and the reservation cannot count it.
+var referenceKeys = set("image_url", "image", "images", "file", "files", "file_id", "file_ids", "input_audio", "audio",
+	"video", "video_url", "attachments", "documents", "url")
 
 // checkMessages refuses a content part that names something outside the request. The reservation counts
 // the request's bytes as its input, which holds for text and for data inside the request, and not for an
@@ -190,6 +221,11 @@ func checkMessages(raw json.RawMessage) *ErrBody {
 		return refuse("messages must be a list of objects")
 	}
 	for _, m := range messages {
+		for k := range m {
+			if referenceKeys[strings.ToLower(k)] {
+				return refuse("a message may not carry the field %s: what it names is not in the request", quote(k))
+			}
+		}
 		parts, err := contentParts(m["content"])
 		if err != nil {
 			return err
@@ -198,6 +234,18 @@ func checkMessages(raw json.RawMessage) *ErrBody {
 			var kind string
 			if json.Unmarshal(p["type"], &kind) != nil {
 				return refuse("a message part has no type")
+			}
+			if keys, known := partKeys[kind]; known {
+				for k := range p {
+					if !keys[k] {
+						return refuse("the field %s of a %s part is not sent on", quote(k), quote(kind))
+					}
+				}
+			}
+			if keys, known := objectKeys[kind]; known {
+				if err := checkObjectKeys(p[kind], keys, kind); err != nil {
+					return err
+				}
 			}
 			switch kind {
 			case "text":
@@ -221,11 +269,10 @@ func checkMessages(raw json.RawMessage) *ErrBody {
 	return nil
 }
 
-// contentParts reads a message's content as the parts it is made of. It is a string or null, which have
-// none to check, or a list in which every element is an object. Anything else is refused and not skipped:
-// a list that holds a bare string beside a part, or content that is itself an object, is a shape a
-// provider may read part by part, and treating it as plain text would let an image fetched from a URL
-// through unchecked.
+// contentParts reads a message's content as the parts it is made of. A string or null has none to check.
+// A list must hold only objects. Anything else is refused and never skipped. A provider may read a list
+// with a bare string beside a part, or content that is an object, part by part, and treating either as
+// plain text would let an image fetched from a URL through unchecked.
 func contentParts(raw json.RawMessage) ([]map[string]json.RawMessage, *ErrBody) {
 	t := bytes.TrimSpace(raw)
 	if len(t) == 0 || isNull(t) || t[0] == '"' {
@@ -249,24 +296,99 @@ func contentParts(raw json.RawMessage) ([]map[string]json.RawMessage, *ErrBody) 
 	return parts, nil
 }
 
-// inline reports whether an object's field holds its data itself: for an address, a data: URL, and for
-// the others a value of some length that is not a reference.
+// checkObjectKeys refuses a key of the object a part holds that is not one the part declares. A bare string
+// (an image's address) has no keys and is judged by inline.
+func checkObjectKeys(raw json.RawMessage, allowed map[string]bool, kind string) *ErrBody {
+	var obj map[string]json.RawMessage
+	if json.Unmarshal(raw, &obj) != nil {
+		return nil
+	}
+	for k := range obj {
+		if !allowed[k] {
+			return refuse("the field %s of the %s in a message part is not sent on", quote(k), quote(kind))
+		}
+	}
+	return nil
+}
+
+var base64Text = regexp.MustCompile(`^[A-Za-z0-9+/_-]+={0,2}$`)
+
+// inline reports whether an object's field holds its data itself and not a reference to it. An image's
+// address and a file's data must be data: URLs, and audio's data must be base64 text. Each of the three
+// could otherwise be an address the provider fetches, or a file it holds, and it bills by what it finds.
 func inline(raw json.RawMessage, field string) bool {
 	var obj map[string]json.RawMessage
 	if json.Unmarshal(raw, &obj) != nil {
 		// image_url may also be a bare string.
 		var s string
-		return field == "url" && json.Unmarshal(raw, &s) == nil && strings.HasPrefix(strings.ToLower(strings.TrimSpace(s)), "data:")
+		return field == "url" && json.Unmarshal(raw, &s) == nil && isDataURL(s)
 	}
 	var v string
 	if json.Unmarshal(obj[field], &v) != nil || strings.TrimSpace(v) == "" {
 		return false
 	}
-	if field == "url" {
-		return strings.HasPrefix(strings.ToLower(strings.TrimSpace(v)), "data:")
+	switch field {
+	case "url", "file_data":
+		if _, ref := obj["file_id"]; ref {
+			return false
+		}
+		return isDataURL(v)
+	case "data":
+		return base64Text.MatchString(strings.TrimSpace(v))
 	}
-	if _, ref := obj["file_id"]; ref {
-		return false
+	return false
+}
+
+func isDataURL(s string) bool {
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(s)), "data:")
+}
+
+// DuplicateKey names the first key that appears twice in one object anywhere in a JSON document, and
+// reports whether there is one. Case is ignored, since a provider whose decoder folds case reads "URL" as
+// "url". Go keeps the last of two equal keys and some decoders keep the first. The gateway forwards nested
+// objects as they came, so a repeated key lets it and the provider read two different requests. A document
+// that is not valid JSON reports none, and is refused where it is parsed.
+func DuplicateKey(raw []byte) (string, bool) {
+	type frame struct {
+		keys      map[string]bool
+		isObject  bool
+		expectKey bool
 	}
-	return true
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var stack []*frame
+	valueDone := func() {
+		if n := len(stack); n > 0 && stack[n-1].isObject {
+			stack[n-1].expectKey = true
+		}
+	}
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			return "", false
+		}
+		if d, ok := tok.(json.Delim); ok {
+			switch d {
+			case '{':
+				stack = append(stack, &frame{keys: map[string]bool{}, isObject: true, expectKey: true})
+			case '[':
+				stack = append(stack, &frame{})
+			default:
+				stack = stack[:len(stack)-1]
+				valueDone()
+			}
+			continue
+		}
+		if n := len(stack); n > 0 && stack[n-1].isObject && stack[n-1].expectKey {
+			key, _ := tok.(string)
+			folded := strings.ToLower(key)
+			if stack[n-1].keys[folded] {
+				return key, true
+			}
+			stack[n-1].keys[folded] = true
+			stack[n-1].expectKey = false
+			continue
+		}
+		valueDone()
+	}
 }

@@ -109,6 +109,9 @@ describe('raiseProblem', () => {
     expect(raiseProblem(raise({ days: '367' }))).toMatch(/1 to 366 days/)
     expect(raiseProblem(raise({ days: '1.5' }))).toMatch(/1 to 366 days/)
     expect(raiseProblem(raise({ reason: 'x'.repeat(501) }))).toMatch(/500 characters/)
+    // The length is of what is sent, and the body sends the reason trimmed.
+    expect(raiseProblem(raise({ reason: 'x'.repeat(500) + '   ' }))).toBe('')
+    expect(raiseProblem(raise({ reason: '  ' + 'x'.repeat(501) }))).toMatch(/500 characters/)
   })
   it('counts days from now to the moment it ends', () => {
     const now = new Date('2026-12-10T12:00:00Z')

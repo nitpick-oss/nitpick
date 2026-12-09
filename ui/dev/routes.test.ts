@@ -612,6 +612,33 @@ describe('the device sign-in', () => {
   })
 })
 
+// The server's tests are held to the same file. A sentence a page shows while it is tried on sample data is the
+// one an administrator is shown by the server, because both answer these requests with these words.
+describe('the mock against the contract the server is tested with', () => {
+  type Case = { name: string; method: string; path: string; body: Record<string, unknown>; status: number; error: string }
+  const doc = JSON.parse(readFileSync(path.resolve(import.meta.dirname, '../../internal/server/gateway/testdata/admin_contract.json'), 'utf8')) as { cases: Case[] }
+  const WAITING = 2 // the sample request that is waiting for a decision
+
+  it('has the whole table', () => {
+    expect(doc.cases.length).toBeGreaterThanOrEqual(20)
+  })
+
+  for (const c of doc.cases) {
+    it(`answers ${c.name} with the server's sentence`, () => {
+      const body: Record<string, unknown> = { ...c.body }
+      if (typeof body.expires_in_days === 'number') {
+        body.expires_at = new Date(NOW + body.expires_in_days * 86_400_000).toISOString()
+        delete body.expires_in_days
+      }
+      const url = new URL(`/v1/gateway/admin${c.path.replace('{pending}', String(WAITING))}`, 'http://mock')
+      const reply = createMock(NOW).answer(c.method, url, body)
+      if (!reply) throw new Error(`the mock does not answer ${c.method} ${url.pathname}`)
+      expect(reply.status).toBe(c.status)
+      expect((reply.body as { error: string }).error).toBe(c.error)
+    })
+  }
+})
+
 describe('the gateway routes of the mock', () => {
   const send = (method: string, path: string, body: unknown) => {
     const reply = createMock(NOW).answer(method, new URL(path, 'http://mock'), body)
@@ -623,27 +650,49 @@ describe('the gateway routes of the mock', () => {
   // The mock exists so a page cannot pass against it and be refused by the server, which means a rule it
   // has for one route it must have for the other.
   it('refuses a raise for a slot a budget would refuse, with the same sentences', () => {
-    for (const [name, body] of Object.entries({
-      'an unknown scope': { scope: 'banana', subject: '', window: 'day', add_usd: 1, expires_at: soon },
-      'a person with no name': { scope: 'person', subject: '', window: 'day', add_usd: 1, expires_at: soon },
-      'a person with a padded name': { scope: 'person', subject: ' ana', window: 'day', add_usd: 1, expires_at: soon },
-      'a server raise that names a person': { scope: 'server', subject: 'ana', window: 'day', add_usd: 1, expires_at: soon },
-      'an unknown window': { scope: 'server', subject: '', window: 'year', add_usd: 1, expires_at: soon },
-      'no window': { scope: 'server', subject: '', add_usd: 1, expires_at: soon },
-      'more than the most it takes': { scope: 'server', subject: '', window: 'day', add_usd: 10_000_001, expires_at: soon },
-    })) {
-      expect(send('POST', '/v1/gateway/admin/raises', body).status, name).toBe(400)
+    const sentence = (r: { body: unknown }) => (r.body as { error: string }).error
+    const slots: Record<string, { scope: string; subject: string; window?: string }> = {
+      'an unknown scope': { scope: 'banana', subject: '', window: 'day' },
+      'a person with no name': { scope: 'person', subject: '', window: 'day' },
+      'a person with a padded name': { scope: 'person', subject: ' ana', window: 'day' },
+      'a server slot that names a person': { scope: 'server', subject: 'ana', window: 'day' },
+      'an unknown window': { scope: 'server', subject: '', window: 'year' },
+      'no window': { scope: 'server', subject: '' },
     }
-    const good = send('POST', '/v1/gateway/admin/raises', { scope: 'person', subject: 'oidc:ana', window: 'day', add_usd: 1, expires_at: soon })
-    expect(good.status).toBe(201)
-    for (const [name, body] of Object.entries({
-      'an unknown scope': { scope: 'banana', subject: '', window: 'day', limit_usd: 1 },
-      'a person with no name': { scope: 'person', subject: '', window: 'day', limit_usd: 1 },
-      'an unknown window': { scope: 'server', subject: '', window: 'year', limit_usd: 1 },
-      'more than the most it takes': { scope: 'server', subject: '', window: 'day', limit_usd: 10_000_001 },
-    })) {
-      expect(send('PUT', '/v1/gateway/admin/budgets', body).status, name).toBe(400)
+    for (const [name, slot] of Object.entries(slots)) {
+      const raise = send('POST', '/v1/gateway/admin/raises', { ...slot, add_usd: 1, expires_at: soon })
+      const budget = send('PUT', '/v1/gateway/admin/budgets', { ...slot, limit_usd: 1 })
+      expect(raise.status, name).toBe(400)
+      expect(budget.status, name).toBe(400)
+      expect(sentence(raise), name).toBe(sentence(budget))
+      expect(sentence(raise), name).not.toBe('')
     }
+    const raise = (over: object) => send('POST', '/v1/gateway/admin/raises', { scope: 'server', subject: '', window: 'day', add_usd: 1, expires_at: soon, ...over })
+    expect(raise({ add_usd: 10_000_001 }).status).toBe(400)
+    expect(raise({}).status).toBe(201)
+    expect(send('PUT', '/v1/gateway/admin/budgets', { scope: 'server', subject: '', window: 'day', limit_usd: 10_000_001 }).status).toBe(400)
+  })
+
+  // An approval makes a raise, so it is held to the terms a raise is, and answers with the same sentences.
+  it('holds the approval of a request to the terms of a raise', () => {
+    const sentence = (r: { body: unknown }) => (r.body as { error: string }).error
+    const raise = (over: object) => send('POST', '/v1/gateway/admin/raises', { scope: 'person', subject: 'github:carol', window: 'day', add_usd: 1, expires_at: soon, ...over })
+    const approve = (over: object) => send('POST', '/v1/gateway/admin/requests/2/approve', { add_usd: 1, expires_at: soon, ...over })
+    const past = new Date(NOW - 1000).toISOString()
+    const farAway = new Date(NOW + 400 * 86_400_000).toISOString()
+    for (const [name, over] of Object.entries({
+      'too much': { add_usd: 10_000_001 },
+      'nothing': { add_usd: 0 },
+      'no amount': { add_usd: undefined },
+      'an end in the past': { expires_at: past },
+      'an end past a year': { expires_at: farAway },
+      'an end that is not a date': { expires_at: 'someday' },
+    })) {
+      const a = approve(over)
+      expect(a.status, name).toBe(400)
+      expect(sentence(a), name).toBe(sentence(raise(over)))
+    }
+    expect(approve({}).status).toBe(200)
   })
 
   it('holds a provider key to the server rule on both routes, private or not', () => {

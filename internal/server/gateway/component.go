@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/nitpick-oss/nitpick/internal/server"
 	"github.com/nitpick-oss/nitpick/internal/server/access"
@@ -102,7 +103,7 @@ func (c *Component) refuse(w http.ResponseWriter, r *http.Request, action, targe
 	switch {
 	case errors.Is(err, ErrInvalid):
 		c.store.deny(r.Context(), by, action, target, err)
-		fail(w, http.StatusBadRequest, err.Error())
+		fail(w, http.StatusBadRequest, sentence(err))
 	case errors.Is(err, ErrConflict):
 		c.store.deny(r.Context(), by, action, target, err)
 		fail(w, http.StatusConflict, err.Error())
@@ -113,6 +114,12 @@ func (c *Component) refuse(w http.ResponseWriter, r *http.Request, action, targe
 		c.store.event(r.Context(), by, action, target, "error", "")
 		fail(w, http.StatusInternalServerError, "the gateway could not do that")
 	}
+}
+
+// sentence is what an error says, without the kind of error that wraps it. The kind is for errors.Is. The
+// administrator reads the sentence, and "invalid: a raise must end in the future" has a word too many.
+func sentence(err error) string {
+	return strings.TrimPrefix(err.Error(), ErrInvalid.Error()+": ")
 }
 
 func id(r *http.Request) (uint, bool) {
