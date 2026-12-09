@@ -41,7 +41,7 @@ func loadContract(t *testing.T) []contractCase {
 // admin API and the answer must be that sentence, and nothing before it.
 func TestTheServerAnswersEachRefusedRequestWithTheSentenceTheContractNames(t *testing.T) {
 	cases := loadContract(t)
-	if len(cases) < 48 {
+	if len(cases) < 50 {
 		t.Fatalf("the contract has %d cases, want the whole table", len(cases))
 	}
 	eachSite(t, func(t *databasetest.Sub, s *site) {
@@ -70,6 +70,10 @@ func TestTheServerAnswersEachRefusedRequestWithTheSentenceTheContractNames(t *te
 			}
 			path := strings.ReplaceAll(strings.ReplaceAll(c.Path, "{pending}", fmt.Sprint(waiting.ID)), "{model}", fmt.Sprint(model.ID))
 			code, out := root.send(c.Method, base+path, body)
+			if code < 400 {
+				t.Errorf("%s: the contract holds refusals only, and the server answered %d", c.Name, code)
+				continue
+			}
 			var got struct {
 				Error string `json:"error"`
 			}
@@ -84,7 +88,11 @@ func TestTheServerAnswersEachRefusedRequestWithTheSentenceTheContractNames(t *te
 		if n := count(t, s.rig, "gateway_raises"); n != 0 {
 			t.Errorf("%d raises were made by requests the contract says are refused", n)
 		}
-		if ms, _ := s.rig.store.Models(bg); len(ms) != 1 || ms[0].UpstreamModel != "gpt-4o" {
+		ms, err := s.rig.store.Models(bg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(ms) != 1 || ms[0].UpstreamModel != "gpt-4o" {
 			t.Errorf("a request the contract says is refused changed the models: %+v", ms)
 		}
 	})

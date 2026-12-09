@@ -609,6 +609,32 @@
       },
       "status": 400,
       "error": "max_output_tokens must be from 1 to 10000000"
+    },
+    {
+      "name": "a public provider on an IPv4-mapped private address",
+      "method": "POST",
+      "path": "/providers",
+      "body": {
+        "name": "p",
+        "kind": "openai",
+        "base_url": "https://[::ffff:a00:5]/v1",
+        "api_key": "sk-0123456789ab"
+      },
+      "status": 400,
+      "error": "::ffff:a00:5 is a private address: mark the provider private to use it"
+    },
+    {
+      "name": "a public provider on an IPv4-mapped loopback address",
+      "method": "POST",
+      "path": "/providers",
+      "body": {
+        "name": "p",
+        "kind": "openai",
+        "base_url": "https://[::ffff:7f00:1]/v1",
+        "api_key": "sk-0123456789ab"
+      },
+      "status": 400,
+      "error": "::ffff:7f00:1 is a private address: mark the provider private to use it"
     }
   ]
 }
