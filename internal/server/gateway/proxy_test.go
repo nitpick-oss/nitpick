@@ -1112,3 +1112,37 @@ func TestAPlainAnswerThatTookLongerThanTheServersWriteTimeoutIsStillDelivered(t 
 		}
 	})
 }
+
+func TestARequestIsHeldAtTheLargestOutputLimitItNames(t *testing.T) {
+	eachGateway(t, answers(10, 10, ""), &Card{Input: 0, Output: 1000}, func(t *databasetest.Sub, g *gwSite) {
+		// 50 tokens at $1000 per million is $0.05 and the cap is $0.10, so 100 tokens just fits and 101 does not.
+		setBudget(t, g.rig, ScopePerson, "oidc:ana", WindowDay, 0.10)
+		for name, c := range map[string]struct {
+			extra map[string]any
+			want  int
+		}{
+			"one small limit":                             {map[string]any{"max_tokens": 50}, 200},
+			"max_completion_tokens alone":                 {map[string]any{"max_completion_tokens": 50}, 200},
+			"a small one first, a huge one second":        {map[string]any{"max_completion_tokens": 1, "max_tokens": 1000000}, 402},
+			"a huge one first, a small one second":        {map[string]any{"max_completion_tokens": 1000000, "max_tokens": 1}, 402},
+			"a reasoning budget above the limit":          {map[string]any{"max_tokens": 50, "reasoning": map[string]any{"max_tokens": 1000000}}, 402},
+			"a thinking budget above the limit":           {map[string]any{"max_tokens": 50, "thinking": map[string]any{"type": "enabled", "budget_tokens": 1000000}}, 402},
+			"a small budget does not lower a large limit": {map[string]any{"max_tokens": 150, "reasoning": map[string]any{"max_tokens": 40}}, 402},
+			"a reasoning budget inside the limit":         {map[string]any{"max_tokens": 100, "reasoning": map[string]any{"max_tokens": 40}}, 200},
+			"a reasoning budget that is not a number":     {map[string]any{"max_tokens": 50, "reasoning": map[string]any{"max_tokens": "lots"}}, 200},
+			"a reasoning object with no budget":           {map[string]any{"max_tokens": 50, "reasoning": map[string]any{"enabled": false}}, 200},
+		} {
+			before := g.up.count()
+			code, body, _ := g.post("/v1/gateway/chat/completions", g.secret, chatBody("x", c.extra))
+			if code != c.want {
+				t.Errorf("%s: %d %s, want %d", name, code, body, c.want)
+			}
+			if c.want == 402 && g.up.count() != before {
+				t.Errorf("%s: a refused request reached the provider", name)
+			}
+			if c.want == 200 {
+				g.rig.db.WithContext(bg).Exec("DELETE FROM gateway_ledger")
+			}
+		}
+	})
+}

@@ -645,13 +645,18 @@ sent on). Field names are matched as written, so `N` is not `n`.
 Some limits inside the fields it does let through:
 
 - `n` must be a whole number of 1 or more, and the output ceiling is counted once for each answer.
+- A request that names `max_tokens` and `max_completion_tokens` is held at the larger, and a reasoning budget
+  (`reasoning.max_tokens`, `thinking.budget_tokens`) larger than that is used, because which one a provider
+  honours is its own affair and it spends a reasoning budget from the same output.
 - `service_tier` may be `auto`, `default`, `flex`, `priority` or `fast`. A premium tier is held at twice the
   reservation.
 - An image, an audio clip or a file must be sent inside the request (`data:` address, `data`, `file_data`).
   One the provider fetches itself by URL or id is refused: a hundred bytes of address can bill thousands of
   tokens, and the byte count the reservation uses cannot see them.
-- `provider` routing can send a call to a dearer provider of the same model. Its reported cost is charged
-  when it is above zero, and the next request counts the difference.
+- `provider` routing (`only`, `order`, `max_price`) can send a call to a dearer endpoint of the same model
+  than the one the card prices. The reservation does not see that spread. The call is settled at the cost its
+  provider reports, so a cap is passed by at most one burst of such calls, and the next request counts the
+  difference. If that matters, set the model's price in Models and prices to the dearest endpoint's.
 
 A cost a provider reports as zero beside tokens it counted is charged at the card, since a call is not free
 because its provider says so.

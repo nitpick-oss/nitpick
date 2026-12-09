@@ -222,19 +222,45 @@ func (c *Component) estimate(cl *call) Money {
 	if cl.kind == "embeddings" {
 		return cl.route.Price.Estimate(len(cl.raw), 0, 1) * Money(max(1, cl.tier))
 	}
+	// n answers are billed as n answers. The input is counted once, and the output once for each.
+	return cl.route.Price.Estimate(len(cl.raw), outputCeiling(cl), completions(cl.body)) * Money(max(1, cl.tier))
+}
+
+// outputCeiling is how many output tokens one answer is reserved for. A request that names a limit is
+// held to it, and one that names two (max_tokens and max_completion_tokens) to the larger, because which
+// of them a provider honours is the provider's affair. A reasoning budget that is larger still is used,
+// since a provider spends it from the same output. With none of them, the model's own ceiling applies.
+func outputCeiling(cl *call) int {
 	out := DefaultOutputCeiling
 	if cl.route.MaxOutputTokens > 0 {
 		out = cl.route.MaxOutputTokens
 	}
+	asked := 0
 	for _, k := range []string{"max_completion_tokens", "max_tokens"} {
 		var n int
-		if raw, ok := cl.body[k]; ok && json.Unmarshal(raw, &n) == nil && n > 0 {
-			out = n
-			break
+		if raw, ok := cl.body[k]; ok && json.Unmarshal(raw, &n) == nil && n > asked {
+			asked = n
 		}
 	}
-	// n answers are billed as n answers. The input is counted once, and the output once for each.
-	return cl.route.Price.Estimate(len(cl.raw), out, completions(cl.body)) * Money(max(1, cl.tier))
+	if asked > 0 {
+		out = asked
+	}
+	for _, f := range [][2]string{{"reasoning", "max_tokens"}, {"thinking", "budget_tokens"}} {
+		if n := nestedInt(cl.body[f[0]], f[1]); n > out {
+			out = n
+		}
+	}
+	return out
+}
+
+// nestedInt reads a whole number from a field of an object, and 0 when it is not there or not one.
+func nestedInt(raw json.RawMessage, key string) int {
+	var obj map[string]json.RawMessage
+	var n int
+	if len(raw) == 0 || json.Unmarshal(raw, &obj) != nil || json.Unmarshal(obj[key], &n) != nil {
+		return 0
+	}
+	return n
 }
 
 // completions is how many answers a request asks the provider for: its n, and at least one. CheckBody

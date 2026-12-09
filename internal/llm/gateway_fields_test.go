@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"sort"
 	"sync"
 	"testing"
@@ -91,6 +92,15 @@ func TestEverythingTheClientSendsIsOnTheGatewaysList(t *testing.T) {
 			}
 		}
 	}
+	// A user's own Extra is configuration for the provider, and the transport the gateway uses does not
+	// put it in the body. It is driven here so that stays true.
+	for _, provider := range []string{"openai", "openrouter"} {
+		calls = append(calls, struct {
+			name  string
+			spec  config.ModelSpec
+			extra []llms.CallOption
+		}{provider + " with Extra", config.ModelSpec{Provider: provider, Model: "m", Extra: map[string]string{"anything": "at all", "api_version": "2025-01-01"}}, nil})
+	}
 	base := config.ModelSpec{Provider: "openrouter", Model: "m"}
 	for name, extra := range map[string][]llms.CallOption{
 		"tools, automatic choice": {llms.WithTools([]llms.Tool{tool}), llms.WithToolChoiceAuto()},
@@ -173,5 +183,48 @@ func TestAFieldTheClientDoesNotSendIsRefusedByTheSameCheck(t *testing.T) {
 	_, problem := gateway.CheckBody("chat", map[string]json.RawMessage{"model": json.RawMessage(`"m"`), "plugins": json.RawMessage(`[]`)})
 	if problem == nil {
 		t.Fatal("plugins was accepted")
+	}
+}
+
+// The purchase ledger adds its own routing bound and usage accounting to an OpenRouter request. It runs
+// inside the response cache, so it is driven with both on.
+func TestThePurchaseLedgersOptionsAreOnTheGatewaysList(t *testing.T) {
+	rec := newRecorder(t)
+	dir := t.TempDir()
+	budget := PurchaseBudget{Version: 1, Limit: 1_000_000_000, Tariffs: map[string]PurchaseTariff{"openrouter/m": {Input: 1_000_000, Output: 1_000_000}}, Entries: map[string]PurchaseEntry{}}
+	data, err := json.Marshal(budget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := dir + "/budget.json"
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(EnvPurchaseBudget, path)
+	t.Setenv(EnvResponseCache, dir+"/cache")
+
+	ctx := WithGateway(t.Context(), GatewayRoute{Server: rec.URL, Token: "npt_x"})
+	client, err := BuildContext(ctx, config.ModelSpec{Provider: "openrouter", Model: "m", MaxTokens: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.LLM.GenerateContent(ctx, []llms.Message{{Role: llms.RoleUser, Content: "bounded"}}, client.CallOptions()...); err != nil {
+		t.Fatalf("a bounded request through the gateway: %v", err)
+	}
+	bodies := rec.take()
+	if len(bodies) != 1 {
+		t.Fatalf("the gateway saw %d requests, want 1", len(bodies))
+	}
+	if _, problem := gateway.CheckBody("chat", bodies[0]); problem != nil {
+		raw, _ := json.Marshal(bodies[0])
+		t.Errorf("the gateway would refuse the purchase ledger's request: %v\nbody: %s", problem, raw)
+	}
+	// Rule 10: it must have carried what the ledger adds, or this tested a plain request.
+	var provider map[string]json.RawMessage
+	if err := json.Unmarshal(bodies[0]["provider"], &provider); err != nil || provider["max_price"] == nil {
+		t.Errorf("the request carried no max_price: %s", bodies[0]["provider"])
+	}
+	if string(bodies[0]["usage"]) == "" {
+		t.Error("the request carried no usage accounting")
 	}
 }
