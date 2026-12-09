@@ -59,8 +59,9 @@ func TestTheRefusalNamesTheFieldAndNeverItsValue(t *testing.T) {
 	}
 }
 
+// A null n asks for nothing, as it does for every other limit, so it is let through.
 func TestNMustBeAWholeNumberOfOneOrMore(t *testing.T) {
-	for js, ok := range map[string]bool{`1`: true, `2`: true, `16`: true, `0`: false, `-1`: false, `2.0`: false, `2.5`: false, `"3"`: false, `"many"`: false, `true`: false, `null`: false, `[]`: false, `1e2`: false} {
+	for js, ok := range map[string]bool{`1`: true, `2`: true, `16`: true, `0`: false, `-1`: false, `2.0`: false, `2.5`: false, `"3"`: false, `"many"`: false, `true`: false, `null`: true, `[]`: false, `1e2`: false} {
 		_, err := CheckBody("chat", body(t, `{"model":"m","messages":[],"n":`+js+`}`))
 		if (err == nil) != ok {
 			t.Errorf("n=%s: err = %v, want accepted=%v", js, err, ok)
@@ -157,5 +158,26 @@ func TestEveryMessagePartMustHoldItsDataInsideTheRequest(t *testing.T) {
 	}
 	if _, err := CheckBody("chat", body(t, `{"model":"m","messages":"hi"}`)); err == nil {
 		t.Error("messages that is not a list was accepted")
+	}
+}
+
+func TestEveryOutputLimitMustBeAWholeNumberOfOneOrMore(t *testing.T) {
+	for _, limit := range []string{
+		`"max_tokens":%s`, `"max_completion_tokens":%s`, `"reasoning":{"max_tokens":%s}`, `"thinking":{"type":"enabled","budget_tokens":%s}`,
+	} {
+		for value, ok := range map[string]bool{
+			`1`: true, `4096`: true, `1000000`: true, `null`: true,
+			`0`: false, `-5`: false, `1e6`: false, `5E6`: false, `1000000.0`: false, `2.5`: false, `"1000000"`: false, `"lots"`: false, `true`: false, `[]`: false, `{}`: false,
+		} {
+			js := `{"model":"m","messages":[],` + strings.Replace(limit, "%s", value, 1) + `}`
+			_, err := CheckBody("chat", body(t, js))
+			if (err == nil) != ok {
+				t.Errorf("%s: err = %v, want accepted=%v", js, err, ok)
+			}
+		}
+	}
+	// A reasoning object with no budget, or a thinking object that is not one, is not a limit.
+	if _, err := CheckBody("chat", body(t, `{"model":"m","messages":[],"reasoning":{"enabled":false}}`)); err != nil {
+		t.Errorf("reasoning with no budget was refused: %v", err)
 	}
 }

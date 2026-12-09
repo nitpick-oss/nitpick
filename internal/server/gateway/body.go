@@ -82,9 +82,16 @@ func CheckBody(kind string, fields map[string]json.RawMessage) (tierFactor int, 
 	if kind == "embeddings" {
 		return 1, nil
 	}
-	for _, key := range []string{"n"} {
-		if raw, ok := fields[key]; ok && !positiveInteger(raw) {
+	// The reservation reads these as whole numbers. A value it cannot read (1e6, 1000000.0, "1000000")
+	// would be ignored by it and honoured by a lenient provider, so each is refused unless it is one.
+	for _, key := range []string{"n", "max_tokens", "max_completion_tokens"} {
+		if raw, ok := fields[key]; ok && !isNull(raw) && !positiveInteger(raw) {
 			return 1, refuse("%q must be a whole number of 1 or more", key)
+		}
+	}
+	for _, f := range [][2]string{{"reasoning", "max_tokens"}, {"thinking", "budget_tokens"}} {
+		if raw, ok := nestedRaw(fields[f[0]], f[1]); ok && !isNull(raw) && !positiveInteger(raw) {
+			return 1, refuse("%q of %q must be a whole number of 1 or more", f[1], f[0])
 		}
 	}
 	for obj, inner := range nested {
@@ -119,6 +126,16 @@ func CheckBody(kind string, fields map[string]json.RawMessage) (tierFactor int, 
 		return 1, err
 	}
 	return factor, nil
+}
+
+// nestedRaw is a field of an object as the JSON it was sent in, and false when it is not there.
+func nestedRaw(raw json.RawMessage, key string) (json.RawMessage, bool) {
+	var obj map[string]json.RawMessage
+	if len(raw) == 0 || json.Unmarshal(raw, &obj) != nil {
+		return nil, false
+	}
+	v, ok := obj[key]
+	return v, ok
 }
 
 func isNull(raw json.RawMessage) bool { return string(bytes.TrimSpace(raw)) == "null" }
