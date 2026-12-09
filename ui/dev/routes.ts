@@ -120,6 +120,32 @@ function metaTag(name: string, value: string): string {
 /** The one sign-in the mock holds, so the approval page has something to show. */
 const MOCK_DEVICE_CODE = 'BCDF-GHJK'
 
+const GW_WINDOWS = ['hour', 'day', 'week', 'month']
+const MAX_USD = 10_000_000
+
+/**
+ * The server's rule for the slot a budget or a raise belongs to: a scope, who it is for, and a window.
+ * Written once and used by both routes, because a mock that is looser on one than on the other lets a page
+ * pass here and be refused by the real server.
+ */
+function slotProblem(scope: string, subject: string, window: string): string | undefined {
+  if (!GW_WINDOWS.includes(window)) return 'the window must be one of hour, day, week or month'
+  if (scope === 'server' || scope === 'default') return subject ? `a ${scope} budget is not for one person` : undefined
+  if (scope === 'person') {
+    if (!subject || subject.length > 200 || subject.trim() !== subject || [...subject].some((c) => c < ' ')) return 'a person is named by 1 to 200 characters with no space at either end'
+    return undefined
+  }
+  return 'the scope must be server, person or default'
+}
+
+/** The server's rule for an API key it is given, as the first sentence it would answer with, or undefined. */
+function keyProblem(key: string): string | undefined {
+  if (key.length < 8 || key.length > 2048) return 'the API key must be 8 to 2048 characters'
+  if (key.toLowerCase().startsWith('bearer ')) return 'give the key itself, without the word Bearer'
+  if ([...key].some((c) => c > '\u007f' || c <= ' ')) return 'the API key must be printable characters with no spaces'
+  return undefined
+}
+
 export function createMock(now = Date.now()) {
   const f = build(now)
   const bindings = [...f.bindings]
@@ -129,7 +155,6 @@ export function createMock(now = Date.now()) {
   let deviceDecided = false
   const gw = buildGateway(now)
   let nextGW = 100
-  const gwWindows = ['hour', 'day', 'week', 'month']
   const bad = (error: string): Reply => ({ status: 400, body: { error } })
 
   function answer(method: string, url: URL, body: unknown): Reply | undefined {
@@ -270,7 +295,7 @@ export function createMock(now = Date.now()) {
         if (what === 'options') return ok(gatewayOptions)
         if (what === 'providers') return ok({ providers: gw.providers })
         if (what === 'models') return ok({ models: gw.models, catalog_version: gatewayOptions.catalog_version })
-        if (what === 'budgets') return ok({ budgets: gw.budgets, windows: gwWindows })
+        if (what === 'budgets') return ok({ budgets: gw.budgets, windows: GW_WINDOWS })
         if (what === 'raises') return ok({ raises: q.get('all') === '1' ? gw.raises : gw.raises.filter((r) => r.active) })
         if (what === 'requests') return ok({ requests: q.get('status') ? gw.requests.filter((r) => r.status === q.get('status')) : gw.requests })
         if (what === 'usage') return ok({ ...gw.usage, by_day: gw.usage.by_day.slice(-Math.min(gw.usage.by_day.length, Number(q.get('days')) || 30)) })
@@ -280,7 +305,10 @@ export function createMock(now = Date.now()) {
         if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(name)) return bad('the name is lower case letters, digits and dashes')
         if (gw.providers.some((x) => x.name === name)) return { status: 409, body: { error: `already exists: a provider named "${name}"` } }
         const key = String(b.api_key ?? '')
-        if (!b.allow_private && key.length < 8) return bad('the API key must be 8 to 2048 characters')
+        // As the server's rule has it: a key that is given must be a good one, private provider or not, and a
+        // provider that is not private must be given one.
+        if (key !== '' && keyProblem(key)) return bad(keyProblem(key) as string)
+        if (key === '' && !b.allow_private) return bad('an API key is required unless the provider is marked private')
         const row: GatewayProvider = {
           id: nextGW++, name, kind: String(b.kind), base_url: String(b.base_url), enabled: true, allow_private: Boolean(b.allow_private), key_set: key !== '',
           key_hint: key.length >= 16 ? key.slice(-4) : '', sealed_under: gatewayOptions.current_key, needs_rotation: false, models: 0, created_by: 'Jordan', created_at: new Date(now).toISOString(), updated_at: new Date(now).toISOString(),
@@ -293,11 +321,15 @@ export function createMock(now = Date.now()) {
         if (!row) return { status: 404, body: { error: 'there is no such provider' } }
         if (typeof b.enabled === 'boolean') row.enabled = b.enabled
         if (typeof b.api_key === 'string') {
-          if (b.api_key.length < 8) return bad('the API key must be 8 to 2048 characters')
-          row.key_set = true
-          row.key_hint = b.api_key.length >= 16 ? b.api_key.slice(-4) : ''
-          row.sealed_under = gatewayOptions.current_key
-          row.needs_rotation = false
+          const key = b.api_key
+          if (key !== '' && keyProblem(key)) return bad(keyProblem(key) as string)
+          if (key === '' && !row.allow_private) return bad('an API key is required unless the provider is marked private')
+          row.key_set = key !== ''
+          row.key_hint = key.length >= 16 ? key.slice(-4) : ''
+          if (key !== '') {
+            row.sealed_under = gatewayOptions.current_key
+            row.needs_rotation = false
+          }
         }
         for (const m of gw.models) if (m.provider_id === row.id) m.provider_enabled = row.enabled
         return ok(row)
@@ -372,11 +404,9 @@ export function createMock(now = Date.now()) {
         const window = String(b.window)
         const subject = String(b.subject ?? '')
         const limit = num(b.limit_usd)
-        if (!['server', 'person', 'default'].includes(scope)) return bad('the scope must be server, person or default')
-        if (!gwWindows.includes(window)) return bad('the window must be one of hour, day, week or month')
-        if (scope === 'person' && !subject) return bad('a person is named by 1 to 200 characters with no space at either end')
-        if (scope !== 'person' && subject) return bad(`a ${scope} budget is not for one person`)
-        if (limit === null || limit < 0) return bad('an amount must be zero or more dollars')
+        const slot = slotProblem(scope, subject, window)
+        if (slot) return bad(slot)
+        if (limit === null || limit < 0 || limit > MAX_USD) return bad('an amount must be zero or more dollars, and at most $10000000')
         const have = gw.budgets.find((x) => x.scope === scope && x.subject === subject && x.window === window)
         if (have) {
           have.limit_usd = limit
@@ -403,7 +433,9 @@ export function createMock(now = Date.now()) {
         const add = num(b.add_usd)
         const ends = Date.parse(String(b.expires_at))
         if (b.scope === 'default') return bad('a raise is for the server or for one person: raise a person\'s own slot, or change the default')
-        if (add === null || add <= 0) return bad('a raise must be more than $0 and at most $10000000')
+        const slot = slotProblem(String(b.scope), String(b.subject ?? ''), String(b.window))
+        if (slot) return bad(slot)
+        if (add === null || add <= 0 || add > MAX_USD) return bad('a raise must be more than $0 and at most $10000000')
         if (!Number.isFinite(ends) || ends <= now) return bad('a raise must end in the future')
         if (ends > now + 366 * 86_400_000) return bad('a raise may last at most 366 days; set the limit on the budget for longer')
         return { status: 201, body: raiseFrom(String(b.scope), String(b.subject ?? ''), String(b.window), add, new Date(ends).toISOString(), String(b.reason ?? ''), null) }

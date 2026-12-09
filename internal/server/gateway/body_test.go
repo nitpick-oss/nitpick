@@ -181,3 +181,136 @@ func TestEveryOutputLimitMustBeAWholeNumberOfOneOrMore(t *testing.T) {
 		t.Errorf("reasoning with no budget was refused: %v", err)
 	}
 }
+
+func TestMessageContentThatIsNotAStringOrAListOfObjectsIsRefusedAndNotSkipped(t *testing.T) {
+	msg := func(content string) map[string]json.RawMessage {
+		return body(t, `{"model":"m","messages":[{"role":"user","content":`+content+`}]}`)
+	}
+	for name, c := range map[string]struct {
+		content string
+		ok      bool
+	}{
+		"a string":                          {`"hello"`, true},
+		"null":                              {`null`, true},
+		"an empty list":                     {`[]`, true},
+		"a list of parts":                   {`[{"type":"text","text":"hi"},{"type":"image_url","image_url":{"url":"data:image/png;base64,AA"}}]`, true},
+		"a string beside a URL image":       {`["hi",{"type":"image_url","image_url":{"url":"https://x/y.png"}}]`, false},
+		"a number beside a file by id":      {`[1,{"type":"file","file":{"file_id":"f"}}]`, false},
+		"a null beside a URL image":         {`[null,{"type":"image_url","image_url":{"url":"http://x/y.png"}}]`, false},
+		"a list of strings":                 {`["a","b"]`, false},
+		"a list holding a list":             {`[[{"type":"image_url","image_url":{"url":"https://x/y.png"}}]]`, false},
+		"an object":                         {`{"type":"image_url","image_url":{"url":"https://x/y.png"}}`, false},
+		"a number":                          {`7`, false},
+		"a boolean":                         {`true`, false},
+		"a part whose type is not a string": {`[{"type":5}]`, false},
+		"a part with no type":               {`[{"text":"hi"}]`, false},
+	} {
+		_, err := CheckBody("chat", msg(c.content))
+		if (err == nil) != c.ok {
+			t.Errorf("%s: err = %v, want accepted=%v", name, err, c.ok)
+		}
+		// A part with no usable type is named as that, and is not reported as an unknown kind.
+		if name == "a part with no type" || name == "a part whose type is not a string" {
+			if err == nil || !strings.Contains(err.Message, "has no type") {
+				t.Errorf("%s: err = %v, want it to say the part has no type", name, err)
+			}
+		}
+	}
+	if _, err := CheckBody("chat", body(t, `{"model":"m","messages":[{"role":"assistant","tool_calls":[]}]}`)); err != nil {
+		t.Errorf("a message with no content was refused: %v", err)
+	}
+}
+
+func TestTheRefusalOfAnUnknownPartRepeatsItsTypeShortenedAndNothingElse(t *testing.T) {
+	long := strings.Repeat("v", 500)
+	_, err := CheckBody("chat", body(t, `{"model":"m","messages":[{"role":"user","content":[{"type":"`+long+`","secret":"sk-live-SECRET-VALUE"}]}]}`))
+	if err == nil {
+		t.Fatal("an unknown part was accepted")
+	}
+	if strings.Contains(err.Message, "SECRET") {
+		t.Errorf("the refusal repeats a value other than the type: %s", err.Message)
+	}
+	if len(err.Message) > 250 || strings.Contains(err.Message, long) {
+		t.Errorf("the type was repeated whole (%d characters): %.120s", len(err.Message), err.Message)
+	}
+}
+
+// The check and the reservation must read a count the same way. For every value, a count the check
+// accepts is the number the reservation uses, and one it refuses is read by the reservation as unset.
+func TestWhatTheCheckAcceptsIsExactlyWhatTheReservationReads(t *testing.T) {
+	values := []string{`1`, `2`, `16`, `4096`, `1000000`, `9223372036854775807`, `9223372036854775808`, `99999999999999999999999`, `0`, `-1`, `-0`, `1.0`, `2.0`, `2.5`, `1e2`, `1E2`, `"3"`, `"many"`, `true`, `null`, `[]`, `{}`, `[3]`}
+	route := Route{Price: Card{Input: 1, Output: 1}}
+	for _, v := range values {
+		raw := json.RawMessage(v)
+		accepted := positiveInteger(raw)
+		n, ok := wholeNumber(raw)
+		if accepted != ok {
+			t.Errorf("%s: the check says %v and the reader says %v", v, accepted, ok)
+		}
+		// n, as the reservation reads it.
+		gotN := completions(map[string]json.RawMessage{"n": raw})
+		wantN := 1
+		if accepted && n > 1 {
+			wantN = n
+		}
+		if gotN != wantN {
+			t.Errorf("n=%s: the reservation reads %d answers, want %d", v, gotN, wantN)
+		}
+		// max_tokens and the budgets, as the reservation reads them.
+		wantOut := DefaultOutputCeiling
+		if accepted {
+			wantOut = n
+		}
+		for name, fields := range map[string]map[string]json.RawMessage{
+			"max_tokens":            {"max_tokens": raw},
+			"max_completion_tokens": {"max_completion_tokens": raw},
+		} {
+			if got := outputCeiling(&call{route: route, body: fields}); got != wantOut {
+				t.Errorf("%s=%s: the reservation reads a ceiling of %d, want %d", name, v, got, wantOut)
+			}
+		}
+		for name, fields := range map[string]map[string]json.RawMessage{
+			"reasoning.max_tokens":   {"reasoning": json.RawMessage(`{"max_tokens":` + v + `}`)},
+			"thinking.budget_tokens": {"thinking": json.RawMessage(`{"budget_tokens":` + v + `}`)},
+		} {
+			got := outputCeiling(&call{route: route, body: fields})
+			want := DefaultOutputCeiling
+			if accepted && n > want {
+				want = n
+			}
+			if got != want {
+				t.Errorf("%s=%s: the reservation reads a ceiling of %d, want %d", name, v, got, want)
+			}
+		}
+	}
+}
+
+func TestAPremiumTierNeverTakesTheReservationPastTheMaximum(t *testing.T) {
+	c := &Component{}
+	huge := &call{route: Route{Price: Card{Input: 1e9, Output: 1e9}}, kind: "chat", tier: premiumFactor,
+		body: map[string]json.RawMessage{"n": json.RawMessage(`1000000000000`), "max_tokens": json.RawMessage(`1000000000`)}, raw: make([]byte, 1<<20)}
+	if got := c.estimate(huge); got != MaxMoney {
+		t.Errorf("a huge premium request reserved %d, want it held at MaxMoney (%d)", got, MaxMoney)
+	}
+	// A request just under the maximum, scaled by the tier, is held and not wrapped.
+	if got := scaled(MaxMoney-1, 2); got != MaxMoney {
+		t.Errorf("scaled(MaxMoney-1, 2) = %d, want MaxMoney", got)
+	}
+	if got := scaled(MaxMoney/2, 2); got != MaxMoney {
+		t.Errorf("scaled(MaxMoney/2, 2) = %d, want exactly MaxMoney", got)
+	}
+	if got := scaled(5*usd, 2); got != 10*usd {
+		t.Errorf("scaled(5, 2) = %d, want 10 dollars", got)
+	}
+	for _, factor := range []int{0, -3, 1} {
+		if got := scaled(7*usd, factor); got != 7*usd {
+			t.Errorf("scaled(7, %d) = %d, want it unchanged", factor, got)
+		}
+	}
+	// The standard tier is not scaled at all.
+	std := *huge
+	std.tier = 1
+	if a, b := c.estimate(&std), c.estimate(&call{route: std.route, kind: "chat", tier: 0, body: std.body, raw: std.raw}); a != b {
+		t.Errorf("tier 1 and tier 0 differ: %d and %d", a, b)
+	}
+}

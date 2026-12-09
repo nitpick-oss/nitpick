@@ -78,8 +78,14 @@ export function budgetProblem(d: BudgetDraft): string {
   return ''
 }
 
+/**
+ * The body for a budget. It throws for a draft that budgetProblem refuses, and does not turn one into
+ * something that can be sent: an unreadable limit read as 0 would block every request that costs anything.
+ */
 export function budgetBody(d: BudgetDraft) {
-  return { scope: d.scope, subject: d.scope === 'person' ? d.subject.trim() : '', window: d.window, limit_usd: parseAmount(d.limit) ?? 0 }
+  const problem = budgetProblem(d)
+  if (problem) throw new Error(problem)
+  return { scope: d.scope, subject: d.scope === 'person' ? d.subject.trim() : '', window: d.window, limit_usd: parseAmount(d.limit) as number }
 }
 
 export type RaiseDraft = { scope: BudgetScope; subject: string; window: BudgetWindow; amount: string; days: string; reason: string }
@@ -107,13 +113,19 @@ export function endOf(days: number, now: Date = new Date()): string {
   return new Date(now.getTime() + days * 86_400_000).toISOString()
 }
 
+/**
+ * The body for a raise. It throws for a draft that raiseProblem refuses: a duration it cannot read,
+ * made into one day, would send a raise meant to last months and end it tomorrow.
+ */
 export function raiseBody(d: RaiseDraft, now: Date = new Date()) {
+  const problem = raiseProblem(d)
+  if (problem) throw new Error(problem)
   return {
     scope: d.scope,
     subject: d.scope === 'person' ? d.subject.trim() : '',
     window: d.window,
-    add_usd: parseAmount(d.amount) ?? 0,
-    expires_at: endOf(parseRaiseDays(d.days) ?? 1, now),
+    add_usd: parseAmount(d.amount) as number,
+    expires_at: endOf(parseRaiseDays(d.days) as number, now),
     reason: d.reason.trim(),
   }
 }

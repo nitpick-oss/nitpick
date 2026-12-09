@@ -47,8 +47,9 @@ func set(names ...string) map[string]bool {
 	return m
 }
 
-// ErrBody is a request the gateway will not send. Its message names the field and is safe to show:
-// it repeats a field name, never a value.
+// ErrBody is a request the gateway will not send. Its message names the field and is safe to show. It
+// repeats a field name and, for a message part of an unknown kind, that kind shortened to 80 characters. It
+// repeats no other value: not a key, not a prompt.
 type ErrBody struct{ Message string }
 
 // Error implements error with the message that names the field.
@@ -140,13 +141,22 @@ func nestedRaw(raw json.RawMessage, key string) (json.RawMessage, bool) {
 
 func isNull(raw json.RawMessage) bool { return string(bytes.TrimSpace(raw)) == "null" }
 
-// positiveInteger is true for a JSON number that is a whole number of 1 or more and that fits an int,
-// which is exactly what the reservation can read. Decoding into an int refuses what a provider might
-// still read as a number and bill for: "2.0", "1e6", the string "3", and a run of digits too long for an
-// int. The reservation would have counted the default for any of them.
-func positiveInteger(raw json.RawMessage) bool {
+// wholeNumber reads a JSON number as a whole number of 1 or more that fits an int. It is the one rule
+// for every count the gateway reads from a request: CheckBody refuses what it does not accept, and the
+// reservation reads with it what CheckBody let through, so the two cannot come to disagree. Decoding
+// into an int refuses what a provider might still read as a number and bill for: "2.0", "1e6", the
+// string "3", and a run of digits too long for an int.
+func wholeNumber(raw json.RawMessage) (int, bool) {
 	var n int
-	return json.Unmarshal(raw, &n) == nil && n >= 1
+	if json.Unmarshal(raw, &n) != nil || n < 1 {
+		return 0, false
+	}
+	return n, true
+}
+
+func positiveInteger(raw json.RawMessage) bool {
+	_, ok := wholeNumber(raw)
+	return ok
 }
 
 // checkTools lets through function tools only. The provider's own tools, such as web search, code
@@ -177,16 +187,18 @@ func checkMessages(raw json.RawMessage) *ErrBody {
 	}
 	var messages []map[string]json.RawMessage
 	if json.Unmarshal(raw, &messages) != nil {
-		return refuse("messages must be a list")
+		return refuse("messages must be a list of objects")
 	}
 	for _, m := range messages {
-		var parts []map[string]json.RawMessage
-		if json.Unmarshal(m["content"], &parts) != nil {
-			continue // a plain string, or nothing
+		parts, err := contentParts(m["content"])
+		if err != nil {
+			return err
 		}
 		for _, p := range parts {
 			var kind string
-			_ = json.Unmarshal(p["type"], &kind)
+			if json.Unmarshal(p["type"], &kind) != nil {
+				return refuse("a message part has no type")
+			}
 			switch kind {
 			case "text":
 			case "image_url":
@@ -202,11 +214,39 @@ func checkMessages(raw json.RawMessage) *ErrBody {
 					return refuse("a file must be sent inside the request: the gateway cannot count a file the provider holds")
 				}
 			default:
-				return refuse("a message part of type %q is not sent on", kind)
+				return refuse("a message part of type %s is not sent on", quote(kind))
 			}
 		}
 	}
 	return nil
+}
+
+// contentParts reads a message's content as the parts it is made of. It is a string or null, which have
+// none to check, or a list in which every element is an object. Anything else is refused and not skipped:
+// a list that holds a bare string beside a part, or content that is itself an object, is a shape a
+// provider may read part by part, and treating it as plain text would let an image fetched from a URL
+// through unchecked.
+func contentParts(raw json.RawMessage) ([]map[string]json.RawMessage, *ErrBody) {
+	t := bytes.TrimSpace(raw)
+	if len(t) == 0 || isNull(t) || t[0] == '"' {
+		return nil, nil
+	}
+	if t[0] != '[' {
+		return nil, refuse("message content must be a string or a list of parts")
+	}
+	var elements []json.RawMessage
+	if json.Unmarshal(t, &elements) != nil {
+		return nil, refuse("message content must be a string or a list of parts")
+	}
+	parts := make([]map[string]json.RawMessage, 0, len(elements))
+	for _, e := range elements {
+		var part map[string]json.RawMessage
+		if json.Unmarshal(e, &part) != nil || part == nil {
+			return nil, refuse("every part of a message's content must be an object")
+		}
+		parts = append(parts, part)
+	}
+	return parts, nil
 }
 
 // inline reports whether an object's field holds its data itself: for an address, a data: URL, and for

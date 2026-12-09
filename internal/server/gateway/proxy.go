@@ -220,10 +220,10 @@ func quote(s string) string {
 // estimate is the most the call can cost, for the reservation.
 func (c *Component) estimate(cl *call) Money {
 	if cl.kind == "embeddings" {
-		return cl.route.Price.Estimate(len(cl.raw), 0, 1) * Money(max(1, cl.tier))
+		return scaled(cl.route.Price.Estimate(len(cl.raw), 0, 1), cl.tier)
 	}
 	// n answers are billed as n answers. The input is counted once, and the output once for each.
-	return cl.route.Price.Estimate(len(cl.raw), outputCeiling(cl), completions(cl.body)) * Money(max(1, cl.tier))
+	return scaled(cl.route.Price.Estimate(len(cl.raw), outputCeiling(cl), completions(cl.body)), cl.tier)
 }
 
 // outputCeiling is how many output tokens one answer is reserved for. A request that names a limit is
@@ -237,9 +237,10 @@ func outputCeiling(cl *call) int {
 	}
 	asked := 0
 	for _, k := range []string{"max_completion_tokens", "max_tokens"} {
-		var n int
-		if raw, ok := cl.body[k]; ok && json.Unmarshal(raw, &n) == nil && n > asked {
-			asked = n
+		if raw, ok := cl.body[k]; ok {
+			if n, ok := wholeNumber(raw); ok && n > asked {
+				asked = n
+			}
 		}
 	}
 	if asked > 0 {
@@ -255,20 +256,21 @@ func outputCeiling(cl *call) int {
 
 // nestedInt reads a whole number from a field of an object, and 0 when it is not there or not one.
 func nestedInt(raw json.RawMessage, key string) int {
-	var obj map[string]json.RawMessage
-	var n int
-	if len(raw) == 0 || json.Unmarshal(raw, &obj) != nil || json.Unmarshal(obj[key], &n) != nil {
+	v, ok := nestedRaw(raw, key)
+	if !ok {
 		return 0
 	}
+	n, _ := wholeNumber(v)
 	return n
 }
 
 // completions is how many answers a request asks the provider for: its n, and at least one. CheckBody
 // has already refused an n that is not a whole number of 1 or more.
 func completions(body map[string]json.RawMessage) int {
-	var n int
-	if raw, ok := body["n"]; ok && json.Unmarshal(raw, &n) == nil && n > 1 {
-		return n
+	if raw, ok := body["n"]; ok {
+		if n, ok := wholeNumber(raw); ok && n > 1 {
+			return n
+		}
 	}
 	return 1
 }

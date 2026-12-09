@@ -39,13 +39,15 @@ func notaryOn(t *testing.T, limits connLimits) (addr string, token string) {
 // how a connection that has been given up on looks from the client.
 func closedByServer(conn net.Conn, wait time.Duration) bool {
 	_ = conn.SetReadDeadline(time.Now().Add(wait))
-	buf := make([]byte, 1)
-	_, err := conn.Read(buf)
-	if err == nil {
-		return false
+	buf := make([]byte, 512)
+	for {
+		if _, err := conn.Read(buf); err != nil {
+			var ne net.Error
+			return !errors.As(err, &ne) || !ne.Timeout()
+		}
+		// The server said something, as net/http does with an error response before it hangs up on a
+		// stalled client. That is not the connection being kept: read on until it closes or the wait ends.
 	}
-	var ne net.Error
-	return !errors.As(err, &ne) || !ne.Timeout()
 }
 
 var tight = connLimits{header: 150 * time.Millisecond, read: 400 * time.Millisecond, write: 400 * time.Millisecond, idle: 300 * time.Millisecond}
@@ -255,5 +257,58 @@ func TestAPipedSecretLosesOneLineEndingAndNothingElse(t *testing.T) {
 		if got := trimLineEnd(in); got != want {
 			t.Errorf("trimLineEnd(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// closedByServer reports whether the server closes the connection, and a server that closes it is not
+// one that holds it open because it said something first: net/http may write an error response before it
+// hangs up on a client whose body stalled, and the test must not read that response as the connection
+// being kept.
+func TestAServerThatAnswersAndThenClosesCountsAsClosed(t *testing.T) {
+	serve := func(t *testing.T, after func(c net.Conn)) net.Conn {
+		t.Helper()
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = l.Close() })
+		go func() {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			after(c)
+		}()
+		conn, err := net.Dial("tcp", l.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		return conn
+	}
+	if !closedByServer(serve(t, func(c net.Conn) {
+		_, _ = io.WriteString(c, "HTTP/1.1 408 Request Timeout\r\nConnection: close\r\n\r\n")
+		_ = c.Close()
+	}), 2*time.Second) {
+		t.Error("a server that sent an error response and then closed was taken for one that held the connection open")
+	}
+	if !closedByServer(serve(t, func(c net.Conn) { _ = c.Close() }), 2*time.Second) {
+		t.Error("a server that closed at once was not taken for closed")
+	}
+	// Silence that outlasts the wait is not a close, and neither is a server that never stops talking.
+	hold := make(chan struct{})
+	t.Cleanup(func() { close(hold) })
+	if closedByServer(serve(t, func(c net.Conn) { <-hold; _ = c.Close() }), 300*time.Millisecond) {
+		t.Error("a server that said nothing and held the connection was taken for closed")
+	}
+	if closedByServer(serve(t, func(c net.Conn) {
+		for {
+			if _, err := io.WriteString(c, "x"); err != nil {
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}), 300*time.Millisecond) {
+		t.Error("a server that kept sending and never closed was taken for closed")
 	}
 }

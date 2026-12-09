@@ -70,6 +70,18 @@ func (c Card) Estimate(inputBytes, maxOutput, answers int) Money {
 	return Money(v)
 }
 
+// scaled multiplies an amount by a whole factor of 1 or more and holds the result to MaxMoney, so the
+// figure a reservation is made at never passes the maximum Estimate promises, whatever the factor.
+func scaled(m Money, factor int) Money {
+	if factor < 1 {
+		factor = 1
+	}
+	if m >= MaxMoney || m > MaxMoney/Money(factor) {
+		return MaxMoney
+	}
+	return m * Money(factor)
+}
+
 // Scopes a budget may have.
 const (
 	ScopeServer  = "server"

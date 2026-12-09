@@ -611,3 +611,55 @@ describe('the device sign-in', () => {
     expect(ask(mock, 'GET', '/v1/device/pending?user_code=BCDF-GHJK')).toMatchObject({ status: 404 })
   })
 })
+
+describe('the gateway routes of the mock', () => {
+  const send = (method: string, path: string, body: unknown) => {
+    const reply = createMock(NOW).answer(method, new URL(path, 'http://mock'), body)
+    if (!reply) throw new Error(`the mock does not answer ${method} ${path}`)
+    return reply
+  }
+  const soon = new Date(NOW + 86_400_000).toISOString()
+
+  // The mock exists so a page cannot pass against it and be refused by the server, which means a rule it
+  // has for one route it must have for the other.
+  it('refuses a raise for a slot a budget would refuse, with the same sentences', () => {
+    for (const [name, body] of Object.entries({
+      'an unknown scope': { scope: 'banana', subject: '', window: 'day', add_usd: 1, expires_at: soon },
+      'a person with no name': { scope: 'person', subject: '', window: 'day', add_usd: 1, expires_at: soon },
+      'a person with a padded name': { scope: 'person', subject: ' ana', window: 'day', add_usd: 1, expires_at: soon },
+      'a server raise that names a person': { scope: 'server', subject: 'ana', window: 'day', add_usd: 1, expires_at: soon },
+      'an unknown window': { scope: 'server', subject: '', window: 'year', add_usd: 1, expires_at: soon },
+      'no window': { scope: 'server', subject: '', add_usd: 1, expires_at: soon },
+      'more than the most it takes': { scope: 'server', subject: '', window: 'day', add_usd: 10_000_001, expires_at: soon },
+    })) {
+      expect(send('POST', '/v1/gateway/admin/raises', body).status, name).toBe(400)
+    }
+    const good = send('POST', '/v1/gateway/admin/raises', { scope: 'person', subject: 'oidc:ana', window: 'day', add_usd: 1, expires_at: soon })
+    expect(good.status).toBe(201)
+    for (const [name, body] of Object.entries({
+      'an unknown scope': { scope: 'banana', subject: '', window: 'day', limit_usd: 1 },
+      'a person with no name': { scope: 'person', subject: '', window: 'day', limit_usd: 1 },
+      'an unknown window': { scope: 'server', subject: '', window: 'year', limit_usd: 1 },
+      'more than the most it takes': { scope: 'server', subject: '', window: 'day', limit_usd: 10_000_001 },
+    })) {
+      expect(send('PUT', '/v1/gateway/admin/budgets', body).status, name).toBe(400)
+    }
+  })
+
+  it('holds a provider key to the server rule on both routes, private or not', () => {
+    const add = (over: object) => send('POST', '/v1/gateway/admin/providers', { name: 'p', kind: 'openai', base_url: 'https://api.openai.com/v1', ...over })
+    expect(add({ api_key: 'abc', allow_private: true }).status).toBe(400)
+    expect(add({ api_key: 'Bearer sk-0123456789', allow_private: false }).status).toBe(400)
+    expect(add({ api_key: 'has a space in it', allow_private: false }).status).toBe(400)
+    expect(add({ api_key: '', allow_private: false }).status).toBe(400)
+    expect(add({ api_key: '', allow_private: true }).status).toBe(201)
+    expect(add({ api_key: 'sk-0123456789ab', allow_private: false }).status).toBe(201)
+    // The rule for a key given on an update is the same one, and a private provider may have its key removed.
+    const put = (id: number, api_key: string) => send('PUT', `/v1/gateway/admin/providers/${id}`, { api_key })
+    expect(put(1, 'abc').status).toBe(400)
+    expect(put(1, '').status).toBe(400)
+    expect(put(1, 'sk-0123456789ab').status).toBe(200)
+    expect(put(3, '').status).toBe(200)
+    expect((put(3, '').body as { key_set: boolean }).key_set).toBe(false)
+  })
+})

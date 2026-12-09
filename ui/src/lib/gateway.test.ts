@@ -87,7 +87,8 @@ describe('budgetProblem', () => {
   })
   it('sends a person only for a person budget, and zero as zero', () => {
     expect(budgetBody(budget({ scope: 'person', subject: ' oidc:ana ', limit: '0' }))).toEqual({ scope: 'person', subject: 'oidc:ana', window: 'day', limit_usd: 0 })
-    expect(budgetBody(budget({ scope: 'server', subject: 'stale' })).subject).toBe('')
+    // A leftover subject on a server budget is a draft the check refuses, so it is never sent as one.
+    expect(() => budgetBody(budget({ scope: 'server', subject: 'stale' }))).toThrow(/Only a person budget/)
   })
 })
 
@@ -139,5 +140,22 @@ describe('scopeLabel', () => {
     expect(scopeLabel('server', '')).toBe('Whole server')
     expect(scopeLabel('default', '')).toBe('Everyone without their own')
     expect(scopeLabel('person', 'oidc:ana')).toBe('oidc:ana')
+  })
+})
+
+describe('the body builders', () => {
+  it('refuse a draft that its check refuses and never turn it into one that can be sent', () => {
+    expect(() => budgetBody(budget({ limit: 'lots' }))).toThrow(/number of dollars/)
+    expect(() => budgetBody(budget({ limit: '' }))).toThrow()
+    expect(() => budgetBody(budget({ scope: 'person', subject: '' }))).toThrow(/Name the person/)
+    expect(() => raiseBody(raise({ days: 'months' }))).toThrow(/1 to 366 days/)
+    expect(() => raiseBody(raise({ days: '400' }))).toThrow(/1 to 366 days/)
+    expect(() => raiseBody(raise({ amount: 'x' }))).toThrow(/more than \$0/)
+    expect(() => raiseBody(raise({ amount: '0' }))).toThrow()
+    expect(() => raiseBody(raise({ scope: 'person', subject: ' ' }))).toThrow(/Name the person/)
+  })
+  it('still build the body of a draft that is fine, with zero as zero', () => {
+    expect(budgetBody(budget({ limit: '0' })).limit_usd).toBe(0)
+    expect(raiseBody(raise({ days: '30' }), new Date('2026-12-10T00:00:00Z')).expires_at).toBe('2027-01-09T00:00:00.000Z')
   })
 })

@@ -26,6 +26,9 @@ type recorder struct {
 	*httptest.Server
 	mu     sync.Mutex
 	bodies []map[string]json.RawMessage
+	// unreadable holds a body the recorder could not parse. A body held to the check as an empty map
+	// would pass it, so the tests read this and fail on any.
+	unreadable []string
 }
 
 func newRecorder(t *testing.T) *recorder {
@@ -34,8 +37,11 @@ func newRecorder(t *testing.T) *recorder {
 	r.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		raw, _ := io.ReadAll(req.Body)
 		var body map[string]json.RawMessage
-		_ = json.Unmarshal(raw, &body)
+		parseErr := json.Unmarshal(raw, &body)
 		r.mu.Lock()
+		if parseErr != nil || body == nil {
+			r.unreadable = append(r.unreadable, fmt.Sprintf("%.80s", raw))
+		}
 		r.bodies = append(r.bodies, body)
 		r.mu.Unlock()
 		stream := string(body["stream"]) == "true"
@@ -51,6 +57,13 @@ func newRecorder(t *testing.T) *recorder {
 	return r
 }
 
+// unparsed returns the bodies the recorder could not read, which a test must find to be none.
+func (r *recorder) unparsed() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.unreadable...)
+}
+
 func (r *recorder) take() []map[string]json.RawMessage {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -61,6 +74,13 @@ func (r *recorder) take() []map[string]json.RawMessage {
 
 func f(v float64) *float64 { return &v }
 
+// clientCall is one way of driving the client: a model spec and any options a stage adds to a call.
+type clientCall struct {
+	name  string
+	spec  config.ModelSpec
+	extra []llms.CallOption
+}
+
 func TestEverythingTheClientSendsIsOnTheGatewaysList(t *testing.T) {
 	rec := newRecorder(t)
 	ctx := WithGateway(t.Context(), GatewayRoute{Server: rec.URL, Token: "npt_x"})
@@ -69,11 +89,7 @@ func TestEverythingTheClientSendsIsOnTheGatewaysList(t *testing.T) {
 
 	// Every way the client's own options reach the body. The first part is the cross product of the
 	// spec's settings, and the second the options a stage adds to a call.
-	var calls []struct {
-		name  string
-		spec  config.ModelSpec
-		extra []llms.CallOption
-	}
+	var calls []clientCall
 	for _, provider := range []string{"openai", "openrouter"} {
 		for _, reasoning := range []config.ReasoningLevel{"", config.ReasoningOff, "low", "medium", "high"} {
 			for _, tier := range []string{"", "default", "flex", "priority"} {
@@ -81,11 +97,7 @@ func TestEverythingTheClientSendsIsOnTheGatewaysList(t *testing.T) {
 					for _, max := range []int{0, 100} {
 						for _, temp := range []*float64{nil, f(0.2)} {
 							spec := config.ModelSpec{Provider: provider, Model: "m", Reasoning: reasoning, ServiceTier: tier, Providers: pins, MaxTokens: max, Temperature: temp}
-							calls = append(calls, struct {
-								name  string
-								spec  config.ModelSpec
-								extra []llms.CallOption
-							}{fmt.Sprintf("%s reasoning=%q tier=%q pins=%v max=%d temp=%v", provider, reasoning, tier, pins, max, temp != nil), spec, nil})
+							calls = append(calls, clientCall{fmt.Sprintf("%s reasoning=%q tier=%q pins=%v max=%d temp=%v", provider, reasoning, tier, pins, max, temp != nil), spec, nil})
 						}
 					}
 				}
@@ -95,11 +107,7 @@ func TestEverythingTheClientSendsIsOnTheGatewaysList(t *testing.T) {
 	// A user's own Extra is configuration for the provider, and the transport the gateway uses does not
 	// put it in the body. It is driven here so that stays true.
 	for _, provider := range []string{"openai", "openrouter"} {
-		calls = append(calls, struct {
-			name  string
-			spec  config.ModelSpec
-			extra []llms.CallOption
-		}{provider + " with Extra", config.ModelSpec{Provider: provider, Model: "m", Extra: map[string]string{"anything": "at all", "api_version": "2025-01-01"}}, nil})
+		calls = append(calls, clientCall{provider + " with Extra", config.ModelSpec{Provider: provider, Model: "m", Extra: map[string]string{"anything": "at all", "api_version": "2025-01-01"}}, nil})
 	}
 	base := config.ModelSpec{Provider: "openrouter", Model: "m"}
 	for name, extra := range map[string][]llms.CallOption{
@@ -113,11 +121,7 @@ func TestEverythingTheClientSendsIsOnTheGatewaysList(t *testing.T) {
 		"usage accounting":        {llms.WithExtraBodyParam("usage", map[string]any{"include": true})},
 		"a price bound":           {llms.WithExtraBodyParam("provider", map[string]any{"require_parameters": true, "max_price": map[string]any{"prompt": 1, "completion": 2}})},
 	} {
-		calls = append(calls, struct {
-			name  string
-			spec  config.ModelSpec
-			extra []llms.CallOption
-		}{name, base, extra})
+		calls = append(calls, clientCall{name, base, extra})
 	}
 
 	seen := map[string]bool{}
@@ -161,6 +165,9 @@ func TestEverythingTheClientSendsIsOnTheGatewaysList(t *testing.T) {
 		}
 	}
 
+	if bad := rec.unparsed(); len(bad) != 0 {
+		t.Errorf("the recorder could not read %d bodies the client sent, and an unread body passes the check: %q", len(bad), bad)
+	}
 	// Rule 10: a test that sent nothing would pass. It must have seen the fields the options produce.
 	var names []string
 	for k := range seen {
@@ -210,6 +217,9 @@ func TestThePurchaseLedgersOptionsAreOnTheGatewaysList(t *testing.T) {
 	}
 	if _, err := client.LLM.GenerateContent(ctx, []llms.Message{{Role: llms.RoleUser, Content: "bounded"}}, client.CallOptions()...); err != nil {
 		t.Fatalf("a bounded request through the gateway: %v", err)
+	}
+	if bad := rec.unparsed(); len(bad) != 0 {
+		t.Errorf("the recorder could not read a body: %q", bad)
 	}
 	bodies := rec.take()
 	if len(bodies) != 1 {
