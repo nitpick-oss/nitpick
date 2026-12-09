@@ -2,8 +2,8 @@
 // would give, over the sample data in fixtures.ts. Nothing here touches the network
 // or the clock except through createMock's argument, so tests can run it directly.
 import type { Paged } from '../src/lib/api.ts'
-import type { AdminOptions, AuditEvent, Binding, Bucket, DayPoint, Effective, MachineToken, WithheldFinding } from '../src/lib/types.ts'
-import { adminOptions, build, severities } from './fixtures.ts'
+import type { AdminOptions, AuditEvent, Binding, Bucket, DayPoint, Effective, GatewayBudget, GatewayModel, GatewayProvider, GatewayRaise, MachineToken, WithheldFinding } from '../src/lib/types.ts'
+import { adminOptions, build, buildGateway, gatewayOptions, severities } from './fixtures.ts'
 
 export type Reply = { status: number; body: unknown }
 
@@ -127,6 +127,10 @@ export function createMock(now = Date.now()) {
   const tokens = [...f.tokens]
   let nextToken = Math.max(...tokens.map((t) => t.id)) + 1
   let deviceDecided = false
+  const gw = buildGateway(now)
+  let nextGW = 100
+  const gwWindows = ['hour', 'day', 'week', 'month']
+  const bad = (error: string): Reply => ({ status: 400, body: { error } })
 
   function answer(method: string, url: URL, body: unknown): Reply | undefined {
     const p = url.pathname
@@ -249,6 +253,190 @@ export function createMock(now = Date.now()) {
         const rows = f.audit.filter((e: AuditEvent) => e.id < before && (!q.get('actor') || e.actor === q.get('actor')) && (!q.get('action') || e.action === q.get('action')))
         const events = rows.slice(0, limit)
         return ok({ events, next: rows.length > limit ? events[events.length - 1].id : 0 })
+      }
+    }
+
+
+    // The gateway's administrator routes. The mock answers a bad body with the sentence the server gives,
+    // and never sends a key back, because a page that depended on either would otherwise pass here and fail there.
+    if (p.startsWith('/v1/gateway/admin/')) {
+      const rest = p.slice('/v1/gateway/admin/'.length)
+      const [what, idText, action] = rest.split('/')
+      const id = Number(idText)
+      const b = (body ?? {}) as Record<string, unknown>
+      const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null)
+
+      if (method === 'GET') {
+        if (what === 'options') return ok(gatewayOptions)
+        if (what === 'providers') return ok({ providers: gw.providers })
+        if (what === 'models') return ok({ models: gw.models, catalog_version: gatewayOptions.catalog_version })
+        if (what === 'budgets') return ok({ budgets: gw.budgets, windows: gwWindows })
+        if (what === 'raises') return ok({ raises: q.get('all') === '1' ? gw.raises : gw.raises.filter((r) => r.active) })
+        if (what === 'requests') return ok({ requests: q.get('status') ? gw.requests.filter((r) => r.status === q.get('status')) : gw.requests })
+        if (what === 'usage') return ok({ ...gw.usage, by_day: gw.usage.by_day.slice(-Math.min(gw.usage.by_day.length, Number(q.get('days')) || 30)) })
+      }
+      if (method === 'POST' && what === 'providers') {
+        const name = String(b.name ?? '').trim()
+        if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(name)) return bad('the name is lower case letters, digits and dashes')
+        if (gw.providers.some((x) => x.name === name)) return { status: 409, body: { error: `already exists: a provider named "${name}"` } }
+        const key = String(b.api_key ?? '')
+        if (!b.allow_private && key.length < 8) return bad('the API key must be 8 to 2048 characters')
+        const row: GatewayProvider = {
+          id: nextGW++, name, kind: String(b.kind), base_url: String(b.base_url), enabled: true, allow_private: Boolean(b.allow_private), key_set: key !== '',
+          key_hint: key.length >= 16 ? key.slice(-4) : '', sealed_under: gatewayOptions.current_key, needs_rotation: false, models: 0, created_by: 'Jordan', created_at: new Date(now).toISOString(), updated_at: new Date(now).toISOString(),
+        }
+        gw.providers.push(row)
+        return { status: 201, body: row }
+      }
+      if (method === 'PUT' && what === 'providers') {
+        const row = gw.providers.find((x) => x.id === id)
+        if (!row) return { status: 404, body: { error: 'there is no such provider' } }
+        if (typeof b.enabled === 'boolean') row.enabled = b.enabled
+        if (typeof b.api_key === 'string') {
+          if (b.api_key.length < 8) return bad('the API key must be 8 to 2048 characters')
+          row.key_set = true
+          row.key_hint = b.api_key.length >= 16 ? b.api_key.slice(-4) : ''
+          row.sealed_under = gatewayOptions.current_key
+          row.needs_rotation = false
+        }
+        for (const m of gw.models) if (m.provider_id === row.id) m.provider_enabled = row.enabled
+        return ok(row)
+      }
+      if (method === 'DELETE' && what === 'providers') {
+        const i = gw.providers.findIndex((x) => x.id === id)
+        if (i < 0) return { status: 404, body: { error: 'there is no such provider' } }
+        gw.providers.splice(i, 1)
+        gw.models = gw.models.filter((m) => m.provider_id !== id)
+        return { status: 204, body: undefined }
+      }
+      const priced = (m: GatewayModel) => {
+        m.effective = m.price ? { source: 'admin', card: m.price } : m.catalog ? { source: 'catalog', card: m.catalog } : { source: 'none', card: null }
+        m.callable = m.enabled && m.provider_enabled && m.effective.card !== null
+      }
+      const cardOf = (v: unknown): { card: GatewayModel['price']; error?: string } => {
+        const c = (v ?? {}) as Record<string, unknown>
+        const i = num(c.input)
+        const o = num(c.output)
+        if (i === null || o === null) return { card: null, error: 'a price needs both an input and an output rate, in dollars per million tokens' }
+        if (i < 0 || o < 0) return { card: null, error: 'the input rate must be zero or more' }
+        return { card: { input: i, output: o, cache_read: num(c.cache_read) ?? 0, cache_write: num(c.cache_write) ?? 0 } }
+      }
+      if (method === 'POST' && what === 'models') {
+        const prov = gw.providers.find((x) => x.id === Number(b.provider_id))
+        if (!prov) return bad('the provider does not exist')
+        const upstream = String(b.upstream_model ?? '').trim()
+        if (!upstream) return bad('the upstream model is required')
+        const alias = String(b.alias ?? `${prov.kind}:${upstream}`).trim().toLowerCase()
+        if (gw.models.some((x) => x.alias === alias)) return { status: 409, body: { error: `already exists: a model with the alias "${alias}"` } }
+        let price: GatewayModel['price'] = null
+        if (b.price !== undefined) {
+          const r = cardOf(b.price)
+          if (r.error) return bad(r.error)
+          price = r.card
+        }
+        const row: GatewayModel = {
+          id: nextGW++, provider_id: prov.id, provider: prov.name, kind: prov.kind, alias, upstream_model: upstream, enabled: true, provider_enabled: prov.enabled, price, catalog: null,
+          effective: { source: 'none', card: null }, max_output_tokens: num(b.max_output_tokens), callable: false, created_by: 'Jordan', created_at: new Date(now).toISOString(), updated_at: new Date(now).toISOString(),
+        }
+        priced(row)
+        gw.models.push(row)
+        prov.models++
+        return { status: 201, body: row }
+      }
+      if (method === 'PUT' && what === 'models') {
+        const row = gw.models.find((x) => x.id === id)
+        if (!row) return { status: 404, body: { error: 'there is no such model' } }
+        if (typeof b.enabled === 'boolean') row.enabled = b.enabled
+        if (typeof b.upstream_model === 'string') row.upstream_model = b.upstream_model
+        if (b.clear_price) row.price = null
+        if (b.price !== undefined) {
+          const r = cardOf(b.price)
+          if (r.error) return bad(r.error)
+          row.price = r.card
+        }
+        if (b.clear_max_output_tokens) row.max_output_tokens = null
+        if (b.max_output_tokens !== undefined) row.max_output_tokens = num(b.max_output_tokens)
+        priced(row)
+        return ok(row)
+      }
+      if (method === 'DELETE' && what === 'models') {
+        const i = gw.models.findIndex((x) => x.id === id)
+        if (i < 0) return { status: 404, body: { error: 'there is no such model' } }
+        const gone = gw.models.splice(i, 1)[0]
+        const prov = gw.providers.find((x) => x.id === gone.provider_id)
+        if (prov) prov.models--
+        return { status: 204, body: undefined }
+      }
+      if (method === 'PUT' && what === 'budgets') {
+        const scope = String(b.scope)
+        const window = String(b.window)
+        const subject = String(b.subject ?? '')
+        const limit = num(b.limit_usd)
+        if (!['server', 'person', 'default'].includes(scope)) return bad('the scope must be server, person or default')
+        if (!gwWindows.includes(window)) return bad('the window must be one of hour, day, week or month')
+        if (scope === 'person' && !subject) return bad('a person is named by 1 to 200 characters with no space at either end')
+        if (scope !== 'person' && subject) return bad(`a ${scope} budget is not for one person`)
+        if (limit === null || limit < 0) return bad('an amount must be zero or more dollars')
+        const have = gw.budgets.find((x) => x.scope === scope && x.subject === subject && x.window === window)
+        if (have) {
+          have.limit_usd = limit
+          return ok(have)
+        }
+        const row: GatewayBudget = { id: nextGW++, scope: scope as GatewayBudget['scope'], subject, window: window as GatewayBudget['window'], limit_usd: limit, raised_usd: 0, spent_usd: 0, held_usd: 0, resets_at: new Date(now + 86_400_000).toISOString(), created_by: 'Jordan', updated_at: new Date(now).toISOString() }
+        gw.budgets.push(row)
+        return ok(row)
+      }
+      if (method === 'DELETE' && what === 'budgets') {
+        const i = gw.budgets.findIndex((x) => x.id === id)
+        if (i < 0) return { status: 404, body: { error: 'there is no such budget' } }
+        gw.budgets.splice(i, 1)
+        return { status: 204, body: undefined }
+      }
+      const raiseFrom = (scope: string, subject: string, window: string, add: number, expires: string, reason: string, requestId: number | null): GatewayRaise => {
+        const row: GatewayRaise = { id: nextGW++, scope: scope as GatewayRaise['scope'], subject, window: window as GatewayRaise['window'], add_usd: add, expires_at: expires, active: true, reason, granted_by: 'Jordan', request_id: requestId, revoked_at: null, created_at: new Date(now).toISOString() }
+        gw.raises.unshift(row)
+        const cap = gw.budgets.find((x) => x.scope === scope && x.subject === subject && x.window === window)
+        if (cap) cap.raised_usd += add
+        return row
+      }
+      if (method === 'POST' && what === 'raises') {
+        const add = num(b.add_usd)
+        const ends = Date.parse(String(b.expires_at))
+        if (b.scope === 'default') return bad('a raise is for the server or for one person: raise a person\'s own slot, or change the default')
+        if (add === null || add <= 0) return bad('a raise must be more than $0 and at most $10000000')
+        if (!Number.isFinite(ends) || ends <= now) return bad('a raise must end in the future')
+        if (ends > now + 366 * 86_400_000) return bad('a raise may last at most 366 days; set the limit on the budget for longer')
+        return { status: 201, body: raiseFrom(String(b.scope), String(b.subject ?? ''), String(b.window), add, new Date(ends).toISOString(), String(b.reason ?? ''), null) }
+      }
+      if (method === 'DELETE' && what === 'raises') {
+        const row = gw.raises.find((x) => x.id === id)
+        if (!row) return { status: 404, body: { error: 'there is no such raise' } }
+        if (row.active) {
+          row.active = false
+          row.revoked_at = new Date(now).toISOString()
+          const cap = gw.budgets.find((x) => x.scope === row.scope && x.subject === row.subject && x.window === row.window)
+          if (cap) cap.raised_usd = Math.max(0, cap.raised_usd - row.add_usd)
+        }
+        return { status: 204, body: undefined }
+      }
+      if (method === 'POST' && what === 'requests' && (action === 'approve' || action === 'deny')) {
+        const row = gw.requests.find((x) => x.id === id)
+        if (!row) return { status: 404, body: { error: 'there is no such request' } }
+        if (row.status !== 'pending') return { status: 409, body: { error: `already exists: the request was already ${row.status}` } }
+        if (action === 'approve') {
+          const add = num(b.add_usd)
+          const ends = Date.parse(String(b.expires_at))
+          if (add === null || add <= 0) return bad('a raise must be more than $0 and at most $10000000')
+          if (!Number.isFinite(ends) || ends <= now) return bad('a raise must end in the future')
+          row.raise_id = raiseFrom('person', row.subject, row.window, add, new Date(ends).toISOString(), `request ${row.id}`, row.id).id
+          row.status = 'approved'
+        } else {
+          row.status = 'denied'
+        }
+        row.decided_by = 'Jordan'
+        row.decision_note = String(b.note ?? '')
+        row.decided_at = new Date(now).toISOString()
+        return ok(row)
       }
     }
 

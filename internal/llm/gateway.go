@@ -127,6 +127,12 @@ func (b *BudgetRefusal) Error() string {
 // returns the refusal. A caller that sees one stops: the same request is refused again until a
 // window resets or an administrator raises the cap, and the SDK does not retry it.
 func AsBudgetRefusal(err error) (*BudgetRefusal, bool) {
+	// One already classified, such as the review engine's error for a run every batch of which
+	// was refused, is the refusal and is returned as it is.
+	var already *BudgetRefusal
+	if errors.As(err, &already) && already != nil {
+		return already, true
+	}
 	var api *llms.APIError
 	if !errors.As(err, &api) || api.StatusCode != 402 || api.Code != "budget_exceeded" {
 		return nil, false

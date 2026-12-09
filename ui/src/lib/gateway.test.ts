@@ -1,0 +1,143 @@
+import { describe, expect, it } from 'vitest'
+import {
+  aliasOf, budgetBody, budgetProblem, emptyPrice, endOf, MAX_RATE, MAX_USD, parseAmount, parseRaiseDays, priceDraftOf, priceLabel, raiseBody,
+  raiseProblem, rate, readPrice, scopeLabel, usd, used, type BudgetDraft, type RaiseDraft,
+} from './gateway'
+
+describe('parseAmount', () => {
+  it('reads a plain non-negative decimal, with or without a dollar sign', () => {
+    expect(parseAmount('12')).toBe(12)
+    expect(parseAmount(' $0.25 ')).toBe(0.25)
+    expect(parseAmount('0')).toBe(0)
+  })
+  it('refuses what is not one', () => {
+    for (const bad of ['', '  ', '-1', '1e3', '1,000', 'ten', '1.', '.5', '$', '1 2']) expect(parseAmount(bad), bad).toBeNull()
+  })
+})
+
+describe('readPrice', () => {
+  it('is no price when every field is empty, and zero is a price', () => {
+    expect(readPrice(emptyPrice)).toBeNull()
+    expect(readPrice({ input: '0', output: '0', cacheRead: '', cacheWrite: '' })).toEqual({ input: 0, output: 0, cache_read: 0, cache_write: 0 })
+  })
+  it('needs both an input and an output rate, and says so', () => {
+    expect(readPrice({ input: '1', output: '', cacheRead: '', cacheWrite: '' })).toMatch(/both an input and an output/)
+    expect(readPrice({ input: '', output: '2', cacheRead: '', cacheWrite: '' })).toMatch(/both an input and an output/)
+    expect(readPrice({ input: '', output: '', cacheRead: '1', cacheWrite: '' })).toMatch(/both an input and an output/)
+  })
+  it('reads the cache rates when given and refuses a rate that is not a number or is a mistake', () => {
+    expect(readPrice({ input: '3', output: '15', cacheRead: '0.3', cacheWrite: '3.75' })).toEqual({ input: 3, output: 15, cache_read: 0.3, cache_write: 3.75 })
+    expect(readPrice({ input: 'x', output: '15', cacheRead: '', cacheWrite: '' })).toMatch(/plain numbers/)
+    expect(readPrice({ input: '3', output: '-1', cacheRead: '', cacheWrite: '' })).toMatch(/plain numbers/)
+    expect(readPrice({ input: String(MAX_RATE + 1), output: '1', cacheRead: '', cacheWrite: '' })).toMatch(/mistake/)
+    expect(readPrice({ input: String(MAX_RATE), output: '1', cacheRead: '', cacheWrite: '' })).toEqual({ input: MAX_RATE, output: 1, cache_read: 0, cache_write: 0 })
+  })
+  it('round-trips through the draft the edit form starts from', () => {
+    const card = { input: 3, output: 15, cache_read: 0.3, cache_write: 3.75 }
+    expect(readPrice(priceDraftOf(card))).toEqual(card)
+    expect(priceDraftOf(null)).toEqual(emptyPrice)
+  })
+})
+
+describe('money and rates', () => {
+  it('shows cents for an amount and more places for a fraction of one', () => {
+    expect(usd(12.5)).toBe('$12.50')
+    expect(usd(0)).toBe('$0.00')
+    expect(usd(0.0042)).toBe('$0.0042')
+  })
+  it('shows a rate without trailing zeros', () => {
+    expect(rate(3)).toBe('$3')
+    expect(rate(0.15)).toBe('$0.15')
+    expect(rate(1.2500001)).toBe('$1.25')
+  })
+})
+
+describe('priceLabel', () => {
+  it('says where a price came from', () => {
+    expect(priceLabel({ effective: { source: 'admin', card: null } }, 'v6.16.1')).toBe('Set by you')
+    expect(priceLabel({ effective: { source: 'catalog', card: null } }, 'v6.16.1')).toBe('Catalog, SDK v6.16.1')
+    expect(priceLabel({ effective: { source: 'catalog', card: null } }, '')).toBe('Catalog')
+    expect(priceLabel({ effective: { source: 'none', card: null } }, 'v6.16.1')).toBe('No price')
+  })
+})
+
+describe('aliasOf', () => {
+  it('is the kind and the upstream name, lower-cased, as the server keys it', () => {
+    expect(aliasOf('OpenRouter', ' Anthropic/Claude-Sonnet-4 ')).toBe('openrouter:anthropic/claude-sonnet-4')
+  })
+})
+
+const budget = (over: Partial<BudgetDraft> = {}): BudgetDraft => ({ scope: 'server', subject: '', window: 'day', limit: '50', ...over })
+
+describe('budgetProblem', () => {
+  it('is empty for a budget the server takes', () => {
+    expect(budgetProblem(budget())).toBe('')
+    expect(budgetProblem(budget({ scope: 'person', subject: 'oidc:ana' }))).toBe('')
+    expect(budgetProblem(budget({ scope: 'default', limit: '0' }))).toBe('')
+  })
+  it('names what is wrong', () => {
+    expect(budgetProblem(budget({ scope: 'person' }))).toMatch(/Name the person/)
+    expect(budgetProblem(budget({ scope: 'person', subject: '  ' }))).toMatch(/Name the person/)
+    expect(budgetProblem(budget({ scope: 'server', subject: 'ana' }))).toMatch(/Only a person budget/)
+    expect(budgetProblem(budget({ scope: 'default', subject: 'ana' }))).toMatch(/Only a person budget/)
+    expect(budgetProblem(budget({ limit: '' }))).toMatch(/number of dollars/)
+    expect(budgetProblem(budget({ limit: '-5' }))).toMatch(/number of dollars/)
+    expect(budgetProblem(budget({ limit: String(MAX_USD + 1) }))).toMatch(/mistake/)
+    expect(budgetProblem(budget({ limit: String(MAX_USD) }))).toBe('')
+  })
+  it('sends a person only for a person budget, and zero as zero', () => {
+    expect(budgetBody(budget({ scope: 'person', subject: ' oidc:ana ', limit: '0' }))).toEqual({ scope: 'person', subject: 'oidc:ana', window: 'day', limit_usd: 0 })
+    expect(budgetBody(budget({ scope: 'server', subject: 'stale' })).subject).toBe('')
+  })
+})
+
+const raise = (over: Partial<RaiseDraft> = {}): RaiseDraft => ({ scope: 'person', subject: 'oidc:ana', window: 'day', amount: '25', days: '7', reason: 'release week', ...over })
+
+describe('raiseProblem', () => {
+  it('is empty for a raise the server takes', () => {
+    expect(raiseProblem(raise())).toBe('')
+    expect(raiseProblem(raise({ scope: 'server', subject: '' }))).toBe('')
+    expect(raiseProblem(raise({ days: '366' }))).toBe('')
+  })
+  it('names what is wrong', () => {
+    expect(raiseProblem(raise({ subject: '' }))).toMatch(/Name the person/)
+    expect(raiseProblem(raise({ amount: '0' }))).toMatch(/more than \$0/)
+    expect(raiseProblem(raise({ amount: 'x' }))).toMatch(/more than \$0/)
+    expect(raiseProblem(raise({ amount: String(MAX_USD + 1) }))).toMatch(/mistake/)
+    expect(raiseProblem(raise({ days: '0' }))).toMatch(/1 to 366 days/)
+    expect(raiseProblem(raise({ days: '367' }))).toMatch(/1 to 366 days/)
+    expect(raiseProblem(raise({ days: '1.5' }))).toMatch(/1 to 366 days/)
+    expect(raiseProblem(raise({ reason: 'x'.repeat(501) }))).toMatch(/500 characters/)
+  })
+  it('counts days from now to the moment it ends', () => {
+    const now = new Date('2026-12-10T12:00:00Z')
+    expect(endOf(7, now)).toBe('2026-12-17T12:00:00.000Z')
+    expect(raiseBody(raise({ days: '2', amount: '3.5' }), now)).toEqual({ scope: 'person', subject: 'oidc:ana', window: 'day', add_usd: 3.5, expires_at: '2026-12-12T12:00:00.000Z', reason: 'release week' })
+    expect(raiseBody(raise({ scope: 'server', subject: 'ignored' }), now).subject).toBe('')
+  })
+  it('reads whole days from 1 to 366 only', () => {
+    expect(parseRaiseDays('1')).toBe(1)
+    expect(parseRaiseDays('366')).toBe(366)
+    for (const bad of ['', '0', '367', '-1', '1.5', 'x']) expect(parseRaiseDays(bad), bad).toBeNull()
+  })
+})
+
+describe('used', () => {
+  it('is spent and held over the limit and what was raised, at most 1', () => {
+    expect(used({ limit_usd: 10, raised_usd: 0, spent_usd: 4, held_usd: 1 })).toBe(0.5)
+    expect(used({ limit_usd: 10, raised_usd: 10, spent_usd: 5, held_usd: 0 })).toBe(0.25)
+    expect(used({ limit_usd: 10, raised_usd: 0, spent_usd: 20, held_usd: 0 })).toBe(1)
+  })
+  it('is full for a limit of zero with anything against it, and empty with nothing', () => {
+    expect(used({ limit_usd: 0, raised_usd: 0, spent_usd: 0.01, held_usd: 0 })).toBe(1)
+    expect(used({ limit_usd: 0, raised_usd: 0, spent_usd: 0, held_usd: 0 })).toBe(0)
+  })
+})
+
+describe('scopeLabel', () => {
+  it('says whose a budget is', () => {
+    expect(scopeLabel('server', '')).toBe('Whole server')
+    expect(scopeLabel('default', '')).toBe('Everyone without their own')
+    expect(scopeLabel('person', 'oidc:ana')).toBe('oidc:ana')
+  })
+})

@@ -16,6 +16,11 @@ const AdminAudit = lazy(() => import('@/pages/admin/audit'))
 const AdminSettings = lazy(() => import('@/pages/admin/settings'))
 const AdminTokens = lazy(() => import('@/pages/admin/tokens'))
 const Device = lazy(() => import('@/pages/device'))
+const GatewayBudgets = lazy(() => import('@/pages/gateway/budgets'))
+const GatewayModels = lazy(() => import('@/pages/gateway/models'))
+const GatewayProviders = lazy(() => import('@/pages/gateway/providers'))
+const GatewayRequests = lazy(() => import('@/pages/gateway/requests'))
+const GatewayUsage = lazy(() => import('@/pages/gateway/usage'))
 const Findings = lazy(() => import('@/pages/findings'))
 const Hotspots = lazy(() => import('@/pages/hotspots'))
 const Overview = lazy(() => import('@/pages/overview'))
@@ -53,6 +58,8 @@ export function App() {
   const insights = hasComponent('insights') && hasRole('insights')
   const notary = hasComponent('notary') && hasRole('authoritative')
   const admin = canAdminister()
+  // The gateway's pages are an administrator's: they manage keys, prices and caps.
+  const gateway = admin && hasComponent('gateway')
   const start = home()
   return (
     <TooltipProvider>
@@ -83,6 +90,16 @@ export function App() {
                     <Route path="admin/tokens" element={<AdminTokens />} />
                     <Route path="admin/audit" element={<AdminAudit />} />
                     <Route path="admin/settings" element={<AdminSettings />} />
+                  </>
+                )}
+                {gateway && (
+                  <>
+                    <Route path="gateway" element={<Navigate to="/gateway/providers" replace />} />
+                    <Route path="gateway/providers" element={<GatewayProviders />} />
+                    <Route path="gateway/models" element={<GatewayModels />} />
+                    <Route path="gateway/budgets" element={<GatewayBudgets />} />
+                    <Route path="gateway/requests" element={<GatewayRequests />} />
+                    <Route path="gateway/usage" element={<GatewayUsage />} />
                   </>
                 )}
                 {hasComponent('device') && <Route path="device" element={<Device />} />}

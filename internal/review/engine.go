@@ -2026,6 +2026,11 @@ func (e *Engine) analyze(ctx context.Context, pr *vcs.PullRequest, plan *bundle.
 		mu       sync.Mutex
 		findings []Finding
 		failures int
+		// refused is the first batch the server refused for a spend cap. A run in which every
+		// batch was refused reports that, and not a count of failures: the refusal says what is
+		// spent, when the window resets, and how to ask for more, and the log line it came in is
+		// not where a person looks.
+		refused *llm.BudgetRefusal
 		// escalated collects the batches a fallback model answered after the
 		// primary could not.
 		escalated []Escalation
@@ -2083,6 +2088,9 @@ func (e *Engine) analyze(ctx context.Context, pr *vcs.PullRequest, plan *bundle.
 			decisions = append(decisions, r.decision)
 			if err != nil {
 				e.log().Error("batch review failed", "batch", i+1, "of", total, "files", b.Paths(), "error", err, "elapsed", time.Since(started).Round(time.Second))
+				if r, ok := llm.AsBudgetRefusal(err); ok && refused == nil {
+					refused = r
+				}
 				failures++
 				unreviewed = append(unreviewed, b.Paths()...)
 				return
@@ -2110,11 +2118,17 @@ func (e *Engine) analyze(ctx context.Context, pr *vcs.PullRequest, plan *bundle.
 	// Every batch failing means something systemic (bad credentials, a wrong
 	// model name), and reporting "no issues found" would be a lie.
 	if failures > 0 && failures == len(plan.Batches) {
+		if refused != nil {
+			return findings, unreviewed, escalated, refused
+		}
 		return findings, unreviewed, escalated, fmt.Errorf("all %d review batches failed; see log for details", failures)
 	}
 	if failures > 0 {
-		e.log().Warn("review is incomplete",
-			"failed_batches", failures, "of", len(plan.Batches), "unreviewed_files", len(unreviewed))
+		attrs := []any{"failed_batches", failures, "of", len(plan.Batches), "unreviewed_files", len(unreviewed)}
+		if refused != nil {
+			attrs = append(attrs, "spend_cap", refused.Message)
+		}
+		e.log().Warn("review is incomplete", attrs...)
 	}
 
 	// Batch results are appended under the mutex in goroutine COMPLETION order,

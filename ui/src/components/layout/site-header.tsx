@@ -17,6 +17,12 @@ const names: Record<string, string> = {
   notary: 'Notary',
   records: 'Records',
   settings: 'Settings',
+  gateway: 'Model gateway',
+  providers: 'Providers',
+  models: 'Models and prices',
+  budgets: 'Budgets',
+  requests: 'Requests',
+  usage: 'Usage',
 }
 
 export function SiteHeader() {

@@ -2,7 +2,7 @@
 // routes answer with (src/lib/types.ts), so a renamed or removed field is a compile
 // error here and not a page that quietly shows nothing.
 import type { Paged } from '../src/lib/api.ts'
-import type { AdminOptions, AuditEvent, Binding, Finding, FindingRow, Hotspot, LearningEntry, LearningsRow, MachineToken, Overview, OverviewTotals, RecordSummary, RecordView, RepoRow, Review, ReviewRow, SettingRow, WithheldFinding } from '../src/lib/types.ts'
+import type { AdminOptions, AuditEvent, GatewayBudget, GatewayModel, GatewayOptions, GatewayProvider, GatewayRaise, GatewayRequest, GatewayUsage, Binding, Finding, FindingRow, Hotspot, LearningEntry, LearningsRow, MachineToken, Overview, OverviewTotals, RecordSummary, RecordView, RepoRow, Review, ReviewRow, SettingRow, WithheldFinding } from '../src/lib/types.ts'
 
 export const HOUR = 3_600_000
 export const DAY = 24 * HOUR
@@ -12,7 +12,7 @@ export const session = {
   name: 'Jordan',
   provider: 'github',
   roles: ['insights', 'authoritative', 'admin'],
-  components: ['insights', 'notary', 'access', 'device'],
+  components: ['insights', 'notary', 'access', 'device', 'gateway'],
   csrf: 'mock',
 }
 
@@ -218,3 +218,75 @@ export function build(now: number) {
 
 export type Fixtures = ReturnType<typeof build>
 export type { Paged }
+
+/** What the gateway offers an administrator to fill a form from. */
+export const gatewayOptions: GatewayOptions = {
+  kinds: [
+    { kind: 'openai', suggested_base_url: 'https://api.openai.com/v1', catalog: true, local: false },
+    { kind: 'openrouter', suggested_base_url: 'https://openrouter.ai/api/v1', catalog: false, local: false },
+    { kind: 'groq', suggested_base_url: 'https://api.groq.com/openai/v1', catalog: true, local: false },
+    { kind: 'ollama', suggested_base_url: 'http://localhost:11434/v1', catalog: false, local: true },
+    { kind: 'custom', suggested_base_url: '', catalog: false, local: false },
+  ],
+  catalog_version: 'v6.16.1',
+  current_key: '4f1c9a07e2b35d68',
+}
+
+/** The gateway's sample data, from the clock when the mock starts. */
+export function buildGateway(now: number) {
+  const ago = (ms: number) => new Date(now - ms).toISOString()
+  const ahead = (ms: number) => new Date(now + ms).toISOString()
+  const providers: GatewayProvider[] = [
+    { id: 1, name: 'openai', kind: 'openai', base_url: 'https://api.openai.com/v1', enabled: true, allow_private: false, key_set: true, key_hint: '7f3a', sealed_under: '4f1c9a07e2b35d68', needs_rotation: false, models: 2, created_by: 'github:jdziat', created_at: ago(30 * DAY), updated_at: ago(2 * DAY) },
+    { id: 2, name: 'openrouter', kind: 'openrouter', base_url: 'https://openrouter.ai/api/v1', enabled: true, allow_private: false, key_set: true, key_hint: 'c0de', sealed_under: '91ab22c0e17d4f03', needs_rotation: true, models: 2, created_by: 'github:jdziat', created_at: ago(20 * DAY), updated_at: ago(20 * DAY) },
+    { id: 3, name: 'local', kind: 'ollama', base_url: 'http://10.0.4.7:11434/v1', enabled: false, allow_private: true, key_set: false, key_hint: '', sealed_under: '', needs_rotation: false, models: 1, created_by: 'github:jdziat', created_at: ago(3 * DAY), updated_at: ago(3 * DAY) },
+  ]
+  const model = (id: number, p: GatewayProvider, upstream: string, price: GatewayModel['price'], catalog: GatewayModel['catalog'], over: Partial<GatewayModel> = {}): GatewayModel => {
+    const card = price ?? catalog
+    const source = price ? 'admin' : catalog ? 'catalog' : 'none'
+    const enabled = over.enabled ?? true
+    return {
+      id, provider_id: p.id, provider: p.name, kind: p.kind, alias: `${p.kind}:${upstream}`, upstream_model: upstream, enabled, provider_enabled: p.enabled,
+      price, catalog, effective: { source, card }, max_output_tokens: null, callable: enabled && p.enabled && card !== null, created_by: 'github:jdziat', created_at: ago(10 * DAY), updated_at: ago(DAY), ...over,
+    }
+  }
+  const gpt = { input: 2.5, output: 10, cache_read: 1.25, cache_write: 0 }
+  const mini = { input: 0.15, output: 0.6, cache_read: 0.075, cache_write: 0 }
+  const models: GatewayModel[] = [
+    model(1, providers[0], 'gpt-4o', null, gpt),
+    model(2, providers[0], 'gpt-4o-mini', null, mini),
+    model(3, providers[1], 'anthropic/claude-sonnet-4', { input: 3, output: 15, cache_read: 0.3, cache_write: 3.75 }, null),
+    model(4, providers[1], 'deepseek/deepseek-v4.1-flash', null, null),
+    model(5, providers[2], 'llama3.1', { input: 0, output: 0, cache_read: 0, cache_write: 0 }, null),
+  ]
+  const reset = (days: number) => new Date(Date.UTC(new Date(now).getUTCFullYear(), new Date(now).getUTCMonth(), new Date(now).getUTCDate() + days)).toISOString()
+  const budgets: GatewayBudget[] = [
+    { id: 1, scope: 'server', subject: '', window: 'month', limit_usd: 500, raised_usd: 0, spent_usd: 312.4, held_usd: 1.2, resets_at: reset(18), created_by: 'github:jdziat', updated_at: ago(9 * DAY) },
+    { id: 2, scope: 'default', subject: '', window: 'day', limit_usd: 10, raised_usd: 0, spent_usd: 0, held_usd: 0, resets_at: reset(1), created_by: 'github:jdziat', updated_at: ago(9 * DAY) },
+    { id: 3, scope: 'person', subject: 'github:ana', window: 'day', limit_usd: 5, raised_usd: 10, spent_usd: 11.8, held_usd: 0.5, resets_at: reset(1), created_by: 'github:jdziat', updated_at: ago(DAY) },
+    { id: 4, scope: 'person', subject: 'github:bob', window: 'hour', limit_usd: 0, raised_usd: 0, spent_usd: 0, held_usd: 0, resets_at: new Date(Math.ceil(now / HOUR) * HOUR).toISOString(), created_by: 'github:jdziat', updated_at: ago(DAY) },
+  ]
+  const raises: GatewayRaise[] = [
+    { id: 1, scope: 'person', subject: 'github:ana', window: 'day', add_usd: 10, expires_at: ahead(2 * DAY), active: true, reason: 'release week', granted_by: 'github:jdziat', request_id: 1, revoked_at: null, created_at: ago(DAY) },
+    { id: 2, scope: 'server', subject: '', window: 'month', add_usd: 100, expires_at: ago(3 * DAY), active: false, reason: 'migration', granted_by: 'github:jdziat', request_id: null, revoked_at: null, created_at: ago(20 * DAY) },
+  ]
+  const requests: GatewayRequest[] = [
+    { id: 1, subject: 'github:ana', window: 'day', wanted_usd: 25, note: 'release week', status: 'approved', decided_by: 'github:jdziat', decision_note: 'for the week', raise_id: 1, created_at: ago(DAY + HOUR), decided_at: ago(DAY) },
+    { id: 2, subject: 'github:carol', window: 'day', wanted_usd: 15, note: 'Reviewing the big migration PR', status: 'pending', decided_by: '', decision_note: '', raise_id: null, created_at: ago(2 * HOUR), decided_at: null },
+    { id: 3, subject: 'github:dan', window: 'month', wanted_usd: 200, note: '', status: 'denied', decided_by: 'github:jdziat', decision_note: 'Use the cheaper model', raise_id: null, created_at: ago(5 * DAY), decided_at: ago(4 * DAY) },
+  ]
+  const usage: GatewayUsage = {
+    from: ago(30 * DAY), to: new Date(now).toISOString(), total_usd: 314.7, calls: 4120, estimated_calls: 12,
+    by_person: [
+      { key: 'github:ana', cost_usd: 142.2, calls: 1800, input_tokens: 21_400_000, output_tokens: 2_900_000 },
+      { key: 'github:bob', cost_usd: 98.1, calls: 1500, input_tokens: 15_000_000, output_tokens: 1_700_000 },
+      { key: 'github:carol', cost_usd: 74.4, calls: 820, input_tokens: 9_800_000, output_tokens: 1_100_000 },
+    ],
+    by_model: [
+      { key: 'openai:gpt-4o', cost_usd: 210.5, calls: 2400, input_tokens: 30_000_000, output_tokens: 3_200_000 },
+      { key: 'openrouter:anthropic/claude-sonnet-4', cost_usd: 104.2, calls: 1720, input_tokens: 16_200_000, output_tokens: 2_500_000 },
+    ],
+    by_day: Array.from({ length: 7 }, (_, i) => ({ key: new Date(now - (6 - i) * DAY).toISOString().slice(0, 10), cost_usd: 30 + i * 4.5, calls: 500 + i * 20, input_tokens: 4_000_000 + i * 100_000, output_tokens: 500_000 })),
+  }
+  return { providers, models, budgets, raises, requests, usage }
+}

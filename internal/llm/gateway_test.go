@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -282,5 +283,20 @@ func TestTheNitpickProviderRefusesToBuildWithoutAServerOrAToken(t *testing.T) {
 		if _, err := llms.New(ProviderNitpick, cfg); !errors.Is(err, ErrNoGateway) {
 			t.Errorf("%s: err = %v, want ErrNoGateway", name, err)
 		}
+	}
+}
+
+func TestARefusalAlreadyClassifiedIsStillOneAndWrappingDoesNotHideIt(t *testing.T) {
+	r := &BudgetRefusal{Message: "x"}
+	got, ok := AsBudgetRefusal(r)
+	if !ok || got != r {
+		t.Fatalf("AsBudgetRefusal(%v) = %v %v, want the same refusal", r, got, ok)
+	}
+	if got, ok := AsBudgetRefusal(fmt.Errorf("batch 1: %w", r)); !ok || got != r {
+		t.Errorf("a wrapped refusal = %v %v, want it found", got, ok)
+	}
+	// A typed nil is no refusal, and a caller reads the message of whatever it is given.
+	if got, ok := AsBudgetRefusal((*BudgetRefusal)(nil)); ok || got != nil {
+		t.Errorf("a typed nil was taken for a refusal: %v %v", got, ok)
 	}
 }

@@ -274,3 +274,112 @@ export type AuditEvent = {
 
 /** The roles a person would hold now, from the rules and the bindings. */
 export type Effective = { provider: string; subject: string; groups: string[]; roles: string[] }
+
+/** What the gateway offers an administrator to fill a form from. */
+export type GatewayOptions = {
+  kinds: { kind: string; suggested_base_url: string; catalog: boolean; local: boolean }[]
+  catalog_version: string
+  current_key: string
+}
+
+/** A registered provider. The key is never in it: only whether one is set, and its end. */
+export type GatewayProvider = {
+  id: number
+  name: string
+  kind: string
+  base_url: string
+  enabled: boolean
+  allow_private: boolean
+  key_set: boolean
+  key_hint: string
+  sealed_under: string
+  needs_rotation: boolean
+  models: number
+  created_by: string
+  created_at: string
+  updated_at: string
+}
+
+/** A price in dollars per million tokens. */
+export type PriceCard = { input: number; output: number; cache_read: number; cache_write: number }
+
+/** The price a model is held to and where it came from: the administrator, the SDK catalog, or none. */
+export type EffectivePrice = { source: 'admin' | 'catalog' | 'none'; card: PriceCard | null }
+
+export type GatewayModel = {
+  id: number
+  provider_id: number
+  provider: string
+  kind: string
+  alias: string
+  upstream_model: string
+  enabled: boolean
+  provider_enabled: boolean
+  price: PriceCard | null
+  catalog: PriceCard | null
+  effective: EffectivePrice
+  max_output_tokens: number | null
+  callable: boolean
+  created_by: string
+  created_at: string
+  updated_at: string
+}
+
+export type BudgetWindow = 'hour' | 'day' | 'week' | 'month'
+export type BudgetScope = 'server' | 'person' | 'default'
+
+export type GatewayBudget = {
+  id: number
+  scope: BudgetScope
+  subject: string
+  window: BudgetWindow
+  limit_usd: number
+  raised_usd: number
+  spent_usd: number
+  held_usd: number
+  resets_at: string
+  created_by: string
+  updated_at: string
+}
+
+export type GatewayRaise = {
+  id: number
+  scope: BudgetScope
+  subject: string
+  window: BudgetWindow
+  add_usd: number
+  expires_at: string
+  active: boolean
+  reason: string
+  granted_by: string
+  request_id: number | null
+  revoked_at: string | null
+  created_at: string
+}
+
+export type GatewayRequest = {
+  id: number
+  subject: string
+  window: BudgetWindow
+  wanted_usd: number
+  note: string
+  status: 'pending' | 'approved' | 'denied'
+  decided_by: string
+  decision_note: string
+  raise_id: number | null
+  created_at: string
+  decided_at: string | null
+}
+
+export type UsageLine = { key: string; calls: number; input_tokens: number; output_tokens: number; cost_usd: number }
+
+export type GatewayUsage = {
+  from: string
+  to: string
+  total_usd: number
+  calls: number
+  estimated_calls: number
+  by_person: UsageLine[]
+  by_model: UsageLine[]
+  by_day: UsageLine[]
+}

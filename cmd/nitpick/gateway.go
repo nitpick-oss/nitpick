@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/nitpick-oss/nitpick/internal/config"
-	"github.com/nitpick-oss/nitpick/internal/llm"
 	"github.com/nitpick-oss/nitpick/internal/login"
 )
 
@@ -231,14 +230,4 @@ func (e *gatewayEnv) request(ctx context.Context, args []string) error {
 	}
 	e.printf("Asked %s for $%.2f more in your %s budget (request %d).\nAn administrator will approve or deny it. Check with: nitpick gateway status\n", creds.Server, want, *window, made.ID)
 	return nil
-}
-
-// refusalAdvice is the line added under a budget refusal at the end of a run, so the person
-// sees the server's words and the way on without reading a stack of retries.
-func refusalAdvice(err error) (string, bool) {
-	r, ok := llm.AsBudgetRefusal(err)
-	if !ok {
-		return "", false
-	}
-	return r.Error(), true
 }

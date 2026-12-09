@@ -669,6 +669,24 @@ message about the request itself, such as a prompt over the model's limit, is pa
 call the provider refused costs nothing and writes no ledger row. A call that reports no usage, or a
 stream that ends without it, is charged its reservation and the row is marked `estimated`.
 
+### The pages in the hub
+
+With `gateway` and `access` on, an administrator sees a Model gateway group in the hub:
+
+- **Providers**: add one with its key, turn it on or off, replace a key, remove it. The key is typed into
+  a password field, sent once, and never sent back. The page lists only the last four characters of a
+  key of sixteen or more, and says when a key is still sealed under an older master key.
+- **Models and prices**: each model's price, where it came from (yours, or the catalog and the SDK
+  release it comes from), and a warning for any model with no price, which cannot be called. Emptying
+  every price field removes your price and brings back the catalog's.
+- **Budgets**: every cap with what is spent against it, what is raised, and when its window resets, and
+  the raises in force, which an administrator can end early.
+- **Requests**: what people asked for. Approve with an amount and a number of days of your own choosing,
+  or deny with a note.
+- **Usage**: spend by person, by model and by day, from the ledger.
+
+These pages and every row's actions work at a phone's width.
+
 ### On a person's machine
 
 `nitpick login -url <server>` makes the gateway token with the others and, when it did, sets
@@ -689,7 +707,12 @@ change to anyone's file. A model can also be written as `provider: nitpick` with
   Set `server.gateway: false` to use your own keys everywhere. A later `login` does not change a value
   you wrote.
 - A request over a cap is refused with 402, and the SDK does not retry it. The refusal says which cap,
-  what is spent, what is left, and when the window resets.
+  what is spent, what is left, and when the window resets. When every batch of a review is refused, the
+  run ends with that sentence as its error. Part of a review refused is reported as incomplete, with the
+  cap named in the log.
+- The reservation for a request that names no output limit uses the model's own ceiling, and otherwise
+  32,768 tokens, which is large. A person close to a small cap can be refused a request that would have
+  cost a fraction of that. Setting a ceiling on the model, on the Models page, lowers it.
 - `nitpick gateway status` shows the caps and what is left, and `nitpick gateway request` asks an
   administrator for more.
 

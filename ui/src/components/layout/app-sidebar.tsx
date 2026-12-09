@@ -1,4 +1,4 @@
-import { DatabaseIcon, FlameIcon, KeyRoundIcon, ScrollTextIcon, SlidersHorizontalIcon, ShieldCheckIcon, FolderGitIcon, LightbulbIcon, GitPullRequestArrowIcon, LayoutDashboardIcon, ListChecksIcon } from 'lucide-react'
+import { CpuIcon, DatabaseIcon, FlameIcon, GaugeIcon, InboxIcon, PlugZapIcon, ReceiptTextIcon, KeyRoundIcon, ScrollTextIcon, SlidersHorizontalIcon, ShieldCheckIcon, FolderGitIcon, LightbulbIcon, GitPullRequestArrowIcon, LayoutDashboardIcon, ListChecksIcon } from 'lucide-react'
 import mark from '@/assets/mark.svg'
 import { matchPath, NavLink, useLocation } from 'react-router'
 import {
@@ -28,6 +28,13 @@ const insights: Item[] = [
   { to: '/insights/learnings', label: 'Learnings', icon: LightbulbIcon },
 ]
 const notary: Item[] = [{ to: '/notary', label: 'Records', icon: DatabaseIcon, end: false }]
+const gateway: Item[] = [
+  { to: '/gateway/providers', label: 'Providers', icon: PlugZapIcon },
+  { to: '/gateway/models', label: 'Models and prices', icon: CpuIcon },
+  { to: '/gateway/budgets', label: 'Budgets', icon: GaugeIcon },
+  { to: '/gateway/requests', label: 'Requests', icon: InboxIcon },
+  { to: '/gateway/usage', label: 'Usage', icon: ReceiptTextIcon },
+]
 const admin: Item[] = [
   { to: '/admin/access', label: 'Access', icon: ShieldCheckIcon },
   { to: '/admin/tokens', label: 'Tokens', icon: KeyRoundIcon },
@@ -48,6 +55,7 @@ export function AppSidebar() {
   const groups = [
     hasComponent('insights') && hasRole('insights') ? { label: 'Insights', items: insights, carry: true } : null,
     hasComponent('notary') && hasRole('authoritative') ? { label: 'Notary', items: notary, carry: false } : null,
+    canAdminister() && hasComponent('gateway') ? { label: 'Model gateway', items: gateway, carry: false } : null,
     canAdminister() ? { label: 'Administration', items: admin, carry: false } : null,
   ].filter((g) => g !== null)
 

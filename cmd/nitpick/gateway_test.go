@@ -312,12 +312,6 @@ func TestTheGatewayContextIsOffUnlessAskedAndFailsClosedWhenItCannotBeOn(t *test
 
 func ptrInt(n int) *int { return &n }
 
-func TestARefusalAtTheEndOfARunIsShownInTheServersWords(t *testing.T) {
-	if _, ok := refusalAdvice(io.EOF); ok {
-		t.Error("an unrelated error was taken for a budget refusal")
-	}
-}
-
 func yamlUnmarshal(text string, out any) error { return yaml.Unmarshal([]byte(text), out) }
 
 func TestTheGatewayCommandsNeverFollowARedirectWithTheToken(t *testing.T) {
