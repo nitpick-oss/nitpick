@@ -3,6 +3,7 @@ package gateway
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"strings"
 	"testing"
@@ -40,7 +41,7 @@ func loadContract(t *testing.T) []contractCase {
 // admin API and the answer must be that sentence, and nothing before it.
 func TestTheServerAnswersEachRefusedRequestWithTheSentenceTheContractNames(t *testing.T) {
 	cases := loadContract(t)
-	if len(cases) < 25 {
+	if len(cases) < 48 {
 		t.Fatalf("the contract has %d cases, want the whole table", len(cases))
 	}
 	eachSite(t, func(t *databasetest.Sub, s *site) {
@@ -95,4 +96,22 @@ func TestNoSentenceTheServerGivesAnAdministratorCarriesTheNameOfItsKind(t *testi
 			t.Errorf("%s: %q reads as an error kind and not as a sentence", c.Name, c.Error)
 		}
 	}
+}
+
+// A rule is also a rule about what is let through. A provider marked private may be on plain http, at a
+// private address, with no key, and one that is not private may not: the contract holds the refusals, and this
+// holds that the server accepts what the mock is held to accept.
+func TestTheServerAcceptsAPrivateProviderOnPlainHTTPAtAPrivateAddressWithNoKey(t *testing.T) {
+	eachSite(t, func(t *databasetest.Sub, s *site) {
+		root := s.admin()
+		for name, body := range map[string]map[string]any{
+			"a private provider on a private address, on http, with no key": {"name": "local", "kind": "ollama", "base_url": "http://10.0.4.7:11434/v1", "allow_private": true},
+			"a private provider on localhost":                               {"name": "here", "kind": "ollama", "base_url": "http://localhost:11434/v1", "allow_private": true},
+			"a public provider on https with a key":                         {"name": "openai", "kind": "openai", "base_url": "https://api.openai.com/v1", "api_key": "sk-0123456789ab"},
+		} {
+			if code, out := root.send("POST", base+"/providers", body); code != http.StatusCreated {
+				t.Errorf("%s: %d %s, want 201", name, code, out)
+			}
+		}
+	})
 }

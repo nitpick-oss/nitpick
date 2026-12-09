@@ -345,6 +345,270 @@
       },
       "status": 400,
       "error": "the upstream model must be 1 to 200 printable characters"
+    },
+    {
+      "name": "a provider whose name has capitals and a space",
+      "method": "POST",
+      "path": "/providers",
+      "body": {
+        "name": "Bad Name",
+        "kind": "openai",
+        "base_url": "https://api.openai.com/v1",
+        "api_key": "sk-0123456789ab"
+      },
+      "status": 400,
+      "error": "the name must be lower-case letters, digits and hyphens, and start with a letter or digit, up to 63 characters"
+    },
+    {
+      "name": "a provider with no name",
+      "method": "POST",
+      "path": "/providers",
+      "body": {
+        "name": "",
+        "kind": "openai",
+        "base_url": "https://api.openai.com/v1",
+        "api_key": "sk-0123456789ab"
+      },
+      "status": 400,
+      "error": "the name must be lower-case letters, digits and hyphens, and start with a letter or digit, up to 63 characters"
+    },
+    {
+      "name": "a provider whose name is too long",
+      "method": "POST",
+      "path": "/providers",
+      "body": {
+        "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "kind": "openai",
+        "base_url": "https://api.openai.com/v1",
+        "api_key": "sk-0123456789ab"
+      },
+      "status": 400,
+      "error": "the name must be lower-case letters, digits and hyphens, and start with a letter or digit, up to 63 characters"
+    },
+    {
+      "name": "a provider of an unknown kind",
+      "method": "POST",
+      "path": "/providers",
+      "body": {
+        "name": "p",
+        "kind": "anthropic",
+        "base_url": "https://api.openai.com/v1",
+        "api_key": "sk-0123456789ab"
+      },
+      "status": 400,
+      "error": "the kind must be one of [openai openrouter deepseek groq togetherai fireworks mistral cerebras perplexity zai ollama custom]"
+    },
+    {
+      "name": "a provider with no kind",
+      "method": "POST",
+      "path": "/providers",
+      "body": {
+        "name": "p",
+        "kind": "",
+        "base_url": "https://api.openai.com/v1",
+        "api_key": "sk-0123456789ab"
+      },
+      "status": 400,
+      "error": "the kind must be one of [openai openrouter deepseek groq togetherai fireworks mistral cerebras perplexity zai ollama custom]"
+    },
+    {
+      "name": "a provider with no address",
+      "method": "POST",
+      "path": "/providers",
+      "body": {
+        "name": "p",
+        "kind": "openai",
+        "base_url": "",
+        "api_key": "sk-0123456789ab"
+      },
+      "status": 400,
+      "error": "the base URL must be an https address such as https://api.example.com/v1"
+    },
+    {
+      "name": "a provider whose address has no scheme",
+      "method": "POST",
+      "path": "/providers",
+      "body": {
+        "name": "p",
+        "kind": "openai",
+        "base_url": "api.openai.com/v1",
+        "api_key": "sk-0123456789ab"
+      },
+      "status": 400,
+      "error": "the base URL must be an https address such as https://api.example.com/v1"
+    },
+    {
+      "name": "a provider whose address is ftp",
+      "method": "POST",
+      "path": "/providers",
+      "body": {
+        "name": "p",
+        "kind": "openai",
+        "base_url": "ftp://api.openai.com/v1",
+        "api_key": "sk-0123456789ab"
+      },
+      "status": 400,
+      "error": "the base URL must be an https address such as https://api.example.com/v1"
+    },
+    {
+      "name": "a provider whose address carries a password",
+      "method": "POST",
+      "path": "/providers",
+      "body": {
+        "name": "p",
+        "kind": "openai",
+        "base_url": "https://u:p@api.openai.com/v1",
+        "api_key": "sk-0123456789ab"
+      },
+      "status": 400,
+      "error": "the base URL must not carry a user name or password; the key is kept separately"
+    },
+    {
+      "name": "a provider whose address has a query",
+      "method": "POST",
+      "path": "/providers",
+      "body": {
+        "name": "p",
+        "kind": "openai",
+        "base_url": "https://api.openai.com/v1?x=1",
+        "api_key": "sk-0123456789ab"
+      },
+      "status": 400,
+      "error": "the base URL must not have a query or a fragment"
+    },
+    {
+      "name": "a provider whose address has a fragment",
+      "method": "POST",
+      "path": "/providers",
+      "body": {
+        "name": "p",
+        "kind": "openai",
+        "base_url": "https://api.openai.com/v1#x",
+        "api_key": "sk-0123456789ab"
+      },
+      "status": 400,
+      "error": "the base URL must not have a query or a fragment"
+    },
+    {
+      "name": "a public provider on plain http",
+      "method": "POST",
+      "path": "/providers",
+      "body": {
+        "name": "p",
+        "kind": "openai",
+        "base_url": "http://api.openai.com/v1",
+        "api_key": "sk-0123456789ab"
+      },
+      "status": 400,
+      "error": "a provider that is not marked private must use https"
+    },
+    {
+      "name": "a public provider on localhost",
+      "method": "POST",
+      "path": "/providers",
+      "body": {
+        "name": "p",
+        "kind": "openai",
+        "base_url": "https://localhost/v1",
+        "api_key": "sk-0123456789ab"
+      },
+      "status": 400,
+      "error": "localhost is this machine: mark the provider private to use it"
+    },
+    {
+      "name": "a public provider on an internal name",
+      "method": "POST",
+      "path": "/providers",
+      "body": {
+        "name": "p",
+        "kind": "openai",
+        "base_url": "https://models.internal/v1",
+        "api_key": "sk-0123456789ab"
+      },
+      "status": 400,
+      "error": "models.internal is an internal name: mark the provider private to use it"
+    },
+    {
+      "name": "a public provider on a private address",
+      "method": "POST",
+      "path": "/providers",
+      "body": {
+        "name": "p",
+        "kind": "openai",
+        "base_url": "https://10.0.0.5/v1",
+        "api_key": "sk-0123456789ab"
+      },
+      "status": 400,
+      "error": "10.0.0.5 is a private address: mark the provider private to use it"
+    },
+    {
+      "name": "a model whose alias has capitals and a space",
+      "method": "POST",
+      "path": "/models",
+      "body": {
+        "provider_id": 1,
+        "upstream_model": "gpt-4o",
+        "alias": "Bad Alias!"
+      },
+      "status": 400,
+      "error": "the alias must be lower-case letters, digits and . _ : / @ + -, up to 200 characters"
+    },
+    {
+      "name": "a model whose alias is too long",
+      "method": "POST",
+      "path": "/models",
+      "body": {
+        "provider_id": 1,
+        "upstream_model": "gpt-4o",
+        "alias": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "status": 400,
+      "error": "the alias must be lower-case letters, digits and . _ : / @ + -, up to 200 characters"
+    },
+    {
+      "name": "a model of a provider that does not exist",
+      "method": "POST",
+      "path": "/models",
+      "body": {
+        "provider_id": 999,
+        "upstream_model": "gpt-4o"
+      },
+      "status": 400,
+      "error": "there is no provider 999"
+    },
+    {
+      "name": "a model with a ceiling of zero",
+      "method": "POST",
+      "path": "/models",
+      "body": {
+        "provider_id": 1,
+        "upstream_model": "gpt-4o",
+        "max_output_tokens": 0
+      },
+      "status": 400,
+      "error": "max_output_tokens must be from 1 to 10000000"
+    },
+    {
+      "name": "a model update with a ceiling of zero",
+      "method": "PUT",
+      "path": "/models/{model}",
+      "body": {
+        "max_output_tokens": 0
+      },
+      "status": 400,
+      "error": "max_output_tokens must be from 1 to 10000000"
+    },
+    {
+      "name": "a model with a ceiling over the most",
+      "method": "POST",
+      "path": "/models",
+      "body": {
+        "provider_id": 1,
+        "upstream_model": "gpt-4o",
+        "max_output_tokens": 10000001
+      },
+      "status": 400,
+      "error": "max_output_tokens must be from 1 to 10000000"
     }
   ]
 }

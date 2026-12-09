@@ -621,7 +621,7 @@ describe('the mock against the contract the server is tested with', () => {
   const MODEL = 1 // a sample model that exists, and a sample provider with id 1 exists too
 
   it('has the whole table', () => {
-    expect(doc.cases.length).toBeGreaterThanOrEqual(25)
+    expect(doc.cases.length).toBeGreaterThanOrEqual(48)
   })
 
   for (const c of doc.cases) {
@@ -638,6 +638,27 @@ describe('the mock against the contract the server is tested with', () => {
       expect((reply.body as { error: string }).error).toBe(c.error)
     })
   }
+})
+
+describe('what the mock lets through, as the server does', () => {
+  const add = (body: Record<string, unknown>) => {
+    const reply = createMock(NOW).answer('POST', new URL('/v1/gateway/admin/providers', 'http://mock'), body)
+    if (!reply) throw new Error('the mock does not answer POST providers')
+    return reply
+  }
+  it('accepts a private provider on plain http, at a private address or on this machine, with no key', () => {
+    expect(add({ name: 'lan-ollama', kind: 'ollama', base_url: 'http://10.0.4.7:11434/v1', allow_private: true }).status).toBe(201)
+    expect(add({ name: 'here', kind: 'ollama', base_url: 'http://localhost:11434/v1', allow_private: true }).status).toBe(201)
+    expect(add({ name: 'inside', kind: 'custom', base_url: 'https://models.internal/v1', allow_private: true }).status).toBe(201)
+  })
+  it('accepts a public provider on https with a key, and refuses the same address once it is plain http', () => {
+    expect(add({ name: 'openai2', kind: 'openai', base_url: 'https://api.openai.com/v1', api_key: 'sk-0123456789ab' }).status).toBe(201)
+    expect(add({ name: 'openai3', kind: 'openai', base_url: 'http://api.openai.com/v1', api_key: 'sk-0123456789ab' }).status).toBe(400)
+  })
+  it('accepts a model whose ceiling is the most, and an alias with the characters the server allows', () => {
+    const reply = createMock(NOW).answer('POST', new URL('/v1/gateway/admin/models', 'http://mock'), { provider_id: 1, upstream_model: 'a/b:c@d+e.f_g-h', max_output_tokens: 10_000_000 })
+    expect(reply?.status).toBe(201)
+  })
 })
 
 describe('a refused update to the mock changes nothing, as on the server', () => {

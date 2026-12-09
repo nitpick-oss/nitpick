@@ -160,6 +160,61 @@ function upstreamProblem(v: string): string | undefined {
   return undefined
 }
 
+const GW_KINDS = ['openai', 'openrouter', 'deepseek', 'groq', 'togetherai', 'fireworks', 'mistral', 'cerebras', 'perplexity', 'zai', 'ollama', 'custom']
+const BASE_URL_SENTENCE = 'the base URL must be an https address such as https://api.example.com/v1'
+const INTERNAL_SUFFIXES = ['.localhost', '.local', '.internal', '.lan', '.home.arpa', '.svc', '.cluster.local']
+
+/** True for an address a public provider never has: loopback, private, link-local, shared, unspecified or multicast. */
+function privateAddress(host: string): boolean {
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host)
+  if (v4) {
+    const [a, b] = [Number(v4[1]), Number(v4[2])]
+    return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) || a >= 224
+  }
+  if (!host.includes(':')) return false
+  return host === '::' || host === '::1' || /^f[cd]/.test(host) || /^fe[89ab]/.test(host) || host.startsWith('ff')
+}
+
+/** The server's rule for a provider's base URL: https and a public host, unless the provider is marked private. */
+function baseURLProblem(raw: string, allowPrivate: boolean): string | undefined {
+  const text = raw.trim()
+  let u: URL
+  try {
+    u = new URL(text)
+  } catch {
+    return BASE_URL_SENTENCE
+  }
+  if (!u.host || /\s/.test(text)) return BASE_URL_SENTENCE
+  if (u.username || u.password) return 'the base URL must not carry a user name or password; the key is kept separately'
+  if (u.search || u.hash) return 'the base URL must not have a query or a fragment'
+  if (u.protocol !== 'https:' && u.protocol !== 'http:') return BASE_URL_SENTENCE
+  if (allowPrivate) return undefined
+  if (u.protocol !== 'https:') return 'a provider that is not marked private must use https'
+  const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '')
+  if (host === 'localhost') return host + ' is this machine: mark the provider private to use it'
+  if (INTERNAL_SUFFIXES.some((suffix) => host.endsWith(suffix))) return host + ' is an internal name: mark the provider private to use it'
+  if (privateAddress(host)) return host + ' is a private address: mark the provider private to use it'
+  return undefined
+}
+
+/** The server's rule for the name, the kind and the address of a provider, in the order it judges them. */
+function providerProblem(name: string, kind: string, baseURL: string, allowPrivate: boolean): string | undefined {
+  if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(name)) return 'the name must be lower-case letters, digits and hyphens, and start with a letter or digit, up to 63 characters'
+  if (!GW_KINDS.includes(kind)) return 'the kind must be one of [' + GW_KINDS.join(' ') + ']'
+  return baseURLProblem(baseURL, allowPrivate)
+}
+
+/** The server's rule for the name callers use for a model. */
+function aliasProblem(alias: string): string | undefined {
+  return /^[a-z0-9][a-z0-9._:/@+-]{0,199}$/.test(alias) ? undefined : 'the alias must be lower-case letters, digits and . _ : / @ + -, up to 200 characters'
+}
+
+/** The server's rule for the longest answer a model may give, when one is given. */
+function ceilingProblem(v: unknown): string | undefined {
+  if (v === undefined || v === null) return undefined
+  return typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= 10_000_000 ? undefined : 'max_output_tokens must be from 1 to 10000000'
+}
+
 /** The server's rule for an API key it is given, as the first sentence it would answer with, or undefined. */
 function keyProblem(key: string): string | undefined {
   if (key.length < 8 || key.length > 2048) return 'the API key must be 8 to 2048 characters'
@@ -330,7 +385,8 @@ export function createMock(now = Date.now()) {
       }
       if (method === 'POST' && what === 'providers') {
         const name = String(b.name ?? '').trim()
-        if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(name)) return bad('the name is lower case letters, digits and dashes')
+        const problem = providerProblem(name, String(b.kind ?? ''), String(b.base_url ?? ''), Boolean(b.allow_private))
+        if (problem) return bad(problem)
         if (gw.providers.some((x) => x.name === name)) return { status: 409, body: { error: `already exists: a provider named "${name}"` } }
         const key = String(b.api_key ?? '')
         // As the server's rule has it: a key that is given must be a good one, private provider or not, and a
@@ -387,11 +443,11 @@ export function createMock(now = Date.now()) {
       }
       if (method === 'POST' && what === 'models') {
         const prov = gw.providers.find((x) => x.id === Number(b.provider_id))
-        if (!prov) return bad('the provider does not exist')
+        if (!prov) return bad('there is no provider ' + String(b.provider_id))
         const upstream = String(b.upstream_model ?? '').trim()
-        const named = upstreamProblem(upstream)
-        if (named) return bad(named)
         const alias = String(b.alias ?? `${prov.kind}:${upstream}`).trim().toLowerCase()
+        const named = upstreamProblem(upstream) ?? aliasProblem(alias) ?? ceilingProblem(b.max_output_tokens)
+        if (named) return bad(named)
         if (gw.models.some((x) => x.alias === alias)) return { status: 409, body: { error: `already exists: a model with the alias "${alias}"` } }
         let price: GatewayModel['price'] = null
         if (b.price !== undefined) {
@@ -412,7 +468,8 @@ export function createMock(now = Date.now()) {
         const row = gw.models.find((x) => x.id === id)
         if (!row) return { status: 404, body: { error: 'there is no such model' } }
         // Judged before anything is changed, so a refused update leaves the model as it was.
-        if (typeof b.upstream_model === 'string' && upstreamProblem(b.upstream_model)) return bad(upstreamProblem(b.upstream_model) as string)
+        const refused = (typeof b.upstream_model === 'string' ? upstreamProblem(b.upstream_model) : undefined) ?? ceilingProblem(b.max_output_tokens)
+        if (refused) return bad(refused)
         let card: GatewayModel['price'] | undefined
         if (b.price !== undefined) {
           const r = cardOf(b.price)
