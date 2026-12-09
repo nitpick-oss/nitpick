@@ -1,0 +1,135 @@
+package llm
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/url"
+	"strings"
+
+	"github.com/nitpick-oss/nitpick/internal/config"
+	llms "github.com/nocturnium/llm-go-sdk/v6"
+)
+
+// ProviderNitpick is the provider that sends a request to a nitpick server's gateway. It is
+// the OpenAI-compatible transport pointed at that server, and it is never chosen by a name
+// alone: the address and the token come from the sign-in, so a repository's file cannot aim
+// it anywhere.
+const ProviderNitpick = "nitpick"
+
+// GatewayRoute is where model requests go when the server's gateway carries them: the address
+// the person signed in to and the token that sign-in made. It rides in the context, because
+// that is the one thing every model builder is already given.
+type GatewayRoute struct {
+	// Server is the normalized address of the server, such as https://np.example.com.
+	Server string
+	// Token is the gateway token the sign-in made.
+	Token string
+}
+
+type gatewayKey struct{}
+
+// WithGateway returns a context under which models are built to call the gateway.
+func WithGateway(ctx context.Context, r GatewayRoute) context.Context {
+	return context.WithValue(ctx, gatewayKey{}, r)
+}
+
+func gatewayFrom(ctx context.Context) (GatewayRoute, bool) {
+	r, ok := ctx.Value(gatewayKey{}).(GatewayRoute)
+	return r, ok && r.Server != "" && r.Token != ""
+}
+
+// Endpoint is the gateway's base address on the server.
+func (r GatewayRoute) Endpoint() string { return r.Server + "/v1/gateway" }
+
+// GatewayAlias is the name the gateway knows a model by. A model written as it always was,
+// provider and model, becomes provider:model, which is how the administrator named it. A model
+// of the nitpick provider is already an alias.
+func GatewayAlias(provider, model string) string {
+	provider, model = strings.ToLower(strings.TrimSpace(provider)), strings.TrimSpace(model)
+	if provider == ProviderNitpick || provider == "" {
+		return model
+	}
+	return provider + ":" + model
+}
+
+// carriesOwnCredential reports whether a spec names where its key comes from or where its
+// requests go. Such a spec is the person's own arrangement, and the gateway does not take it over.
+func carriesOwnCredential(spec config.ModelSpec) bool {
+	return strings.TrimSpace(spec.APIKeyEnv) != "" || strings.TrimSpace(spec.APIKeyKeyring) != "" ||
+		len(spec.CredentialCommand) > 0 || strings.TrimSpace(spec.BaseURL) != ""
+}
+
+// ErrNoGateway is returned for the nitpick provider when no sign-in carries the gateway.
+var ErrNoGateway = errors.New("the nitpick provider needs a signed-in server with the gateway on: run nitpick login -url <server>")
+
+// routeFor decides whether a spec goes through the gateway. A spec of the nitpick provider
+// must, and fails when it cannot. Any other spec goes when the context carries a route and the
+// spec has no credential or address of its own.
+func routeFor(ctx context.Context, spec config.ModelSpec) (GatewayRoute, bool, error) {
+	route, have := gatewayFrom(ctx)
+	if strings.EqualFold(strings.TrimSpace(spec.Provider), ProviderNitpick) {
+		// With no route this is an empty one, and newNitpick refuses that with ErrNoGateway.
+		return route, true, nil
+	}
+	if !have || carriesOwnCredential(spec) {
+		return GatewayRoute{}, false, nil
+	}
+	return route, true, nil
+}
+
+// gatewayConfig is the SDK configuration for a routed spec. The credential is the sign-in's
+// token and nothing else: the keystore and the environment are not consulted, so a key made
+// for one vendor is never sent to the server.
+func gatewayConfig(spec config.ModelSpec, r GatewayRoute) llms.Config {
+	return llms.Config{
+		Model:   GatewayAlias(spec.Provider, spec.Model),
+		BaseURL: r.Endpoint(),
+		APIKey:  r.Token,
+		Timeout: spec.Timeout,
+		Extra:   spec.Extra,
+		// The address is the one the person signed in to, set in their own configuration and
+		// pruned from a repository's. A server on a private network is a normal place for it.
+		AllowPrivateIPs: true,
+		AllowHTTP:       strings.HasPrefix(r.Server, "http://"),
+	}
+}
+
+func init() { llms.RegisterProvider(ProviderNitpick, newNitpick) }
+
+func newNitpick(cfg llms.Config) (llms.LLM, error) {
+	if strings.TrimSpace(cfg.BaseURL) == "" || strings.TrimSpace(cfg.APIKey) == "" {
+		return nil, ErrNoGateway
+	}
+	if _, err := url.Parse(cfg.BaseURL); err != nil {
+		return nil, fmt.Errorf("nitpick: the gateway address is not a URL: %w", err)
+	}
+	return llms.New("openai", cfg)
+}
+
+// gatewayCacheConfig is what the response cache is keyed on for a routed spec. The server's
+// address stands in for the credential: a device sign-in makes a new token every time, and a
+// cache keyed on it would be emptied by each login.
+func gatewayCacheConfig(spec config.ModelSpec, r GatewayRoute) llms.Config {
+	return llms.Config{BaseURL: r.Endpoint(), APIKey: "gateway:" + r.Server, Extra: spec.Extra}
+}
+
+// BudgetRefusal is a spend cap's refusal, as the gateway worded it. Its text names the cap, what
+// is spent and left, when the window resets, and how to ask for more, so it is shown as it is.
+type BudgetRefusal struct{ Message string }
+
+// Error implements error.
+func (b *BudgetRefusal) Error() string {
+	return "the server's spend cap refused this request: " + b.Message
+}
+
+// AsBudgetRefusal reports whether err is the gateway refusing a request for a spend cap, and
+// returns the refusal. A caller that sees one stops: the same request is refused again until a
+// window resets or an administrator raises the cap, and the SDK does not retry it.
+func AsBudgetRefusal(err error) (*BudgetRefusal, bool) {
+	var api *llms.APIError
+	if !errors.As(err, &api) || api.StatusCode != 402 || api.Code != "budget_exceeded" {
+		return nil, false
+	}
+	return &BudgetRefusal{Message: api.Message}, true
+}

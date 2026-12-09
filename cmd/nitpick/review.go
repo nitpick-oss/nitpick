@@ -539,6 +539,13 @@ func newEngine(ctx context.Context, f *reviewFlags, repo string, cfg *config.Con
 	// clients built here from cfg would let a change that edits .nitpick.yaml
 	// still choose what reviews it. Both are arguments rather than fields
 	// because a review without them means something other than a review.
+	//
+	// The gateway comes from cfg for the same reason: whether requests go through the server is
+	// the operator's setting, and a change's policy never carries it.
+	ctx, err := gatewayContext(ctx, cfg, log, openStore(), time.Now())
+	if err != nil {
+		return nil, err
+	}
 	engine := review.NewEngine(cfg, provider,
 		&config.BasePolicy{RepoRoot: repo, Loaded: cfg, Provider: provider},
 		func(policy *config.Config) (*llm.Roles, error) { return llm.BuildRolesContext(ctx, policy) },

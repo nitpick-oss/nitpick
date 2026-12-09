@@ -169,12 +169,22 @@ func BuildContext(ctx context.Context, spec config.ModelSpec) (*Client, error) {
 		return nil, err
 	}
 
-	cfg, err := providerConfig(ctx, spec)
+	route, routed, err := routeFor(ctx, spec)
 	if err != nil {
 		return nil, err
 	}
+	var cfg llms.Config
+	transport := spec.Provider
+	if routed {
+		// The spec is kept as the person wrote it, so what keys off the provider (the router's
+		// reasoning and pinning options, the cache, the cost report) still sees an OpenRouter
+		// model as one. Only the transport changes.
+		cfg, transport = gatewayConfig(spec, route), ProviderNitpick
+	} else if cfg, err = providerConfig(ctx, spec); err != nil {
+		return nil, err
+	}
 
-	client, err := llms.New(spec.Provider, cfg)
+	client, err := llms.New(transport, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("build model %s/%s: %w", spec.Provider, spec.Model, err)
 	}
@@ -204,10 +214,12 @@ func BuildContext(ctx context.Context, spec config.ModelSpec) (*Client, error) {
 		return nil, errors.New("purchase budget and offline replay require a persistent response cache")
 	}
 	if dir := strings.TrimSpace(os.Getenv(EnvResponseCache)); dir != "" {
-		switch spec.Provider {
-		case ProviderOpenRouter:
+		switch {
+		case routed:
+			cfg = gatewayCacheConfig(spec, route)
+		case spec.Provider == ProviderOpenRouter:
 			cfg, err = openRouterConfig(cfg, os.Getenv)
-		case ProviderSynthetic:
+		case spec.Provider == ProviderSynthetic:
 			cfg, err = syntheticConfig(cfg, os.Getenv)
 		}
 		if err != nil {

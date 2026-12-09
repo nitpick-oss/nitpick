@@ -155,8 +155,19 @@ func (e *loginEnv) signIn(ctx context.Context, args []string) error {
 		if err := config.SetServerURL(configFile, server); err != nil {
 			return fmt.Errorf("you are signed in, but server.url could not be written to %s: %w\nPass -notary and -insights yourself, or fix the file and run this again", configFile, err)
 		}
-		e.printf("  server.url set in %s\n\n", configFile)
-		e.printf("'nitpick review' now replays and records on the notary and reports to insights here.\n")
+		e.printf("  server.url set in %s\n", configFile)
+		if creds.Gateway != "" {
+			switch wrote, err := config.EnableServerGateway(configFile); {
+			case err != nil:
+				return fmt.Errorf("you are signed in, but server.gateway could not be written to %s: %w", configFile, err)
+			case wrote:
+				e.printf("  server.gateway set: model requests now go through %s, which holds the provider keys\n", server)
+				e.printf("  (a model with its own api_key_env, base_url or credential_command keeps using it; set server.gateway: false to use your own keys everywhere)\n")
+			default:
+				e.printf("  server.gateway is already set in %s, so it was left as it is\n", configFile)
+			}
+		}
+		e.printf("\n'nitpick review' now replays and records on the notary and reports to insights here.\n")
 	} else {
 		e.printf("\nserver.url was not written, so pass -notary %s and -insights %s to use them.\n", server, server)
 	}
@@ -191,7 +202,7 @@ func (e *loginEnv) status(args []string) error {
 		return nil
 	}
 	e.printf("Server:     %s\nApproved by: %s\n", server, creds.ApprovedBy)
-	for _, t := range []struct{ what, have string }{{"notary", creds.Notary}, {"insights", creds.Insights}} {
+	for _, t := range []struct{ what, have string }{{"notary", creds.Notary}, {"insights", creds.Insights}, {"gateway", creds.Gateway}} {
 		state := "no token"
 		if t.have != "" {
 			state = "token held"

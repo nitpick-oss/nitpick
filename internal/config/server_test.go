@@ -153,3 +153,94 @@ func TestClearingTheServerRemovesOnlyTheOneItNames(t *testing.T) {
 		t.Error("clearing from a file that is not there reported a removal")
 	}
 }
+
+func TestARepositoryCannotTurnTheGatewayOnOrOffForAPerson(t *testing.T) {
+	writeUser(t, jevBase+"server: {url: https://np.example.com, gateway: false}\n")
+	root := writeConfig(t, "server: {url: https://np.example.com, gateway: true}\n")
+	cfg, err := Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Server.Gateway || !slices.Contains(cfg.Dropped, "server") {
+		t.Fatalf("gateway = %v dropped=%v: a repository turned on a route that sends every prompt to a server", cfg.Server.Gateway, cfg.Dropped)
+	}
+	writeUser(t, jevBase+"server: {url: https://np.example.com, gateway: true}\n")
+	root = writeConfig(t, "server: {gateway: false}\n")
+	cfg, err = Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Server.Gateway {
+		t.Fatal("a repository turned off the administrator's gateway for the person who runs it")
+	}
+}
+
+func TestTheGatewayNeedsTheServerItRoutesTo(t *testing.T) {
+	if err := (Server{Gateway: true}).validate(); err == nil || !strings.Contains(err.Error(), "server.url") {
+		t.Errorf("a gateway with no server = %v, want it refused and the cause named", err)
+	}
+	if err := (Server{URL: "https://np.example.com", Gateway: true}).validate(); err != nil {
+		t.Errorf("a gateway with its server = %v", err)
+	}
+	if err := (Server{}).validate(); err != nil {
+		t.Errorf("an empty server = %v", err)
+	}
+}
+
+func TestEnablingTheGatewayWritesItOnceAndNeverOverridesAnExplicitChoice(t *testing.T) {
+	dir := t.TempDir()
+	cases := map[string]struct {
+		before, want string
+		wrote        bool
+	}{
+		"no file":        {"", "gateway: true", true},
+		"a server block": {"server:\n  url: https://np.example.com\n", "gateway: true", true},
+		"other keys":     {"review:\n  fail_on: error\n", "gateway: true", true},
+		"already true":   {"server:\n  gateway: true\n", "gateway: true", false},
+		"already false":  {"server:\n  gateway: false\n", "gateway: false", false},
+	}
+	for name, c := range cases {
+		path := filepath.Join(dir, strings.ReplaceAll(name, " ", "-")+".yaml")
+		if c.before != "" {
+			if err := os.WriteFile(path, []byte(c.before), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		wrote, err := EnableServerGateway(path)
+		if err != nil || wrote != c.wrote {
+			t.Errorf("%s: wrote=%v err=%v, want wrote=%v", name, wrote, err, c.wrote)
+		}
+		b, _ := os.ReadFile(path)
+		if !strings.Contains(string(b), c.want) || (c.want == "gateway: false" && strings.Contains(string(b), "gateway: true")) {
+			t.Errorf("%s: file is\n%s", name, b)
+		}
+		if again, _ := EnableServerGateway(path); again {
+			t.Errorf("%s: a second call wrote again", name)
+		}
+		if strings.Contains(c.before, "fail_on") && !strings.Contains(string(b), "fail_on: error") {
+			t.Errorf("%s: another key was lost:\n%s", name, b)
+		}
+	}
+	if _, err := EnableServerGateway(""); err == nil {
+		t.Error("no path was accepted")
+	}
+}
+
+func TestClearingTheServerAlsoClearsItsGatewayAndOnlyForThatServer(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte("server:\n  url: https://one.example.com\n  gateway: true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if removed, _ := ClearServerURL(path, "https://two.example.com"); removed {
+		t.Fatal("another server was cleared")
+	}
+	if b, _ := os.ReadFile(path); !strings.Contains(string(b), "gateway: true") {
+		t.Fatalf("the gateway was cleared with a server it does not belong to:\n%s", b)
+	}
+	if removed, err := ClearServerURL(path, "https://one.example.com"); err != nil || !removed {
+		t.Fatalf("clear = %v %v", removed, err)
+	}
+	if b, _ := os.ReadFile(path); strings.Contains(string(b), "gateway") || strings.Contains(string(b), "server") {
+		t.Fatalf("the file still names a gateway with no server:\n%s", b)
+	}
+}

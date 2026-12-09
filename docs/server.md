@@ -524,10 +524,10 @@ How it is kept safe:
 With `gateway` in `components`, administrators register model providers in the server, and a
 locally run `nitpick` will send its requests through the server instead of holding provider keys.
 An administrator registers providers, the models they may serve, what each model costs, and the
-spend caps that bound them. A person's machine, signed in with `nitpick login`, can then send chat
-completions and embeddings to the server, which adds the provider's key, counts the cost against the
-caps, and records the call. The `nitpick` client does not use it yet, so turning the gateway on
-changes nothing for a running review until it does.
+spend caps that bound them. A person's machine, signed in with `nitpick login`, sends its model
+requests to the server, which adds the provider's key, counts the cost against the caps, and records
+the call. The server reads every prompt to forward it, which makes it a party to everything reviewed
+through it (see the trust model).
 
 ```yaml
 components: [notary, insights, access, gateway]
@@ -668,6 +668,30 @@ and a provider's rate limit or fault keeps its own status so that the client ret
 message about the request itself, such as a prompt over the model's limit, is passed on, shortened. A
 call the provider refused costs nothing and writes no ledger row. A call that reports no usage, or a
 stream that ends without it, is charged its reservation and the row is marked `estimated`.
+
+### On a person's machine
+
+`nitpick login -url <server>` makes the gateway token with the others and, when it did, sets
+`server.gateway: true` in the person's own configuration. From then on `nitpick review` builds every
+model so that it calls the server. The model is named to the server as `provider:model`, so a
+configuration that says `provider: openrouter` and `model: anthropic/claude-sonnet-4` asks for the
+alias `openrouter:anthropic/claude-sonnet-4`, and an administrator who registered that alias needs no
+change to anyone's file. A model can also be written as `provider: nitpick` with the alias as `model`.
+
+- A model that names its own `api_key_env`, `api_key_keyring`, `credential_command` or `base_url` is
+  the person's own arrangement and is not taken over.
+- The token is sent to the one address the person signed in to. A key for a provider is never sent to
+  the server.
+- `server.gateway` is read from the person's own file and never from a repository's. It is not read on
+  a CI runner, where the user-level file is off.
+- If it is on and the sign-in is missing or expired, a review stops and names the command to run. It
+  does not fall back to the person's own keys, which would spend outside the caps without a word.
+  Set `server.gateway: false` to use your own keys everywhere. A later `login` does not change a value
+  you wrote.
+- A request over a cap is refused with 402, and the SDK does not retry it. The refusal says which cap,
+  what is spent, what is left, and when the window resets.
+- `nitpick gateway status` shows the caps and what is left, and `nitpick gateway request` asks an
+  administrator for more.
 
 Every change is in the audit trail (`gateway.provider.*`, `gateway.model.*`, `gateway.budget.*`,
 `gateway.raise.*`, `gateway.request.*`, `gateway.key.rotate`) with who made it, and none of them

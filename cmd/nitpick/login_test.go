@@ -39,6 +39,7 @@ func (k *memKeys) Delete(a string) (bool, error) { _, ok := k.m[a]; delete(k.m, 
 const (
 	secretNotary   = "npt_NOTARY-SECRET-VALUE"
 	secretInsights = "npt_INSIGHTS-SECRET-VALUE"
+	secretGateway  = "npt_GATEWAY-SECRET-VALUE"
 )
 
 // deviceServer answers the protocol. outcome picks what the poll says.
@@ -47,6 +48,8 @@ type deviceServer struct {
 	started atomic.Int32
 	polled  atomic.Int32
 	outcome string // approved, denied, expired, none (404 on start)
+	// gateway makes the approved sign-in include a gateway token, as a server with the gateway on does.
+	gateway bool
 }
 
 func newDevice(t *testing.T, outcome string) *deviceServer {
@@ -73,10 +76,14 @@ func newDevice(t *testing.T, outcome string) *deviceServer {
 				_, _ = w.Write([]byte(`{"error":"expired_token"}`))
 			default:
 				exp := time.Now().Add(90 * 24 * time.Hour).UTC()
-				_ = json.NewEncoder(w).Encode(login.Result{ApprovedBy: "password:ana", Tokens: []login.Token{
+				tokens := []login.Token{
 					{Component: "insights", Role: "write", Secret: secretInsights, ExpiresAt: &exp},
 					{Component: "notary", Role: "provisional", Secret: secretNotary, ExpiresAt: &exp},
-				}})
+				}
+				if d.gateway {
+					tokens = append(tokens, login.Token{Component: "gateway", Role: "use", Secret: secretGateway, ExpiresAt: &exp})
+				}
+				_ = json.NewEncoder(w).Encode(login.Result{ApprovedBy: "password:ana", Tokens: tokens})
 			}
 		}
 	}))

@@ -21,6 +21,7 @@ type Credentials struct {
 	ApprovedBy string     `json:"approved_by"`
 	Notary     string     `json:"notary,omitempty"`
 	Insights   string     `json:"insights,omitempty"`
+	Gateway    string     `json:"gateway,omitempty"`
 	ExpiresAt  *time.Time `json:"expires_at,omitempty"`
 	SavedAt    time.Time  `json:"saved_at"`
 }
@@ -40,6 +41,8 @@ func CredentialsFrom(server string, r Result, now time.Time) Credentials {
 			c.Notary = t.Secret
 		case "insights":
 			c.Insights = t.Secret
+		case "gateway":
+			c.Gateway = t.Secret
 		}
 		if t.ExpiresAt != nil && (c.ExpiresAt == nil || t.ExpiresAt.Before(*c.ExpiresAt)) {
 			e := *t.ExpiresAt

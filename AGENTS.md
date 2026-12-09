@@ -60,7 +60,7 @@ code demonstrates. The evidence after each is a band, not a count: run
 `nitpick standards` for the exact numbers and for the contested probes, and
 `make agents` to regenerate this block.
 
-- Name a test after the behaviour it pins, in at least three words. (every site of 3000+ places)
+- Name a test after the behaviour it pins, in at least three words. (every site of 4000+ places)
 - Open an exported declaration's doc comment with the declaration's own name. (every site of 1000+ places)
 - Put context.Context first in the parameter list. (every site of 800+ places)
 - Wrap an error you are formatting into a new one with %w, not %v or %s. (every site of 600+ places)

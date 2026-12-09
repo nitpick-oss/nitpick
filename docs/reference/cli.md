@@ -536,8 +536,13 @@ your user-level configuration. From then on `review`, `fast-review` and
 server with no flags.
 
 The tokens are made for one person on one machine. They have the insights
-`write` role and the notary `provisional` role, which cannot clear a record or
-replace a finished one. They appear on the server's Tokens page under the
+`write` role, the notary `provisional` role, which cannot clear a record or
+replace a finished one, and, when the server's gateway is on, the gateway `use`
+role. With a gateway token, `login` also sets `server.gateway: true` in your
+configuration, unless you already wrote that key either way. Model requests then
+go through the server, which holds the provider keys and counts what each call
+costs against its spend caps. A model that names its own `api_key_env`,
+`base_url` or `credential_command` is yours and keeps using it. They appear on the server's Tokens page under the
 approver's name and are revoked there. They last 90 days unless the server sets
 `device.token_days`. The server must list `device` in `components`.
 
@@ -583,6 +588,41 @@ repository secret: make CI tokens on the server's Tokens page, or use
 | `-oidc-audience` | authenticate the notary with the job's identity token for this audience, not a stored token |
 | `-force` | replace an existing `nitpick.yml` |
 | `-stdout` | print the workflow and write nothing |
+
+## `gateway`
+
+```sh
+nitpick gateway status
+nitpick gateway request -window day -amount 25 -note "release week"
+```
+
+Works with the model gateway of the server you signed in to with `login`. The
+gateway sends your model requests through the server, which holds the provider
+keys and stops a request that would pass a spend cap. Both commands use the
+gateway token `login` kept, and neither prints it.
+
+### `gateway status`
+
+Shows what you have spent against each cap that applies to you, how much is left,
+when each window resets, and which models you may call. A cap that an
+administrator raised for a while shows the raise. With no cap set it says so.
+
+| flag | meaning |
+| --- | --- |
+| `-url` | the server to ask (default: the one in your configuration) |
+
+### `gateway request`
+
+Asks an administrator for more room in one of your budgets. It does not raise
+anything: an administrator approves or denies the request, and may grant a
+different amount for a shorter time. You may have five requests waiting.
+
+| flag | meaning |
+| --- | --- |
+| `-url` | the server to ask (default: the one in your configuration) |
+| `-window` | which budget you need more room in: `hour`, `day`, `week` or `month` |
+| `-amount` | how many dollars more you are asking for |
+| `-note` | why, for the administrator who answers |
 
 ## `logout`
 

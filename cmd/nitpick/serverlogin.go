@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"os"
 	"strings"
@@ -63,4 +64,24 @@ func (i *insightsFlags) useServer(cfg *config.Config, log *slog.Logger) {
 	if creds, ok := signedIn(cfg, slog.New(slog.DiscardHandler), openStore(), time.Now()); ok && creds.Insights != "" {
 		i.url, i.stored = creds.Server, creds.Insights
 	}
+}
+
+// gatewayContext attaches the server's gateway to ctx when the configuration asks for it, so
+// every model built under it calls the server and none calls a provider directly.
+//
+// It fails when it cannot, and does not fall back to the person's own keys. A person whose
+// requests are meant to be counted and capped, and whose sign-in has run out, would otherwise
+// spend outside the cap without a word. The error says what to run.
+func gatewayContext(ctx context.Context, cfg *config.Config, log *slog.Logger, store *login.Store, now time.Time) (context.Context, error) {
+	if cfg == nil || !cfg.Server.Gateway {
+		return ctx, nil
+	}
+	creds, ok := signedIn(cfg, log, store, now)
+	switch {
+	case !ok:
+		return ctx, fmt.Errorf("server.gateway is on, so model requests go through %s, and this machine is not signed in to it.\nRun: nitpick login -url %s\nOr set server.gateway: false to use your own keys", cfg.Server.URL, cfg.Server.URL)
+	case creds.Gateway == "":
+		return ctx, fmt.Errorf("server.gateway is on, but the sign-in to %s has no gateway token: the server's gateway may be off.\nAsk whoever runs it, then run: nitpick login -url %s", cfg.Server.URL, cfg.Server.URL)
+	}
+	return llm.WithGateway(ctx, llm.GatewayRoute{Server: creds.Server, Token: creds.Gateway}), nil
 }

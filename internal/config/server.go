@@ -17,6 +17,11 @@ type Server struct {
 	// URL is the server's address, such as https://np.example.com. Plain http is
 	// accepted only for a loopback address, because a token is sent with every request.
 	URL string `yaml:"url"`
+
+	// Gateway sends the model requests of every spec that names no credential or address of its
+	// own through the server, which holds the provider keys and enforces the spend caps. It is
+	// written by `nitpick login` when the server offers a gateway, and it needs server.url.
+	Gateway bool `yaml:"gateway"`
 }
 
 // NormalizeServerURL reads a server address as a person writes it and returns the form
@@ -63,6 +68,9 @@ func loopback(host string) bool {
 
 func (s Server) validate() error {
 	if s.URL == "" {
+		if s.Gateway {
+			return errors.New("server.gateway needs server.url, the server whose gateway carries the requests")
+		}
 		return nil
 	}
 	got, err := NormalizeServerURL(s.URL)

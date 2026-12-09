@@ -88,6 +88,8 @@ func run() int {
 		err = runLogin(ctx, os.Args[2:])
 	case "logout":
 		err = runLogout(os.Args[2:])
+	case "gateway":
+		err = runGateway(ctx, os.Args[2:])
 	case "upgrade":
 		err = runUpgrade(ctx, os.Args[2:], os.Stdout)
 	case "setup":
@@ -187,6 +189,8 @@ Usage:
   nitpick auth set <provider>      Store a provider credential in the OS keystore
   nitpick login -url <server>      Sign this machine in to a nitpick server, then review uses its notary and insights
   nitpick login workflow [flags]   Write a GitHub workflow that uses the same server
+  nitpick gateway status           Show your spend against the server's caps and the models you may call
+  nitpick gateway request          Ask an administrator for more room in a budget
   nitpick logout [flags]           Forget the sign-in
   nitpick explain-config [flags]   Show the resolved configuration and prompts
   nitpick providers                List available model providers

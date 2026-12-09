@@ -28,7 +28,26 @@ func SetServerURL(path, serverURL string) error {
 	})
 }
 
-// ClearServerURL removes server.url from the file when it names serverURL, and leaves it
+// EnableServerGateway sets server.gateway to true in the user-level file, unless the person
+// has already written that key either way. A person who set it to false chose to keep their own
+// keys, and a later sign-in does not undo that. It reports whether it wrote anything.
+func EnableServerGateway(path string) (bool, error) {
+	wrote := false
+	err := editUserFile(path, func(root *yaml.Node) error {
+		server := mapping(root, "server")
+		if find(server, "gateway") != nil {
+			return nil
+		}
+		server.Content = append(server.Content,
+			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "gateway"},
+			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!bool", Value: "true"})
+		wrote = true
+		return nil
+	})
+	return wrote, err
+}
+
+// ClearServerURL removes server.url, and server.gateway with it, from the file when it names serverURL, and leaves it
 // alone when it names another server: a person signed in to two servers who signs out of
 // one has not asked to unconfigure the other. It reports whether it removed anything.
 func ClearServerURL(path, serverURL string) (bool, error) {
@@ -46,6 +65,9 @@ func ClearServerURL(path, serverURL string) (bool, error) {
 			return nil
 		}
 		remove(server, "url")
+		// With no server there is nothing for the gateway to be on, and a file that kept
+		// gateway: true would fail every review until the person found the line.
+		remove(server, "gateway")
 		if len(server.Content) == 0 {
 			remove(root, "server")
 		}

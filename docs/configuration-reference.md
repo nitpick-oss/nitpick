@@ -2101,6 +2101,11 @@ Model turns the optional security model pass on.
 
 ## server
 
+### `server.gateway`
+
+boolean, default `false`.
+Gateway sends the model requests of every spec that names no credential or address of its own through the server, which holds the provider keys and enforces the spend caps.
+
 ### `server.url`
 
 string, default `none`.
