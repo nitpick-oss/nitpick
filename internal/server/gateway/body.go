@@ -140,20 +140,13 @@ func nestedRaw(raw json.RawMessage, key string) (json.RawMessage, bool) {
 
 func isNull(raw json.RawMessage) bool { return string(bytes.TrimSpace(raw)) == "null" }
 
-// positiveInteger is true for a JSON number that is a whole number of 1 or more. The text "2.0" and the
-// string "3" are not: a provider that reads them as a number would bill for them, and the reservation
-// would have counted one answer.
+// positiveInteger is true for a JSON number that is a whole number of 1 or more and that fits an int,
+// which is exactly what the reservation can read. Decoding into an int refuses what a provider might
+// still read as a number and bill for: "2.0", "1e6", the string "3", and a run of digits too long for an
+// int. The reservation would have counted the default for any of them.
 func positiveInteger(raw json.RawMessage) bool {
-	t := string(bytes.TrimSpace(raw))
-	if t == "" || t[0] == '0' || t[0] == '-' || t[0] == '+' {
-		return false
-	}
-	for _, r := range t {
-		if r < '0' || r > '9' {
-			return false
-		}
-	}
-	return true
+	var n int
+	return json.Unmarshal(raw, &n) == nil && n >= 1
 }
 
 // checkTools lets through function tools only. The provider's own tools, such as web search, code

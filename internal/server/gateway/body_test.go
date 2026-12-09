@@ -61,7 +61,7 @@ func TestTheRefusalNamesTheFieldAndNeverItsValue(t *testing.T) {
 
 // A null n asks for nothing, as it does for every other limit, so it is let through.
 func TestNMustBeAWholeNumberOfOneOrMore(t *testing.T) {
-	for js, ok := range map[string]bool{`1`: true, `2`: true, `16`: true, `0`: false, `-1`: false, `2.0`: false, `2.5`: false, `"3"`: false, `"many"`: false, `true`: false, `null`: true, `[]`: false, `1e2`: false} {
+	for js, ok := range map[string]bool{`1`: true, `2`: true, `16`: true, `0`: false, `-1`: false, `2.0`: false, `2.5`: false, `"3"`: false, `"many"`: false, `true`: false, `null`: true, `[]`: false, `1e2`: false, `9223372036854775807`: true, `9223372036854775808`: false, `99999999999999999999999`: false} {
 		_, err := CheckBody("chat", body(t, `{"model":"m","messages":[],"n":`+js+`}`))
 		if (err == nil) != ok {
 			t.Errorf("n=%s: err = %v, want accepted=%v", js, err, ok)
@@ -167,7 +167,7 @@ func TestEveryOutputLimitMustBeAWholeNumberOfOneOrMore(t *testing.T) {
 	} {
 		for value, ok := range map[string]bool{
 			`1`: true, `4096`: true, `1000000`: true, `null`: true,
-			`0`: false, `-5`: false, `1e6`: false, `5E6`: false, `1000000.0`: false, `2.5`: false, `"1000000"`: false, `"lots"`: false, `true`: false, `[]`: false, `{}`: false,
+			`9223372036854775807`: true, `9223372036854775808`: false, `99999999999999999999999`: false, `0`: false, `-5`: false, `1e6`: false, `5E6`: false, `1000000.0`: false, `2.5`: false, `"1000000"`: false, `"lots"`: false, `true`: false, `[]`: false, `{}`: false,
 		} {
 			js := `{"model":"m","messages":[],` + strings.Replace(limit, "%s", value, 1) + `}`
 			_, err := CheckBody("chat", body(t, js))

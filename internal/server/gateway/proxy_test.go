@@ -1132,6 +1132,8 @@ func TestARequestIsHeldAtTheLargestOutputLimitItNames(t *testing.T) {
 			"a reasoning budget that is not a number":     {map[string]any{"max_tokens": 50, "reasoning": map[string]any{"max_tokens": "lots"}}, 400},
 			"a limit written in exponent form":            {map[string]any{"max_tokens": json.Number("5e6")}, 400},
 			"a limit written as a decimal":                {map[string]any{"max_tokens": json.Number("1000000.0")}, 400},
+			"a limit too long for an int":                 {map[string]any{"max_tokens": json.Number("99999999999999999999999")}, 400},
+			"the largest int":                             {map[string]any{"max_tokens": json.Number("9223372036854775807")}, 402},
 			"a limit written as a string":                 {map[string]any{"max_completion_tokens": "1000000"}, 400},
 			"a reasoning object with no budget":           {map[string]any{"max_tokens": 50, "reasoning": map[string]any{"enabled": false}}, 200},
 		} {
