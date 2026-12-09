@@ -242,10 +242,19 @@ func TestTheListingShowsWhoATokensSpendCountsAgainst(t *testing.T) {
 			t.Errorf("owners = %v, want token:ci for the hand-made one and oidc:ana for the person's", got)
 		}
 		// The listing and the lookup a component makes must agree on who a token speaks for.
-		_, secret, _ := s.CreateToken(bg, NewTokenRequest{Component: "insights", Name: "third", Role: "read", Owner: "oidc:bob"}, "x")
-		found, ok, _ := s.LookupToken(bg, "insights", sumOf(secret))
+		_, secret, err := s.CreateToken(bg, NewTokenRequest{Component: "insights", Name: "third", Role: "read", Owner: "oidc:bob"}, "x")
+		if err != nil {
+			t.Fatal(err)
+		}
+		found, ok, err := s.LookupToken(bg, "insights", sumOf(secret))
+		if err != nil {
+			t.Fatal(err)
+		}
 		var listed string
-		all, _ := s.Tokens(bg)
+		all, err := s.Tokens(bg)
+		if err != nil {
+			t.Fatal(err)
+		}
 		for _, tok := range all {
 			if tok.Name == "third" {
 				listed = tok.Owner
