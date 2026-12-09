@@ -648,8 +648,9 @@ Some limits inside the fields it does let through:
 - A request that names `max_tokens` and `max_completion_tokens` is held at the larger, and a reasoning budget
   (`reasoning.max_tokens`, `thinking.budget_tokens`) larger than that is used, because which one a provider
   honours is its own affair and it spends a reasoning budget from the same output.
-- `service_tier` may be `auto`, `default`, `flex`, `priority` or `fast`. A premium tier is held at twice the
-  reservation.
+- `service_tier` may be `default`, `flex`, `priority` or `fast`: a tier that is named, and so priced. `auto` is
+  refused, because the account behind a provider's key can set a premium tier as its default. A premium tier is
+  held at twice the reservation.
 - An image and a file must be sent inside the request as a `data:` address (`image_url.url`, `file.file_data`),
   and audio as base64 text (`input_audio.data`). One the provider fetches itself, by a URL or a file id, is
   refused: a hundred bytes of address can bill thousands of tokens, and the byte count the reservation uses

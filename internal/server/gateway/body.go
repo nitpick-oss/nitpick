@@ -33,8 +33,9 @@ var nested = map[string]map[string]bool{
 	"usage":     set("include"),
 }
 
-// serviceTiers are the tiers a request may name. The last two are billed above the standard rate.
-var serviceTiers = set("auto", "default", "flex", "priority", "fast")
+// serviceTiers are the tiers a request may name. Each has a price. Priority and fast bill above the standard
+// rate. Auto is left out, since it hands the choice to the account behind the key.
+var serviceTiers = set("default", "flex", "priority", "fast")
 
 // premiumFactor is how many times the standard price a premium tier may bill. The reservation is held
 // at that multiple, because the card prices the standard tier.

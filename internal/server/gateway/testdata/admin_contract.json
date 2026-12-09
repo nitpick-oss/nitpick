@@ -1,5 +1,5 @@
 {
-  "about": "What the gateway's admin API answers to a request it refuses, word for word. The server's tests and the hub's mock are both held to this file, so the sentences an administrator reads in the mock are the ones the server gives. expires_in_days becomes expires_at, counted from the time of the test; {pending} is the id of a request waiting for a decision.",
+  "about": "What the gateway's admin API answers to a request it refuses, word for word. The server's tests and the hub's mock are both held to this file, so the sentences an administrator reads in the mock are the ones the server gives. expires_in_days becomes expires_at, counted from the time of the test; {pending} is the id of a request waiting for a decision, and {model} the id of a model that exists. A provider with id 1 exists.",
   "cases": [
     {
       "name": "a raise with an unknown scope",
@@ -314,6 +314,37 @@
       },
       "status": 400,
       "error": "a raise may last at most 366 days; set the limit on the budget for longer"
+    },
+    {
+      "name": "a model with an empty upstream name",
+      "method": "POST",
+      "path": "/models",
+      "body": {
+        "provider_id": 1,
+        "upstream_model": ""
+      },
+      "status": 400,
+      "error": "the upstream model must be 1 to 200 printable characters"
+    },
+    {
+      "name": "a model update to an empty upstream name",
+      "method": "PUT",
+      "path": "/models/{model}",
+      "body": {
+        "upstream_model": ""
+      },
+      "status": 400,
+      "error": "the upstream model must be 1 to 200 printable characters"
+    },
+    {
+      "name": "a model update to a blank upstream name",
+      "method": "PUT",
+      "path": "/models/{model}",
+      "body": {
+        "upstream_model": "   "
+      },
+      "status": 400,
+      "error": "the upstream model must be 1 to 200 printable characters"
     }
   ]
 }

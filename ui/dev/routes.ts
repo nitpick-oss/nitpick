@@ -153,6 +153,13 @@ function raiseTermsProblem(add: number | null, ends: number, now: number): strin
   return undefined
 }
 
+/** The server's rule for the name a provider knows a model by, which a new model and an update share. */
+function upstreamProblem(v: string): string | undefined {
+  const t = v.trim()
+  if (t.length < 1 || t.length > 200 || [...t].some((c) => c < ' ' || c === '\u007f')) return 'the upstream model must be 1 to 200 printable characters'
+  return undefined
+}
+
 /** The server's rule for an API key it is given, as the first sentence it would answer with, or undefined. */
 function keyProblem(key: string): string | undefined {
   if (key.length < 8 || key.length > 2048) return 'the API key must be 8 to 2048 characters'
@@ -382,7 +389,8 @@ export function createMock(now = Date.now()) {
         const prov = gw.providers.find((x) => x.id === Number(b.provider_id))
         if (!prov) return bad('the provider does not exist')
         const upstream = String(b.upstream_model ?? '').trim()
-        if (!upstream) return bad('the upstream model is required')
+        const named = upstreamProblem(upstream)
+        if (named) return bad(named)
         const alias = String(b.alias ?? `${prov.kind}:${upstream}`).trim().toLowerCase()
         if (gw.models.some((x) => x.alias === alias)) return { status: 409, body: { error: `already exists: a model with the alias "${alias}"` } }
         let price: GatewayModel['price'] = null
@@ -404,6 +412,7 @@ export function createMock(now = Date.now()) {
         const row = gw.models.find((x) => x.id === id)
         if (!row) return { status: 404, body: { error: 'there is no such model' } }
         // Judged before anything is changed, so a refused update leaves the model as it was.
+        if (typeof b.upstream_model === 'string' && upstreamProblem(b.upstream_model)) return bad(upstreamProblem(b.upstream_model) as string)
         let card: GatewayModel['price'] | undefined
         if (b.price !== undefined) {
           const r = cardOf(b.price)
@@ -411,7 +420,7 @@ export function createMock(now = Date.now()) {
           card = r.card
         }
         if (typeof b.enabled === 'boolean') row.enabled = b.enabled
-        if (typeof b.upstream_model === 'string') row.upstream_model = b.upstream_model
+        if (typeof b.upstream_model === 'string') row.upstream_model = b.upstream_model.trim()
         if (b.clear_price) row.price = null
         if (card !== undefined) row.price = card
         if (b.clear_max_output_tokens) row.max_output_tokens = null

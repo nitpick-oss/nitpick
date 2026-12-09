@@ -40,12 +40,21 @@ func loadContract(t *testing.T) []contractCase {
 // admin API and the answer must be that sentence, and nothing before it.
 func TestTheServerAnswersEachRefusedRequestWithTheSentenceTheContractNames(t *testing.T) {
 	cases := loadContract(t)
-	if len(cases) < 20 {
+	if len(cases) < 25 {
 		t.Fatalf("the contract has %d cases, want the whole table", len(cases))
 	}
 	eachSite(t, func(t *databasetest.Sub, s *site) {
 		root := s.admin()
 		waiting, err := s.rig.store.AskForMore(bg, "oidc:carol", WindowDay, 5*usd, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The contract says a provider with id 1 exists, and a model whose id the cases can name.
+		prov := mustProvider(t, s.rig, "contract", KindOpenAI)
+		if prov.ID != 1 {
+			t.Fatalf("the provider has id %d, and the contract says it is 1", prov.ID)
+		}
+		model, err := s.rig.store.CreateModel(bg, NewModel{ProviderID: prov.ID, UpstreamModel: "gpt-4o", Enabled: true}, "x")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -58,7 +67,7 @@ func TestTheServerAnswersEachRefusedRequestWithTheSentenceTheContractNames(t *te
 				delete(body, "expires_in_days")
 				body["expires_at"] = time.Now().Add(time.Duration(days*24) * time.Hour).UTC().Format(time.RFC3339)
 			}
-			path := strings.ReplaceAll(c.Path, "{pending}", fmt.Sprint(waiting.ID))
+			path := strings.ReplaceAll(strings.ReplaceAll(c.Path, "{pending}", fmt.Sprint(waiting.ID)), "{model}", fmt.Sprint(model.ID))
 			code, out := root.send(c.Method, base+path, body)
 			var got struct {
 				Error string `json:"error"`
@@ -73,6 +82,9 @@ func TestTheServerAnswersEachRefusedRequestWithTheSentenceTheContractNames(t *te
 		}
 		if n := count(t, s.rig, "gateway_raises"); n != 0 {
 			t.Errorf("%d raises were made by requests the contract says are refused", n)
+		}
+		if ms, _ := s.rig.store.Models(bg); len(ms) != 1 || ms[0].UpstreamModel != "gpt-4o" {
+			t.Errorf("a request the contract says is refused changed the models: %+v", ms)
 		}
 	})
 }

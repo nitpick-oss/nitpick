@@ -70,7 +70,7 @@ func TestNMustBeAWholeNumberOfOneOrMore(t *testing.T) {
 }
 
 func TestOnlyAPremiumServiceTierRaisesTheReservationAndOnlyByTheFactor(t *testing.T) {
-	for tier, want := range map[string]int{"auto": 1, "default": 1, "flex": 1, "priority": premiumFactor, "fast": premiumFactor, "PRIORITY": premiumFactor} {
+	for tier, want := range map[string]int{"default": 1, "flex": 1, "priority": premiumFactor, "fast": premiumFactor, "PRIORITY": premiumFactor} {
 		got, err := CheckBody("chat", body(t, `{"model":"m","messages":[],"service_tier":"`+tier+`"}`))
 		if err != nil || got != want {
 			t.Errorf("tier %s = %d (%v), want %d", tier, got, err, want)
@@ -84,6 +84,13 @@ func TestOnlyAPremiumServiceTierRaisesTheReservationAndOnlyByTheFactor(t *testin
 	}
 	if _, err := CheckBody("chat", body(t, `{"model":"m","messages":[],"service_tier":7}`)); err == nil {
 		t.Error("a tier that is a number was accepted")
+	}
+	// "auto" lets the provider's account pick the tier, and the account's default can be a premium one that the
+	// reservation, which holds a named tier at its factor, would not have counted.
+	for _, tier := range []string{"auto", "AUTO", "scale", "", "priority "} {
+		if _, err := CheckBody("chat", body(t, `{"model":"m","messages":[],"service_tier":"`+tier+`"}`)); err == nil {
+			t.Errorf("the tier %q was accepted: only a tier that is named, and so priced, may be sent", tier)
+		}
 	}
 }
 

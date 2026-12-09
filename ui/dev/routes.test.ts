@@ -618,9 +618,10 @@ describe('the mock against the contract the server is tested with', () => {
   type Case = { name: string; method: string; path: string; body: Record<string, unknown>; status: number; error: string }
   const doc = JSON.parse(readFileSync(path.resolve(import.meta.dirname, '../../internal/server/gateway/testdata/admin_contract.json'), 'utf8')) as { cases: Case[] }
   const WAITING = 2 // the sample request that is waiting for a decision
+  const MODEL = 1 // a sample model that exists, and a sample provider with id 1 exists too
 
   it('has the whole table', () => {
-    expect(doc.cases.length).toBeGreaterThanOrEqual(20)
+    expect(doc.cases.length).toBeGreaterThanOrEqual(25)
   })
 
   for (const c of doc.cases) {
@@ -630,7 +631,7 @@ describe('the mock against the contract the server is tested with', () => {
         body.expires_at = new Date(NOW + body.expires_in_days * 86_400_000).toISOString()
         delete body.expires_in_days
       }
-      const url = new URL(`/v1/gateway/admin${c.path.replace('{pending}', String(WAITING))}`, 'http://mock')
+      const url = new URL(`/v1/gateway/admin${c.path.replace('{pending}', String(WAITING)).replace('{model}', String(MODEL))}`, 'http://mock')
       const reply = createMock(NOW).answer(c.method, url, body)
       if (!reply) throw new Error(`the mock does not answer ${c.method} ${url.pathname}`)
       expect(reply.status).toBe(c.status)
