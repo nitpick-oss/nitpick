@@ -466,3 +466,35 @@ func TestAStoreFaultIsAGenericAnswerAnErrorEventAndNeverTheDriversText(t *testin
 		}
 	})
 }
+
+func TestAnUpdateTheServerRefusesChangesNothing(t *testing.T) {
+	eachSite(t, func(t *databasetest.Sub, s *site) {
+		root := s.admin()
+		p := mustProvider(t, s.rig, "p", KindOpenAI)
+		m, err := s.rig.store.CreateModel(bg, NewModel{ProviderID: p.ID, UpstreamModel: "gpt-4o", Enabled: true}, "x")
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Both are read back from the database before and after, so the same precision is compared with itself.
+		providerBefore, _ := s.rig.store.Providers(bg)
+		modelBefore, _ := s.rig.store.Models(bg)
+		// Each update changes something that is allowed and asks for something that is not.
+		if code, _ := root.send("PUT", fmt.Sprintf("%s/providers/%d", base, p.ID), map[string]any{"enabled": false, "api_key": "abc"}); code != http.StatusBadRequest {
+			t.Fatalf("a provider update with a short key = %d, want 400", code)
+		}
+		bad := map[string]any{"enabled": false, "upstream_model": "changed", "price": map[string]any{"input": -1, "output": 1}}
+		if code, _ := root.send("PUT", fmt.Sprintf("%s/models/%d", base, m.ID), bad); code != http.StatusBadRequest {
+			t.Fatalf("a model update with a bad price = %d, want 400", code)
+		}
+		providerAfter, _ := s.rig.store.Providers(bg)
+		modelAfter, _ := s.rig.store.Models(bg)
+		b, a := providerBefore[0], providerAfter[0]
+		if !a.Enabled || a.KeyHint != b.KeyHint || a.SealedUnder != b.SealedUnder || !a.UpdatedAt.Equal(b.UpdatedAt) {
+			t.Errorf("a refused update changed the provider: before %+v, after %+v", b, a)
+		}
+		mb, ma := modelBefore[0], modelAfter[0]
+		if !ma.Enabled || ma.UpstreamModel != mb.UpstreamModel || ma.Price != nil || !ma.UpdatedAt.Equal(mb.UpdatedAt) {
+			t.Errorf("a refused update changed the model: before %+v, after %+v", mb, ma)
+		}
+	})
+}

@@ -334,11 +334,15 @@ export function createMock(now = Date.now()) {
       if (method === 'PUT' && what === 'providers') {
         const row = gw.providers.find((x) => x.id === id)
         if (!row) return { status: 404, body: { error: 'there is no such provider' } }
-        if (typeof b.enabled === 'boolean') row.enabled = b.enabled
-        if (typeof b.api_key === 'string') {
-          const key = b.api_key
+        // Everything is judged before anything is changed, as the server does it in one transaction: a refused
+        // update leaves the provider as it was.
+        const key = typeof b.api_key === 'string' ? b.api_key : undefined
+        if (key !== undefined) {
           if (key !== '' && keyProblem(key)) return bad(keyProblem(key) as string)
           if (key === '' && !row.allow_private) return bad('an API key is required unless the provider is marked private')
+        }
+        if (typeof b.enabled === 'boolean') row.enabled = b.enabled
+        if (key !== undefined) {
           row.key_set = key !== ''
           row.key_hint = key.length >= 16 ? key.slice(-4) : ''
           if (key !== '') {
@@ -393,14 +397,17 @@ export function createMock(now = Date.now()) {
       if (method === 'PUT' && what === 'models') {
         const row = gw.models.find((x) => x.id === id)
         if (!row) return { status: 404, body: { error: 'there is no such model' } }
-        if (typeof b.enabled === 'boolean') row.enabled = b.enabled
-        if (typeof b.upstream_model === 'string') row.upstream_model = b.upstream_model
-        if (b.clear_price) row.price = null
+        // Judged before anything is changed, so a refused update leaves the model as it was.
+        let card: GatewayModel['price'] | undefined
         if (b.price !== undefined) {
           const r = cardOf(b.price)
           if (r.error) return bad(r.error)
-          row.price = r.card
+          card = r.card
         }
+        if (typeof b.enabled === 'boolean') row.enabled = b.enabled
+        if (typeof b.upstream_model === 'string') row.upstream_model = b.upstream_model
+        if (b.clear_price) row.price = null
+        if (card !== undefined) row.price = card
         if (b.clear_max_output_tokens) row.max_output_tokens = null
         if (b.max_output_tokens !== undefined) row.max_output_tokens = num(b.max_output_tokens)
         priced(row)

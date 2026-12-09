@@ -639,6 +639,36 @@ describe('the mock against the contract the server is tested with', () => {
   }
 })
 
+describe('a refused update to the mock changes nothing, as on the server', () => {
+  const ask = (mock: ReturnType<typeof createMock>, method: string, path: string, body?: unknown) => {
+    const reply = mock.answer(method, new URL(path, 'http://mock'), body)
+    if (!reply) throw new Error(`the mock does not answer ${method} ${path}`)
+    return reply
+  }
+  const first = (mock: ReturnType<typeof createMock>, path: string, key: string) => JSON.stringify((ask(mock, 'GET', path).body as Record<string, unknown[]>)[key][0])
+
+  it('leaves a provider as it was when its key is refused', () => {
+    const mock = createMock(NOW)
+    const before = first(mock, '/v1/gateway/admin/providers', 'providers')
+    expect(ask(mock, 'PUT', '/v1/gateway/admin/providers/1', { enabled: false, api_key: 'abc' }).status).toBe(400)
+    expect(first(mock, '/v1/gateway/admin/providers', 'providers')).toBe(before)
+  })
+
+  it('leaves a model as it was when its price is refused', () => {
+    const mock = createMock(NOW)
+    const before = first(mock, '/v1/gateway/admin/models', 'models')
+    const refused = ask(mock, 'PUT', '/v1/gateway/admin/models/1', { enabled: false, upstream_model: 'changed', price: { input: -1, output: 1 } })
+    expect(refused.status).toBe(400)
+    expect(first(mock, '/v1/gateway/admin/models', 'models')).toBe(before)
+  })
+
+  it('still applies an update that is fine', () => {
+    const mock = createMock(NOW)
+    expect(ask(mock, 'PUT', '/v1/gateway/admin/providers/1', { enabled: false, api_key: 'sk-0123456789ab' }).status).toBe(200)
+    expect((JSON.parse(first(mock, '/v1/gateway/admin/providers', 'providers')) as { enabled: boolean }).enabled).toBe(false)
+  })
+})
+
 describe('the gateway routes of the mock', () => {
   const send = (method: string, path: string, body: unknown) => {
     const reply = createMock(NOW).answer(method, new URL(path, 'http://mock'), body)

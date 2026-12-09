@@ -100,6 +100,7 @@ export function parseRaiseDays(text: string): number | null {
 
 export function raiseProblem(d: RaiseDraft): string {
   if (d.scope === 'person' && d.subject.trim() === '') return 'Name the person, as the server knows them.'
+  if (d.scope !== 'person' && d.subject.trim() !== '') return 'Only a person raise names a person.'
   const a = parseAmount(d.amount)
   if (a === null || a <= 0) return 'The amount is more than $0.'
   if (a > MAX_USD) return `An amount over $${MAX_USD.toLocaleString()} is a mistake.`

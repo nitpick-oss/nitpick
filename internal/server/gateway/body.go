@@ -186,6 +186,42 @@ func checkTools(raw json.RawMessage) *ErrBody {
 	return nil
 }
 
+// messageTextKeys are the keys of a message that hold text or structure the model reads, where a string
+// that begins with an address is only words: a prompt may begin with a URL. Every other key of a message is
+// held to holdsAddress.
+var messageTextKeys = set("role", "content", "name", "tool_call_id", "reasoning", "reasoning_content", "reasoning_details", "refusal")
+
+// holdsAddress reports whether a JSON value is, or holds anywhere inside it, a string that begins with
+// http:// or https://, ignoring case and space at the start.
+func holdsAddress(raw json.RawMessage) bool {
+	var v any
+	if json.Unmarshal(raw, &v) != nil {
+		return false
+	}
+	return addressIn(v)
+}
+
+func addressIn(v any) bool {
+	switch x := v.(type) {
+	case string:
+		t := strings.ToLower(strings.TrimSpace(x))
+		return strings.HasPrefix(t, "http://") || strings.HasPrefix(t, "https://")
+	case []any:
+		for _, e := range x {
+			if addressIn(e) {
+				return true
+			}
+		}
+	case map[string]any:
+		for _, e := range x {
+			if addressIn(e) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // toolKeys are the keys of a function tool that are let through. cache_control marks a prompt for caching.
 var toolKeys = set("type", "function", "cache_control")
 
@@ -221,9 +257,14 @@ func checkMessages(raw json.RawMessage) *ErrBody {
 		return refuse("messages must be a list of objects")
 	}
 	for _, m := range messages {
-		for k := range m {
+		for k, v := range m {
 			if referenceKeys[strings.ToLower(k)] {
 				return refuse("a message may not carry the field %s: what it names is not in the request", quote(k))
+			}
+			// The names above are the ones known to hold a reference, and a list of names is always one name
+			// behind. So no key other than the ones that hold text may hold an address, whatever it is called.
+			if !messageTextKeys[k] && holdsAddress(v) {
+				return refuse("the field %s of a message holds an address, and the gateway cannot count what is fetched from one", quote(k))
 			}
 		}
 		parts, err := contentParts(m["content"])

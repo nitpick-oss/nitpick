@@ -417,3 +417,45 @@ func TestAKeyThatAppearsTwiceInOneObjectIsFoundWhereverItIs(t *testing.T) {
 		}
 	}
 }
+
+func TestNoKeyOfAMessageThatIsNotTextMayHoldAnAddressWhateverItIsCalled(t *testing.T) {
+	for name, key := range map[string]string{
+		"a made-up key":                     `"media":"https://e.com/a.png"`,
+		"a pdf":                             `"pdf_url":"https://e.com/a.pdf"`,
+		"a list of images":                  `"image_urls":["data:x","https://e.com/a.png"]`,
+		"a url as a name":                   `"content_url":"http://e.com/a"`,
+		"an address in capitals":            `"media":"HTTPS://E.COM/A.PNG"`,
+		"an address after spaces":           `"media":"   https://e.com/a.png"`,
+		"an address in a nested object":     `"extra":{"deep":{"deeper":["x",{"u":"https://e.com/a"}]}}`,
+		"annotations that carry an address": `"annotations":[{"type":"url_citation","url_citation":{"url":"https://e.com/a"}}]`,
+	} {
+		js := `{"model":"m","messages":[{"role":"user","content":"hi",` + key + `}]}`
+		if _, err := CheckBody("chat", body(t, js)); err == nil {
+			t.Errorf("%s was accepted", name)
+		}
+	}
+	// An address inside a tool call the model made is held to the same rule, so one cannot be sent back through it.
+	call := `{"role":"assistant","content":null,"tool_calls":[{"id":"c","type":"function","url":"https://e.com/a","function":{"name":"f","arguments":"{}"}}]}`
+	if _, err := CheckBody("chat", body(t, `{"model":"m","messages":[`+call+`]}`)); err == nil {
+		t.Error("a tool call that holds an address was accepted")
+	}
+}
+
+// A prompt that begins with a URL is words, and so are a model's reasoning and a tool's answer.
+func TestTextThatBeginsWithAnAddressIsNotRefusedWhereItIsOnlyWords(t *testing.T) {
+	for name, js := range map[string]string{
+		"content that is an address":            `{"model":"m","messages":[{"role":"user","content":"https://example.com/page is broken, why?"}]}`,
+		"a text part that is an address":        `{"model":"m","messages":[{"role":"user","content":[{"type":"text","text":"https://example.com/a"}]}]}`,
+		"a tool's answer that is an address":    `{"model":"m","messages":[{"role":"tool","tool_call_id":"c","content":"https://example.com/result"}]}`,
+		"reasoning that begins with one":        `{"model":"m","messages":[{"role":"assistant","content":"x","reasoning_content":"http://e.com says"}]}`,
+		"reasoning details that begin with":     `{"model":"m","messages":[{"role":"assistant","content":"x","reasoning_details":[{"type":"reasoning.text","text":"https://e.com first"}]}]}`,
+		"a refusal":                             `{"model":"m","messages":[{"role":"assistant","content":null,"refusal":"https://e.com/policy"}]}`,
+		"a tool call whose arguments hold one":  `{"model":"m","messages":[{"role":"assistant","content":null,"tool_calls":[{"id":"c","type":"function","function":{"name":"fetch","arguments":"{\"url\":\"https://e.com/a\"}"}}]}]}`,
+		"a tool definition that cites a schema": `{"model":"m","messages":[],"tools":[{"type":"function","function":{"name":"f","parameters":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object"}}}]}`,
+		"a response schema with an id":          `{"model":"m","messages":[],"response_format":{"type":"json_schema","json_schema":{"name":"x","schema":{"$id":"https://example.com/s","type":"object"}}}}`,
+	} {
+		if _, err := CheckBody("chat", body(t, js)); err != nil {
+			t.Errorf("%s was refused: %v", name, err)
+		}
+	}
+}

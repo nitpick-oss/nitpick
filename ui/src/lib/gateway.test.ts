@@ -117,7 +117,10 @@ describe('raiseProblem', () => {
     const now = new Date('2026-12-10T12:00:00Z')
     expect(endOf(7, now)).toBe('2026-12-17T12:00:00.000Z')
     expect(raiseBody(raise({ days: '2', amount: '3.5' }), now)).toEqual({ scope: 'person', subject: 'oidc:ana', window: 'day', add_usd: 3.5, expires_at: '2026-12-12T12:00:00.000Z', reason: 'release week' })
-    expect(raiseBody(raise({ scope: 'server', subject: 'ignored' }), now).subject).toBe('')
+    // A raise for the server that also names a person is a draft the check refuses, and is never sent with the name dropped.
+    expect(raiseProblem(raise({ scope: 'server', subject: 'ignored' }))).toMatch(/Only a person raise names a person/)
+    expect(() => raiseBody(raise({ scope: 'server', subject: 'ignored' }), now)).toThrow(/Only a person raise/)
+    expect(raiseBody(raise({ scope: 'server', subject: '' }), now).subject).toBe('')
   })
   it('reads whole days from 1 to 366 only', () => {
     expect(parseRaiseDays('1')).toBe(1)

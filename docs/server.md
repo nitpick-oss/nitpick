@@ -658,6 +658,13 @@ Some limits inside the fields it does let through:
   `cache_control`), a function tool is only `type`, `function` and `cache_control`, and a message may not carry
   `image_url`, `file`, `audio` or a similar key of its own. A lenient provider reads a stray one as the thing it
   names.
+- A message holds text in `content`, in a text part, and in the keys the model itself writes (`reasoning`,
+  `reasoning_content`, `reasoning_details`, `refusal`, a tool's `name` and `tool_call_id`). In any other key
+  of a message, whatever it is called, a string that begins with `http://` or `https://`, at any depth, is
+  refused, because the gateway cannot count what the provider fetches from an address. Text may begin with a
+  URL. This is not an allow-list of message keys: the client echoes assistant messages with fields that are
+  not all listed, so a message key that holds something other than an `http(s)` address, such as a
+  `file://` path or a bare host, is not stopped by it.
 - A key that appears twice in one object anywhere in the request is refused, without regard to case. Decoders
   disagree about which of two equal keys wins, and the gateway forwards nested objects as they came.
 - `provider` routing (`only`, `order`, `max_price`) can send a call to a dearer endpoint of the same model
