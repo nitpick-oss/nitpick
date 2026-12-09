@@ -523,9 +523,10 @@ How it is kept safe:
 
 With `gateway` in `components`, administrators register model providers in the server, and a
 locally run `nitpick` will send its requests through the server instead of holding provider keys.
-This release has the administrator's side only: providers, the models they may serve, and what
-each model costs. The server does not yet forward a request, and no spend cap is enforced yet, so
-turning it on changes nothing for a running review.
+This release has the administrator's side only: providers, the models they may serve, what each
+model costs, and the spend caps that will bound it. The server does not yet forward a request, so
+the caps are set and shown but nothing is spent against them, and turning the gateway on changes
+nothing for a running review.
 
 ```yaml
 components: [notary, insights, access, gateway]
@@ -596,8 +597,46 @@ upstream model name, and a price. The price is the first of these that exists:
 OpenRouter, `ollama` and `custom` models have no catalog entry and need a price. An explicit price of zero
 is a price: a model on your own hardware does cost nothing a token.
 
-Every change is in the audit trail (`gateway.provider.*`, `gateway.model.*`, `gateway.key.rotate`)
-with who made it, and none of them carries a key.
+### Spend caps
+
+A budget caps spend in one window: an hour, a day, a week or a month. Windows are calendar windows in
+UTC, so everyone agrees where one ends, and a week starts on Monday. A budget has one of three scopes:
+
+- `server`: everyone's spend together;
+- `person`: one person's spend, however many machines they use;
+- `default`: stands in for every person who has no budget of their own in that window, so a new
+  person is bound from their first request.
+
+Several budgets can apply to one request, such as $5 an hour and $100 a month for a person and a
+server-wide monthly cap. Each must have room. With no budget set, a request is allowed and the call
+is still recorded: an administrator who set no cap asked for none. A budget of `0` blocks every
+request that costs anything.
+
+A request is admitted by reserving its worst case, which is every byte of it counted as an input
+token plus the largest answer the model may give, at the model's price. The reservation counts
+against every cap that applies, so requests that run at once cannot jointly overshoot. When the
+upstream answers, the reservation is replaced by the real cost, which is the upstream's reported
+cost when it gives one and the tokens times the price when it does not. A reservation that is never
+answered, because the server stopped, stops counting after ten minutes. Because the estimate is
+generous, a person close to a cap can be refused a request that would have fitted; the refusal says
+what is spent, what is reserved, what is left and when the window resets.
+
+The limit can be raised three ways, each in the audit trail:
+
+1. an administrator edits the budget (`PUT /v1/gateway/admin/budgets`), which applies to the next request;
+2. an administrator adds a temporary raise (`POST /v1/gateway/admin/raises`) that ends by itself at
+   the time given, at most a year ahead, and can be revoked earlier. A raise belongs to a person or
+   the server and a window, so it still applies when the person's limit comes from the default;
+3. a person asks, and an administrator approves with an amount and an end time, which need not be
+   what was asked for, or denies (`/v1/gateway/admin/requests`). A request is decided once, and a
+   person may have five waiting.
+
+The ledger holds one row per call: who, which model, token counts, cost, where the price came from.
+It holds no prompt and no answer. `GET /v1/gateway/admin/usage` sums it by person, model and day.
+
+Every change is in the audit trail (`gateway.provider.*`, `gateway.model.*`, `gateway.budget.*`,
+`gateway.raise.*`, `gateway.request.*`, `gateway.key.rotate`) with who made it, and none of them
+carries a key.
 
 ## Deploying
 

@@ -79,7 +79,9 @@ func (s *Store) Unreadable(ctx context.Context) ([]string, error) {
 }
 
 // Models are the tables the gateway keeps, for the migration.
-func Models() []any { return []any{&providerRow{}, &modelRow{}} }
+func Models() []any {
+	return []any{&providerRow{}, &modelRow{}, &budgetRow{}, &raiseRow{}, &requestRow{}, &personRow{}, &holdRow{}, &ledgerRow{}}
+}
 
 // Errors a caller tells apart. ErrInvalid carries a message that is safe to show: it
 // describes the input and never repeats a key.

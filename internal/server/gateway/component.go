@@ -22,8 +22,9 @@ const Prefix = "/v1/gateway/"
 const maxBody = 16 << 10
 
 // Component is the gateway's HTTP surface. Today that is the administrator's side: the
-// providers, the models and their prices. Every route needs the admin role of a signed-in
-// session. The route that makes a model call, and the caps that bound it, are added beside these.
+// providers, the models and their prices, the spend caps, the raises and requests that move
+// them, and the usage. Every route needs the admin role of a signed-in session. The route that
+// makes a model call is added beside these.
 type Component struct {
 	store *Store
 }
@@ -44,7 +45,7 @@ func (c *Component) Health(ctx context.Context) error { return c.store.Health(ct
 func (c *Component) Routes() []server.Route {
 	h := func(f http.HandlerFunc) http.Handler { return f }
 	admin := access.RoleAdmin
-	return []server.Route{
+	routes := []server.Route{
 		{Pattern: "GET /v1/gateway/admin/options", Need: admin, Handler: h(c.options)},
 		{Pattern: "GET /v1/gateway/admin/providers", Need: admin, Handler: h(c.providers)},
 		{Pattern: "POST /v1/gateway/admin/providers", Need: admin, Handler: h(c.createProvider)},
@@ -55,6 +56,7 @@ func (c *Component) Routes() []server.Route {
 		{Pattern: "PUT /v1/gateway/admin/models/{id}", Need: admin, Handler: h(c.updateModel)},
 		{Pattern: "DELETE /v1/gateway/admin/models/{id}", Need: admin, Handler: h(c.deleteModel)},
 	}
+	return append(routes, c.budgetRoutes()...)
 }
 
 func actor(r *http.Request) string {
