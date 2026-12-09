@@ -541,7 +541,7 @@ server will not start without `master_key_file`.
 
 ### The master key and the provider keys
 
-A provider's API key is entered once, over the admin API (the hub page for it comes later), and is
+A provider's API key is entered once, over the admin API (or on the hub's Providers page), and is
 kept in the database sealed with AES-256-GCM under a master key that you supply in a file. It is
 never shown again: the API lists only whether a key is set and its last four characters, and none
 for a key shorter than sixteen characters. Replacing a key is the only way to change it.
