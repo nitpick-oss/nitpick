@@ -1,0 +1,177 @@
+package llm
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"sort"
+	"sync"
+	"testing"
+
+	llms "github.com/nocturnium/llm-go-sdk/v6"
+
+	"github.com/nitpick-oss/nitpick/internal/config"
+	"github.com/nitpick-oss/nitpick/internal/server/gateway"
+)
+
+// A request body the client sends is held by the gateway to a list of fields, and a field the client
+// sends that is not on it fails the review it belongs to, with a refusal the person cannot act on. This
+// test drives the client through every option it has and holds each body it produces against the
+// gateway's own check, so a new option cannot be added without the list learning it.
+
+type recorder struct {
+	*httptest.Server
+	mu     sync.Mutex
+	bodies []map[string]json.RawMessage
+}
+
+func newRecorder(t *testing.T) *recorder {
+	t.Helper()
+	r := &recorder{}
+	r.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		raw, _ := io.ReadAll(req.Body)
+		var body map[string]json.RawMessage
+		_ = json.Unmarshal(raw, &body)
+		r.mu.Lock()
+		r.bodies = append(r.bodies, body)
+		r.mu.Unlock()
+		stream := string(body["stream"]) == "true"
+		if stream {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"{}\"}}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1}}\n\ndata: [DONE]\n\n")
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"id":"x","object":"chat.completion","model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"{}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`)
+	}))
+	t.Cleanup(r.Close)
+	return r
+}
+
+func (r *recorder) take() []map[string]json.RawMessage {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := r.bodies
+	r.bodies = nil
+	return out
+}
+
+func f(v float64) *float64 { return &v }
+
+func TestEverythingTheClientSendsIsOnTheGatewaysList(t *testing.T) {
+	rec := newRecorder(t)
+	ctx := WithGateway(t.Context(), GatewayRoute{Server: rec.URL, Token: "npt_x"})
+	msgs := []llms.Message{{Role: llms.RoleUser, Content: "hi"}}
+	tool := llms.Tool{Type: llms.ToolTypeFunction, Function: &llms.FunctionDefinition{Name: "submit", Description: "d", Parameters: json.RawMessage(`{"type":"object","properties":{}}`)}}
+
+	// Every way the client's own options reach the body. The first part is the cross product of the
+	// spec's settings, and the second the options a stage adds to a call.
+	var calls []struct {
+		name  string
+		spec  config.ModelSpec
+		extra []llms.CallOption
+	}
+	for _, provider := range []string{"openai", "openrouter"} {
+		for _, reasoning := range []config.ReasoningLevel{"", config.ReasoningOff, "low", "medium", "high"} {
+			for _, tier := range []string{"", "default", "flex", "priority"} {
+				for _, pins := range [][]string{nil, {"acme"}} {
+					for _, max := range []int{0, 100} {
+						for _, temp := range []*float64{nil, f(0.2)} {
+							spec := config.ModelSpec{Provider: provider, Model: "m", Reasoning: reasoning, ServiceTier: tier, Providers: pins, MaxTokens: max, Temperature: temp}
+							calls = append(calls, struct {
+								name  string
+								spec  config.ModelSpec
+								extra []llms.CallOption
+							}{fmt.Sprintf("%s reasoning=%q tier=%q pins=%v max=%d temp=%v", provider, reasoning, tier, pins, max, temp != nil), spec, nil})
+						}
+					}
+				}
+			}
+		}
+	}
+	base := config.ModelSpec{Provider: "openrouter", Model: "m"}
+	for name, extra := range map[string][]llms.CallOption{
+		"tools, automatic choice": {llms.WithTools([]llms.Tool{tool}), llms.WithToolChoiceAuto()},
+		"tools, a named tool":     {llms.WithTools([]llms.Tool{tool}), llms.WithToolChoiceTool("submit")},
+		"tools, a required one":   {llms.WithTools([]llms.Tool{tool}), llms.WithToolChoiceRequired()},
+		"a JSON schema":           {llms.WithJSONSchema("findings", json.RawMessage(`{"type":"object","properties":{}}`), true)},
+		"JSON mode":               {llms.WithJSONMode()},
+		"reasoning effort low":    {llms.WithReasoningEffort(llms.ReasoningEffortLow)},
+		"an extra reasoning body": {llms.WithExtraBodyParam("reasoning", map[string]any{"effort": "low"})},
+		"usage accounting":        {llms.WithExtraBodyParam("usage", map[string]any{"include": true})},
+		"a price bound":           {llms.WithExtraBodyParam("provider", map[string]any{"require_parameters": true, "max_price": map[string]any{"prompt": 1, "completion": 2}})},
+	} {
+		calls = append(calls, struct {
+			name  string
+			spec  config.ModelSpec
+			extra []llms.CallOption
+		}{name, base, extra})
+	}
+
+	seen := map[string]bool{}
+	for _, c := range calls {
+		client, err := BuildContext(ctx, c.spec)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		opts := append(client.CallOptions(), c.extra...)
+		if _, err := client.LLM.GenerateContent(ctx, msgs, opts...); err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		for _, body := range rec.take() {
+			for k := range body {
+				seen[k] = true
+			}
+			if _, problem := gateway.CheckBody("chat", body); problem != nil {
+				raw, _ := json.Marshal(body)
+				t.Errorf("%s: the gateway would refuse what the client sent: %v\nbody: %s", c.name, problem, raw)
+			}
+		}
+	}
+
+	// A stream, as the client asks for one.
+	client, err := BuildContext(ctx, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch, err := client.LLM.Stream(ctx, msgs, client.CallOptions()...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range ch {
+	}
+	for _, body := range rec.take() {
+		for k := range body {
+			seen[k] = true
+		}
+		if _, problem := gateway.CheckBody("chat", body); problem != nil {
+			t.Errorf("a stream: the gateway would refuse what the client sent: %v", problem)
+		}
+	}
+
+	// Rule 10: a test that sent nothing would pass. It must have seen the fields the options produce.
+	var names []string
+	for k := range seen {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	for _, want := range []string{"model", "messages", "temperature", "max_tokens", "provider", "tools", "tool_choice", "response_format", "service_tier", "stream", "stream_options", "usage"} {
+		if !seen[want] {
+			t.Errorf("no body the test drove carried %q, so it did not test what it says; it saw %v", want, names)
+		}
+	}
+	if len(calls) < 300 {
+		t.Errorf("the test drove %d calls, want the whole cross product", len(calls))
+	}
+}
+
+// The check is not so loose that anything passes: a field the client does not send is refused, and the
+// refusal is the same one the gateway gives.
+func TestAFieldTheClientDoesNotSendIsRefusedByTheSameCheck(t *testing.T) {
+	_, problem := gateway.CheckBody("chat", map[string]json.RawMessage{"model": json.RawMessage(`"m"`), "plugins": json.RawMessage(`[]`)})
+	if problem == nil {
+		t.Fatal("plugins was accepted")
+	}
+}

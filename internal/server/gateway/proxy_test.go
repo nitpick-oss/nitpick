@@ -967,19 +967,24 @@ func TestARequestThatAsksForSeveralAnswersIsHeldAtSeveralAnswers(t *testing.T) {
 			extra map[string]any
 			want  int
 		}{
-			"no n":                   {map[string]any{"max_tokens": 50}, 200},
-			"n of one":               {map[string]any{"max_tokens": 50, "n": 1}, 200},
-			"n of three":             {map[string]any{"max_tokens": 50, "n": 3}, 402},
-			"best_of of three":       {map[string]any{"max_tokens": 50, "best_of": 3}, 402},
-			"an absurd n":            {map[string]any{"max_tokens": 50, "n": 1000000000000}, 402},
-			"n that is not a number": {map[string]any{"max_tokens": 50, "n": "many"}, 200},
+			"no n":                  {map[string]any{"max_tokens": 50}, 200},
+			"n of one":              {map[string]any{"max_tokens": 50, "n": 1}, 200},
+			"n of three":            {map[string]any{"max_tokens": 50, "n": 3}, 402},
+			"an absurd n":           {map[string]any{"max_tokens": 50, "n": 1000000000000}, 402},
+			"best_of":               {map[string]any{"max_tokens": 50, "best_of": 3}, 400},
+			"n that is a word":      {map[string]any{"max_tokens": 50, "n": "many"}, 400},
+			"n that is a string":    {map[string]any{"max_tokens": 50, "n": "3"}, 400},
+			"n that is a decimal":   {map[string]any{"max_tokens": 50, "n": 2.5}, 400},
+			"n of zero":             {map[string]any{"max_tokens": 50, "n": 0}, 400},
+			"a priority tier":       {map[string]any{"max_tokens": 50, "service_tier": "priority"}, 200},
+			"a priority tier and n": {map[string]any{"max_tokens": 50, "service_tier": "priority", "n": 2}, 402},
 		} {
 			before := g.up.count()
 			code, body, _ := g.post("/v1/gateway/chat/completions", g.secret, chatBody("x", c.extra))
 			if code != c.want {
 				t.Errorf("%s: %d %s, want %d", name, code, body, c.want)
 			}
-			if c.want == 402 && g.up.count() != before {
+			if c.want != 200 && g.up.count() != before {
 				t.Errorf("%s: a refused request reached the provider", name)
 			}
 			if c.want == 200 {
@@ -990,29 +995,72 @@ func TestARequestThatAsksForSeveralAnswersIsHeldAtSeveralAnswers(t *testing.T) {
 	})
 }
 
-func TestARequestWithAnOptionThatCannotBePricedIsRefusedBeforeAnythingIsReservedOrSent(t *testing.T) {
+func TestARequestWithAFieldThatIsNotOnTheListIsRefusedBeforeAnythingIsReservedOrSent(t *testing.T) {
 	eachGateway(t, answers(10, 10, ""), cheap, func(t *databasetest.Sub, g *gwSite) {
 		for name, extra := range map[string]map[string]any{
-			"several models":    {"models": []string{"a", "b"}},
-			"an empty models":   {"models": []string{}},
-			"plugins":           {"plugins": []map[string]any{{"id": "web"}}},
-			"web search option": {"web_search_options": map[string]any{}},
+			"several models":      {"models": []string{"a", "b"}},
+			"plugins":             {"plugins": []map[string]any{{"id": "web"}}},
+			"web search option":   {"web_search_options": map[string]any{}},
+			"routing":             {"route": "fallback"},
+			"transforms":          {"transforms": []string{"middle-out"}},
+			"audio output":        {"modalities": []string{"text", "audio"}, "audio": map[string]any{"voice": "x"}},
+			"a different case":    {"N": 5},
+			"a word that is new":  {"cost_limit": 1},
+			"a bad service tier":  {"service_tier": "scale"},
+			"a bad provider key":  {"provider": map[string]any{"sort": "latency", "require_parameters": true}},
+			"a bad reasoning key": {"reasoning": map[string]any{"enabled": true, "mystery": 1}},
 		} {
 			code, body, _ := g.post("/v1/gateway/chat/completions", g.secret, chatBody("x", extra))
-			if code != http.StatusBadRequest || !strings.Contains(body, `"unpriceable_option"`) {
-				t.Errorf("%s: %d %s, want 400 unpriceable_option", name, code, body)
+			if code != http.StatusBadRequest || !strings.Contains(body, `"unsupported_option"`) {
+				t.Errorf("%s: %d %s, want 400 unsupported_option", name, code, body)
 			}
 		}
 		if g.up.count() != 0 || count(t, g.rig, "gateway_holds") != 0 || count(t, g.rig, "gateway_ledger") != 0 {
-			t.Error("a refused option reached the provider, a hold or the ledger")
+			t.Error("a refused field reached the provider, a hold or the ledger")
 		}
-		// A field set to null asks for nothing.
-		if code, body, _ := g.post("/v1/gateway/chat/completions", g.secret, chatBody("x", map[string]any{"models": nil, "plugins": nil})); code != 200 {
-			t.Errorf("null options = %d %s, want 200", code, body)
+		// What the client sends for OpenRouter goes through.
+		ok := map[string]any{"provider": map[string]any{"require_parameters": true, "only": []string{"x"}, "allow_fallbacks": false}, "reasoning": map[string]any{"enabled": false}, "usage": map[string]any{"include": true}, "service_tier": "flex"}
+		if code, body, _ := g.post("/v1/gateway/chat/completions", g.secret, chatBody("x", ok)); code != 200 {
+			t.Errorf("the fields the client sends = %d %s, want 200", code, body)
 		}
-		// Embeddings take none of these fields, so they are not looked for.
-		if code, _, _ := g.post("/v1/gateway/embeddings", g.secret, map[string]any{"model": gatewayModel, "input": "x", "models": []string{"a"}}); code == http.StatusBadRequest {
-			t.Error("the chat-only check refused an embeddings request")
+		// Embeddings are held to their own list.
+		if code, _, _ := g.post("/v1/gateway/embeddings", g.secret, map[string]any{"model": gatewayModel, "input": "x", "models": []string{"a"}}); code != http.StatusBadRequest {
+			t.Errorf("an embeddings request with a chat field = %d, want 400", code)
+		}
+	})
+}
+
+func TestAMessagePartThatNamesSomethingOutsideTheRequestIsRefused(t *testing.T) {
+	eachGateway(t, answers(10, 10, ""), cheap, func(t *databasetest.Sub, g *gwSite) {
+		part := func(p map[string]any) map[string]any {
+			return map[string]any{"model": gatewayModel, "messages": []map[string]any{{"role": "user", "content": []map[string]any{p}}}}
+		}
+		for name, p := range map[string]map[string]any{
+			"an image by address":  {"type": "image_url", "image_url": map[string]any{"url": "https://example.com/big.png"}},
+			"a file by id":         {"type": "file", "file": map[string]any{"file_id": "file-123"}},
+			"a file with no data":  {"type": "file", "file": map[string]any{}},
+			"audio with no data":   {"type": "input_audio", "input_audio": map[string]any{"format": "wav"}},
+			"a part of a new kind": {"type": "video_url", "video_url": map[string]any{"url": "data:video/mp4;base64,AAAA"}},
+		} {
+			if code, body, _ := g.post("/v1/gateway/chat/completions", g.secret, part(p)); code != http.StatusBadRequest || !strings.Contains(body, "unsupported_option") {
+				t.Errorf("%s: %d %s, want 400", name, code, body)
+			}
+		}
+		for name, p := range map[string]map[string]any{
+			"text":            {"type": "text", "text": "hello"},
+			"an inline image": {"type": "image_url", "image_url": map[string]any{"url": "data:image/png;base64,iVBORw0KGgo="}},
+			"an inline file":  {"type": "file", "file": map[string]any{"file_data": "data:application/pdf;base64,JVBERi0="}},
+			"inline audio":    {"type": "input_audio", "input_audio": map[string]any{"data": "AAAA", "format": "wav"}},
+		} {
+			if code, body, _ := g.post("/v1/gateway/chat/completions", g.secret, part(p)); code != 200 {
+				t.Errorf("%s: %d %s, want 200", name, code, body)
+			}
+		}
+		if code, _, _ := g.post("/v1/gateway/chat/completions", g.secret, chatBody("x", map[string]any{"tools": []map[string]any{{"type": "web_search_preview"}}})); code != http.StatusBadRequest {
+			t.Errorf("a provider's own tool = %d, want 400", code)
+		}
+		if code, body, _ := g.post("/v1/gateway/chat/completions", g.secret, chatBody("x", map[string]any{"tools": []map[string]any{{"type": "function", "function": map[string]any{"name": "f", "parameters": map[string]any{}}}}})); code != 200 {
+			t.Errorf("a function tool = %d %s, want 200", code, body)
 		}
 	})
 }

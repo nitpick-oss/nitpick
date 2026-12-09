@@ -632,10 +632,29 @@ The limit can be raised three ways, each in the audit trail:
    what was asked for, or denies (`/v1/gateway/admin/requests`). A request is decided once, and a
    person may have five waiting.
 
-A request is refused before it is sent when it carries an option whose cost the gateway cannot bound:
-`models` (routing across several models), `plugins`, or `web_search_options`. A request for several
-answers (`n`, or `best_of`) is held at the price of all of them, and a cost a provider reports as zero
-beside tokens it counted is charged at the card, since a call is not free because its provider says so.
+A request is held to a list of fields. The reservation is made from what the request says it will cost: its
+size, its output limit and the number of answers it asks for. A field that changes the bill in a way the
+reservation cannot see would let a cap be passed by a multiple, so a field that is not on the list is
+refused with its name, and nothing is sent to the provider. The list is what nitpick's own client sends
+(sampling and token limits, `tools`, `response_format`, `reasoning`, `thinking`, the OpenRouter `provider`
+routing object and `usage`, and `service_tier`), and a test drives the client through every option it has
+and fails if one is missing. Notably not on it: `models` and `plugins`, `route` and `transforms`,
+`web_search_options`, audio `modalities`, `best_of`, and a provider's own tools (only `function` tools are
+sent on). Field names are matched as written, so `N` is not `n`.
+
+Some limits inside the fields it does let through:
+
+- `n` must be a whole number of 1 or more, and the output ceiling is counted once for each answer.
+- `service_tier` may be `auto`, `default`, `flex`, `priority` or `fast`. A premium tier is held at twice the
+  reservation.
+- An image, an audio clip or a file must be sent inside the request (`data:` address, `data`, `file_data`).
+  One the provider fetches itself by URL or id is refused: a hundred bytes of address can bill thousands of
+  tokens, and the byte count the reservation uses cannot see them.
+- `provider` routing can send a call to a dearer provider of the same model. Its reported cost is charged
+  when it is above zero, and the next request counts the difference.
+
+A cost a provider reports as zero beside tokens it counted is charged at the card, since a call is not free
+because its provider says so.
 
 Who a cap counts is worth knowing:
 

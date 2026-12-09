@@ -121,6 +121,8 @@ type call struct {
 	hold   Hold
 	kind   string
 	stream bool
+	// tier is how many times the standard price the request may bill, from its service tier.
+	tier int
 }
 
 func (c *Component) chat(w http.ResponseWriter, r *http.Request) { c.forward(w, r, "chat") }
@@ -155,12 +157,10 @@ func (c *Component) forward(w http.ResponseWriter, r *http.Request, kind string)
 		openAIError(w, http.StatusBadRequest, "invalid_request_error", "no_model", "the request names no model")
 		return
 	}
-	if kind == "chat" {
-		if k := unboundedOption(fields); k != "" {
-			openAIError(w, http.StatusBadRequest, "invalid_request_error", "unpriceable_option",
-				"the option "+quote(k)+" can cost more than the gateway can bound, so it is not sent through it")
-			return
-		}
+	tier, problem := CheckBody(kind, fields)
+	if problem != nil {
+		openAIError(w, http.StatusBadRequest, "invalid_request_error", "unsupported_option", problem.Message)
+		return
 	}
 	route, err := c.store.Resolve(r.Context(), alias)
 	switch {
@@ -178,7 +178,7 @@ func (c *Component) forward(w http.ResponseWriter, r *http.Request, kind string)
 		openAIError(w, http.StatusInternalServerError, "server_error", "gateway_error", "the gateway could not look up that model")
 		return
 	}
-	cl := &call{who: who, route: route, body: fields, raw: body, kind: kind}
+	cl := &call{who: who, route: route, body: fields, raw: body, kind: kind, tier: tier}
 	var stream bool
 	_ = json.Unmarshal(fields["stream"], &stream)
 	cl.stream = stream && kind == "chat"
@@ -210,23 +210,6 @@ func (c *Component) forward(w http.ResponseWriter, r *http.Request, kind string)
 	c.plainCall(w, r, cl, key)
 }
 
-// unboundedOptions are request fields that make the provider do more than one answer's worth of work
-// at a price the request does not state: routing across several models, plugins such as web search,
-// and the web-search tool's per-call fee. A reservation made for one answer cannot cover them, so a
-// request that carries one is refused and not sent.
-var unboundedOptions = []string{"models", "plugins", "web_search_options"}
-
-// unboundedOption names the first such field a body carries with a value, or "" when it carries none.
-// A field set to null asks for nothing and is let through.
-func unboundedOption(fields map[string]json.RawMessage) string {
-	for _, k := range unboundedOptions {
-		if raw, ok := fields[k]; ok && string(bytes.TrimSpace(raw)) != "null" {
-			return k
-		}
-	}
-	return ""
-}
-
 func quote(s string) string {
 	if len(s) > 80 {
 		s = s[:80]
@@ -237,7 +220,7 @@ func quote(s string) string {
 // estimate is the most the call can cost, for the reservation.
 func (c *Component) estimate(cl *call) Money {
 	if cl.kind == "embeddings" {
-		return cl.route.Price.Estimate(len(cl.raw), 0, 1)
+		return cl.route.Price.Estimate(len(cl.raw), 0, 1) * Money(max(1, cl.tier))
 	}
 	out := DefaultOutputCeiling
 	if cl.route.MaxOutputTokens > 0 {
@@ -251,21 +234,17 @@ func (c *Component) estimate(cl *call) Money {
 		}
 	}
 	// n answers are billed as n answers. The input is counted once, and the output once for each.
-	return cl.route.Price.Estimate(len(cl.raw), out, completions(cl.body))
+	return cl.route.Price.Estimate(len(cl.raw), out, completions(cl.body)) * Money(max(1, cl.tier))
 }
 
-// completions is how many answers a request asks the provider for: its n, or best_of when that is
-// more, and at least one. A field that is not a whole number counts as one, which the provider will
-// refuse or ignore, and nothing is billed for what it refuses.
+// completions is how many answers a request asks the provider for: its n, and at least one. CheckBody
+// has already refused an n that is not a whole number of 1 or more.
 func completions(body map[string]json.RawMessage) int {
-	most := 1
-	for _, k := range []string{"n", "best_of"} {
-		var n int
-		if raw, ok := body[k]; ok && json.Unmarshal(raw, &n) == nil && n > most {
-			most = n
-		}
+	var n int
+	if raw, ok := body["n"]; ok && json.Unmarshal(raw, &n) == nil && n > 1 {
+		return n
 	}
-	return most
+	return 1
 }
 
 // refuseBudget answers a request that did not fit. The status is not one the SDK retries.
