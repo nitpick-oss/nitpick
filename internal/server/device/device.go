@@ -451,7 +451,7 @@ func (c *Component) mintAll(ctx context.Context, codeKey string, g grant) ([]Min
 		made []access.Token
 	)
 	for _, want := range c.grants {
-		tok, secret, err := c.mint.CreateToken(ctx, access.NewTokenRequest{Component: want.Component, Name: name, Role: want.Role, ExpiresInDays: c.days}, g.ApprovedBy)
+		tok, secret, err := c.mint.CreateToken(ctx, access.NewTokenRequest{Component: want.Component, Name: name, Role: want.Role, ExpiresInDays: c.days, Owner: g.ApprovedBy}, g.ApprovedBy)
 		if err != nil {
 			// A sign-in makes all its tokens or none: one that holds an insights token
 			// and no notary token has nothing the person was shown.

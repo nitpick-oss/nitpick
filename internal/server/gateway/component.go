@@ -26,11 +26,16 @@ const maxBody = 16 << 10
 // them, and the usage. Every route needs the admin role of a signed-in session. The route that
 // makes a model call is added beside these.
 type Component struct {
-	store *Store
+	store  *Store
+	tokens server.TokenSource
 }
 
-// NewComponent returns the component over a store.
-func NewComponent(store *Store) *Component { return &Component{store: store} }
+// NewComponent returns the component over a store. tokens finds the gateway tokens that
+// callers present; a component with none answers every caller 401, which is what an
+// administrator-only deployment wants.
+func NewComponent(store *Store, tokens server.TokenSource) *Component {
+	return &Component{store: store, tokens: tokens}
+}
 
 // Name implements server.Component.
 func (c *Component) Name() string { return "gateway" }
@@ -56,7 +61,8 @@ func (c *Component) Routes() []server.Route {
 		{Pattern: "PUT /v1/gateway/admin/models/{id}", Need: admin, Handler: h(c.updateModel)},
 		{Pattern: "DELETE /v1/gateway/admin/models/{id}", Need: admin, Handler: h(c.deleteModel)},
 	}
-	return append(routes, c.budgetRoutes()...)
+	routes = append(routes, c.budgetRoutes()...)
+	return append(routes, c.callerRoutes()...)
 }
 
 func actor(r *http.Request) string {

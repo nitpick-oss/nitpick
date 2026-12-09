@@ -41,6 +41,7 @@ type tokenRow struct {
 	Role       string     `gorm:"size:32;not null"`
 	Hash       string     `gorm:"size:64;not null;uniqueIndex:idx_machine_token_hash"`
 	Hint       string     `gorm:"size:8;not null"`
+	Owner      string     `gorm:"size:200"`
 	CreatedBy  string     `gorm:"size:200"`
 	CreatedAt  time.Time  `gorm:"precision:6;not null"`
 	ExpiresAt  *time.Time `gorm:"precision:6"`
@@ -83,6 +84,9 @@ type NewTokenRequest struct {
 	Role      string
 	// ExpiresInDays is how long the token lasts. Zero is for ever.
 	ExpiresInDays int
+	// Owner is the person the token speaks for, when it is not the token itself. A sign-in
+	// sets it to whoever approved it.
+	Owner string
 }
 
 // AllowTokens says which roles a token may be made with, for each component that takes
@@ -133,7 +137,7 @@ func (s *Store) CreateToken(ctx context.Context, req NewTokenRequest, by string)
 		return Token{}, "", err
 	}
 	now := time.Now().UTC()
-	row := tokenRow{Component: req.Component, Name: req.Name, Role: req.Role, Hash: hashOf(secret), Hint: hintOf(secret), CreatedBy: clip(by, 200), CreatedAt: now}
+	row := tokenRow{Component: req.Component, Name: req.Name, Role: req.Role, Hash: hashOf(secret), Hint: hintOf(secret), Owner: clip(strings.TrimSpace(req.Owner), 200), CreatedBy: clip(by, 200), CreatedAt: now}
 	if req.ExpiresInDays > 0 {
 		at := now.AddDate(0, 0, req.ExpiresInDays)
 		row.ExpiresAt = &at
@@ -236,7 +240,11 @@ func (s *Store) LookupToken(ctx context.Context, component string, sum [32]byte)
 		return server.MachineToken{}, false, fmt.Errorf("look up the token: %w", err)
 	}
 	s.touch(ctx, row, now)
-	return server.MachineToken{Name: row.Name, Role: row.Role}, true, nil
+	owner := row.Owner
+	if owner == "" {
+		owner = "token:" + row.Name
+	}
+	return server.MachineToken{Name: row.Name, Role: row.Role, ID: row.ID, Owner: owner}, true, nil
 }
 
 // touch records that a token was used, at most once a minute. A failure is reported and

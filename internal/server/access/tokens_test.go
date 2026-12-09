@@ -198,3 +198,25 @@ func TestTheServerKeepsNoMoreTokensThanTheLimit(t *testing.T) {
 		}
 	})
 }
+
+func TestATokenIsItsOwnOwnerUnlessASignInNamedAPerson(t *testing.T) {
+	databasetest.Each(t, models(), func(t *databasetest.Sub) {
+		s := tokenStore(t)
+		hand, handSecret, err := s.CreateToken(bg, NewTokenRequest{Component: "insights", Name: "ci", Role: "write"}, "oidc:root")
+		if err != nil {
+			t.Fatal(err)
+		}
+		a, aSecret, _ := s.CreateToken(bg, NewTokenRequest{Component: "insights", Name: "laptop", Role: "write", Owner: "oidc:ana"}, "oidc:ana")
+		b, bSecret, _ := s.CreateToken(bg, NewTokenRequest{Component: "insights", Name: "desktop", Role: "write", Owner: "oidc:ana"}, "oidc:ana")
+
+		got, _, _ := s.LookupToken(bg, "insights", sumOf(handSecret))
+		if got.ID != hand.ID || got.Owner != "token:ci" {
+			t.Errorf("a hand-made token = %+v, want its own id and the owner token:ci, and not the administrator who made it", got)
+		}
+		g1, _, _ := s.LookupToken(bg, "insights", sumOf(aSecret))
+		g2, _, _ := s.LookupToken(bg, "insights", sumOf(bSecret))
+		if g1.Owner != "oidc:ana" || g2.Owner != "oidc:ana" || g1.ID == g2.ID || g1.ID != a.ID || g2.ID != b.ID {
+			t.Errorf("one person's two machines = %+v and %+v, want one owner and two token ids", g1, g2)
+		}
+	})
+}

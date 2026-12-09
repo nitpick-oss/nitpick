@@ -40,7 +40,7 @@ func (c *Component) tokenCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	by := actor(r)
 	target := fmt.Sprintf("%s:%s (%s)", req.Component, req.Name, req.Role)
-	tok, secret, err := c.store.CreateToken(r.Context(), NewTokenRequest(req), by)
+	tok, secret, err := c.store.CreateToken(r.Context(), NewTokenRequest{Component: req.Component, Name: req.Name, Role: req.Role, ExpiresInDays: req.ExpiresInDays}, by)
 	if errors.Is(err, ErrInvalidToken) {
 		c.store.Record(r.Context(), server.AuditEvent{Actor: by, Action: "token.create", Target: target, Outcome: "denied", Detail: err.Error()})
 		fail(w, http.StatusBadRequest, err.Error())

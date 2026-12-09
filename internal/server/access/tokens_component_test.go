@@ -155,3 +155,21 @@ func TestATokenRequestWithAnUnknownFieldIsRefused(t *testing.T) {
 		t.Errorf("a refused request made a token: %+v", ts)
 	}
 }
+
+func TestTheAdminAPICannotNameAnOwnerForATokenItMakes(t *testing.T) {
+	s := newSite(t)
+	s.signIn("root", "root")
+	code, body := s.send("POST", "/v1/admin/tokens", map[string]any{"component": "insights", "name": "borrowed", "role": "write", "owner": "oidc:ceo"})
+	if code != http.StatusBadRequest {
+		t.Fatalf("a body naming an owner = %d %s, want 400: spending another person's cap is not for an administrator to choose", code, body)
+	}
+	_, made := s.send("POST", "/v1/admin/tokens", map[string]any{"component": "insights", "name": "plain", "role": "write"})
+	var m madeToken
+	if err := json.Unmarshal([]byte(made), &m); err != nil {
+		t.Fatal(err)
+	}
+	got, ok, err := s.store.LookupToken(bg, "insights", sha256.Sum256([]byte(m.Secret)))
+	if !ok || err != nil || got.Owner != "token:plain" {
+		t.Errorf("lookup = %+v %v %v, want the owner token:plain", got, ok, err)
+	}
+}

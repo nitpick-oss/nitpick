@@ -1,0 +1,201 @@
+package gateway
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"strings"
+	"syscall"
+	"time"
+
+	"gorm.io/gorm"
+)
+
+// Route is what the gateway needs to make one call: which upstream, what to call the model
+// there, and what it costs. The key is opened separately, and only when the call is made.
+type Route struct {
+	ProviderID      uint
+	Provider        string
+	Kind            Kind
+	BaseURL         string
+	AllowPrivate    bool
+	UpstreamModel   string
+	Alias           string
+	Price           Card
+	PriceSource     string
+	MaxOutputTokens int
+}
+
+// Reasons a model cannot be called. Each is a different answer to the caller, so none is
+// folded into another.
+var (
+	ErrNoSuchModel      = errors.New("there is no such model")
+	ErrModelOff         = errors.New("that model is turned off")
+	ErrUnpriced         = errors.New("that model has no price, so a spend cap cannot count it")
+	ErrKeyUnreadable    = errors.New("the provider's key could not be opened")
+	ErrNoKeyForProvider = errors.New("the provider has no key")
+)
+
+// Resolve finds the route for a model alias. A model that is off, whose provider is off, or that
+// has no price is refused with the reason, so that a caller can tell a typing mistake from an
+// administrator's decision.
+func (s *Store) Resolve(ctx context.Context, alias string) (Route, error) {
+	alias = strings.ToLower(strings.TrimSpace(alias))
+	var m modelRow
+	if err := s.db.WithContext(ctx).Where("alias = ?", alias).Take(&m).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return Route{}, ErrNoSuchModel
+		}
+		return Route{}, fmt.Errorf("read the model: %w", err)
+	}
+	var p providerRow
+	if err := s.db.WithContext(ctx).Where("id = ?", m.ProviderID).Take(&p).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return Route{}, ErrNoSuchModel
+		}
+		return Route{}, fmt.Errorf("read the provider: %w", err)
+	}
+	if !m.Enabled || !p.Enabled {
+		return Route{}, ErrModelOff
+	}
+	eff := ResolvePrice(Kind(p.Kind), m.UpstreamModel, adminCard(m))
+	if eff.Card == nil {
+		return Route{}, ErrUnpriced
+	}
+	r := Route{ProviderID: p.ID, Provider: p.Name, Kind: Kind(p.Kind), BaseURL: p.BaseURL, AllowPrivate: p.AllowPrivate,
+		UpstreamModel: m.UpstreamModel, Alias: m.Alias, Price: *eff.Card, PriceSource: eff.Source}
+	if m.MaxOutputTokens != nil {
+		r.MaxOutputTokens = *m.MaxOutputTokens
+	}
+	return r, nil
+}
+
+// Callable is a model a caller may ask for, with the price it will be held to.
+type Callable struct {
+	Alias       string  `json:"alias"`
+	Provider    string  `json:"provider"`
+	PriceSource string  `json:"price_source"`
+	InputUSD    float64 `json:"input_usd_per_million"`
+	OutputUSD   float64 `json:"output_usd_per_million"`
+}
+
+// Callable lists the models that can be called now: on, with a provider that is on, and priced.
+func (s *Store) Callable(ctx context.Context) ([]Callable, error) {
+	all, err := s.Models(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Callable, 0, len(all))
+	for _, m := range all {
+		if !m.Callable || m.Effective.Card == nil {
+			continue
+		}
+		out = append(out, Callable{Alias: m.Alias, Provider: m.Provider, PriceSource: m.Effective.Source,
+			InputUSD: m.Effective.Card.Input, OutputUSD: m.Effective.Card.Output})
+	}
+	return out, nil
+}
+
+// Standing is where one person stands against each cap that applies to them.
+type Standing struct {
+	Scope     string    `json:"scope"`
+	Window    Window    `json:"window"`
+	LimitUSD  float64   `json:"limit_usd"`
+	RaisedUSD float64   `json:"raised_usd"`
+	SpentUSD  float64   `json:"spent_usd"`
+	HeldUSD   float64   `json:"held_usd"`
+	LeftUSD   float64   `json:"left_usd"`
+	ResetsAt  time.Time `json:"resets_at"`
+}
+
+// Standings reports each cap that applies to a person: the server's, and their own or the default
+// for each window. A person with no cap at all gets an empty list, which means no limit.
+func (s *Store) Standings(ctx context.Context, subject string) ([]Standing, error) {
+	if err := validSubject(subject); err != nil {
+		return nil, err
+	}
+	db := s.db.WithContext(ctx)
+	var servers, own, defaults []budgetRow
+	if err := db.Where("scope = ?", ScopeServer).Order("id").Find(&servers).Error; err != nil {
+		return nil, fmt.Errorf("read the server budgets: %w", err)
+	}
+	if err := db.Where("scope = ? AND subject = ?", ScopePerson, subject).Find(&own).Error; err != nil {
+		return nil, fmt.Errorf("read the person's budgets: %w", err)
+	}
+	if err := db.Where("scope = ?", ScopeDefault).Find(&defaults).Error; err != nil {
+		return nil, fmt.Errorf("read the default budgets: %w", err)
+	}
+	applies := append([]budgetRow(nil), servers...)
+	have := map[string]bool{}
+	for _, b := range own {
+		applies = append(applies, b)
+		have[b.Window] = true
+	}
+	for _, b := range defaults {
+		if !have[b.Window] {
+			applies = append(applies, b)
+		}
+	}
+	now := time.Now().UTC()
+	out := make([]Standing, 0, len(applies))
+	for _, b := range applies {
+		w := Window(b.Window)
+		start, end, err := w.Bounds(now)
+		if err != nil {
+			return nil, err
+		}
+		scope, who := b.Scope, b.Subject
+		if scope == ScopeDefault {
+			scope, who = ScopePerson, subject
+		}
+		raised, err := sumRaises(db, scope, who, w, now)
+		if err != nil {
+			return nil, err
+		}
+		spent, held, err := sumSpend(db, scope, who, start, now)
+		if err != nil {
+			return nil, err
+		}
+		limit := Money(b.LimitMicro) + raised
+		left := limit - spent - held
+		if left < 0 {
+			left = 0
+		}
+		out = append(out, Standing{Scope: scope, Window: w, LimitUSD: limit.Dollars(), RaisedUSD: raised.Dollars(),
+			SpentUSD: spent.Dollars(), HeldUSD: held.Dollars(), LeftUSD: left.Dollars(), ResetsAt: end})
+	}
+	return out, nil
+}
+
+// upstreamClient makes the calls the gateway forwards. It never follows a redirect, because a
+// redirect would carry the provider's key to a host the administrator did not choose, and it
+// refuses to connect to a private address unless the provider is marked private, so a name that
+// resolved to a public address when it was registered cannot later be turned on the network inside.
+func upstreamClient(allowPrivate bool, timeout time.Duration) *http.Client {
+	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
+	if !allowPrivate {
+		dialer.Control = func(_, address string, _ syscall.RawConn) error {
+			host, _, err := net.SplitHostPort(address)
+			if err != nil {
+				return fmt.Errorf("the address %q is not host and port", address)
+			}
+			if ip := net.ParseIP(host); ip == nil || PrivateIP(ip) {
+				return errors.New("the provider's name points at a private address, and the provider is not marked private")
+			}
+			return nil
+		}
+	}
+	tr := &http.Transport{
+		DialContext:           dialer.DialContext,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: timeout,
+		MaxIdleConns:          20,
+		IdleConnTimeout:       60 * time.Second,
+	}
+	return &http.Client{
+		Transport:     tr,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}

@@ -419,7 +419,7 @@ func assemble(ctx context.Context, o *options, log *slog.Logger) (server.Config,
 			// Built after the others, once every role is known.
 			continue
 		case "gateway":
-			c, err := buildGateway(ctx, cfg, db, acc, log)
+			c, err := buildGateway(ctx, cfg, db, acc, acc, log)
 			if err != nil {
 				closeStore()
 				return zero, nil, err
@@ -510,6 +510,9 @@ func buildDevice(cfg *fileConfig, enabled map[string]bool, providers []server.Pr
 	if enabled["notary"] {
 		grants = append(grants, device.Grant{Component: "notary", Role: string(notary.RoleProvisional)})
 	}
+	if enabled["gateway"] {
+		grants = append(grants, device.Grant{Component: "gateway", Role: string(gateway.RoleUse)})
+	}
 	return device.NewComponent(state.New(db), acc, acc, device.Options{Approver: approver, Grants: grants, TokenDays: cfg.Device.TokenDays}, log)
 }
 
@@ -538,6 +541,9 @@ func provisionable(enabled map[string]bool) map[string][]string {
 	}
 	if enabled["notary"] {
 		out["notary"] = []string{string(notary.RoleAuthoritative), string(notary.RoleProvisional), string(notary.RoleRead)}
+	}
+	if enabled["gateway"] {
+		out["gateway"] = []string{string(gateway.RoleUse)}
 	}
 	return out
 }

@@ -523,10 +523,11 @@ How it is kept safe:
 
 With `gateway` in `components`, administrators register model providers in the server, and a
 locally run `nitpick` will send its requests through the server instead of holding provider keys.
-This release has the administrator's side only: providers, the models they may serve, what each
-model costs, and the spend caps that will bound it. The server does not yet forward a request, so
-the caps are set and shown but nothing is spent against them, and turning the gateway on changes
-nothing for a running review.
+An administrator registers providers, the models they may serve, what each model costs, and the
+spend caps that bound them. A person's machine, signed in with `nitpick login`, can then send chat
+completions and embeddings to the server, which adds the provider's key, counts the cost against the
+caps, and records the call. The `nitpick` client does not use it yet, so turning the gateway on
+changes nothing for a running review until it does.
 
 ```yaml
 components: [notary, insights, access, gateway]
@@ -581,9 +582,9 @@ offered as a suggestion by `GET /v1/gateway/admin/options`.
 
 A public provider must use https and must not name a private address, `localhost` or an internal
 domain. Mark a provider private to reach a model server on your own network, where http and a private
-address are allowed and no key is needed. The check is by name and literal address. Stopping a name that
-later resolves to a private address is done where the connection is made, which comes with the part
-that forwards requests.
+address are allowed and no key is needed. The registration check is by name and literal address, and
+the connection is checked again when it is made: a provider that is not marked private is refused if
+its name resolves to a private address, whatever it resolved to when it was registered.
 
 A model has an alias, which is what callers ask for (by default `kind:model`, lower-cased), the
 upstream model name, and a price. The price is the first of these that exists:
@@ -633,6 +634,40 @@ The limit can be raised three ways, each in the audit trail:
 
 The ledger holds one row per call: who, which model, token counts, cost, where the price came from.
 It holds no prompt and no answer. `GET /v1/gateway/admin/usage` sums it by person, model and day.
+
+### Making calls
+
+A gateway token has the role `use`. `nitpick login` mints one for a signed-in person when `gateway` is
+on, owned by whoever approved the sign-in, so a person's several machines count against one cap. An
+administrator can also make one by hand for a service; that token is its own owner. The body of the
+request cannot name a different person.
+
+| Route | |
+|---|---|
+| `POST /v1/gateway/chat/completions` | An OpenAI chat completion, streamed or not. `model` is the alias. |
+| `POST /v1/gateway/embeddings` | An OpenAI embedding. |
+| `GET /v1/gateway/models` | The models this token may call, with their prices. |
+| `GET /v1/gateway/standing` | Where this person stands against each cap that applies. |
+| `POST /v1/gateway/requests`, `GET /v1/gateway/requests` | Ask for more room, and see the answers. |
+
+The gateway renames the model to the provider's own name, adds the provider's key, and forwards the
+body otherwise as it came. It forwards none of the caller's headers and returns none of the
+provider's. It never follows a redirect, because that would carry the key to a host the administrator
+did not choose. On a stream it asks the provider for usage and adds the cost it charged to the last
+chunk. An answer carries `usage.cost` and an `X-Nitpick-Cost-USD` header.
+
+A call is refused, and nothing is sent to the provider, when the token is unknown (401), the model is
+unknown (404), off or unpriced (403), or a cap has no room. A cap's refusal is **402** with type
+`insufficient_quota` and code `budget_exceeded`, and says which cap, what is spent, what is left and
+when the window resets. It is 402 and not 429 because the SDK retries 429 and would repeat a refusal
+that waiting does not change. If the gateway cannot read a cap, it does not make the call (503): a cap
+that fails open is not a cap.
+
+A provider that refuses the gateway's key or account is reported to the caller as 502 with no detail,
+and a provider's rate limit or fault keeps its own status so that the client retries. A provider's
+message about the request itself, such as a prompt over the model's limit, is passed on, shortened. A
+call the provider refused costs nothing and writes no ledger row. A call that reports no usage, or a
+stream that ends without it, is charged its reservation and the row is marked `estimated`.
 
 Every change is in the audit trail (`gateway.provider.*`, `gateway.model.*`, `gateway.budget.*`,
 `gateway.raise.*`, `gateway.request.*`, `gateway.key.rotate`) with who made it, and none of them

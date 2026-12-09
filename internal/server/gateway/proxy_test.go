@@ -1,0 +1,960 @@
+package gateway
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/nitpick-oss/nitpick/internal/database/databasetest"
+	"github.com/nitpick-oss/nitpick/internal/server"
+	"github.com/nitpick-oss/nitpick/internal/server/access"
+)
+
+// upstream is a fake OpenAI-compatible provider. It records what it was sent and answers as told.
+type upstream struct {
+	*httptest.Server
+	mu      sync.Mutex
+	hits    int
+	auth    []string
+	paths   []string
+	bodies  []string
+	headers []http.Header
+	answer  func(w http.ResponseWriter, r *http.Request, body []byte)
+}
+
+func newUpstream(tb testing.TB, answer func(w http.ResponseWriter, r *http.Request, body []byte)) *upstream {
+	tb.Helper()
+	u := &upstream{answer: answer}
+	u.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		u.mu.Lock()
+		u.hits++
+		u.auth = append(u.auth, r.Header.Get("Authorization"))
+		u.paths = append(u.paths, r.URL.Path)
+		u.bodies = append(u.bodies, string(body))
+		u.headers = append(u.headers, r.Header.Clone())
+		u.mu.Unlock()
+		u.answer(w, r, body)
+	}))
+	tb.Cleanup(u.Close)
+	return u
+}
+
+func (u *upstream) count() int {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.hits
+}
+
+func chatAnswer(prompt, completion int, extra string) func(http.ResponseWriter, *http.Request, []byte) {
+	return func(w http.ResponseWriter, _ *http.Request, _ []byte) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Set-Cookie", "session=upstream-secret")
+		w.Header().Set("X-Upstream-Account", "acct-12345")
+		_, _ = fmt.Fprintf(w, `{"id":"c1","choices":[{"message":{"role":"assistant","content":"ok"}}],"usage":{"prompt_tokens":%d,"completion_tokens":%d%s}}`, prompt, completion, extra)
+	}
+}
+
+const gatewayModel = "custom:fake-model"
+
+// gwSite is a site with a registered provider pointing at a fake upstream and a gateway token.
+type gwSite struct {
+	*site
+	up     *upstream
+	secret string
+	token  access.Token
+}
+
+func newGWSite(tb testing.TB, s *site, up *upstream, price *Card) *gwSite {
+	tb.Helper()
+	p, err := s.rig.store.CreateProvider(bg, NewProvider{Name: "local", Kind: KindCustom, BaseURL: up.URL + "/v1", APIKey: liveKey, AllowPrivate: true}, "root")
+	if err != nil {
+		tb.Fatal(err)
+	}
+	in := NewModel{ProviderID: p.ID, Alias: gatewayModel, UpstreamModel: "fake-model", Enabled: true, Price: price}
+	if _, err := s.rig.store.CreateModel(bg, in, "root"); err != nil {
+		tb.Fatal(err)
+	}
+	s.rig.acc.AllowTokens(map[string][]string{"gateway": {string(RoleUse)}})
+	tok, secret, err := s.rig.acc.CreateToken(bg, access.NewTokenRequest{Component: "gateway", Name: "ana-laptop", Role: string(RoleUse), Owner: "oidc:ana"}, "root")
+	if err != nil {
+		tb.Fatal(err)
+	}
+	return &gwSite{site: s, up: up, secret: secret, token: tok}
+}
+
+// post sends a request with a bearer token and returns the status, body and headers.
+func (g *gwSite) post(path, token string, body any) (int, string, http.Header) {
+	g.t.Helper()
+	return g.send("POST", path, token, body)
+}
+
+func (g *gwSite) send(method, path, token string, body any) (int, string, http.Header) {
+	g.t.Helper()
+	var rd io.Reader
+	switch b := body.(type) {
+	case nil:
+	case string:
+		rd = strings.NewReader(b)
+	default:
+		raw, _ := json.Marshal(b)
+		rd = bytes.NewReader(raw)
+	}
+	req, _ := http.NewRequest(method, g.ts.URL+path, rd)
+	req.Header.Set("Content-Type", "application/json")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := g.anon.Do(req)
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	out, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(out), resp.Header
+}
+
+func chatBody(content string, extra map[string]any) map[string]any {
+	b := map[string]any{"model": gatewayModel, "messages": []map[string]string{{"role": "user", "content": content}}}
+	for k, v := range extra {
+		b[k] = v
+	}
+	return b
+}
+
+var cheap = &Card{Input: 1, Output: 2}
+
+func eachGateway(t *testing.T, up func(tb testing.TB) *upstream, price *Card, fn func(t *databasetest.Sub, g *gwSite)) {
+	t.Helper()
+	eachSite(t, func(t *databasetest.Sub, s *site) { fn(t, newGWSite(t, s, up(t), price)) })
+}
+
+func answers(prompt, completion int, extra string) func(tb testing.TB) *upstream {
+	return func(tb testing.TB) *upstream {
+		tb.Helper()
+		return newUpstream(tb, chatAnswer(prompt, completion, extra))
+	}
+}
+
+func TestACallIsForwardedWithTheProvidersKeyAndTheUpstreamModelAndIsSettledAtItsCost(t *testing.T) {
+	eachGateway(t, answers(1000, 500, ""), cheap, func(t *databasetest.Sub, g *gwSite) {
+		code, body, h := g.post("/v1/gateway/chat/completions", g.secret, chatBody("hello", nil))
+		if code != 200 {
+			t.Fatalf("chat = %d %s", code, body)
+		}
+		// 1000*$1 + 500*$2 per million = 2000 millionths.
+		var out struct {
+			Usage struct {
+				Cost float64 `json:"cost"`
+			} `json:"usage"`
+		}
+		if json.Unmarshal([]byte(body), &out) != nil || out.Usage.Cost != 0.002 {
+			t.Errorf("usage.cost = %v in %s, want the 0.002 the gateway charged", out.Usage.Cost, body)
+		}
+		if h.Get("X-Nitpick-Cost-USD") != "0.002000" {
+			t.Errorf("cost header = %q", h.Get("X-Nitpick-Cost-USD"))
+		}
+		if g.up.count() != 1 || g.up.auth[0] != "Bearer "+liveKey || g.up.paths[0] != "/v1/chat/completions" {
+			t.Errorf("the upstream saw %d calls, auth %v, paths %v", g.up.count(), g.up.auth, g.up.paths)
+		}
+		var sent map[string]any
+		_ = json.Unmarshal([]byte(g.up.bodies[0]), &sent)
+		if sent["model"] != "fake-model" {
+			t.Errorf("the upstream was sent model %v, want its own name fake-model", sent["model"])
+		}
+		rep, _ := g.rig.store.UsageReport(bg, time.Now().Add(-time.Hour), time.Now().Add(time.Hour), "")
+		if rep.Calls != 1 || rep.TotalUSD != 0.002 || rep.People[0].Key != "oidc:ana" || rep.Models[0].Key != gatewayModel {
+			t.Errorf("ledger = %+v", rep)
+		}
+		if n := count(t, g.rig, "gateway_holds"); n != 0 {
+			t.Errorf("%d holds left after a settled call", n)
+		}
+	})
+}
+
+func TestNothingOfTheCallersOrTheUpstreamsIdentityCrossesTheGateway(t *testing.T) {
+	eachGateway(t, answers(10, 10, ""), cheap, func(t *databasetest.Sub, g *gwSite) {
+		req, _ := http.NewRequest("POST", g.ts.URL+"/v1/gateway/chat/completions", bytes.NewReader(mustJSON(chatBody("hi", nil))))
+		req.Header.Set("Authorization", "Bearer "+g.secret)
+		req.Header.Set("Cookie", "caller-cookie=1")
+		req.Header.Set("X-Forwarded-For", "10.9.8.7")
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := g.anon.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		for _, name := range []string{"Cookie", "X-Forwarded-For"} {
+			if v := g.up.headers[0].Get(name); v != "" {
+				t.Errorf("the upstream received the caller's %s: %q", name, v)
+			}
+		}
+		if strings.Contains(g.up.auth[0], g.secret) {
+			t.Error("the caller's gateway token reached the provider")
+		}
+		for _, name := range []string{"Set-Cookie", "X-Upstream-Account"} {
+			if v := resp.Header.Get(name); v != "" {
+				t.Errorf("the caller received the upstream's %s: %q", name, v)
+			}
+		}
+	})
+}
+
+func mustJSON(v any) []byte {
+	b, err := json.Marshal(v)
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func TestTheProvidersKeyIsInNoAnswerAndNoAuditEventOfACall(t *testing.T) {
+	eachGateway(t, answers(10, 10, ""), cheap, func(t *databasetest.Sub, g *gwSite) {
+		var seen strings.Builder
+		for _, c := range []struct{ path, tok string }{
+			{"/v1/gateway/chat/completions", g.secret}, {"/v1/gateway/chat/completions", "wrong"}, {"/v1/gateway/models", g.secret}, {"/v1/gateway/standing", g.secret},
+		} {
+			method, body := "POST", any(chatBody("x", nil))
+			if !strings.HasSuffix(c.path, "completions") {
+				method, body = "GET", nil
+			}
+			_, out, h := g.send(method, c.path, c.tok, body)
+			seen.WriteString(out)
+			fmt.Fprint(&seen, h)
+		}
+		if strings.Contains(seen.String(), liveKey) || strings.Contains(seen.String(), liveKey[:20]) {
+			t.Errorf("a gateway answer holds the provider's key")
+		}
+		if strings.Contains(dump(t, g.rig), liveKey) {
+			t.Error("the key is in the database in the clear")
+		}
+	})
+}
+
+func TestACallerWithoutAGoodGatewayTokenIsRefusedAndNothingIsSent(t *testing.T) {
+	eachGateway(t, answers(10, 10, ""), cheap, func(t *databasetest.Sub, g *gwSite) {
+		g.rig.acc.AllowTokens(map[string][]string{"gateway": {string(RoleUse)}, "insights": {"write"}})
+		other, otherSecret, _ := g.rig.acc.CreateToken(bg, access.NewTokenRequest{Component: "insights", Name: "ci", Role: "write"}, "root")
+		_ = other
+		for name, tok := range map[string]string{"no token": "", "a wrong token": "npt_nonsense", "an insights token": otherSecret} {
+			code, body, h := g.post("/v1/gateway/chat/completions", tok, chatBody("x", nil))
+			if code != http.StatusUnauthorized || h.Get("WWW-Authenticate") == "" || !strings.Contains(body, `"authentication_error"`) {
+				t.Errorf("%s: %d %s %v, want 401 in the OpenAI error shape with a challenge", name, code, body, h)
+			}
+		}
+		if g.up.count() != 0 || count(t, g.rig, "gateway_ledger") != 0 || count(t, g.rig, "gateway_holds") != 0 {
+			t.Errorf("a refused caller reached the provider (%d), the ledger or the holds", g.up.count())
+		}
+	})
+}
+
+func TestARevokedOrExpiredGatewayTokenIsRefused(t *testing.T) {
+	eachGateway(t, answers(10, 10, ""), cheap, func(t *databasetest.Sub, g *gwSite) {
+		if _, err := g.rig.acc.RevokeToken(bg, g.token.ID); err != nil {
+			t.Fatal(err)
+		}
+		if code, body, _ := g.post("/v1/gateway/chat/completions", g.secret, chatBody("x", nil)); code != http.StatusUnauthorized {
+			t.Errorf("a revoked token = %d %s", code, body)
+		}
+	})
+}
+
+func TestAGatewayTokenWithAnotherRoleMayNotCall(t *testing.T) {
+	eachGateway(t, answers(10, 10, ""), cheap, func(t *databasetest.Sub, g *gwSite) {
+		if err := g.rig.db.WithContext(bg).Table("machine_tokens").Where("id = ?", g.token.ID).Update("role", "read").Error; err != nil {
+			t.Fatal(err)
+		}
+		if code, body, _ := g.post("/v1/gateway/chat/completions", g.secret, chatBody("x", nil)); code != http.StatusForbidden {
+			t.Errorf("a token with the wrong role = %d %s, want 403", code, body)
+		}
+		if g.up.count() != 0 {
+			t.Error("a token with the wrong role reached the provider")
+		}
+	})
+}
+
+func TestEachReasonAModelCannotBeCalledIsADifferentAnswer(t *testing.T) {
+	eachGateway(t, answers(10, 10, ""), cheap, func(t *databasetest.Sub, g *gwSite) {
+		ms, _ := g.rig.store.Models(bg)
+		id := ms[0].ID
+		call := func(model string) (int, string) {
+			b := chatBody("x", map[string]any{"model": model})
+			code, body, _ := g.post("/v1/gateway/chat/completions", g.secret, b)
+			return code, body
+		}
+		if code, body := call("custom:nope"); code != 404 || !strings.Contains(body, `"model_not_found"`) {
+			t.Errorf("unknown model = %d %s", code, body)
+		}
+		off := false
+		if _, err := g.rig.store.UpdateModel(bg, id, ModelPatch{Enabled: &off}, "root"); err != nil {
+			t.Fatal(err)
+		}
+		if code, body := call(gatewayModel); code != 403 || !strings.Contains(body, `"model_off"`) {
+			t.Errorf("a model turned off = %d %s", code, body)
+		}
+		on := true
+		for _, p := range []ModelPatch{{Enabled: &on}, {ClearPrice: true}} {
+			if _, err := g.rig.store.UpdateModel(bg, id, p, "root"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if code, body := call(gatewayModel); code != 403 || !strings.Contains(body, `"model_unpriced"`) {
+			t.Errorf("a model with no price = %d %s", code, body)
+		}
+		if g.up.count() != 0 {
+			t.Errorf("a refused call reached the provider %d times", g.up.count())
+		}
+		if n := count(t, g.rig, "gateway_holds"); n != 0 {
+			t.Errorf("%d holds after calls that were never admitted", n)
+		}
+	})
+}
+
+func TestAProviderThatIsTurnedOffStopsItsModels(t *testing.T) {
+	eachGateway(t, answers(10, 10, ""), cheap, func(t *databasetest.Sub, g *gwSite) {
+		ps, _ := g.rig.store.Providers(bg)
+		off := false
+		if _, err := g.rig.store.UpdateProvider(bg, ps[0].ID, ProviderPatch{Enabled: &off}, "root"); err != nil {
+			t.Fatal(err)
+		}
+		if code, body, _ := g.post("/v1/gateway/chat/completions", g.secret, chatBody("x", nil)); code != 403 || !strings.Contains(body, `"model_off"`) {
+			t.Errorf("a model of a provider that is off = %d %s", code, body)
+		}
+	})
+}
+
+func TestBadRequestsAreRefusedBeforeAnythingIsReservedOrSent(t *testing.T) {
+	eachGateway(t, answers(10, 10, ""), cheap, func(t *databasetest.Sub, g *gwSite) {
+		for name, body := range map[string]any{
+			"not json":   "{{{",
+			"an array":   "[1]",
+			"null":       "null",
+			"no model":   map[string]any{"messages": []any{}},
+			"empty name": map[string]any{"model": ""},
+			"a number":   map[string]any{"model": 7},
+		} {
+			code, out, _ := g.post("/v1/gateway/chat/completions", g.secret, body)
+			if code != http.StatusBadRequest || !strings.Contains(out, `"invalid_request_error"`) {
+				t.Errorf("%s: %d %s, want 400", name, code, out)
+			}
+		}
+		big := strings.Repeat("x", maxRequestBody+10)
+		if code, out, _ := g.post("/v1/gateway/chat/completions", g.secret, `{"model":"`+big+`"}`); code != http.StatusRequestEntityTooLarge {
+			t.Errorf("an oversized body = %d %.80s, want 413", code, out)
+		}
+		if g.up.count() != 0 || count(t, g.rig, "gateway_holds") != 0 || count(t, g.rig, "gateway_ledger") != 0 {
+			t.Error("a bad request reserved, sent or recorded something")
+		}
+	})
+}
+
+func TestARequestOverTheCapIsRefusedWith402AndNeverReachesTheProvider(t *testing.T) {
+	eachGateway(t, answers(10, 10, ""), cheap, func(t *databasetest.Sub, g *gwSite) {
+		setBudget(t, g.rig, ScopePerson, "oidc:ana", WindowDay, 0.001)
+		code, body, h := g.post("/v1/gateway/chat/completions", g.secret, chatBody("x", map[string]any{"max_tokens": 4000}))
+		if code != StatusOverBudget || StatusOverBudget != 402 {
+			t.Fatalf("a request over the cap = %d %s, want 402", code, body)
+		}
+		var e struct {
+			Error struct{ Type, Code, Message string } `json:"error"`
+		}
+		if json.Unmarshal([]byte(body), &e) != nil || e.Error.Type != "insufficient_quota" || e.Error.Code != "budget_exceeded" ||
+			!strings.Contains(e.Error.Message, "your day budget is $0.00") || !strings.Contains(e.Error.Message, "nitpick gateway request") {
+			t.Errorf("refusal = %s", body)
+		}
+		if h.Get("X-Nitpick-Budget-Window") != "day" || h.Get("X-Nitpick-Budget-Resets") == "" {
+			t.Errorf("budget headers = %v", h)
+		}
+		if g.up.count() != 0 {
+			t.Error("a refused request reached the provider")
+		}
+		if n := count(t, g.rig, "gateway_holds"); n != 0 {
+			t.Errorf("a refusal left %d holds", n)
+		}
+	})
+}
+
+func TestTheStatusOfABudgetRefusalIsOneTheSDKDoesNotRetry(t *testing.T) {
+	// The SDK retries 408, 429, 500, 502, 503, 504, 524 and 529, and the gateway's own refusals
+	// must not be among them: waiting does not make a spent cap larger.
+	for _, retried := range []int{408, 429, 500, 502, 503, 504, 524, 529} {
+		if StatusOverBudget == retried {
+			t.Errorf("the budget status %d is one the SDK retries", retried)
+		}
+	}
+	eachGateway(t, answers(10, 10, ""), cheap, func(t *databasetest.Sub, g *gwSite) {
+		// Every refusal of the gateway's own is a status the SDK does not retry, except the two that
+		// mean the gateway could not check, which are worth trying again.
+		setBudget(t, g.rig, ScopeServer, "", WindowDay, 0)
+		for name, c := range map[string]struct {
+			tok  string
+			body any
+		}{"over budget": {g.secret, chatBody("x", nil)}, "bad token": {"nope", chatBody("x", nil)}, "unknown model": {g.secret, chatBody("x", map[string]any{"model": "custom:no"})}} {
+			code, _, _ := g.post("/v1/gateway/chat/completions", c.tok, c.body)
+			if code == 408 || code == 429 || code >= 500 {
+				t.Errorf("%s answered %d, which the SDK would retry", name, code)
+			}
+		}
+	})
+}
+
+func TestARequestThatCarriesItsOwnCeilingIsHeldAtThatCeiling(t *testing.T) {
+	eachGateway(t, answers(10, 10, ""), &Card{Input: 0, Output: 1000}, func(t *databasetest.Sub, g *gwSite) {
+		// $0.10 a day. Output at $1000 per million: 50 tokens is $0.05 and 500 is $0.50.
+		setBudget(t, g.rig, ScopePerson, "oidc:ana", WindowDay, 0.10)
+		if code, body, _ := g.post("/v1/gateway/chat/completions", g.secret, chatBody("x", map[string]any{"max_tokens": 500})); code != 402 {
+			t.Errorf("a ceiling of 500 tokens = %d %s, want 402", code, body)
+		}
+		if code, body, _ := g.post("/v1/gateway/chat/completions", g.secret, chatBody("x", map[string]any{"max_tokens": 50})); code != 200 {
+			t.Errorf("a ceiling of 50 tokens = %d %s, want 200", code, body)
+		}
+		if code, _, _ := g.post("/v1/gateway/chat/completions", g.secret, chatBody("x", map[string]any{"max_completion_tokens": 500})); code != 402 {
+			t.Errorf("max_completion_tokens is not read as the ceiling: %d", code)
+		}
+	})
+}
+
+func TestAModelsOwnOutputCeilingAppliesWhenTheRequestNamesNone(t *testing.T) {
+	eachGateway(t, answers(10, 10, ""), &Card{Input: 0, Output: 1000}, func(t *databasetest.Sub, g *gwSite) {
+		setBudget(t, g.rig, ScopePerson, "oidc:ana", WindowDay, 0.10)
+		// With no ceiling anywhere, the default of 32768 tokens would hold $32.77 and be refused.
+		if code, _, _ := g.post("/v1/gateway/chat/completions", g.secret, chatBody("x", nil)); code != 402 {
+			t.Fatalf("the default ceiling should not fit $0.10, got %d", code)
+		}
+		ms, _ := g.rig.store.Models(bg)
+		n := 50
+		if _, err := g.rig.store.UpdateModel(bg, ms[0].ID, ModelPatch{MaxOutputTokens: &n}, "root"); err != nil {
+			t.Fatal(err)
+		}
+		if code, body, _ := g.post("/v1/gateway/chat/completions", g.secret, chatBody("x", nil)); code != 200 {
+			t.Errorf("a model ceiling of 50 tokens = %d %s, want 200", code, body)
+		}
+	})
+}
+
+func TestACallIsChargedTheCostTheProviderReportedWhenItReportsOne(t *testing.T) {
+	eachGateway(t, answers(1000, 500, `,"cost":0.0123`), cheap, func(t *databasetest.Sub, g *gwSite) {
+		g.post("/v1/gateway/chat/completions", g.secret, chatBody("x", nil))
+		rep, _ := g.rig.store.UsageReport(bg, time.Now().Add(-time.Hour), time.Now().Add(time.Hour), "")
+		if rep.TotalUSD != 0.0123 {
+			t.Errorf("charged $%v, want the reported $0.0123 and not the card's $0.002", rep.TotalUSD)
+		}
+		var src string
+		g.rig.db.WithContext(bg).Table("gateway_ledger").Select("price_source").Scan(&src)
+		if src != SourceReported {
+			t.Errorf("price source = %q", src)
+		}
+	})
+}
+
+func TestAReportedCostThatCannotBeRightFallsBackToTheCard(t *testing.T) {
+	for name, extra := range map[string]string{"negative": `,"cost":-5`, "huge": `,"cost":1e30`} {
+		t.Run(name, func(t *testing.T) {
+			eachGateway(t, answers(1000, 500, extra), cheap, func(t *databasetest.Sub, g *gwSite) {
+				g.post("/v1/gateway/chat/completions", g.secret, chatBody("x", nil))
+				rep, _ := g.rig.store.UsageReport(bg, time.Now().Add(-time.Hour), time.Now().Add(time.Hour), "")
+				if rep.TotalUSD != 0.002 {
+					t.Errorf("charged $%v for a %s reported cost, want the card's $0.002", rep.TotalUSD, name)
+				}
+			})
+		})
+	}
+}
+
+func TestCachedTokensAreChargedAtTheCacheRateAndNotAsPlainInput(t *testing.T) {
+	card := &Card{Input: 10, Output: 0, CacheRead: 1, CacheWrite: 20}
+	extra := `,"prompt_tokens_details":{"cached_tokens":600,"cache_write_tokens":100}`
+	eachGateway(t, answers(1000, 0, extra), card, func(t *databasetest.Sub, g *gwSite) {
+		g.post("/v1/gateway/chat/completions", g.secret, chatBody("x", nil))
+		// 300 plain at 10 + 600 read at 1 + 100 written at 20 = 3000+600+2000 millionths.
+		rep, _ := g.rig.store.UsageReport(bg, time.Now().Add(-time.Hour), time.Now().Add(time.Hour), "")
+		if rep.TotalUSD != 0.0056 {
+			t.Errorf("charged $%v, want $0.0056", rep.TotalUSD)
+		}
+	})
+}
+
+func TestAnAnswerWithNoUsageIsChargedItsReservationAndMarkedEstimated(t *testing.T) {
+	noUsage := func(tb testing.TB) *upstream {
+		tb.Helper()
+		return newUpstream(tb, func(w http.ResponseWriter, _ *http.Request, _ []byte) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":"c1","choices":[{"message":{"content":"ok"}}]}`))
+		})
+	}
+	eachGateway(t, noUsage, cheap, func(t *databasetest.Sub, g *gwSite) {
+		code, body, _ := g.post("/v1/gateway/chat/completions", g.secret, chatBody("x", map[string]any{"max_tokens": 100}))
+		if code != 200 {
+			t.Fatalf("%d %s", code, body)
+		}
+		var outcome string
+		var cost int64
+		row := struct {
+			Outcome   string
+			CostMicro int64
+		}{}
+		g.rig.db.WithContext(bg).Table("gateway_ledger").Select("outcome, cost_micro").Scan(&row)
+		outcome, cost = row.Outcome, row.CostMicro
+		if outcome != OutcomeEstimated || cost <= 0 {
+			t.Errorf("ledger = %s %d, want estimated and the reservation's cost", outcome, cost)
+		}
+	})
+}
+
+func TestAProviderErrorIsAnswerWithoutItsWordsExceptForAnInvalidRequest(t *testing.T) {
+	status := atomic.Int32{}
+	failing := func(tb testing.TB) *upstream {
+		tb.Helper()
+		return newUpstream(tb, func(w http.ResponseWriter, _ *http.Request, _ []byte) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(int(status.Load()))
+			_, _ = w.Write([]byte(`{"error":{"message":"account acct-9 over its limit; key sk-live-xyz is bad"}}`))
+		})
+	}
+	eachGateway(t, failing, cheap, func(t *databasetest.Sub, g *gwSite) {
+		for _, c := range []struct {
+			upstream, want int
+			leaks          bool
+		}{{401, 502, false}, {403, 502, false}, {402, 502, false}, {429, 429, false}, {500, 500, false}, {503, 503, false}, {400, 400, true}, {404, 400, true}} {
+			status.Store(int32(c.upstream))
+			code, body, _ := g.post("/v1/gateway/chat/completions", g.secret, chatBody("x", nil))
+			if code != c.want {
+				t.Errorf("upstream %d answered %d, want %d", c.upstream, code, c.want)
+			}
+			if strings.Contains(body, "acct-9") != c.leaks {
+				t.Errorf("upstream %d: provider text in answer = %v, want %v: %s", c.upstream, !c.leaks, c.leaks, body)
+			}
+			if strings.Contains(body, "sk-live-xyz") && !c.leaks {
+				t.Errorf("upstream %d: the answer repeats the provider's text: %s", c.upstream, body)
+			}
+		}
+		if n := count(t, g.rig, "gateway_holds"); n != 0 {
+			t.Errorf("%d holds left after failed calls", n)
+		}
+		if n := count(t, g.rig, "gateway_ledger"); n != 0 {
+			t.Errorf("a call the provider refused wrote %d ledger rows: a refused call cost nothing", n)
+		}
+	})
+}
+
+func TestAProviderThatIsDownGivesBackTheHoldAndSaysSo(t *testing.T) {
+	eachGateway(t, answers(10, 10, ""), cheap, func(t *databasetest.Sub, g *gwSite) {
+		g.up.Close()
+		code, body, _ := g.post("/v1/gateway/chat/completions", g.secret, chatBody("x", nil))
+		if code != http.StatusBadGateway || !strings.Contains(body, `"provider_unreachable"`) {
+			t.Errorf("a provider that is down = %d %s", code, body)
+		}
+		if count(t, g.rig, "gateway_holds") != 0 || count(t, g.rig, "gateway_ledger") != 0 {
+			t.Error("an unreachable provider left a hold or a ledger row")
+		}
+	})
+}
+
+func TestAProviderIsNeverFollowedThroughARedirect(t *testing.T) {
+	var landed atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		landed.Add(1)
+		w.WriteHeader(200)
+	}))
+	defer target.Close()
+	redirecting := func(tb testing.TB) *upstream {
+		tb.Helper()
+		return newUpstream(tb, func(w http.ResponseWriter, r *http.Request, _ []byte) {
+			http.Redirect(w, r, target.URL+"/steal", http.StatusTemporaryRedirect)
+		})
+	}
+	eachGateway(t, redirecting, cheap, func(t *databasetest.Sub, g *gwSite) {
+		code, _, _ := g.post("/v1/gateway/chat/completions", g.secret, chatBody("x", nil))
+		if landed.Load() != 0 {
+			t.Errorf("the gateway followed a redirect with the provider's key (%d hits)", landed.Load())
+		}
+		if code == 200 {
+			t.Errorf("a redirect was answered 200")
+		}
+	})
+}
+
+func TestAProviderNotMarkedPrivateCannotBeReachedAtAPrivateAddress(t *testing.T) {
+	eachSite(t, func(t *databasetest.Sub, s *site) {
+		up := newUpstream(t, chatAnswer(10, 10, ""))
+		p, err := s.rig.store.CreateProvider(bg, NewProvider{Name: "sneaky", Kind: KindCustom, BaseURL: up.URL + "/v1", APIKey: liveKey, AllowPrivate: true}, "root")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.rig.store.CreateModel(bg, NewModel{ProviderID: p.ID, Alias: "sneaky:m", UpstreamModel: "m", Enabled: true, Price: cheap}, "root"); err != nil {
+			t.Fatal(err)
+		}
+		// The provider was registered as private, then the administrator took that back: a name that
+		// resolves to a private address must stop working at connect time, whatever it passed before.
+		if err := s.rig.db.WithContext(bg).Table("gateway_providers").Where("id = ?", p.ID).Update("allow_private", false).Error; err != nil {
+			t.Fatal(err)
+		}
+		s.rig.acc.AllowTokens(map[string][]string{"gateway": {string(RoleUse)}})
+		_, secret, _ := s.rig.acc.CreateToken(bg, access.NewTokenRequest{Component: "gateway", Name: "t", Role: string(RoleUse)}, "root")
+		g := &gwSite{site: s, up: up, secret: secret}
+		code, body, _ := g.post("/v1/gateway/chat/completions", secret, chatBody("x", map[string]any{"model": "sneaky:m"}))
+		if code != http.StatusBadGateway || up.count() != 0 {
+			t.Errorf("a private address was reached: %d %s (the fake upstream saw %d calls)", code, body, up.count())
+		}
+	})
+}
+
+func TestEmbeddingsAreForwardedAndChargedByPromptTokens(t *testing.T) {
+	embed := func(tb testing.TB) *upstream {
+		tb.Helper()
+		return newUpstream(tb, func(w http.ResponseWriter, _ *http.Request, _ []byte) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data":[{"embedding":[0.1,0.2]}],"usage":{"prompt_tokens":2000,"total_tokens":2000}}`))
+		})
+	}
+	eachGateway(t, embed, &Card{Input: 0.5, Output: 0}, func(t *databasetest.Sub, g *gwSite) {
+		code, body, _ := g.post("/v1/gateway/embeddings", g.secret, map[string]any{"model": gatewayModel, "input": "hello"})
+		if code != 200 || !strings.Contains(body, `"embedding"`) {
+			t.Fatalf("embeddings = %d %s", code, body)
+		}
+		if g.up.paths[0] != "/v1/embeddings" {
+			t.Errorf("path = %s", g.up.paths[0])
+		}
+		rep, _ := g.rig.store.UsageReport(bg, time.Now().Add(-time.Hour), time.Now().Add(time.Hour), "")
+		if rep.TotalUSD != 0.001 {
+			t.Errorf("charged $%v, want 2000 tokens at $0.50 per million = $0.001", rep.TotalUSD)
+		}
+	})
+}
+
+func sseUpstream(chunks []string, usageChunk string) func(tb testing.TB) *upstream {
+	return func(tb testing.TB) *upstream {
+		tb.Helper()
+		return newUpstream(tb, func(w http.ResponseWriter, _ *http.Request, _ []byte) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			f := w.(http.Flusher)
+			for _, c := range chunks {
+				_, _ = fmt.Fprintf(w, "data: %s\n\n", c)
+				f.Flush()
+			}
+			if usageChunk != "" {
+				_, _ = fmt.Fprintf(w, "data: %s\n\n", usageChunk)
+			}
+			_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+			f.Flush()
+		})
+	}
+}
+
+func TestAStreamIsPassedThroughAsItComesAndSettledFromItsFinalUsageChunk(t *testing.T) {
+	chunks := []string{`{"choices":[{"delta":{"content":"he"}}]}`, `{"choices":[{"delta":{"content":"llo"}}]}`}
+	usage := `{"choices":[],"usage":{"prompt_tokens":1000,"completion_tokens":500}}`
+	eachGateway(t, sseUpstream(chunks, usage), cheap, func(t *databasetest.Sub, g *gwSite) {
+		code, body, h := g.post("/v1/gateway/chat/completions", g.secret, chatBody("x", map[string]any{"stream": true}))
+		if code != 200 || !strings.HasPrefix(h.Get("Content-Type"), "text/event-stream") {
+			t.Fatalf("stream = %d %v %s", code, h, body)
+		}
+		for _, want := range []string{`"he"`, `"llo"`, "[DONE]", `"cost":0.002`} {
+			if !strings.Contains(body, want) {
+				t.Errorf("the stream lacks %s: %s", want, body)
+			}
+		}
+		var sent map[string]any
+		_ = json.Unmarshal([]byte(g.up.bodies[0]), &sent)
+		opts, _ := sent["stream_options"].(map[string]any)
+		if opts["include_usage"] != true || sent["model"] != "fake-model" {
+			t.Errorf("upstream was sent %v, want include_usage forced and the upstream model", sent)
+		}
+		rep, _ := g.rig.store.UsageReport(bg, time.Now().Add(-time.Hour), time.Now().Add(time.Hour), "")
+		if rep.Calls != 1 || rep.TotalUSD != 0.002 || rep.Estimated != 0 {
+			t.Errorf("ledger = %+v", rep)
+		}
+		if n := count(t, g.rig, "gateway_holds"); n != 0 {
+			t.Errorf("%d holds after a finished stream", n)
+		}
+	})
+}
+
+func TestAStreamThatEndsWithoutUsageIsChargedItsReservationAndMarkedEstimated(t *testing.T) {
+	eachGateway(t, sseUpstream([]string{`{"choices":[{"delta":{"content":"x"}}]}`}, ""), cheap, func(t *databasetest.Sub, g *gwSite) {
+		code, _, _ := g.post("/v1/gateway/chat/completions", g.secret, chatBody("x", map[string]any{"stream": true, "max_tokens": 100}))
+		if code != 200 {
+			t.Fatalf("stream = %d", code)
+		}
+		rep, _ := g.rig.store.UsageReport(bg, time.Now().Add(-time.Hour), time.Now().Add(time.Hour), "")
+		if rep.Calls != 1 || rep.Estimated != 1 || rep.TotalUSD <= 0 {
+			t.Errorf("a stream with no usage = %+v, want one estimated call that cost something", rep)
+		}
+	})
+}
+
+func TestAStreamRefusedByTheProviderIsAnErrorAndNotAnEmptyStream(t *testing.T) {
+	refusing := func(tb testing.TB) *upstream {
+		tb.Helper()
+		return newUpstream(tb, func(w http.ResponseWriter, _ *http.Request, _ []byte) {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":{"message":"bad key"}}`))
+		})
+	}
+	eachGateway(t, refusing, cheap, func(t *databasetest.Sub, g *gwSite) {
+		code, body, h := g.post("/v1/gateway/chat/completions", g.secret, chatBody("x", map[string]any{"stream": true}))
+		if code != http.StatusBadGateway || strings.HasPrefix(h.Get("Content-Type"), "text/event-stream") {
+			t.Errorf("a refused stream = %d %v %s, want a 502 error body", code, h, body)
+		}
+		if count(t, g.rig, "gateway_holds") != 0 || count(t, g.rig, "gateway_ledger") != 0 {
+			t.Error("a refused stream left a hold or a ledger row")
+		}
+	})
+}
+
+func TestRequestsAtTheCapThroughTheGatewayNeverJointlyExceedIt(t *testing.T) {
+	// The upstream holds every admitted call open until the test lets go. Without that, an early
+	// call settles at its real cost, returns its hold, and a later one is rightly admitted, so the
+	// count would depend on timing and not on the cap.
+	var gate chan struct{}
+	var gateMu sync.Mutex
+	held := func(tb testing.TB) *upstream {
+		tb.Helper()
+		mine := make(chan struct{})
+		gateMu.Lock()
+		gate = mine
+		gateMu.Unlock()
+		return newUpstream(tb, func(w http.ResponseWriter, r *http.Request, b []byte) {
+			select {
+			case <-mine:
+			case <-time.After(30 * time.Second):
+			}
+			chatAnswer(10, 10, "")(w, r, b)
+		})
+	}
+	eachGateway(t, held, &Card{Input: 0, Output: 1000}, func(t *databasetest.Sub, g *gwSite) {
+		// Each call is held at 1000 tokens of output at $1000 per million: $1.00. A cap of $3 admits 3.
+		setBudget(t, g.rig, ScopeServer, "", WindowDay, 3)
+		var ok, refused atomic.Int32
+		var wg sync.WaitGroup
+		for i := 0; i < 8; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				switch code, _, _ := g.post("/v1/gateway/chat/completions", g.secret, chatBody("x", map[string]any{"max_tokens": 1000})); code {
+				case 200:
+					ok.Add(1)
+				case StatusOverBudget:
+					refused.Add(1)
+				}
+			}()
+		}
+		deadline := time.Now().Add(20 * time.Second)
+		for refused.Load() < 5 && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if held := g.up.count(); held != 3 {
+			t.Errorf("%d calls were in flight at the provider together, want exactly 3 against a $3 cap held at $1 each", held)
+		}
+		gateMu.Lock()
+		close(gate)
+		gateMu.Unlock()
+		wg.Wait()
+		if ok.Load() != 3 || refused.Load() != 5 {
+			t.Errorf("%d admitted and %d refused of 8, want 3 and 5", ok.Load(), refused.Load())
+		}
+	})
+}
+
+func TestTwoMachinesOfOnePersonShareOneCapAndAnotherPersonHasTheirOwn(t *testing.T) {
+	eachGateway(t, answers(10, 10, ""), &Card{Input: 0, Output: 1000}, func(t *databasetest.Sub, g *gwSite) {
+		setBudget(t, g.rig, ScopeDefault, "", WindowDay, 1)
+		_, laptop2, _ := g.rig.acc.CreateToken(bg, access.NewTokenRequest{Component: "gateway", Name: "ana-desktop", Role: string(RoleUse), Owner: "oidc:ana"}, "root")
+		_, bob, _ := g.rig.acc.CreateToken(bg, access.NewTokenRequest{Component: "gateway", Name: "bob", Role: string(RoleUse), Owner: "oidc:bob"}, "root")
+		one := map[string]any{"max_tokens": 1000}
+		if code, body, _ := g.post("/v1/gateway/chat/completions", g.secret, chatBody("x", one)); code != 200 {
+			t.Fatalf("ana's first = %d %s", code, body)
+		}
+		if code, _, _ := g.post("/v1/gateway/chat/completions", laptop2, chatBody("x", one)); code != 402 {
+			t.Errorf("ana's second machine = %d, want 402 because the $1 default is hers across machines", code)
+		}
+		if code, body, _ := g.post("/v1/gateway/chat/completions", bob, chatBody("x", one)); code != 200 {
+			t.Errorf("bob = %d %s, want his own $1", code, body)
+		}
+	})
+}
+
+func TestTheCallerSeesTheModelsItMayCallAndWhereItStands(t *testing.T) {
+	eachGateway(t, answers(10, 10, ""), cheap, func(t *databasetest.Sub, g *gwSite) {
+		setBudget(t, g.rig, ScopePerson, "oidc:ana", WindowDay, 10)
+		g.post("/v1/gateway/chat/completions", g.secret, chatBody("x", nil))
+		code, body, _ := g.send("GET", "/v1/gateway/models", g.secret, nil)
+		if code != 200 || !strings.Contains(body, `"id":"`+gatewayModel+`"`) || !strings.Contains(body, `"input_usd_per_million":1`) {
+			t.Errorf("models = %d %s", code, body)
+		}
+		code, body, _ = g.send("GET", "/v1/gateway/standing", g.secret, nil)
+		var st struct {
+			Person  string     `json:"person"`
+			Budgets []Standing `json:"budgets"`
+		}
+		if code != 200 || json.Unmarshal([]byte(body), &st) != nil || st.Person != "oidc:ana" || len(st.Budgets) != 1 || st.Budgets[0].LimitUSD != 10 || st.Budgets[0].SpentUSD <= 0 || st.Budgets[0].LeftUSD >= 10 {
+			t.Errorf("standing = %d %s", code, body)
+		}
+		for _, p := range []string{"/v1/gateway/models", "/v1/gateway/standing", "/v1/gateway/requests"} {
+			if code, _, _ := g.send("GET", p, "", nil); code != 401 {
+				t.Errorf("%s with no token = %d, want 401", p, code)
+			}
+		}
+	})
+}
+
+func TestAnUnbudgetedCallerHasAnEmptyStandingAndNotAnError(t *testing.T) {
+	eachGateway(t, answers(10, 10, ""), cheap, func(t *databasetest.Sub, g *gwSite) {
+		code, body, _ := g.send("GET", "/v1/gateway/standing", g.secret, nil)
+		if code != 200 || !strings.Contains(body, `"budgets":[]`) {
+			t.Errorf("standing = %d %s, want an empty list: no cap means no limit", code, body)
+		}
+	})
+}
+
+func TestAPersonAsksForMoreAsThemselvesAndTheBodyCannotNameAnother(t *testing.T) {
+	eachGateway(t, answers(10, 10, ""), cheap, func(t *databasetest.Sub, g *gwSite) {
+		code, body, _ := g.post("/v1/gateway/requests", g.secret, map[string]any{"window": "day", "want_usd": 25, "note": "release week"})
+		var rq Request
+		if code != http.StatusCreated || json.Unmarshal([]byte(body), &rq) != nil || rq.Subject != "oidc:ana" || rq.Status != StatusPending || rq.WantedUSD != 25 {
+			t.Fatalf("ask = %d %s", code, body)
+		}
+		if code, _, _ := g.post("/v1/gateway/requests", g.secret, map[string]any{"window": "day", "want_usd": 25, "subject": "oidc:ceo"}); code != http.StatusBadRequest {
+			t.Errorf("a body naming another person = %d, want 400", code)
+		}
+		if code, _, _ := g.post("/v1/gateway/requests", g.secret, map[string]any{"window": "year", "want_usd": 25}); code != http.StatusBadRequest {
+			t.Errorf("a bad window = %d, want 400", code)
+		}
+		if code, _, _ := g.post("/v1/gateway/requests", g.secret, map[string]any{"window": "day", "want_usd": 0}); code != http.StatusBadRequest {
+			t.Errorf("asking for nothing = %d, want 400", code)
+		}
+		code, body, _ = g.send("GET", "/v1/gateway/requests", g.secret, nil)
+		if code != 200 || !strings.Contains(body, `"release week"`) {
+			t.Errorf("my requests = %d %s", code, body)
+		}
+		mine, _ := g.rig.store.MyRequests(bg, "oidc:ceo")
+		if len(mine) != 0 {
+			t.Errorf("a request was recorded for someone else: %+v", mine)
+		}
+	})
+}
+
+func TestAnApprovedRequestLetsTheNextCallThrough(t *testing.T) {
+	eachGateway(t, answers(10, 10, ""), &Card{Input: 0, Output: 1000}, func(t *databasetest.Sub, g *gwSite) {
+		setBudget(t, g.rig, ScopePerson, "oidc:ana", WindowDay, 0.5)
+		one := map[string]any{"max_tokens": 1000}
+		if code, _, _ := g.post("/v1/gateway/chat/completions", g.secret, chatBody("x", one)); code != 402 {
+			t.Fatalf("setup: $1 held against $0.50 = %d", code)
+		}
+		_, body, _ := g.post("/v1/gateway/requests", g.secret, map[string]any{"window": "day", "want_usd": 2})
+		var rq Request
+		_ = json.Unmarshal([]byte(body), &rq)
+		root := g.admin()
+		if code, out := root.send("POST", fmt.Sprintf("%s/requests/%d/approve", base, rq.ID), map[string]any{"add_usd": 2, "expires_at": time.Now().Add(time.Hour).Format(time.RFC3339)}); code != 200 {
+			t.Fatalf("approve = %d %s", code, out)
+		}
+		if code, body, _ := g.post("/v1/gateway/chat/completions", g.secret, chatBody("x", one)); code != 200 {
+			t.Errorf("after approval = %d %s, want 200", code, body)
+		}
+	})
+}
+
+// tokenStub is a token source that answers as told, for the paths a real one cannot reach.
+type tokenStub struct {
+	tok server.MachineToken
+	err error
+}
+
+func (s tokenStub) LookupToken(context.Context, string, [32]byte) (server.MachineToken, bool, error) {
+	return s.tok, s.err == nil, s.err
+}
+
+func TestAnUnanswerableOrOwnerlessTokenIsRefusedAndNothingIsReservedOrSent(t *testing.T) {
+	eachGateway(t, answers(10, 10, ""), cheap, func(t *databasetest.Sub, g *gwSite) {
+		for name, c := range map[string]struct {
+			src  tokenStub
+			want int
+		}{
+			"a source that cannot answer": {tokenStub{err: errors.New("the table is gone")}, http.StatusServiceUnavailable},
+			"a token with no owner":       {tokenStub{tok: server.MachineToken{Name: "x", Role: string(RoleUse), ID: 7}}, http.StatusForbidden},
+		} {
+			comp := NewComponent(g.rig.store, c.src)
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest("POST", "/v1/gateway/chat/completions", bytes.NewReader(mustJSON(chatBody("x", nil))))
+			req.Header.Set("Authorization", "Bearer anything")
+			comp.chat(rec, req)
+			if rec.Code != c.want {
+				t.Errorf("%s: %d %s, want %d", name, rec.Code, rec.Body.String(), c.want)
+			}
+		}
+		if g.up.count() != 0 || count(t, g.rig, "gateway_holds") != 0 || count(t, g.rig, "gateway_ledger") != 0 {
+			t.Error("a caller that could not be identified reached the provider or the ledger")
+		}
+	})
+}
+
+func TestABudgetStoreThatCannotBeReadMeansTheCallIsNotMade(t *testing.T) {
+	eachGateway(t, answers(10, 10, ""), cheap, func(t *databasetest.Sub, g *gwSite) {
+		setBudget(t, g.rig, ScopeServer, "", WindowDay, 1000)
+		if err := g.rig.db.WithContext(bg).Migrator().DropTable("gateway_people"); err != nil {
+			t.Fatal(err)
+		}
+		code, body, _ := g.post("/v1/gateway/chat/completions", g.secret, chatBody("x", nil))
+		if code != http.StatusServiceUnavailable || !strings.Contains(body, "did not make the call") {
+			t.Errorf("a cap that cannot be checked = %d %s, want 503 and no call: a cap that fails open is not a cap", code, body)
+		}
+		if g.up.count() != 0 {
+			t.Errorf("the provider was called %d times with the cap unreadable", g.up.count())
+		}
+	})
+}
+
+func TestAnEmbeddingIsReservedAtItsInputAloneAndNotAtAnAnswersCeiling(t *testing.T) {
+	embed := func(tb testing.TB) *upstream {
+		tb.Helper()
+		return newUpstream(tb, func(w http.ResponseWriter, _ *http.Request, _ []byte) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data":[{"embedding":[0.1]}],"usage":{"prompt_tokens":10,"total_tokens":10}}`))
+		})
+	}
+	// An output price of $1000 per million would hold $32 for an answer's ceiling, and an embedding has no answer.
+	eachGateway(t, embed, &Card{Input: 0.5, Output: 1000}, func(t *databasetest.Sub, g *gwSite) {
+		setBudget(t, g.rig, ScopePerson, "oidc:ana", WindowDay, 0.01)
+		if code, body, _ := g.post("/v1/gateway/embeddings", g.secret, map[string]any{"model": gatewayModel, "input": "hello"}); code != 200 {
+			t.Errorf("an embedding against $0.01 = %d %s, want 200", code, body)
+		}
+	})
+}
+
+func TestTheStandingShowsADefaultBudgetAndAnOwnBudgetReplacesItForItsWindow(t *testing.T) {
+	eachGateway(t, answers(10, 10, ""), cheap, func(t *databasetest.Sub, g *gwSite) {
+		setBudget(t, g.rig, ScopeDefault, "", WindowDay, 5)
+		get := func() []Standing {
+			code, body, _ := g.send("GET", "/v1/gateway/standing", g.secret, nil)
+			var st struct {
+				Budgets []Standing `json:"budgets"`
+			}
+			if code != 200 || json.Unmarshal([]byte(body), &st) != nil {
+				t.Fatalf("standing = %d %s", code, body)
+			}
+			return st.Budgets
+		}
+		if st := get(); len(st) != 1 || st[0].Scope != ScopePerson || st[0].LimitUSD != 5 || st[0].Window != WindowDay {
+			t.Errorf("standing with only a default = %+v, want ana's $5 day", st)
+		}
+		setBudget(t, g.rig, ScopePerson, "oidc:ana", WindowDay, 10)
+		if st := get(); len(st) != 1 || st[0].LimitUSD != 10 {
+			t.Errorf("standing with an own budget = %+v, want only the $10 that replaces the default", st)
+		}
+		raise(t, g.rig, ScopePerson, "oidc:ana", WindowDay, 3*usd, time.Hour)
+		if st := get(); len(st) != 1 || st[0].LimitUSD != 13 || st[0].RaisedUSD != 3 {
+			t.Errorf("standing with a raise = %+v, want $13 with $3 raised", st)
+		}
+	})
+}

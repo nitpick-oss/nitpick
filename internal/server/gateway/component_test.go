@@ -58,7 +58,7 @@ func newSite(t *testing.T, r *rig) *site {
 		t.Fatal(err)
 	}
 	srv, err := server.New(server.Config{
-		DB: r.db, Components: []server.Component{NewComponent(r.store)}, Providers: []server.Provider{fakeProvider{}}, Roles: roles,
+		DB: r.db, Components: []server.Component{NewComponent(r.store, r.acc)}, Providers: []server.Provider{fakeProvider{}}, Roles: roles,
 		Rules: r.acc, Audit: r.acc,
 		Assets: fstest.MapFS{"manifest.json": {Data: []byte(`{"app.css":"app.0123456789ab.css","app.js":"app.0123456789ab.js","theme.js":"theme.0123456789ab.js"}`)}, "app.0123456789ab.css": {Data: []byte("x")}, "app.0123456789ab.js": {Data: []byte("x")}, "theme.0123456789ab.js": {Data: []byte("x")}},
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),

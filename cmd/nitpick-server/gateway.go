@@ -49,7 +49,7 @@ func loadSealer(cfg *fileConfig, log *slog.Logger) (*seal.Sealer, error) {
 
 // buildGateway builds the gateway component. It proves the master key works before the server
 // listens, because a gateway that cannot open its keys would start, answer, and fail every call.
-func buildGateway(ctx context.Context, cfg *fileConfig, db *database.DB, audit server.Auditor, log *slog.Logger) (*gateway.Component, error) {
+func buildGateway(ctx context.Context, cfg *fileConfig, db *database.DB, audit server.Auditor, tokens server.TokenSource, log *slog.Logger) (*gateway.Component, error) {
 	sealer, err := loadSealer(cfg, log)
 	if err != nil {
 		return nil, err
@@ -83,7 +83,7 @@ func buildGateway(ctx context.Context, cfg *fileConfig, db *database.DB, audit s
 		log.Warn("gateway: provider keys are sealed under an earlier master key; move them with nitpick-server rotate-gateway-key, then drop the old key file",
 			"keys", stale, "current", sealer.CurrentID())
 	}
-	return gateway.NewComponent(store), nil
+	return gateway.NewComponent(store, tokens), nil
 }
 
 // runGatewayKeygen prints a new master key, as text the server reads.

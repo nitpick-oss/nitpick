@@ -1,0 +1,430 @@
+package gateway
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/nitpick-oss/nitpick/internal/server"
+)
+
+// RoleUse is the only role a gateway token has. It allows model calls, a look at the person's own
+// standing, and requests for more room.
+const RoleUse server.Role = "use"
+
+// Limits on what the gateway reads. A review of a large change is a large prompt, so the request
+// bound is generous. The gateway holds a whole answer to read its usage, so that is bounded too.
+const (
+	maxRequestBody  = 16 << 20
+	maxResponseBody = 32 << 20
+	// DefaultOutputCeiling is the answer length a reservation assumes when neither the request nor
+	// the model's record names one. It is never sent upstream. A longer answer settles above its
+	// reservation, and the next request counts the difference.
+	DefaultOutputCeiling = 32768
+	callTimeout          = 10 * time.Minute
+)
+
+// SourceReported marks a cost the provider itself reported, as opposed to one worked out from a card.
+const SourceReported = "reported"
+
+// caller is who made a request: the token, and the person it speaks for.
+type caller struct {
+	TokenID uint
+	Subject string
+}
+
+// authenticate reads the bearer token. When the token source cannot answer, the request is
+// refused: a token that might be good is not let in. The source looks a token up by its hash.
+func (c *Component) authenticate(r *http.Request) (caller, int, string) {
+	secret, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !ok || secret == "" || c.tokens == nil {
+		return caller{}, http.StatusUnauthorized, "send the token you signed in with, as a Bearer token"
+	}
+	sum := sha256.Sum256([]byte(secret))
+	tok, found, err := c.tokens.LookupToken(r.Context(), "gateway", sum)
+	if err != nil {
+		c.store.fail("look up a gateway token", err)
+		return caller{}, http.StatusServiceUnavailable, "the gateway could not check your token"
+	}
+	if !found {
+		return caller{}, http.StatusUnauthorized, "that token is not known here, or it has expired"
+	}
+	if subtle.ConstantTimeCompare([]byte(tok.Role), []byte(RoleUse)) != 1 {
+		return caller{}, http.StatusForbidden, "that token may not use the gateway"
+	}
+	if tok.Owner == "" {
+		return caller{}, http.StatusForbidden, "that token has no owner to count its spend against"
+	}
+	return caller{TokenID: tok.ID, Subject: tok.Owner}, 0, ""
+}
+
+// openAIError writes an error in the shape an OpenAI-compatible client reads. The SDK classifies
+// the gateway's refusals from it.
+func openAIError(w http.ResponseWriter, status int, kind, code, msg string) {
+	writeJSON(w, status, map[string]any{"error": map[string]any{"message": msg, "type": kind, "code": code}})
+}
+
+// StatusOverBudget is the status of a request refused for a cap. The SDK retries 429, which would
+// repeat a refusal that waiting does not change. It does not retry 402.
+const StatusOverBudget = http.StatusPaymentRequired
+
+// usageBody is the part of an OpenAI-compatible usage object the gateway reads.
+type usageBody struct {
+	PromptTokens     int      `json:"prompt_tokens"`
+	CompletionTokens int      `json:"completion_tokens"`
+	Cost             *float64 `json:"cost"`
+	PromptDetails    *struct {
+		Cached     int `json:"cached_tokens"`
+		CacheWrite int `json:"cache_write_tokens"`
+	} `json:"prompt_tokens_details"`
+}
+
+// usageOf maps a usage object to the four counts a price applies to. Prompt tokens include the
+// cached ones, so those come out of the plain input.
+func usageOf(u usageBody) Usage {
+	out := Usage{Input: u.PromptTokens, Output: u.CompletionTokens}
+	if d := u.PromptDetails; d != nil {
+		out.CacheRead, out.CacheWrite = d.Cached, d.CacheWrite
+		out.Input -= d.Cached + d.CacheWrite
+	}
+	if out.Input < 0 {
+		out.Input = 0
+	}
+	return out
+}
+
+// reportedCost is what the upstream says it billed, and false when it said nothing. It is trusted
+// over the card, because the provider will charge that figure. A negative or enormous figure is not
+// believed.
+func reportedCost(u usageBody) (Money, bool) {
+	if u.Cost == nil || !finite(*u.Cost) || *u.Cost < 0 || *u.Cost > MaxMoney.Dollars() {
+		return 0, false
+	}
+	return Money(math.Ceil(*u.Cost * 1e6)), true
+}
+
+// call is one request in flight.
+type call struct {
+	who    caller
+	route  Route
+	body   map[string]json.RawMessage
+	raw    []byte
+	hold   Hold
+	kind   string
+	stream bool
+}
+
+func (c *Component) chat(w http.ResponseWriter, r *http.Request) { c.forward(w, r, "chat") }
+func (c *Component) embeddings(w http.ResponseWriter, r *http.Request) {
+	c.forward(w, r, "embeddings")
+}
+
+// forward admits, makes and settles one model call. The order matters. The caller is identified,
+// the model is priced and room is reserved. Only then is the provider's key opened and the request
+// sent. Every path after the reservation ends in a settle or a release.
+func (c *Component) forward(w http.ResponseWriter, r *http.Request, kind string) {
+	who, status, msg := c.authenticate(r)
+	if status != 0 {
+		if status == http.StatusUnauthorized {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="nitpick gateway"`)
+		}
+		openAIError(w, status, "authentication_error", "invalid_token", msg)
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxRequestBody+1))
+	if err != nil || len(body) > maxRequestBody {
+		openAIError(w, http.StatusRequestEntityTooLarge, "invalid_request_error", "body_too_large", "the request body is over the limit")
+		return
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(body, &fields); err != nil || fields == nil {
+		openAIError(w, http.StatusBadRequest, "invalid_request_error", "bad_json", "the body is not a JSON object")
+		return
+	}
+	var alias string
+	if json.Unmarshal(fields["model"], &alias) != nil || alias == "" {
+		openAIError(w, http.StatusBadRequest, "invalid_request_error", "no_model", "the request names no model")
+		return
+	}
+	route, err := c.store.Resolve(r.Context(), alias)
+	switch {
+	case errors.Is(err, ErrNoSuchModel):
+		openAIError(w, http.StatusNotFound, "invalid_request_error", "model_not_found", "there is no model called "+quote(alias)+"; GET /v1/gateway/models lists them")
+		return
+	case errors.Is(err, ErrModelOff):
+		openAIError(w, http.StatusForbidden, "invalid_request_error", "model_off", "an administrator has turned that model off")
+		return
+	case errors.Is(err, ErrUnpriced):
+		openAIError(w, http.StatusForbidden, "invalid_request_error", "model_unpriced", err.Error())
+		return
+	case err != nil:
+		c.store.fail("resolve a model", err)
+		openAIError(w, http.StatusInternalServerError, "server_error", "gateway_error", "the gateway could not look up that model")
+		return
+	}
+	cl := &call{who: who, route: route, body: fields, raw: body, kind: kind}
+	var stream bool
+	_ = json.Unmarshal(fields["stream"], &stream)
+	cl.stream = stream && kind == "chat"
+
+	want := c.estimate(cl)
+	hold, refused, err := c.store.Reserve(r.Context(), who.Subject, want, 0)
+	if err != nil {
+		c.store.fail("reserve room for a call", err)
+		openAIError(w, http.StatusServiceUnavailable, "server_error", "gateway_error", "the gateway could not check your budget, so it did not make the call")
+		return
+	}
+	if len(refused) > 0 {
+		c.refuseBudget(w, refused)
+		return
+	}
+	cl.hold = hold
+
+	key, err := c.store.OpenKey(r.Context(), route.ProviderID)
+	if err != nil {
+		c.store.fail("open a provider key", err)
+		c.giveBack(cl)
+		openAIError(w, http.StatusBadGateway, "server_error", "provider_unavailable", "the gateway could not use the provider's key; tell an administrator")
+		return
+	}
+	if cl.stream {
+		c.streamCall(w, r, cl, key)
+		return
+	}
+	c.plainCall(w, r, cl, key)
+}
+
+func quote(s string) string {
+	if len(s) > 80 {
+		s = s[:80]
+	}
+	return fmt.Sprintf("%q", s)
+}
+
+// estimate is the most the call can cost, for the reservation.
+func (c *Component) estimate(cl *call) Money {
+	if cl.kind == "embeddings" {
+		return cl.route.Price.Estimate(len(cl.raw), 0)
+	}
+	out := DefaultOutputCeiling
+	if cl.route.MaxOutputTokens > 0 {
+		out = cl.route.MaxOutputTokens
+	}
+	for _, k := range []string{"max_completion_tokens", "max_tokens"} {
+		var n int
+		if raw, ok := cl.body[k]; ok && json.Unmarshal(raw, &n) == nil && n > 0 {
+			out = n
+			break
+		}
+	}
+	return cl.route.Price.Estimate(len(cl.raw), out)
+}
+
+// refuseBudget answers a request that did not fit. The status is not one the SDK retries.
+func (c *Component) refuseBudget(w http.ResponseWriter, refused []Refusal) {
+	first := refused[0]
+	w.Header().Set("X-Nitpick-Budget-Window", string(first.Window))
+	w.Header().Set("X-Nitpick-Budget-Resets", first.ResetsAt.UTC().Format(time.RFC3339))
+	msg := first.Error() + ". Ask an administrator for more with `nitpick gateway request`, or wait for the window to reset"
+	if len(refused) > 1 {
+		msg += fmt.Sprintf(" (%d budgets are over)", len(refused))
+	}
+	openAIError(w, StatusOverBudget, "insufficient_quota", "budget_exceeded", msg)
+}
+
+// giveBack releases the hold of a call that spent nothing.
+func (c *Component) giveBack(cl *call) {
+	if err := c.store.Release(context.WithoutCancel(context.Background()), cl.hold); err != nil {
+		c.store.fail("give back a hold", err)
+	}
+}
+
+// settle writes the call to the ledger whatever happened to the caller. A caller that hung up has
+// cancelled the request's context, so settle does not use it. Spend that happened is recorded.
+func (c *Component) settle(cl *call, u Usage, cost Money, source, outcome string) {
+	err := c.store.Settle(context.WithoutCancel(context.Background()), cl.hold, Call{Subject: cl.who.Subject, TokenID: cl.who.TokenID,
+		Provider: cl.route.Provider, Model: cl.route.Alias, Usage: u, Cost: cost, PriceSource: source, Outcome: outcome})
+	if err != nil {
+		c.store.fail("write the ledger", err)
+	}
+}
+
+// upstreamRequest builds the request to the provider. The JSON is the caller's with the model
+// renamed to the provider's own name. None of the caller's headers are forwarded.
+func (c *Component) upstreamRequest(ctx context.Context, cl *call, key string) (*http.Request, error) {
+	out := make(map[string]json.RawMessage, len(cl.body)+1)
+	for k, v := range cl.body {
+		out[k] = v
+	}
+	name, _ := json.Marshal(cl.route.UpstreamModel)
+	out["model"] = name
+	if cl.stream {
+		opts, _ := json.Marshal(map[string]any{"include_usage": true})
+		out["stream_options"] = opts
+	}
+	payload, err := json.Marshal(out)
+	if err != nil {
+		return nil, fmt.Errorf("encode the request: %w", err)
+	}
+	path := "/chat/completions"
+	if cl.kind == "embeddings" {
+		path = "/embeddings"
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, cl.route.BaseURL+path, bytes.NewReader(payload))
+	if err != nil {
+		return nil, fmt.Errorf("build the request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	if cl.stream {
+		req.Header.Set("Accept", "text/event-stream")
+	}
+	if key != "" {
+		req.Header.Set("Authorization", "Bearer "+key)
+	}
+	req.Header.Set("User-Agent", "nitpick-gateway")
+	return req, nil
+}
+
+// plainCall makes a call that is answered in one piece.
+func (c *Component) plainCall(w http.ResponseWriter, r *http.Request, cl *call, key string) {
+	ctx, cancel := context.WithTimeout(r.Context(), callTimeout)
+	defer cancel()
+	req, err := c.upstreamRequest(ctx, cl, key)
+	if err != nil {
+		c.store.fail("build an upstream request", err)
+		c.giveBack(cl)
+		openAIError(w, http.StatusInternalServerError, "server_error", "gateway_error", "the gateway could not build the request")
+		return
+	}
+	resp, err := upstreamClient(cl.route.AllowPrivate, callTimeout).Do(req)
+	if err != nil {
+		c.store.fail("call the provider", err)
+		c.giveBack(cl)
+		openAIError(w, http.StatusBadGateway, "server_error", "provider_unreachable", "the gateway could not reach the provider")
+		return
+	}
+	defer func() { _ = resp.Body.Close() }()
+	answer, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBody+1))
+	if err != nil || len(answer) > maxResponseBody {
+		// The provider may have done the work and billed it. The call is charged at its reservation,
+		// because the real figure is not known and a free call is the wrong guess.
+		c.settle(cl, Usage{}, cl.hold.Amount, SourceNone, OutcomeEstimated)
+		openAIError(w, http.StatusBadGateway, "server_error", "provider_response", "the provider's answer could not be read")
+		return
+	}
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		c.giveBack(cl)
+		c.passUpstreamError(w, resp.StatusCode, resp.Header.Get("Retry-After"), answer)
+		return
+	}
+	var parsed struct {
+		Usage *usageBody `json:"usage"`
+	}
+	_ = json.Unmarshal(answer, &parsed)
+	u, cost, source, outcome := c.priced(cl, parsed.Usage)
+	c.settle(cl, u, cost, source, outcome)
+
+	answer = withCost(answer, cost)
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Nitpick-Cost-USD", fmt.Sprintf("%.6f", cost.Dollars()))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(answer)
+}
+
+// priced turns a usage object into what the ledger records. A reported cost is used first, then
+// the card applied to the tokens. A provider that reports neither is charged the reservation, and
+// the row says so.
+func (c *Component) priced(cl *call, ub *usageBody) (Usage, Money, string, string) {
+	if ub == nil {
+		return Usage{}, cl.hold.Amount, SourceNone, OutcomeEstimated
+	}
+	u := usageOf(*ub)
+	if cl.kind == "embeddings" {
+		u = Usage{Input: ub.PromptTokens}
+	}
+	if m, ok := reportedCost(*ub); ok {
+		return u, m, SourceReported, OutcomeOK
+	}
+	if ub.PromptTokens == 0 && ub.CompletionTokens == 0 {
+		return Usage{}, cl.hold.Amount, SourceNone, OutcomeEstimated
+	}
+	return u, cl.route.Price.Cost(u), cl.route.PriceSource, OutcomeOK
+}
+
+// withCost sets usage.cost in an answer to the figure the cap used. An answer that is not a JSON
+// object with a usage object is returned as it came.
+func withCost(answer []byte, cost Money) []byte {
+	var top map[string]json.RawMessage
+	if json.Unmarshal(answer, &top) != nil || top == nil {
+		return answer
+	}
+	var usage map[string]json.RawMessage
+	if raw, ok := top["usage"]; !ok || json.Unmarshal(raw, &usage) != nil || usage == nil {
+		return answer
+	}
+	usage["cost"], _ = json.Marshal(cost.Dollars())
+	top["usage"], _ = json.Marshal(usage)
+	out, err := json.Marshal(top)
+	if err != nil {
+		return answer
+	}
+	return out
+}
+
+// passUpstreamError tells the caller the provider refused. The provider's own words may name an
+// account, so they are left out. A rate limit or a server fault keeps its status, and the SDK
+// retries it. A refusal of the gateway's key becomes 502, which the caller cannot mistake for a
+// fault in its own token.
+func (c *Component) passUpstreamError(w http.ResponseWriter, status int, retryAfter string, body []byte) {
+	switch {
+	case status == http.StatusTooManyRequests || status >= 500:
+		if retryAfter != "" && len(retryAfter) < 16 {
+			w.Header().Set("Retry-After", retryAfter)
+		}
+		openAIError(w, status, "server_error", "provider_busy", "the provider could not take the request now")
+	case status == http.StatusUnauthorized || status == http.StatusForbidden || status == http.StatusPaymentRequired:
+		openAIError(w, http.StatusBadGateway, "server_error", "provider_refused", "the provider refused the gateway's key or account; tell an administrator")
+	default:
+		// A refusal of the request itself, such as a prompt over the model's limit, says something the
+		// person can act on and names no account, so its message is passed on, shortened.
+		msg := "the provider rejected the request"
+		if said := upstreamMessage(body); said != "" {
+			msg += ": " + said
+		}
+		openAIError(w, http.StatusBadRequest, "invalid_request_error", "provider_rejected", msg)
+	}
+}
+
+// upstreamMessage is the message of an OpenAI-style error body, cut to 300 characters, and "" when
+// the body is not one.
+func upstreamMessage(body []byte) string {
+	var e struct {
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(body, &e) != nil {
+		return ""
+	}
+	msg := strings.Map(func(r rune) rune {
+		if r < ' ' {
+			return ' '
+		}
+		return r
+	}, e.Error.Message)
+	if len(msg) > 300 {
+		msg = strings.ToValidUTF8(msg[:300], "") + "..."
+	}
+	return msg
+}
