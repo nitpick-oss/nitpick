@@ -1,5 +1,23 @@
 # Changelog
 
+## [3.6.0](https://github.com/nitpick-oss/nitpick/compare/v3.5.1...v3.6.0) (2026-12-09)
+
+
+### Features
+
+* **gateway:** enforce budgets, raises and the spend ledger ([#497](https://github.com/nitpick-oss/nitpick/issues/497)) ([e3c932f](https://github.com/nitpick-oss/nitpick/commit/e3c932f9fa09956a553c05fe4e037ab8fc091223))
+* **gateway:** record providers, models and prices ([#496](https://github.com/nitpick-oss/nitpick/issues/496)) ([d6da43a](https://github.com/nitpick-oss/nitpick/commit/d6da43a1d8ec36fd11df34b61b48ce4a0a412cab))
+* **gateway:** seal provider keys under a master key ([#495](https://github.com/nitpick-oss/nitpick/issues/495)) ([64d924b](https://github.com/nitpick-oss/nitpick/commit/64d924ba5b894f3645eef88eb9b31727d382d8f3))
+* **gateway:** serve chat completions and embeddings ([#498](https://github.com/nitpick-oss/nitpick/issues/498)) ([6c5aa0b](https://github.com/nitpick-oss/nitpick/commit/6c5aa0b336fbba7a7fcd4f4be6b94015aa9ba9a1))
+* **llm:** route requests through the server ([#499](https://github.com/nitpick-oss/nitpick/issues/499)) ([7507ac9](https://github.com/nitpick-oss/nitpick/commit/7507ac9ef20a04cf961f19c2d8c80e4dd3418465))
+* **ui:** manage providers, prices, budgets and requests ([#500](https://github.com/nitpick-oss/nitpick/issues/500)) ([8f62dad](https://github.com/nitpick-oss/nitpick/commit/8f62dad6b6a990ff64f73ceb4259e553b327b5f1))
+
+
+### Fixes
+
+* **ui:** drop the subtitle under the findings chart ([#494](https://github.com/nitpick-oss/nitpick/issues/494)) ([f8f9bca](https://github.com/nitpick-oss/nitpick/commit/f8f9bcaeea6728c7f4a5afa53a3cd80365ad67ea))
+* **ui:** drop the subtitle under the lines reviewed chart ([#492](https://github.com/nitpick-oss/nitpick/issues/492)) ([a04c382](https://github.com/nitpick-oss/nitpick/commit/a04c3823b50ad563629886fdb429677a7b0e67c9))
+
 ## [3.5.1](https://github.com/nitpick-oss/nitpick/compare/v3.5.0...v3.5.1) (2026-12-07)
 
 
