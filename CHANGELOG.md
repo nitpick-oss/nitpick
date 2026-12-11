@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.6.1](https://github.com/nitpick-oss/nitpick/compare/v3.6.0...v3.6.1) (2026-12-11)
+
+
+### Documentation
+
+* **server:** say the gateway has a Providers page ([#502](https://github.com/nitpick-oss/nitpick/issues/502)) ([f30e82c](https://github.com/nitpick-oss/nitpick/commit/f30e82cd2123d26182dc40d551175aa390593f0b))
+
 ## [3.6.0](https://github.com/nitpick-oss/nitpick/compare/v3.5.1...v3.6.0) (2026-12-09)
 
 
