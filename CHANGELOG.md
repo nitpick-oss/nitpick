@@ -1,5 +1,17 @@
 # Changelog
 
+## [3.7.0](https://github.com/nitpick-oss/nitpick/compare/v3.6.0...v3.7.0) (2026-12-12)
+
+
+### Features
+
+* **gateway:** pick a model from what the provider offers ([#504](https://github.com/nitpick-oss/nitpick/issues/504)) ([9c0777d](https://github.com/nitpick-oss/nitpick/commit/9c0777da256e8b93fcd18cbcb2ef5b8be827e20c))
+
+
+### Documentation
+
+* **server:** say the gateway has a Providers page ([#502](https://github.com/nitpick-oss/nitpick/issues/502)) ([f30e82c](https://github.com/nitpick-oss/nitpick/commit/f30e82cd2123d26182dc40d551175aa390593f0b))
+
 ## [3.6.0](https://github.com/nitpick-oss/nitpick/compare/v3.5.1...v3.6.0) (2026-12-09)
 
 
