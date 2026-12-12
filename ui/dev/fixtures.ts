@@ -304,7 +304,15 @@ export function gatewayListing(kind: string, added: Set<string>): ModelListing {
     ],
     ollama: [entry('llama3.1', null, 'none'), entry('qwen2.5-coder', null, 'none')],
   }
+  const order = (list: ListedModel[]) => list.sort((a, b) => Number(a.added) - Number(b.added) || a.id.localeCompare(b.id))
   const live = models[kind]
-  if (live) return { source: 'live', models: live.sort((a, b) => Number(a.added) - Number(b.added) || a.id.localeCompare(b.id)) }
-  return { source: 'catalog', note: 'the provider could not be reached, so this is the bundled list', models: [] }
+  if (live) return { source: 'live', models: order(live) }
+  // What the SDK's price catalog holds for a kind, as the server falls back to it when the provider cannot be asked. A custom kind has none.
+  const bundled: Record<string, ListedModel[]> = {
+    groq: [entry('llama-3.3-70b-versatile', card(0.59, 0.79), 'catalog'), entry('llama-3.1-8b-instant', card(0.05, 0.08), 'catalog')],
+    deepseek: [entry('deepseek-chat', card(0.27, 1.1), 'catalog'), entry('deepseek-reasoner', card(0.55, 2.19), 'catalog')],
+    mistral: [entry('mistral-large-latest', card(2, 6), 'catalog'), entry('codestral-latest', card(0.3, 0.9), 'catalog')],
+  }
+  const note = 'the provider could not be reached, so this is the bundled list'
+  return { source: 'catalog', note, models: order(bundled[kind] ?? []) }
 }

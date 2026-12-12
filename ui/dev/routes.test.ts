@@ -818,7 +818,18 @@ describe('the mock lists a provider\'s models as the server does', () => {
     expect(by['deepseek/deepseek-v4.1-flash']).toMatchObject({ price: null, price_source: 'none' })
   })
 
-  it('gives the bundled kind an empty list with a reason, and an unknown provider a 404', () => {
+  it('gives a catalog kind its bundled models, as the server does, with the reason and the catalog price', () => {
+    const mock = createMock(NOW)
+    const made = ask(mock, 'POST', '/v1/gateway/admin/providers', { name: 'fast', kind: 'groq', base_url: 'https://api.groq.com/openai/v1', api_key: 'gsk-0123456789ab' })
+    const l = ask(mock, 'GET', `/v1/gateway/admin/providers/${(made.body as { id: number }).id}/models`).body as Listing
+    expect(made.status).toBe(201)
+    expect(l.source).toBe('catalog')
+    expect(l.note).toMatch(/bundled list/)
+    expect(l.models.length).toBeGreaterThan(0)
+    expect(l.models.every((m) => m.price_source === 'catalog' && m.price !== null)).toBe(true)
+  })
+
+  it('gives a custom kind an empty list with a reason, and an unknown provider a 404', () => {
     const mock = createMock(NOW)
     const made = ask(mock, 'POST', '/v1/gateway/admin/providers', { name: 'mine', kind: 'custom', base_url: 'https://llm.example.com/v1', api_key: 'sk-0123456789ab' })
     expect(made.status).toBe(201)

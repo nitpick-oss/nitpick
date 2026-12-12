@@ -333,7 +333,7 @@ describe('picking a model from what the provider offers', () => {
   const open = async (listing: ModelListing | 'fails') => {
     const net = stubFetch({
       'GET /v1/gateway/admin/models': () => json({ catalog_version: 'v1', models: [] }),
-      'GET /v1/gateway/admin/providers': () => json({ providers: [provider()] }),
+      'GET /v1/gateway/admin/providers': () => json({ providers: [provider(), provider({ id: 2, name: 'other' })] }),
       'GET /v1/gateway/admin/providers/1/models': () => (listing === 'fails' ? json({ error: 'the gateway could not do that' }, 500) : json(listing)),
       'POST /v1/gateway/admin/models': () => json(model({ id: 9 }), 201),
     })
@@ -341,6 +341,8 @@ describe('picking a model from what the provider offers', () => {
     render(<Models />)
     await screen.findByText('No models yet')
     await user.click(screen.getByRole('button', { name: /Add a model/ }))
+    await user.click(screen.getByRole('combobox', { name: 'Provider' }))
+    await user.click(await screen.findByRole('option', { name: 'openai' }))
     return { net, user }
   }
   const posted = (net: ReturnType<typeof stubFetch>) => net.of('POST', '/v1/gateway/admin/models')[0]?.body
@@ -394,6 +396,46 @@ describe('picking a model from what the provider offers', () => {
     await user.click(screen.getByRole('button', { name: 'Add the model' }))
     await waitFor(() => expect(net.of('POST', '/v1/gateway/admin/models')).toHaveLength(1))
     expect(posted(net)).toEqual({ provider_id: 1, upstream_model: 'gpt-4o' })
+  })
+
+  it('takes a price the provider reported back out when another provider is chosen, since it was for a model of the first', async () => {
+    const { net, user } = await open(live)
+    await user.click(await screen.findByRole('button', { name: /anthropic\/claude-sonnet-4/ }))
+    expect(screen.getByLabelText('Input')).toHaveValue('3')
+    await user.click(screen.getByRole('combobox', { name: 'Provider' }))
+    await user.click(await screen.findByRole('option', { name: 'other' }))
+    expect(screen.getByLabelText('Input')).toHaveValue('')
+    expect(screen.getByLabelText('Output')).toHaveValue('')
+    await user.click(screen.getByRole('button', { name: 'Add the model' }))
+    await waitFor(() => expect(net.of('POST', '/v1/gateway/admin/models')).toHaveLength(1))
+    expect(posted(net)).toEqual({ provider_id: 2, upstream_model: 'anthropic/claude-sonnet-4' })
+  })
+
+  it('keeps a price the administrator typed when the provider is changed', async () => {
+    const { net, user } = await open(live)
+    await user.type(screen.getByLabelText('Input'), '7')
+    await user.type(screen.getByLabelText('Output'), '21')
+    await user.click(screen.getByRole('combobox', { name: 'Provider' }))
+    await user.click(await screen.findByRole('option', { name: 'other' }))
+    expect(screen.getByLabelText('Input')).toHaveValue('7')
+    await user.type(screen.getByLabelText("The provider's name for it"), 'x')
+    await user.click(screen.getByRole('button', { name: 'Add the model' }))
+    await waitFor(() => expect(net.of('POST', '/v1/gateway/admin/models')).toHaveLength(1))
+    expect(posted(net)).toMatchObject({ provider_id: 2, price: { input: 7, output: 21 } })
+  })
+
+  it('keeps a price the administrator changed after a pick when the provider is changed', async () => {
+    const { net, user } = await open(live)
+    await user.click(await screen.findByRole('button', { name: /anthropic\/claude-sonnet-4/ }))
+    const input = screen.getByLabelText('Input')
+    await user.clear(input)
+    await user.type(input, '4')
+    await user.click(screen.getByRole('combobox', { name: 'Provider' }))
+    await user.click(await screen.findByRole('option', { name: 'other' }))
+    expect(screen.getByLabelText('Input')).toHaveValue('4')
+    await user.click(screen.getByRole('button', { name: 'Add the model' }))
+    await waitFor(() => expect(net.of('POST', '/v1/gateway/admin/models')).toHaveLength(1))
+    expect(posted(net)).toMatchObject({ provider_id: 2, price: { input: 4 } })
   })
 
   it('narrows the list as the name is typed, and a name that is not on it is still used as typed', async () => {

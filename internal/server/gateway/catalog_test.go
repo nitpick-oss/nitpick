@@ -19,23 +19,23 @@ func modelsAnswer(body string) func(http.ResponseWriter, *http.Request, []byte) 
 	}
 }
 
-func listOf(t testing.TB, s *site, providerID uint) (int, Listing, string) {
-	t.Helper()
+func listOf(tb testing.TB, s *site, providerID uint) (int, Listing, string) {
+	tb.Helper()
 	code, out := s.admin().send("GET", fmt.Sprintf("%s/providers/%d/models", base, providerID), nil)
 	var l Listing
 	if code == http.StatusOK {
 		if err := json.Unmarshal([]byte(out), &l); err != nil {
-			t.Fatalf("the list is not JSON: %v\n%s", err, out)
+			tb.Fatalf("the list is not JSON: %v\n%s", err, out)
 		}
 	}
 	return code, l, out
 }
 
-func privateProvider(t testing.TB, s *site, name string, kind Kind, url string) Provider {
-	t.Helper()
+func privateProvider(tb testing.TB, s *site, name string, kind Kind, url string) Provider {
+	tb.Helper()
 	p, err := s.rig.store.CreateProvider(bg, NewProvider{Name: name, Kind: kind, BaseURL: url, APIKey: liveKey, AllowPrivate: true}, "root")
 	if err != nil {
-		t.Fatal(err)
+		tb.Fatal(err)
 	}
 	return p
 }
