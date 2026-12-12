@@ -2,7 +2,8 @@ BINARY := nitpick
 PKG    := ./cmd/nitpick
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 
-LDFLAGS := -s -w -X main.version=$(VERSION)
+COMMIT  ?= $(shell git rev-parse HEAD 2>/dev/null || echo unknown)
+LDFLAGS := -s -w -X main.version=$(VERSION) -X github.com/nitpick-oss/nitpick/internal/buildinfo.Version=$(VERSION) -X github.com/nitpick-oss/nitpick/internal/buildinfo.Commit=$(COMMIT)
 
 .PHONY: all
 all: check build

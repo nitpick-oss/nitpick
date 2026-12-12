@@ -1,4 +1,4 @@
-import { CpuIcon, DatabaseIcon, FlameIcon, GaugeIcon, InboxIcon, PlugZapIcon, ReceiptTextIcon, KeyRoundIcon, ScrollTextIcon, SlidersHorizontalIcon, ShieldCheckIcon, FolderGitIcon, LightbulbIcon, GitPullRequestArrowIcon, LayoutDashboardIcon, ListChecksIcon } from 'lucide-react'
+import { CpuIcon, DatabaseIcon, FlameIcon, GaugeIcon, InboxIcon, PlugZapIcon, ReceiptTextIcon, KeyRoundIcon, ScrollTextIcon, SlidersHorizontalIcon, ServerIcon, ShieldCheckIcon, FolderGitIcon, LightbulbIcon, GitPullRequestArrowIcon, LayoutDashboardIcon, ListChecksIcon } from 'lucide-react'
 import mark from '@/assets/mark.svg'
 import { matchPath, NavLink, useLocation } from 'react-router'
 import {
@@ -40,6 +40,7 @@ const admin: Item[] = [
   { to: '/admin/tokens', label: 'Tokens', icon: KeyRoundIcon },
   { to: '/admin/audit', label: 'Audit log', icon: ScrollTextIcon },
   { to: '/admin/settings', label: 'Settings', icon: SlidersHorizontalIcon },
+  { to: '/admin/system', label: 'System', icon: ServerIcon },
 ]
 
 // The period and repository the reader chose follow them from page to page.

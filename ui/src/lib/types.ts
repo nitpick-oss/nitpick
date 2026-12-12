@@ -248,6 +248,22 @@ export type SettingRow = {
   updated_by?: string
 }
 
+/** What the server says about itself on the System page. It holds no secret and no connection string. */
+export type SystemInfo = {
+  version: string
+  commit: string
+  go_version: string
+  platform: string
+  /** False when the build was not given a version, so "dev" is told apart from a release. */
+  stamped: boolean
+  components: string[]
+  providers: string[]
+  database: string
+  started: string
+  uptime_seconds: number
+  limits: Record<string, string>
+}
+
 /** A provisioned machine credential as the server lists it. It never carries the secret. */
 export type MachineToken = {
   id: number

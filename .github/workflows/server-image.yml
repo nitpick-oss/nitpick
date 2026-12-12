@@ -70,6 +70,9 @@ jobs:
           file: deploy/docker/Dockerfile
           push: true
           provenance: true
+          build-args: |
+            VERSION=${{ steps.version.outputs.value }}
+            COMMIT=${{ github.sha }}
           tags: |
             ${{ steps.image.outputs.name }}:${{ steps.version.outputs.value }}
             ${{ steps.image.outputs.name }}:latest

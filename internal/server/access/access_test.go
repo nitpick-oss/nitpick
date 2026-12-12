@@ -171,6 +171,12 @@ func newSite(t *testing.T) *site {
 // newSiteWith is newSite whose admin component lists the given settings, or none.
 func newSiteWith(t *testing.T, resolved *settings.Resolved) *site {
 	t.Helper()
+	return newSiteFull(t, resolved, nil)
+}
+
+// newSiteFull is newSiteWith that can also give the admin component the system details.
+func newSiteFull(t *testing.T, resolved *settings.Resolved, system *System) *site {
+	t.Helper()
 	db := databasetest.One(t, models())
 	store := NewStore(db)
 	roles, err := server.NewRoleMap([]server.RoleRule{{Roles: []server.Role{RoleAdmin}, Provider: "fake", Group: "root"}})
@@ -181,6 +187,9 @@ func newSiteWith(t *testing.T, resolved *settings.Resolved) *site {
 	comp := NewComponent(store, []server.Role{RoleAdmin, "read", "write"}, []string{"fake"}, roles)
 	if resolved != nil {
 		comp.WithSettings(*resolved)
+	}
+	if system != nil {
+		comp.WithSystem(*system)
 	}
 	srv, err := server.New(server.Config{
 		DB: db, Components: []server.Component{comp}, Providers: []server.Provider{fakeProvider{}}, Roles: roles,

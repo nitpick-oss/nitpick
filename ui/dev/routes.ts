@@ -348,6 +348,14 @@ export function createMock(now = Date.now()) {
       if (p === '/v1/admin/bindings') return ok({ bindings })
       if (p === '/v1/admin/tokens') return ok({ tokens })
       if (p === '/v1/admin/settings') return ok({ settings: f.settings, unknown_stored: [] })
+      if (p === '/v1/admin/system') {
+        return ok({
+          version: '3.7.0', commit: '9de9f72c1a4b8e7d6f5a4b3c2d1e0f9a8b7c6d5e', go_version: 'go1.27.0', platform: 'linux/amd64', stamped: true,
+          components: ['access', 'device', 'gateway', 'insights', 'notary'], providers: ['github'], database: 'postgres',
+          started: new Date(now - 3 * 3600_000).toISOString(), uptime_seconds: 3 * 3600,
+          limits: { read_header: '10s', read: '2m0s', write: '2m0s', idle: '1m0s' },
+        })
+      }
       if (p === '/v1/admin/options') return ok(adminOptions satisfies AdminOptions)
       if (p === '/v1/admin/effective') {
         const effective: Effective = { provider: q.get('provider') ?? '', subject: q.get('subject') ?? '', groups: q.getAll('group'), roles: ['insights'] }

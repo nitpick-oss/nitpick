@@ -26,7 +26,11 @@ COPY . .
 COPY --from=ui /src/ui/dist ui/dist
 RUN go run ./internal/server/uibuild
 # A static binary, so the final image needs no libc.
-RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /out/nitpick-server ./cmd/nitpick-server
+ARG VERSION=dev
+ARG COMMIT=unknown
+RUN CGO_ENABLED=0 go build -trimpath \
+      -ldflags "-s -w -X github.com/nitpick-oss/nitpick/internal/buildinfo.Version=${VERSION} -X github.com/nitpick-oss/nitpick/internal/buildinfo.Commit=${COMMIT}" \
+      -o /out/nitpick-server ./cmd/nitpick-server
 
 # distroless/static carries CA certificates, which the server needs to fetch an
 # OIDC issuer's keys over HTTPS, and no shell, which a record server does not.

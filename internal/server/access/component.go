@@ -30,6 +30,7 @@ type Component struct {
 	providers []string
 	roles     *server.RoleMap
 	resolved  *settings.Resolved
+	system    *System
 }
 
 // NewComponent returns the component. known is every role a component declares and
@@ -65,6 +66,7 @@ func (c *Component) Routes() []server.Route {
 		{Pattern: "GET /v1/admin/effective", Need: RoleAdmin, Handler: h(c.effective)},
 		{Pattern: "GET /v1/admin/options", Need: RoleAdmin, Handler: h(c.options)},
 		{Pattern: "GET /v1/admin/settings", Need: RoleAdmin, Handler: h(c.settingsList)},
+		{Pattern: "GET /v1/admin/system", Need: RoleAdmin, Handler: h(c.systemShow)},
 		{Pattern: "GET /v1/admin/tokens", Need: RoleAdmin, Handler: h(c.tokenList)},
 		{Pattern: "POST /v1/admin/tokens", Need: RoleAdmin, Handler: h(c.tokenCreate)},
 		{Pattern: "DELETE /v1/admin/tokens/{id}", Need: RoleAdmin, Handler: h(c.tokenRevoke)},

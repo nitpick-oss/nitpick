@@ -473,7 +473,10 @@ func assemble(ctx context.Context, o *options, log *slog.Logger) (server.Config,
 		for _, p := range providers {
 			ids = append(ids, p.ID())
 		}
-		components = append(components, access.NewComponent(acc, known, ids, roles).WithSettings(resolved))
+		components = append(components, access.NewComponent(acc, known, ids, roles).WithSettings(resolved).WithSystem(access.System{
+			Components: cfg.components(), Providers: ids, Database: string(db.Dialect), Started: time.Now(),
+			Limits: connectionLimits(defaultLimits),
+		}))
 	}
 	return server.Config{
 		ForgeURL:   o.forgeURL,
@@ -572,6 +575,14 @@ type connLimits struct {
 	write time.Duration
 	// idle is how long a kept-alive connection may wait for its next request.
 	idle time.Duration
+}
+
+// connectionLimits names the limits a server enforces on a connection, as the System page shows them,
+// so a timeout set in front of the server can be set above them on purpose.
+func connectionLimits(l connLimits) map[string]string {
+	return map[string]string{
+		"read_header": l.header.String(), "read": l.read.String(), "write": l.write.String(), "idle": l.idle.String(),
+	}
 }
 
 var defaultLimits = connLimits{header: 10 * time.Second, read: 2 * time.Minute, write: 2 * time.Minute, idle: 60 * time.Second}

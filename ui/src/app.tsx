@@ -14,6 +14,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 const AdminAccess = lazy(() => import('@/pages/admin/access'))
 const AdminAudit = lazy(() => import('@/pages/admin/audit'))
 const AdminSettings = lazy(() => import('@/pages/admin/settings'))
+const AdminSystem = lazy(() => import('@/pages/admin/system'))
 const AdminTokens = lazy(() => import('@/pages/admin/tokens'))
 const Device = lazy(() => import('@/pages/device'))
 const GatewayBudgets = lazy(() => import('@/pages/gateway/budgets'))
@@ -90,6 +91,7 @@ export function App() {
                     <Route path="admin/tokens" element={<AdminTokens />} />
                     <Route path="admin/audit" element={<AdminAudit />} />
                     <Route path="admin/settings" element={<AdminSettings />} />
+                    <Route path="admin/system" element={<AdminSystem />} />
                   </>
                 )}
                 {gateway && (

@@ -108,6 +108,7 @@ CSRF token, as any change from the web app does.
 | `DELETE /v1/admin/tokens/{id}` | Revokes one. |
 | `GET /v1/admin/audit` | Reads the audit trail. See below. |
 | `GET /v1/admin/settings` | Lists every setting the server is running with: its value, and whether the file, the database or the default set it. A secret reference is listed as set and its value is not sent, so the page cannot show where the secret lives. It answers 404 with `{"error": ...}` on a server started without settings, and the page says so. Read only: change a setting in the configuration file. |
+| `GET /v1/admin/system` | Says what this server is: its version, the commit it was built from, the Go version and platform, how long it has been running, the database engine, the components it hosts, the sign-in providers, and the connection limits it enforces. It holds no secret and no connection string. A build that was not given a version reports `"stamped": false` and the page warns, so a development server is not mistaken for a release. It answers 404 with `{"error": ...}` on a server started without system details. Compare it with the release you meant to deploy; the System page shows the same facts and can copy a one-line summary. |
 
 The roles of one request are written one at a time. If the request fails part way, the
 roles already written stay. Send the same request again to complete the set: a binding
