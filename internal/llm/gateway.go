@@ -228,6 +228,11 @@ func (s streamed) GenerateContent(ctx context.Context, msgs []llms.Message, opts
 		}
 	}
 	if !done {
+		// A caller that gave up closes the stream the same way a dropped connection does. It is told it
+		// cancelled, so an interrupt is handled as one and not retried as a fault.
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		return nil, fmt.Errorf("the gateway's stream ended before it finished: %w", llms.ErrIncompleteResponse)
 	}
 	resp.Content = content.String()

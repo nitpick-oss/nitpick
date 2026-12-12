@@ -30,8 +30,10 @@ const (
 	// the model's record names one. It is never sent upstream. A longer answer settles above its
 	// reservation, and the next request counts the difference.
 	DefaultOutputCeiling = 32768
-	callTimeout          = 10 * time.Minute
 )
+
+// callTimeout is how long one call to a provider may take. It is a variable so a test can shorten it.
+var callTimeout = 10 * time.Minute
 
 // SourceReported marks a cost the provider itself reported, as opposed to one worked out from a card.
 const SourceReported = "reported"

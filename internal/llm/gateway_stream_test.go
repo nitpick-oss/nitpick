@@ -128,3 +128,18 @@ func TestARoutedCallIsSentAsAStreamAndComesBackAsOneAnswerWithTheCostTheGatewayC
 		t.Errorf("usage = %+v, want the cost the gateway put on the last chunk", resp.Usage)
 	}
 }
+
+func TestACallerWhoCancelsDuringAStreamIsToldItCancelledAndNotThatTheStreamWasShort(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	s := scriptedStream{tb: t}
+	s.chunks = nil
+	// The provider's pump closes the channel without a final chunk when the caller's context ends.
+	cancel()
+	_, err := streamed{s}.GenerateContent(ctx, []llms.Message{{Role: llms.RoleUser, Content: "x"}})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want the cancellation", err)
+	}
+	if errors.Is(err, llms.ErrIncompleteResponse) {
+		t.Errorf("a cancelled call was reported as a short stream: %v", err)
+	}
+}

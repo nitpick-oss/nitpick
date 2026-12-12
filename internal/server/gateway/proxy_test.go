@@ -1528,3 +1528,35 @@ func TestAKeepAliveReachesTheCallerWhileTheProviderIsStillQuiet(t *testing.T) {
 		}
 	})
 }
+
+func TestAStreamCutByTheCallTimeoutIsReportedAsBrokenAndNotTakenForAFinishedOne(t *testing.T) {
+	old := callTimeout
+	callTimeout = 400 * time.Millisecond
+	t.Cleanup(func() { callTimeout = old })
+	withKeepAlive(t, time.Hour)
+	stuck := func(tb testing.TB) *upstream {
+		tb.Helper()
+		return newUpstream(tb, func(w http.ResponseWriter, r *http.Request, _ []byte) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"he\"}}]}\n\n")
+			w.(http.Flusher).Flush()
+			select {
+			case <-r.Context().Done():
+			case <-time.After(10 * time.Second):
+			}
+		})
+	}
+	eachGateway(t, stuck, cheap, func(t *databasetest.Sub, g *gwSite) {
+		code, body, _ := g.post("/v1/gateway/chat/completions", g.secret, chatBody("x", map[string]any{"stream": true, "max_tokens": 100}))
+		if code != 200 {
+			t.Fatalf("stream = %d %s", code, body)
+		}
+		if !strings.Contains(body, "provider_stream_error") {
+			t.Errorf("a stream cut by the call timeout ended as a clean one, with no error in it: %q", body)
+		}
+		rep, _ := g.rig.store.UsageReport(bg, time.Now().Add(-time.Hour), time.Now().Add(time.Hour), "")
+		if rep.Calls != 1 || rep.Estimated != 1 {
+			t.Errorf("ledger = %+v, want one estimated call", rep)
+		}
+	})
+}

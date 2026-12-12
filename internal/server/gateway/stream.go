@@ -75,6 +75,12 @@ func (c *Component) streamCall(w http.ResponseWriter, r *http.Request, cl *call,
 	// slow client and the caller can be sent a comment while it waits.
 	lines := make(chan []byte)
 	scanned := make(chan error, 1)
+	// stop ends the reader when the loop below has left, whatever the reason. The reader does not stop
+	// on the request's context: a call that timed out would then end with nothing in `scanned`, and the
+	// loop would take the cut for a clean end. Its read fails on a timed-out request, and that error
+	// is what is reported.
+	stop := make(chan struct{})
+	defer close(stop)
 	go func() {
 		defer close(lines)
 		sc := bufio.NewScanner(resp.Body)
@@ -82,7 +88,7 @@ func (c *Component) streamCall(w http.ResponseWriter, r *http.Request, cl *call,
 		for sc.Scan() {
 			select {
 			case lines <- append([]byte(nil), sc.Bytes()...):
-			case <-ctx.Done():
+			case <-stop:
 				return
 			}
 		}
