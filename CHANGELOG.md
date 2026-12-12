@@ -1,5 +1,17 @@
 # Changelog
 
+## [3.8.0](https://github.com/nitpick-oss/nitpick/compare/v3.7.0...v3.8.0) (2026-12-12)
+
+
+### Features
+
+* **server:** say which build is running on a System page ([#505](https://github.com/nitpick-oss/nitpick/issues/505)) ([f61e2be](https://github.com/nitpick-oss/nitpick/commit/f61e2be730a1f4dd8434f33ddb4bc2ed81e8d7e4))
+
+
+### Fixes
+
+* **gateway:** keep a long model call alive through a proxy ([#506](https://github.com/nitpick-oss/nitpick/issues/506)) ([3785404](https://github.com/nitpick-oss/nitpick/commit/3785404ef030a4583c9bab1bdf95d189b0029fbe))
+
 ## [3.7.0](https://github.com/nitpick-oss/nitpick/compare/v3.6.0...v3.7.0) (2026-12-12)
 
 
