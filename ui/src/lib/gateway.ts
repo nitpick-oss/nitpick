@@ -1,4 +1,4 @@
-import type { BudgetScope, BudgetWindow, GatewayModel, PriceCard } from './types'
+import type { BudgetScope, BudgetWindow, GatewayModel, ListedModel, PriceCard } from './types'
 
 export const WINDOWS: BudgetWindow[] = ['hour', 'day', 'week', 'month']
 
@@ -144,4 +144,24 @@ export function scopeLabel(scope: BudgetScope, subject: string): string {
   if (scope === 'server') return 'Whole server'
   if (scope === 'default') return 'Everyone without their own'
   return subject
+}
+
+/** The most models the picker draws at once. A provider may list hundreds, and a list that long is searched and not scrolled. */
+export const PICK_LIMIT = 50
+
+/**
+ * The models whose id or name holds every word of the search, in the order the server gave them. Words
+ * are matched anywhere and without regard to case, so "sonnet 4" finds "anthropic/claude-sonnet-4". It
+ * returns at most PICK_LIMIT and says how many matched, so the page can say there are more.
+ */
+export function pickModels(models: ListedModel[], search: string): { shown: ListedModel[]; matched: number } {
+  const words = search.toLowerCase().split(/\s+/).filter(Boolean)
+  const all = words.length === 0 ? models : models.filter((m) => words.every((w) => `${m.id} ${m.name ?? ''}`.toLowerCase().includes(w)))
+  return { shown: all.slice(0, PICK_LIMIT), matched: all.length }
+}
+
+/** Where a listed model's price comes from, in the words the picker shows. */
+export function listedPriceLabel(m: Pick<ListedModel, 'price' | 'price_source'>): string {
+  if (!m.price) return 'No price: set one'
+  return m.price_source === 'catalog' ? `${rate(m.price.input)} in, ${rate(m.price.output)} out` : `${rate(m.price.input)} in, ${rate(m.price.output)} out, as the provider says`
 }

@@ -327,6 +327,20 @@ export type GatewayModel = {
   updated_at: string
 }
 
+/** A model a provider offers. A suggestion for the form to fill from: adding it is checked as if it were typed. */
+export type ListedModel = {
+  id: string
+  name?: string
+  context_length?: number
+  /** What the catalog charges, or what the provider says it charges, or null when neither is known. */
+  price: PriceCard | null
+  price_source: 'catalog' | 'provider' | 'none'
+  added: boolean
+}
+
+/** A provider's models, and whether they came from the provider ("live") or from the bundled prices ("catalog"). */
+export type ModelListing = { source: 'live' | 'catalog'; note?: string; models: ListedModel[] }
+
 export type BudgetWindow = 'hour' | 'day' | 'week' | 'month'
 export type BudgetScope = 'server' | 'person' | 'default'
 

@@ -785,3 +785,46 @@ describe('the gateway routes of the mock', () => {
     expect((put(3, '').body as { key_set: boolean }).key_set).toBe(false)
   })
 })
+
+describe('the mock lists a provider\'s models as the server does', () => {
+  const ask = (mock: ReturnType<typeof createMock>, method: string, path: string, body?: unknown) => {
+    const reply = mock.answer(method, new URL(path, 'http://mock'), body)
+    if (!reply) throw new Error(`the mock does not answer ${method} ${path}`)
+    return reply
+  }
+  type Listing = { source: string; note?: string; models: { id: string; added: boolean; price: unknown; price_source: string }[] }
+
+  it('answers a live list, with the models the provider already serves marked added and sorted last', () => {
+    const l = ask(createMock(NOW), 'GET', '/v1/gateway/admin/providers/1/models').body as Listing
+    expect(l.source).toBe('live')
+    const added = l.models.filter((m) => m.added).map((m) => m.id)
+    expect(added).toEqual(expect.arrayContaining(['gpt-4o', 'gpt-4o-mini']))
+    expect(l.models.slice(-added.length).every((m) => m.added)).toBe(true)
+    expect(l.models.slice(0, l.models.length - added.length).every((m) => !m.added)).toBe(true)
+  })
+
+  it('marks a model added once it is added, and not before', () => {
+    const mock = createMock(NOW)
+    const had = (ask(mock, 'GET', '/v1/gateway/admin/providers/1/models').body as Listing).models.find((m) => m.id === 'o3')
+    expect(had?.added).toBe(false)
+    expect(ask(mock, 'POST', '/v1/gateway/admin/models', { provider_id: 1, upstream_model: 'o3' }).status).toBe(201)
+    expect((ask(mock, 'GET', '/v1/gateway/admin/providers/1/models').body as Listing).models.find((m) => m.id === 'o3')?.added).toBe(true)
+  })
+
+  it('tells the price of a model a provider reports from one the catalog has and from one nobody has', () => {
+    const l = ask(createMock(NOW), 'GET', '/v1/gateway/admin/providers/2/models').body as Listing
+    const by = Object.fromEntries(l.models.map((m) => [m.id, m]))
+    expect(by['anthropic/claude-sonnet-4'].price_source).toBe('provider')
+    expect(by['deepseek/deepseek-v4.1-flash']).toMatchObject({ price: null, price_source: 'none' })
+  })
+
+  it('gives the bundled kind an empty list with a reason, and an unknown provider a 404', () => {
+    const mock = createMock(NOW)
+    const made = ask(mock, 'POST', '/v1/gateway/admin/providers', { name: 'mine', kind: 'custom', base_url: 'https://llm.example.com/v1', api_key: 'sk-0123456789ab' })
+    expect(made.status).toBe(201)
+    const l = ask(mock, 'GET', `/v1/gateway/admin/providers/${(made.body as { id: number }).id}/models`).body as Listing
+    expect(l).toMatchObject({ source: 'catalog', models: [] })
+    expect(l.note).toMatch(/bundled list/)
+    expect(ask(mock, 'GET', '/v1/gateway/admin/providers/99/models')).toMatchObject({ status: 404, body: { error: 'there is no such provider' } })
+  })
+})

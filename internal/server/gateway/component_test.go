@@ -175,6 +175,7 @@ func TestEveryAdminRouteRefusesAnonymousAndNonAdminCallersAndChangesNothing(t *t
 		routes := []struct{ method, path string }{
 			{"GET", base + "/options"}, {"GET", base + "/providers"}, {"POST", base + "/providers"},
 			{"PUT", fmt.Sprintf("%s/providers/%d", base, seed.ID)}, {"DELETE", fmt.Sprintf("%s/providers/%d", base, seed.ID)},
+			{"GET", fmt.Sprintf("%s/providers/%d/models", base, seed.ID)},
 			{"GET", base + "/models"}, {"POST", base + "/models"},
 			{"PUT", fmt.Sprintf("%s/models/%d", base, m.ID)}, {"DELETE", fmt.Sprintf("%s/models/%d", base, m.ID)},
 		}

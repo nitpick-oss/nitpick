@@ -57,6 +57,7 @@ func (c *Component) Routes() []server.Route {
 		{Pattern: "POST /v1/gateway/admin/providers", Need: admin, Handler: h(c.createProvider)},
 		{Pattern: "PUT /v1/gateway/admin/providers/{id}", Need: admin, Handler: h(c.updateProvider)},
 		{Pattern: "DELETE /v1/gateway/admin/providers/{id}", Need: admin, Handler: h(c.deleteProvider)},
+		{Pattern: "GET /v1/gateway/admin/providers/{id}/models", Need: admin, Handler: h(c.listProviderModels)},
 		{Pattern: "GET /v1/gateway/admin/models", Need: admin, Handler: h(c.models)},
 		{Pattern: "POST /v1/gateway/admin/models", Need: admin, Handler: h(c.createModel)},
 		{Pattern: "PUT /v1/gateway/admin/models/{id}", Need: admin, Handler: h(c.updateModel)},
@@ -214,6 +215,23 @@ func (c *Component) deleteProvider(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// listProviderModels lists what a provider offers, for the page that adds a model to pick from. It makes a
+// call to the provider with the provider's key, which is why it is for an administrator, and it is not
+// audited: it changes nothing.
+func (c *Component) listProviderModels(w http.ResponseWriter, r *http.Request) {
+	pid, ok := id(r)
+	if !ok {
+		fail(w, http.StatusNotFound, "there is no such provider")
+		return
+	}
+	l, err := c.store.ListModels(r.Context(), pid)
+	if err != nil {
+		c.refuse(w, r, "gateway.provider.models", "provider", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, l)
 }
 
 func (c *Component) models(w http.ResponseWriter, r *http.Request) {

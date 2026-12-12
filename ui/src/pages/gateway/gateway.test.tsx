@@ -2,7 +2,7 @@ import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { json, stubFetch } from '@/test/fetch'
-import type { GatewayBudget, GatewayModel, GatewayOptions, GatewayProvider, GatewayRaise, GatewayRequest, GatewayUsage } from '@/lib/types'
+import type { GatewayBudget, GatewayModel, GatewayOptions, GatewayProvider, GatewayRaise, GatewayRequest, GatewayUsage, ListedModel, ModelListing } from '@/lib/types'
 import Budgets from './budgets'
 import Models from './models'
 import Providers from './providers'
@@ -315,6 +315,167 @@ describe('the models page', () => {
     expect(net.of('DELETE', '/v1/gateway')).toHaveLength(0)
     await user.click(screen.getByRole('button', { name: 'Remove' }))
     await waitFor(() => expect(net.of('DELETE', '/v1/gateway/admin/models/1')).toHaveLength(1))
+  })
+})
+
+describe('picking a model from what the provider offers', () => {
+  const listed = (id: string, over: Partial<ListedModel> = {}): ListedModel => ({ id, price: null, price_source: 'none', added: false, ...over })
+  const reported = { input: 3, output: 15, cache_read: 0, cache_write: 0 }
+  const live: ModelListing = {
+    source: 'live',
+    models: [
+      listed('gpt-4o', { price: card, price_source: 'catalog' }),
+      listed('anthropic/claude-sonnet-4', { name: 'Anthropic: Claude Sonnet 4', context_length: 200000, price: reported, price_source: 'provider' }),
+      listed('mystery-model'),
+      listed('gpt-4o-mini', { added: true, price: card, price_source: 'catalog' }),
+    ],
+  }
+  const open = async (listing: ModelListing | 'fails') => {
+    const net = stubFetch({
+      'GET /v1/gateway/admin/models': () => json({ catalog_version: 'v1', models: [] }),
+      'GET /v1/gateway/admin/providers': () => json({ providers: [provider()] }),
+      'GET /v1/gateway/admin/providers/1/models': () => (listing === 'fails' ? json({ error: 'the gateway could not do that' }, 500) : json(listing)),
+      'POST /v1/gateway/admin/models': () => json(model({ id: 9 }), 201),
+    })
+    const user = userEvent.setup()
+    render(<Models />)
+    await screen.findByText('No models yet')
+    await user.click(screen.getByRole('button', { name: /Add a model/ }))
+    return { net, user }
+  }
+  const posted = (net: ReturnType<typeof stubFetch>) => net.of('POST', '/v1/gateway/admin/models')[0]?.body
+  /** The entry for exactly this id, since "gpt-4o" is also the start of "gpt-4o-mini". */
+  const entry = async (id: string) => {
+    const list = await screen.findByRole('list', { name: 'Models the provider offers' })
+    const hit = within(list).getAllByRole('button').find((b) => b.querySelector('span > span')?.textContent === id)
+    if (!hit) throw new Error(`the list has no entry for ${id}`)
+    return hit
+  }
+
+  it('lists what the provider offers, says the list is live, and shows each price and the ones already added', async () => {
+    await open(live)
+    const list = await screen.findByRole('list', { name: 'Models the provider offers' })
+    expect(await screen.findByText('The provider lists 4 models.')).toBeInTheDocument()
+    expect(within(list).getAllByRole('button')).toHaveLength(4)
+    expect(within(list).getByText('$2.5 in, $10 out')).toBeInTheDocument()
+    expect(within(list).getByText('$3 in, $15 out, as the provider says')).toBeInTheDocument()
+    expect(within(list).getByText('Anthropic: Claude Sonnet 4, 200,000 tokens of context')).toBeInTheDocument()
+    expect(within(list).getByText('No price')).toBeInTheDocument()
+    expect(within(list).getByRole('button', { name: /gpt-4o-mini/ })).toBeDisabled()
+    expect(within(list).getByText('Added')).toBeInTheDocument()
+  })
+
+  it('fills the name from the model chosen and sends it with no price when the catalog has one', async () => {
+    const { net, user } = await open(live)
+    await user.click(await entry('gpt-4o'))
+    expect(screen.getByLabelText("The provider's name for it")).toHaveValue('gpt-4o')
+    expect(screen.getByLabelText('Input')).toHaveValue('')
+    await user.click(screen.getByRole('button', { name: 'Add the model' }))
+    await waitFor(() => expect(net.of('POST', '/v1/gateway/admin/models')).toHaveLength(1))
+    expect(posted(net)).toEqual({ provider_id: 1, upstream_model: 'gpt-4o' })
+  })
+
+  it('fills the price a provider reports, which is sent as the administrator\'s once it is saved', async () => {
+    const { net, user } = await open(live)
+    await user.click(await screen.findByRole('button', { name: /anthropic\/claude-sonnet-4/ }))
+    expect(screen.getByLabelText('Input')).toHaveValue('3')
+    expect(screen.getByLabelText('Output')).toHaveValue('15')
+    await user.click(screen.getByRole('button', { name: 'Add the model' }))
+    await waitFor(() => expect(net.of('POST', '/v1/gateway/admin/models')).toHaveLength(1))
+    expect(posted(net)).toEqual({ provider_id: 1, upstream_model: 'anthropic/claude-sonnet-4', price: reported })
+  })
+
+  it('takes the reported price back out when another model is chosen, so it is not carried to a model it was not for', async () => {
+    const { net, user } = await open(live)
+    await user.click(await screen.findByRole('button', { name: /anthropic\/claude-sonnet-4/ }))
+    expect(screen.getByLabelText('Input')).toHaveValue('3')
+    await user.click(await entry('gpt-4o'))
+    expect(screen.getByLabelText('Input')).toHaveValue('')
+    await user.click(screen.getByRole('button', { name: 'Add the model' }))
+    await waitFor(() => expect(net.of('POST', '/v1/gateway/admin/models')).toHaveLength(1))
+    expect(posted(net)).toEqual({ provider_id: 1, upstream_model: 'gpt-4o' })
+  })
+
+  it('narrows the list as the name is typed, and a name that is not on it is still used as typed', async () => {
+    const { net, user } = await open(live)
+    const field = screen.getByLabelText("The provider's name for it")
+    await user.type(field, 'sonnet')
+    const list = await screen.findByRole('list', { name: 'Models the provider offers' })
+    expect(within(list).getAllByRole('button')).toHaveLength(1)
+    await user.clear(field)
+    await user.type(field, 'my-own-finetune')
+    expect(screen.getByText('Nothing on the list matches. The name you typed will be used as it is.')).toBeInTheDocument()
+    expect(screen.queryByRole('list', { name: 'Models the provider offers' })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Add the model' }))
+    await waitFor(() => expect(net.of('POST', '/v1/gateway/admin/models')).toHaveLength(1))
+    expect(posted(net)).toEqual({ provider_id: 1, upstream_model: 'my-own-finetune' })
+  })
+
+  it('says when the list is the bundled one and why, and still lets a name be typed', async () => {
+    const { net, user } = await open({ source: 'catalog', note: 'the provider refused the key when asked for its models, so this is the bundled list', models: [listed('gpt-4o', { price: card, price_source: 'catalog' })] })
+    expect(await screen.findByText('The provider refused the key when asked for its models, so this is the bundled list.')).toBeInTheDocument()
+    expect(screen.queryByText(/The provider lists/)).not.toBeInTheDocument()
+    await user.type(screen.getByLabelText("The provider's name for it"), 'gpt-9')
+    await user.click(screen.getByRole('button', { name: 'Add the model' }))
+    await waitFor(() => expect(net.of('POST', '/v1/gateway/admin/models')).toHaveLength(1))
+    expect(posted(net)).toEqual({ provider_id: 1, upstream_model: 'gpt-9' })
+  })
+
+  it('says the list is empty and why, rather than leaving a blank, and a name can still be typed', async () => {
+    const { user } = await open({ source: 'catalog', note: "the provider has no list of its models to give (it answered 404), so this is the bundled list; the catalog has no models for this kind, so type the provider's name for the model", models: [] })
+    expect(await screen.findByText(/type the provider's name for the model/)).toBeInTheDocument()
+    expect(screen.queryByRole('list', { name: 'Models the provider offers' })).not.toBeInTheDocument()
+    await user.type(screen.getByLabelText("The provider's name for it"), 'x')
+    expect(screen.getByRole('button', { name: 'Add the model' })).toBeEnabled()
+  })
+
+  it('says the list could not be loaded when the server fails, and a name can still be typed and added', async () => {
+    const { net, user } = await open('fails')
+    expect(await screen.findByText(/The list could not be loaded \(The server could not answer\. Try again in a moment\.\)/)).toBeInTheDocument()
+    await user.type(screen.getByLabelText("The provider's name for it"), 'gpt-4o')
+    await user.click(screen.getByRole('button', { name: 'Add the model' }))
+    await waitFor(() => expect(net.of('POST', '/v1/gateway/admin/models')).toHaveLength(1))
+    expect(posted(net)).toEqual({ provider_id: 1, upstream_model: 'gpt-4o' })
+  })
+
+  it('draws the first fifty and says how many more match', async () => {
+    const many: ModelListing = { source: 'live', models: Array.from({ length: 80 }, (_, i) => listed(`model-${String(i).padStart(2, '0')}`)) }
+    await open(many)
+    const list = await screen.findByRole('list', { name: 'Models the provider offers' })
+    expect(within(list).getAllByRole('button')).toHaveLength(50)
+    expect(screen.getByText('30 more match. Type more of the name to narrow the list.')).toBeInTheDocument()
+  })
+
+  it('asks for no list until a provider is chosen, and for the one chosen when there are two', async () => {
+    const net = stubFetch({
+      'GET /v1/gateway/admin/models': () => json({ catalog_version: 'v1', models: [] }),
+      'GET /v1/gateway/admin/providers': () => json({ providers: [provider(), provider({ id: 2, name: 'groq', kind: 'groq' })] }),
+      'GET /v1/gateway/admin/providers/2/models': () => json({ source: 'live', models: [listed('llama-3.3-70b')] }),
+    })
+    const user = userEvent.setup()
+    render(<Models />)
+    await screen.findByText('No models yet')
+    await user.click(screen.getByRole('button', { name: /Add a model/ }))
+    expect(net.of('GET', '/v1/gateway/admin/providers/')).toHaveLength(0)
+    await user.click(screen.getByRole('combobox', { name: 'Provider' }))
+    await user.click(await screen.findByRole('option', { name: 'groq' }))
+    expect(await screen.findByRole('button', { name: /llama-3.3-70b/ })).toBeInTheDocument()
+    expect(net.of('GET', '/v1/gateway/admin/providers/').map((c) => c.url)).toEqual(['/v1/gateway/admin/providers/2/models'])
+  })
+
+  it('does not offer the list when an existing model is edited, since its provider is fixed, and asks the server for none', async () => {
+    const net = stubFetch({
+      'GET /v1/gateway/admin/models': () => json({ catalog_version: 'v1', models: [model()] }),
+      'GET /v1/gateway/admin/providers': () => json({ providers: [provider()] }),
+      // A list the picker would draw if it were there, so its absence is the page's doing and not a failed request.
+      'GET /v1/gateway/admin/providers/1/models': () => json({ source: 'live', models: [listed('gpt-4o', { price: card, price_source: 'catalog' })] }),
+    })
+    const user = userEvent.setup()
+    render(<Models />)
+    await user.click(await screen.findByRole('button', { name: 'Edit the model openai:gpt-4o' }))
+    expect(screen.getByLabelText("The provider's name for it")).toHaveValue('gpt-4o')
+    expect(screen.queryByRole('list', { name: 'Models the provider offers' })).not.toBeInTheDocument()
+    expect(net.of('GET', '/v1/gateway/admin/providers/')).toHaveLength(0)
   })
 })
 

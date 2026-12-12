@@ -598,6 +598,26 @@ upstream model name, and a price. The price is the first of these that exists:
 OpenRouter, `ollama` and `custom` models have no catalog entry and need a price. An explicit price of zero
 is a price: a model on your own hardware does cost nothing a token.
 
+#### Choosing a model
+
+`GET /v1/gateway/admin/providers/{id}/models` lists what a provider offers, so that a model is chosen
+and not typed from memory. The server asks the provider for `{base_url}/models` with the provider's own
+key, through the client it forwards calls with: a redirect is never followed, and a private address is
+refused unless the provider is marked private. The key is used for that call and is not in the answer.
+
+`source` says where the list came from. `live` is the provider's own list. When the provider cannot be
+asked (it refused the key, answered an error, was unreachable, or sent something that is not a list), the
+answer is `catalog`: the models the SDK has a price for, for that kind, with a `note` that says which of
+those happened. A `custom` provider has no bundled models, so the answer is empty and the note says to
+type the provider's name for the model. A list is a suggestion and not a limit: a name that is not on it
+is still accepted, and checked as any name is.
+
+Each entry carries its price and where it came from. The catalog's price wins. Failing that, the price the
+provider reports (OpenRouter does) is offered as a starting point, and saving it makes it yours. A price
+the provider reports as zero, or in a form this server cannot read, is not offered, because a provider
+that will not state a price has not said the model is free. A model the provider already serves is marked
+`added` and sorted last.
+
 ### Spend caps
 
 A budget caps spend in one window: an hour, a day, a week or a month. Windows are calendar windows in
@@ -742,7 +762,9 @@ With `gateway` and `access` on, an administrator sees a Model gateway group in t
   key of sixteen or more, and says when a key is still sealed under an older master key.
 - **Models and prices**: each model's price, where it came from (yours, or the catalog and the SDK
   release it comes from), and a warning for any model with no price, which cannot be called. Emptying
-  every price field removes your price and brings back the catalog's.
+  every price field removes your price and brings back the catalog's. Adding a model shows the models
+  its provider offers, searchable, with each price and the ones already added; a name that is not on the
+  list can still be typed.
 - **Budgets**: every cap with what is spent against it, what is raised, and when its window resets, and
   the raises in force, which an administrator can end early.
 - **Requests**: what people asked for. Approve with an amount and a number of days of your own choosing,

@@ -12,7 +12,8 @@ import { Switch } from '@/components/ui/switch'
 import { useApi } from '@/hooks/use-api'
 import { describe, sendJSON } from '@/lib/api'
 import { aliasOf, emptyPrice, parseAmount, priceDraftOf, priceLabel, rate, readPrice, type PriceDraft } from '@/lib/gateway'
-import type { GatewayModel, GatewayProvider } from '@/lib/types'
+import type { GatewayModel, GatewayProvider, ListedModel } from '@/lib/types'
+import { ModelPicker } from './picker'
 import { Choice, Confirm, Failure, RowActions, useAction } from './parts'
 
 type Models = { models: GatewayModel[]; catalog_version: string }
@@ -198,6 +199,13 @@ function ModelDialog({ model, providers, onClose, onDone }: { model?: GatewayMod
   const ready = (model !== undefined || (providerId !== '' && upstream.trim() !== '')) && priceError === '' && ceilingOK
   const preview = provider && upstream.trim() ? aliasOf(provider.kind, upstream) : ''
 
+  /** Choosing a model fills its name and, where the list knows one, its price, which stays editable. A price the provider reported is filled in too, and saving it makes it the administrator's. */
+  function pick(m: ListedModel) {
+    setUpstream(m.id)
+    if (m.price && m.price_source === 'provider') setPrice(priceDraftOf(m.price))
+    else if (price.input !== '' || price.output !== '') setPrice(emptyPrice)
+  }
+
   function submit(e: FormEvent) {
     e.preventDefault()
     if (!ready || busy) return
@@ -233,11 +241,15 @@ function ModelDialog({ model, providers, onClose, onDone }: { model?: GatewayMod
             <DialogDescription>Leave the price empty to use the catalog's, where it has one. A price of zero is a price.</DialogDescription>
           </DialogHeader>
           {!model && <Choice label="Provider" value={providerId} items={providers.map((p) => ({ value: String(p.id), label: p.name }))} onChange={setProviderId} />}
-          <div className="space-y-1.5">
-            <Label htmlFor="gw-upstream">The provider's name for it</Label>
-            <Input id="gw-upstream" value={upstream} onChange={(e) => setUpstream(e.target.value)} placeholder="gpt-4o" autoComplete="off" spellCheck={false} />
-            {preview && !model && <p className="text-muted-foreground text-xs">People ask for it as <code>{alias.trim() || preview}</code>.</p>}
-          </div>
+          {model ? (
+            <div className="space-y-1.5">
+              <Label htmlFor="gw-upstream">The provider&apos;s name for it</Label>
+              <Input id="gw-upstream" value={upstream} onChange={(e) => setUpstream(e.target.value)} placeholder="gpt-4o" autoComplete="off" spellCheck={false} />
+            </div>
+          ) : (
+            <ModelPicker providerId={providerId} value={upstream} onType={setUpstream} onPick={pick} />
+          )}
+          {preview && !model && <p className="text-muted-foreground -mt-2 text-xs">People ask for it as <code>{alias.trim() || preview}</code>.</p>}
           {!model && (
             <div className="space-y-1.5">
               <Label htmlFor="gw-alias">Name for it here (optional)</Label>

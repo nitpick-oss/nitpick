@@ -3,7 +3,7 @@
 // or the clock except through createMock's argument, so tests can run it directly.
 import type { Paged } from '../src/lib/api.ts'
 import type { AdminOptions, AuditEvent, Binding, Bucket, DayPoint, Effective, GatewayBudget, GatewayModel, GatewayProvider, GatewayRaise, MachineToken, WithheldFinding } from '../src/lib/types.ts'
-import { adminOptions, build, buildGateway, gatewayOptions, severities } from './fixtures.ts'
+import { adminOptions, build, buildGateway, gatewayListing, gatewayOptions, severities } from './fixtures.ts'
 
 export type Reply = { status: number; body: unknown }
 
@@ -381,6 +381,11 @@ export function createMock(now = Date.now()) {
 
       if (method === 'GET') {
         if (what === 'options') return ok(gatewayOptions)
+        if (what === 'providers' && action === 'models') {
+          const prov = gw.providers.find((x) => x.id === id)
+          if (!prov) return { status: 404, body: { error: 'there is no such provider' } }
+          return ok(gatewayListing(prov.kind, new Set(gw.models.filter((m) => m.provider_id === prov.id).map((m) => m.upstream_model))))
+        }
         if (what === 'providers') return ok({ providers: gw.providers })
         if (what === 'models') return ok({ models: gw.models, catalog_version: gatewayOptions.catalog_version })
         if (what === 'budgets') return ok({ budgets: gw.budgets, windows: GW_WINDOWS })

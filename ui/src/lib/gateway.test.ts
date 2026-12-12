@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import {
-  aliasOf, budgetBody, budgetProblem, emptyPrice, endOf, MAX_RATE, MAX_USD, parseAmount, parseRaiseDays, priceDraftOf, priceLabel, raiseBody,
+  aliasOf, budgetBody, budgetProblem, emptyPrice, endOf, listedPriceLabel, MAX_RATE, MAX_USD, parseAmount, parseRaiseDays, PICK_LIMIT, pickModels, priceDraftOf, priceLabel, raiseBody,
   raiseProblem, rate, readPrice, scopeLabel, usd, used, type BudgetDraft, type RaiseDraft,
 } from './gateway'
+import type { ListedModel } from './types'
 
 describe('parseAmount', () => {
   it('reads a plain non-negative decimal, with or without a dollar sign', () => {
@@ -163,5 +164,43 @@ describe('the body builders', () => {
   it('still build the body of a draft that is fine, with zero as zero', () => {
     expect(budgetBody(budget({ limit: '0' })).limit_usd).toBe(0)
     expect(raiseBody(raise({ days: '30' }), new Date('2026-12-10T00:00:00Z')).expires_at).toBe('2027-01-09T00:00:00.000Z')
+  })
+})
+
+describe('pickModels', () => {
+  const m = (id: string, name?: string): ListedModel => ({ id, name, price: null, price_source: 'none', added: false })
+  const list = [m('anthropic/claude-sonnet-4', 'Anthropic: Claude Sonnet 4'), m('openai/gpt-4o'), m('meta-llama/llama-3.3-70b-instruct', 'Meta: Llama 3.3 70B')]
+
+  it('keeps the whole list, in the server order, for an empty search', () => {
+    expect(pickModels(list, '').shown.map((x) => x.id)).toEqual(list.map((x) => x.id))
+    expect(pickModels(list, '   ').matched).toBe(3)
+  })
+
+  it('matches every word anywhere in the id or the name, without regard to case', () => {
+    expect(pickModels(list, 'SONNET 4').shown.map((x) => x.id)).toEqual(['anthropic/claude-sonnet-4'])
+    expect(pickModels(list, 'meta 70b').shown.map((x) => x.id)).toEqual(['meta-llama/llama-3.3-70b-instruct'])
+    expect(pickModels(list, 'gpt').shown.map((x) => x.id)).toEqual(['openai/gpt-4o'])
+  })
+
+  it('needs all the words, so a word that matches nothing leaves nothing', () => {
+    expect(pickModels(list, 'claude gpt').matched).toBe(0)
+    expect(pickModels(list, 'nothing-like-it').shown).toEqual([])
+  })
+
+  it('draws at most the limit and still says how many matched', () => {
+    const many = Array.from({ length: PICK_LIMIT + 30 }, (_, i) => m(`model-${i}`))
+    const r = pickModels(many, 'model')
+    expect(r.shown).toHaveLength(PICK_LIMIT)
+    expect(r.matched).toBe(PICK_LIMIT + 30)
+    expect(r.shown[0].id).toBe('model-0')
+  })
+})
+
+describe('listedPriceLabel', () => {
+  it('says there is no price when there is none, and who says so when the provider does', () => {
+    expect(listedPriceLabel({ price: null, price_source: 'none' })).toBe('No price: set one')
+    const price = { input: 3, output: 15, cache_read: 0, cache_write: 0 }
+    expect(listedPriceLabel({ price, price_source: 'catalog' })).toBe('$3 in, $15 out')
+    expect(listedPriceLabel({ price, price_source: 'provider' })).toBe('$3 in, $15 out, as the provider says')
   })
 })

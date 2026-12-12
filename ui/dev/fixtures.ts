@@ -2,7 +2,7 @@
 // routes answer with (src/lib/types.ts), so a renamed or removed field is a compile
 // error here and not a page that quietly shows nothing.
 import type { Paged } from '../src/lib/api.ts'
-import type { AdminOptions, AuditEvent, GatewayBudget, GatewayModel, GatewayOptions, GatewayProvider, GatewayRaise, GatewayRequest, GatewayUsage, Binding, Finding, FindingRow, Hotspot, LearningEntry, LearningsRow, MachineToken, Overview, OverviewTotals, RecordSummary, RecordView, RepoRow, Review, ReviewRow, SettingRow, WithheldFinding } from '../src/lib/types.ts'
+import type { AdminOptions, AuditEvent, GatewayBudget, GatewayModel, GatewayOptions, GatewayProvider, GatewayRaise, GatewayRequest, GatewayUsage, ListedModel, ModelListing, Binding, Finding, FindingRow, Hotspot, LearningEntry, LearningsRow, MachineToken, Overview, OverviewTotals, RecordSummary, RecordView, RepoRow, Review, ReviewRow, SettingRow, WithheldFinding } from '../src/lib/types.ts'
 
 export const HOUR = 3_600_000
 export const DAY = 24 * HOUR
@@ -289,4 +289,22 @@ export function buildGateway(now: number) {
     by_day: Array.from({ length: 7 }, (_, i) => ({ key: new Date(now - (6 - i) * DAY).toISOString().slice(0, 10), cost_usd: 30 + i * 4.5, calls: 500 + i * 20, input_tokens: 4_000_000 + i * 100_000, output_tokens: 500_000 })),
   }
   return { providers, models, budgets, raises, requests, usage }
+}
+
+/** What the mock answers when asked for a provider's models: a live list for most kinds, and the bundled one for the rest. */
+export function gatewayListing(kind: string, added: Set<string>): ModelListing {
+  const card = (input: number, output: number) => ({ input, output, cache_read: 0, cache_write: 0 })
+  const entry = (id: string, price: ListedModel['price'], source: ListedModel['price_source'], over: Partial<ListedModel> = {}): ListedModel => ({ id, price, price_source: source, added: added.has(id), ...over })
+  const models: Record<string, ListedModel[]> = {
+    openai: [entry('gpt-4o', card(2.5, 10), 'catalog'), entry('gpt-4o-mini', card(0.15, 0.6), 'catalog'), entry('o3', card(2, 8), 'catalog'), entry('gpt-5', card(1.25, 10), 'catalog'), entry('text-embedding-3-small', card(0.02, 0), 'catalog')],
+    openrouter: [
+      entry('anthropic/claude-sonnet-4', card(3, 15), 'provider', { name: 'Anthropic: Claude Sonnet 4', context_length: 200000 }),
+      entry('deepseek/deepseek-v4.1-flash', null, 'none', { name: 'DeepSeek: V4.1 Flash', context_length: 128000 }),
+      entry('meta-llama/llama-3.3-70b-instruct', card(0.12, 0.3), 'provider', { name: 'Meta: Llama 3.3 70B Instruct', context_length: 131072 }),
+    ],
+    ollama: [entry('llama3.1', null, 'none'), entry('qwen2.5-coder', null, 'none')],
+  }
+  const live = models[kind]
+  if (live) return { source: 'live', models: live.sort((a, b) => Number(a.added) - Number(b.added) || a.id.localeCompare(b.id)) }
+  return { source: 'catalog', note: 'the provider could not be reached, so this is the bundled list', models: [] }
 }
