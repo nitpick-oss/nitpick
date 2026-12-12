@@ -474,7 +474,7 @@ func assemble(ctx context.Context, o *options, log *slog.Logger) (server.Config,
 			ids = append(ids, p.ID())
 		}
 		components = append(components, access.NewComponent(acc, known, ids, roles).WithSettings(resolved).WithSystem(access.System{
-			Components: cfg.components(), Providers: ids, Database: string(db.Dialect), Started: time.Now(),
+			Components: cfg.components(), Providers: ids, Database: string(db.Dialect), Started: processStart,
 			Limits: connectionLimits(defaultLimits),
 		}))
 	}
@@ -576,6 +576,10 @@ type connLimits struct {
 	// idle is how long a kept-alive connection may wait for its next request.
 	idle time.Duration
 }
+
+// processStart is when this process began, read as the package loads. The System page reports uptime from
+// it, so a start that waits on a migration lock is not reported as minutes younger than it is.
+var processStart = time.Now()
 
 // connectionLimits names the limits a server enforces on a connection, as the System page shows them,
 // so a timeout set in front of the server can be set above them on purpose.
