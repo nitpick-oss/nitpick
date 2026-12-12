@@ -424,6 +424,17 @@ describe('picking a model from what the provider offers', () => {
     expect(posted(net)).toMatchObject({ provider_id: 2, price: { input: 7, output: 21 } })
   })
 
+  it('takes the reported price back out when the name is typed over after a pick', async () => {
+    const { net, user } = await open(live)
+    await user.click(await screen.findByRole('button', { name: /anthropic\/claude-sonnet-4/ }))
+    expect(screen.getByLabelText('Input')).toHaveValue('3')
+    await user.type(screen.getByLabelText("The provider's name for it"), '-x')
+    expect(screen.getByLabelText('Input')).toHaveValue('')
+    await user.click(screen.getByRole('button', { name: 'Add the model' }))
+    await waitFor(() => expect(net.of('POST', '/v1/gateway/admin/models')).toHaveLength(1))
+    expect(posted(net)).toEqual({ provider_id: 1, upstream_model: 'anthropic/claude-sonnet-4-x' })
+  })
+
   it('keeps a price the administrator changed after a pick when the provider is changed', async () => {
     const { net, user } = await open(live)
     await user.click(await screen.findByRole('button', { name: /anthropic\/claude-sonnet-4/ }))

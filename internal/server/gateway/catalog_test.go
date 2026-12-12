@@ -135,10 +135,15 @@ func TestAProviderThatCannotListItsModelsGivesTheBundledListAndSaysWhy(t *testin
 
 func TestAProviderThatCannotBeReachedGivesTheBundledList(t *testing.T) {
 	eachSite(t, func(t *databasetest.Sub, s *site) {
-		dead := httptest.NewServer(http.NotFoundHandler())
-		url := dead.URL
-		dead.Close()
-		p := privateProvider(t, s, "mine", KindGroq, url+"/v1")
+		// The server stays up and drops every connection, so no other listener can take the address and answer.
+		dead := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err == nil {
+				_ = conn.Close()
+			}
+		}))
+		defer dead.Close()
+		p := privateProvider(t, s, "mine", KindGroq, dead.URL+"/v1")
 		_, l, out := listOf(t, s, p.ID)
 		if l.Source != ListedCatalog || !strings.Contains(l.Note, "could not be reached") || len(l.Models) == 0 {
 			t.Errorf("%s", out)

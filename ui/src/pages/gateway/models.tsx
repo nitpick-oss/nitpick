@@ -219,6 +219,15 @@ function ModelDialog({ model, providers, onClose, onDone }: { model?: GatewayMod
     }
   }
 
+  /** Typing a name makes it a different model from the one picked, so a price the pick filled goes. */
+  function type(name: string) {
+    setUpstream(name)
+    if (filled) {
+      setPrice(emptyPrice)
+      setFilled(false)
+    }
+  }
+
   /** A price a pick filled was for a model of the old provider's list, so it goes with the old provider. A name is kept, since it may have been typed. */
   function chooseProvider(id: string) {
     setProviderId(id)
@@ -269,7 +278,7 @@ function ModelDialog({ model, providers, onClose, onDone }: { model?: GatewayMod
               <Input id="gw-upstream" value={upstream} onChange={(e) => setUpstream(e.target.value)} placeholder="gpt-4o" autoComplete="off" spellCheck={false} />
             </div>
           ) : (
-            <ModelPicker providerId={providerId} value={upstream} onType={setUpstream} onPick={pick} />
+            <ModelPicker providerId={providerId} value={upstream} onType={type} onPick={pick} />
           )}
           {preview && !model && <p className="text-muted-foreground -mt-2 text-xs">People ask for it as <code>{alias.trim() || preview}</code>.</p>}
           {!model && (
