@@ -111,7 +111,11 @@ func newNitpick(cfg llms.Config) (llms.LLM, error) {
 	if _, err := url.Parse(cfg.BaseURL); err != nil {
 		return nil, fmt.Errorf("nitpick: the gateway address is not a URL: %w", err)
 	}
-	return llms.New("openai", cfg)
+	inner, err := llms.New("openai", cfg)
+	if err != nil {
+		return nil, err
+	}
+	return streamed{inner}, nil
 }
 
 // gatewayCacheConfig is what the response cache is keyed on for a routed spec. The server's
@@ -161,4 +165,75 @@ func plainHTTPToLoopback(server string) bool {
 	}
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
+}
+
+// streamed makes every call the gateway carries a stream, and puts the stream back together into the one
+// response the rest of the program expects.
+//
+// A call that is answered in one piece sends nothing back until the model has finished, and a model that
+// reasons first can take minutes. A proxy in front of the server closes a connection that has been silent
+// for its own limit, so the call is cut however long the server would have waited. A stream has bytes on
+// it all the while: the gateway sends the headers at once and a comment whenever the model is quiet.
+type streamed struct{ llms.LLM }
+
+// Unwrap implements llms.Wrapper.
+func (s streamed) Unwrap() llms.LLM { return s.LLM }
+
+// GenerateContent implements llms.LLM. A stream that ends without its final chunk is an error and not a
+// short answer: a connection that dropped part way would otherwise be read as a model that had nothing
+// more to say, and a review would take it for a finished one with no findings.
+func (s streamed) GenerateContent(ctx context.Context, msgs []llms.Message, opts ...llms.CallOption) (*llms.Response, error) {
+	chunks, err := s.Stream(ctx, msgs, opts...)
+	if err != nil {
+		return nil, err
+	}
+	var content strings.Builder
+	var reasoning *llms.ReasoningContent
+	var reasoningText strings.Builder
+	var done bool
+	resp := &llms.Response{}
+	for chunk := range chunks {
+		if chunk.Error != nil {
+			return nil, chunk.Error
+		}
+		content.WriteString(chunk.Content)
+		if r := chunk.Reasoning; r != nil {
+			if reasoning == nil {
+				reasoning = &llms.ReasoningContent{}
+			}
+			reasoningText.WriteString(r.Content)
+			if r.Signature != "" {
+				reasoning.Signature = r.Signature
+			}
+			if r.Metadata != nil {
+				reasoning.Metadata = r.Metadata
+			}
+			if r.Tokens != 0 {
+				reasoning.Tokens = r.Tokens
+			}
+			if r.Provider != "" {
+				reasoning.Provider, reasoning.Model = r.Provider, r.Model
+			}
+		}
+		if chunk.Done {
+			done = true
+			resp.FinishReason = chunk.FinishReason
+			resp.ToolCalls = chunk.ToolCalls
+			resp.ServiceTier = chunk.ServiceTier
+			resp.Provider, resp.Model, resp.ModelVersion = chunk.Provider, chunk.Model, chunk.ModelVersion
+			resp.Adjustments = chunk.Adjustments
+			if chunk.Usage != nil {
+				resp.Usage = *chunk.Usage
+			}
+		}
+	}
+	if !done {
+		return nil, fmt.Errorf("the gateway's stream ended before it finished: %w", llms.ErrIncompleteResponse)
+	}
+	resp.Content = content.String()
+	if reasoning != nil {
+		reasoning.Content = reasoningText.String()
+		resp.Reasoning = reasoning
+	}
+	return resp, nil
 }

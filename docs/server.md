@@ -742,6 +742,23 @@ message about the request itself, such as a prompt over the model's limit, is pa
 call the provider refused costs nothing and writes no ledger row. A call that reports no usage, or a
 stream that ends without it, is charged its reservation and the row is marked `estimated`.
 
+### Long calls and the proxy in front
+
+The `nitpick` command asks the gateway for a stream on every call, and puts the answer back together
+before it uses it. A call answered in one piece sends nothing until the model has finished, and a model
+that reasons first can take minutes. A proxy in front of the server closes a response that has been
+silent for its own limit: nginx's default is 60 seconds and Cloudflare's is about 100, and neither is
+the server's. A stream is not silent. The gateway sends the response headers at once, and a comment line
+(`: keepalive`) whenever the provider has said nothing for 15 seconds. The comment is ignored by every
+reader of a stream and carries no answer.
+
+A stream that ends without its final chunk is an error and never a short answer, so a connection that
+dropped part way is not taken for a model that had nothing more to say. A call that goes through the
+gateway is a stream whatever the provider, so an administrator needs no setting for it. The System page
+shows the connection limits the server enforces. A proxy still needs a read timeout above the longest
+quiet gap, which the keepalive bounds at 15 seconds, and `proxy-read-timeout` under nginx should not be
+left at a value below the longest call you mean to allow.
+
 ### Turning it off
 
 Taking `gateway` out of `components` stops the routes. Its tables stay, so turning it back on loses

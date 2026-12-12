@@ -18,6 +18,16 @@ const streamIdle = 2 * time.Minute
 // maxStreamLine bounds one line of a stream, which is one JSON chunk.
 const maxStreamLine = 1 << 20
 
+// keepAlive is how long a stream may be quiet before the gateway sends a comment line. A model that
+// reasons before it answers sends nothing for minutes, and a proxy in front of the server closes a
+// response that has been silent for its own limit (Cloudflare's is about 100 seconds). A comment is
+// ignored by every SSE reader, so it holds the connection open without being an answer. It is a
+// variable so a test can shorten it.
+var keepAlive = 15 * time.Second
+
+// keepAliveLine is the comment sent in a quiet stream.
+const keepAliveLine = ": keepalive\n\n"
+
 // streamCall passes a streamed answer through as it comes. The final chunk carries the usage,
 // which is asked for on every stream; the gateway adds the cost it charged to that chunk and
 // settles when the stream ends. A stream that ends without usage is charged its reservation.
@@ -51,41 +61,81 @@ func (c *Component) streamCall(w http.ResponseWriter, r *http.Request, cl *call,
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
+	// The headers go out now. Without this a stream whose model is still reasoning has told the
+	// proxy in front of the server nothing, and it gives up before the first chunk.
+	_ = rc.Flush()
 
 	var seen *usageBody
 	var cost Money
 	var source, outcome string
 	var u Usage
 	warned := false
-	sc := bufio.NewScanner(resp.Body)
-	sc.Buffer(make([]byte, 0, 64<<10), maxStreamLine)
-	for sc.Scan() {
-		line := sc.Bytes()
-		if rest, ok := bytes.CutPrefix(line, []byte("data: ")); ok && seen == nil && bytes.Contains(rest, []byte(`"usage"`)) {
-			var chunk struct {
-				Usage *usageBody `json:"usage"`
-			}
-			if json.Unmarshal(rest, &chunk) == nil && chunk.Usage != nil {
-				seen = chunk.Usage
-				u, cost, source, outcome = c.priced(cl, seen)
-				line = append([]byte("data: "), withCost(rest, cost)...)
+
+	// The provider's lines are read apart from the writing, so a quiet provider can be told apart from a
+	// slow client and the caller can be sent a comment while it waits.
+	lines := make(chan []byte)
+	scanned := make(chan error, 1)
+	go func() {
+		defer close(lines)
+		sc := bufio.NewScanner(resp.Body)
+		sc.Buffer(make([]byte, 0, 64<<10), maxStreamLine)
+		for sc.Scan() {
+			select {
+			case lines <- append([]byte(nil), sc.Bytes()...):
+			case <-ctx.Done():
+				return
 			}
 		}
-		c.extendWriteDeadline(rc, &warned)
-		if _, err := w.Write(append(line, '\n')); err != nil {
-			break
-		}
-		if len(line) == 0 {
+		scanned <- sc.Err()
+	}()
+	beat := time.NewTicker(keepAlive)
+	defer beat.Stop()
+
+feed:
+	for {
+		select {
+		case line, open := <-lines:
+			if !open {
+				break feed
+			}
+			if rest, ok := bytes.CutPrefix(line, []byte("data: ")); ok && seen == nil && bytes.Contains(rest, []byte(`"usage"`)) {
+				var chunk struct {
+					Usage *usageBody `json:"usage"`
+				}
+				if json.Unmarshal(rest, &chunk) == nil && chunk.Usage != nil {
+					seen = chunk.Usage
+					u, cost, source, outcome = c.priced(cl, seen)
+					line = append([]byte("data: "), withCost(rest, cost)...)
+				}
+			}
+			c.extendWriteDeadline(rc, &warned)
+			if _, err := w.Write(append(line, '\n')); err != nil {
+				break feed
+			}
+			if len(line) == 0 {
+				_ = rc.Flush()
+			}
+			beat.Reset(keepAlive)
+		case <-beat.C:
+			c.extendWriteDeadline(rc, &warned)
+			if _, err := io.WriteString(w, keepAliveLine); err != nil {
+				break feed
+			}
 			_ = rc.Flush()
 		}
 	}
-	// The scanner stops on a provider that broke its stream, and on a chunk over the line limit, as it does
-	// on a clean end, and only its error says which. A broken stream is logged and the caller is told, in
-	// the form an OpenAI-compatible client reads an error from a stream, so it does not take a short answer
-	// for a finished one. A caller that hung up cancels the request, which also ends the scan with an error:
-	// that is no fault of the provider's, and there is no one left to tell.
-	if err := sc.Err(); err != nil && r.Context().Err() == nil {
-		c.store.fail("read the provider's stream", err)
+	var scanErr error
+	select {
+	case scanErr = <-scanned:
+	default:
+	}
+	// The scanner stops on a provider that broke its stream, and on a chunk over the line limit, as it
+	// does on a clean end, and only its error says which. A broken stream is logged and the caller is
+	// told, in the form an OpenAI-compatible client reads an error from a stream, so it does not take a
+	// short answer for a finished one. A caller that hung up cancels the request, which also ends the
+	// scan with an error: that is no fault of the provider's, and there is no one left to tell.
+	if scanErr != nil && r.Context().Err() == nil {
+		c.store.fail("read the provider's stream", scanErr)
 		_, _ = w.Write([]byte("data: {\"error\":{\"message\":\"the provider's stream broke before it finished\",\"type\":\"server_error\",\"code\":\"provider_stream_error\"}}\n\n"))
 	}
 	_ = rc.Flush()

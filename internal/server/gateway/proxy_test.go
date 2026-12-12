@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -1388,6 +1389,142 @@ func TestAPersonWhoAsksForMoreIsToldWhatIsWrongInASentenceWithNoKindInFrontOfIt(
 			if e.Error.Message != want {
 				t.Errorf("%v: message = %q, want %q", body, e.Error.Message, want)
 			}
+		}
+	})
+}
+
+// quietThenAnswer is a provider that sends its headers, says nothing for the given time, and then answers
+// the way a model does after it has reasoned.
+func quietThenAnswer(quiet time.Duration) func(tb testing.TB) *upstream {
+	return func(tb testing.TB) *upstream {
+		tb.Helper()
+		return newUpstream(tb, func(w http.ResponseWriter, r *http.Request, _ []byte) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			w.(http.Flusher).Flush()
+			select {
+			case <-time.After(quiet):
+			case <-r.Context().Done():
+				return
+			}
+			_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"done\"}}]}\n\n")
+			_, _ = fmt.Fprint(w, "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":1000,\"completion_tokens\":500}}\n\n")
+			_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+			w.(http.Flusher).Flush()
+		})
+	}
+}
+
+// withKeepAlive shortens the quiet interval for one test and restores it after.
+func withKeepAlive(tb testing.TB, d time.Duration) {
+	tb.Helper()
+	old := keepAlive
+	keepAlive = d
+	tb.Cleanup(func() { keepAlive = old })
+}
+
+func TestAStreamTheProviderLeavesQuietIsKeptOpenWithCommentsAndStillSettles(t *testing.T) {
+	withKeepAlive(t, 40*time.Millisecond)
+	eachGateway(t, quietThenAnswer(400*time.Millisecond), cheap, func(t *databasetest.Sub, g *gwSite) {
+		code, body, _ := g.post("/v1/gateway/chat/completions", g.secret, chatBody("x", map[string]any{"stream": true, "max_tokens": 100}))
+		if code != 200 {
+			t.Fatalf("stream = %d %s", code, body)
+		}
+		if n := strings.Count(body, keepAliveLine); n < 3 {
+			t.Errorf("a provider quiet for 400ms was sent %d keepalives at 40ms, want several: %q", n, body)
+		}
+		for _, want := range []string{`"done"`, "[DONE]", `"cost":0.002`} {
+			if !strings.Contains(body, want) {
+				t.Errorf("the stream lacks %s: %s", want, body)
+			}
+		}
+		rep, _ := g.rig.store.UsageReport(bg, time.Now().Add(-time.Hour), time.Now().Add(time.Hour), "")
+		if rep.Calls != 1 || rep.TotalUSD != 0.002 || rep.Estimated != 0 {
+			t.Errorf("ledger = %+v, want the call settled from its usage, not estimated", rep)
+		}
+	})
+}
+
+func TestTheHeadersOfAStreamReachTheCallerBeforeTheProviderHasSaidAnything(t *testing.T) {
+	withKeepAlive(t, time.Hour) // no heartbeat can be what sends them
+	eachGateway(t, quietThenAnswer(1500*time.Millisecond), cheap, func(t *databasetest.Sub, g *gwSite) {
+		req, _ := http.NewRequest("POST", g.ts.URL+"/v1/gateway/chat/completions", bytes.NewReader(mustJSON(chatBody("x", map[string]any{"stream": true, "max_tokens": 100}))))
+		req.Header.Set("Authorization", "Bearer "+g.secret)
+		req.Header.Set("Content-Type", "application/json")
+		start := time.Now()
+		resp, err := g.anon.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		if took := time.Since(start); took > 1200*time.Millisecond {
+			t.Errorf("the headers took %v, they were held until the provider spoke", took)
+		}
+		if resp.StatusCode != 200 || !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
+			t.Errorf("headers = %d %v", resp.StatusCode, resp.Header)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+	})
+}
+
+func TestAStreamThatKeepsTalkingIsNotGivenKeepAliveComments(t *testing.T) {
+	// The provider speaks every 30ms for about 450ms, and the quiet interval is 100ms. The whole stream is
+	// longer than the interval and no gap in it is, so a timer that is not started over by each chunk
+	// fires, and one that is does not.
+	withKeepAlive(t, 100*time.Millisecond)
+	steady := func(tb testing.TB) *upstream {
+		tb.Helper()
+		return newUpstream(tb, func(w http.ResponseWriter, r *http.Request, _ []byte) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			f := w.(http.Flusher)
+			for i := 0; i < 15; i++ {
+				_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"x\"}}]}\n\n")
+				f.Flush()
+				select {
+				case <-time.After(30 * time.Millisecond):
+				case <-r.Context().Done():
+					return
+				}
+			}
+			_, _ = fmt.Fprint(w, "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":1000,\"completion_tokens\":500}}\n\ndata: [DONE]\n\n")
+			f.Flush()
+		})
+	}
+	eachGateway(t, steady, cheap, func(t *databasetest.Sub, g *gwSite) {
+		_, body, _ := g.post("/v1/gateway/chat/completions", g.secret, chatBody("x", map[string]any{"stream": true, "max_tokens": 100}))
+		if got := strings.Count(body, "x"); got < 15 {
+			t.Fatalf("the stream carried %d chunks, want 15: %q", got, body)
+		}
+		if strings.Contains(body, "keepalive") {
+			t.Errorf("a stream that never went quiet has a keepalive in it: %q", body)
+		}
+	})
+}
+
+func TestAKeepAliveReachesTheCallerWhileTheProviderIsStillQuiet(t *testing.T) {
+	// The provider is quiet for two seconds and the quiet interval is 50ms. The comment is read from the
+	// open response long before the provider speaks: a comment written but not flushed sits in a buffer
+	// and is delivered with the answer, which holds no proxy open.
+	withKeepAlive(t, 50*time.Millisecond)
+	eachGateway(t, quietThenAnswer(2*time.Second), cheap, func(t *databasetest.Sub, g *gwSite) {
+		req, _ := http.NewRequest("POST", g.ts.URL+"/v1/gateway/chat/completions", bytes.NewReader(mustJSON(chatBody("x", map[string]any{"stream": true, "max_tokens": 100}))))
+		req.Header.Set("Authorization", "Bearer "+g.secret)
+		req.Header.Set("Content-Type", "application/json")
+		start := time.Now()
+		resp, err := g.anon.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		line, err := bufio.NewReader(resp.Body).ReadString('\n')
+		if err != nil {
+			t.Fatalf("read the first line: %v", err)
+		}
+		if took := time.Since(start); took > time.Second {
+			t.Errorf("the first line took %v, the comment was held back until the answer", took)
+		}
+		if !strings.HasPrefix(line, ":") {
+			t.Errorf("the first line = %q, want a comment", line)
 		}
 	})
 }

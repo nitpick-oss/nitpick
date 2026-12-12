@@ -40,13 +40,25 @@ func newFakeGateway(t *testing.T, answer func(w http.ResponseWriter, r *http.Req
 		g.paths = append(g.paths, r.URL.Path)
 		g.bodies = append(g.bodies, body)
 		g.mu.Unlock()
+		r.Body = io.NopCloser(strings.NewReader(string(raw)))
 		answer(w, r)
 	}))
 	t.Cleanup(g.Close)
 	return g
 }
 
-func okAnswer(w http.ResponseWriter, _ *http.Request) {
+// okAnswer answers a stream when it is asked for one, as the gateway does, and a plain body when not. The
+// final usage chunk carries the cost the gateway charged.
+func okAnswer(w http.ResponseWriter, r *http.Request) {
+	raw, _ := io.ReadAll(r.Body)
+	if strings.Contains(string(raw), `"stream":true`) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"hel\"}}]}\n\n" +
+			"data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"lo\"},\"finish_reason\":\"stop\"}]}\n\n" +
+			"data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":3,\"total_tokens\":8,\"cost\":0.0042}}\n\n" +
+			"data: [DONE]\n\n"))
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write([]byte(`{"id":"c1","object":"chat.completion","model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"hello"},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":3,"total_tokens":8,"cost":0.0042}}`))
 }
