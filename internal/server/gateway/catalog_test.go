@@ -242,7 +242,7 @@ func TestACatalogPriceBeatsTheOneAProviderReports(t *testing.T) {
 		_, l, _ := listOf(t, s, p.ID)
 		want, ok := Catalog(KindOpenAI, "gpt-4o")
 		if !ok {
-			t.Skip("the catalog has no gpt-4o")
+			t.Fatal("the catalog has no gpt-4o")
 		}
 		m := l.Models[0]
 		if m.PriceSource != SourceCatalog || m.Price == nil || *m.Price != want {
