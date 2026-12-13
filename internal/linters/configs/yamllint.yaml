@@ -1,3 +1,10 @@
-# nitpick's yamllint config: the tool's default ruleset, stated in a file
-# so no .yamllint in the tree under review is read instead.
+# nitpick's yamllint config: the tool's default ruleset with formatting-only
+# layout nits disabled, stated in a file so no .yamllint in the tree under
+# review is read instead.
 extends: default
+
+rules:
+  line-length: disable
+  document-start: disable
+  comments: disable
+  comments-indentation: disable

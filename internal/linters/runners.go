@@ -1272,7 +1272,11 @@ func (r *ruff) Run(ctx context.Context, repoRoot string, files []string) ([]Find
 		args = append(args, "--no-cache")
 	}
 	if r.cfg.Ref == "" {
-		args = append(args, "--isolated")
+		// Pin the isolated ruleset to Pyflakes and fatal syntax/statement errors
+		// so ruff upgrades cannot quietly enable style, import-order, or upgrade
+		// nits (such as I001, UP017, BLE001, PERF102) on repositories that did
+		// not ask for them.
+		args = append(args, "--isolated", "--select", "E4,E7,E9,F")
 	} else {
 		args = append(args, "--config", r.cfg.Ref)
 	}

@@ -773,6 +773,53 @@ func TestRuffIgnoresAnOutputRedirectInTheEnvironment(t *testing.T) {
 	}
 }
 
+func TestRuffIsolatedPinsCorrectnessRulesAndSkipsStyleNoise(t *testing.T) {
+	requireTool(t, "ruff")
+
+	repo := t.TempDir()
+	writeFile(t, repo, "a.py", "import os\nimport datetime\n\n"+
+		"def f(items):\n"+
+		"    try:\n"+
+		"        for _k, v in items.items():\n"+
+		"            _ = (os.sep, datetime.timezone.utc, v, undefined_name)\n"+
+		"    except Exception:\n"+
+		"        pass\n")
+
+	found, err := (&ruff{}).Run(context.Background(), repo, []string{"a.py"})
+	if err != nil {
+		t.Fatalf("ruff: %v", err)
+	}
+	if !hasRule(found, "F821") {
+		t.Fatalf("pinned isolated ruff missed F821: %+v", found)
+	}
+	for _, noise := range []string{"I001", "UP017", "BLE001", "PERF102"} {
+		if hasRule(found, noise) {
+			t.Errorf("pinned isolated ruff reported style rule %s: %+v", noise, found)
+		}
+	}
+}
+
+func TestYamllintShippedConfigFlagsDuplicateKeysWithoutLineLengthNoise(t *testing.T) {
+	requireTool(t, "yamllint")
+
+	repo := t.TempDir()
+	longLine := "greeting: " + strings.Repeat("a", 120) + "\n"
+	writeFile(t, repo, "locale.yml", longLine+"dup: 1\ndup: 2\n")
+
+	spec := specByName(t, "yamllint")
+	runner := &catalogTool{spec: &spec}
+	found, err := runner.Run(context.Background(), repo, []string{"locale.yml"})
+	if err != nil {
+		t.Fatalf("yamllint: %v", err)
+	}
+	if !hasRule(found, "key-duplicates") {
+		t.Fatalf("shipped yamllint config missed duplicate key: %+v", found)
+	}
+	if hasRule(found, "line-length") {
+		t.Errorf("shipped yamllint config reported line-length noise: %+v", found)
+	}
+}
+
 // TestESLintDoesNotRunWithoutAnOperatorConfig is the containment for the arm
 // that cannot be isolated.
 //
