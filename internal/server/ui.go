@@ -50,6 +50,8 @@ type SessionInfo struct {
 	Roles      []Role   `json:"roles"`
 	Components []string `json:"components"`
 	CSRF       string   `json:"csrf"`
+	// Links is never null, so the app can read its length without a check.
+	Links []Link `json:"links"`
 }
 
 func (s *Server) mountUI() error {
@@ -185,7 +187,7 @@ func (s *Server) shell(w http.ResponseWriter, r *http.Request) {
 	if _, secret, ok := s.sessions.Lookup(r); ok {
 		csrf = s.csrf.Token(secret)
 	}
-	info := SessionInfo{Name: id.Display(), Provider: id.Provider, Roles: id.Roles, Components: s.componentNames(), CSRF: csrf}
+	info := SessionInfo{Name: id.Display(), Provider: id.Provider, Roles: id.Roles, Components: s.componentNames(), CSRF: csrf, Links: s.links(id)}
 	if info.Roles == nil {
 		info.Roles = []Role{}
 	}
@@ -198,6 +200,16 @@ func (s *Server) shell(w http.ResponseWriter, r *http.Request) {
 	data := s.page()
 	data.Session = string(raw)
 	s.write(w, "shell.html", http.StatusOK, data)
+}
+
+func (s *Server) links(id Identity) []Link {
+	out := []Link{}
+	for _, c := range s.components {
+		if l, ok := c.(LinkLister); ok {
+			out = append(out, l.Links(id)...)
+		}
+	}
+	return out
 }
 
 func (s *Server) componentNames() []string {

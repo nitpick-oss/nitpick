@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"html"
 	"io"
 	"log/slog"
 	"net/http"
@@ -19,6 +20,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -776,6 +778,95 @@ func TestSignInsAndRefusalsAreAudited(t *testing.T) {
 			if !seen[want] {
 				t.Errorf("no %s event; saw %v", want, seen)
 			}
+		}
+	})
+}
+
+const launch = "https://np.example.com/investigation/api/v1/auth/sso/default/start?return_to=/"
+
+func launchClient() Client {
+	c := defaultClient()
+	c.Name, c.LaunchURL = "Investigation", launch
+	return c
+}
+
+func TestLinksListOnlyClientsWhoseRoleThePersonHolds(t *testing.T) {
+	other := launchClient()
+	other.ID, other.Name, other.Role = "wiki", "", server.Role("admin")
+	other.LaunchURL = "https://np.example.com/wiki/start"
+	silent := defaultClient() // a client with no launch_url has no link
+	silent.ID = "silent"
+	c, err := NewComponent(state.New(nil), nil, Options{Issuer: issuerURL, Keys: []*ecdsa.PrivateKey{newKey(t)}, Clients: []Client{launchClient(), other, silent}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.Links(server.Identity{Roles: []server.Role{"insights"}}); len(got) != 0 {
+		t.Errorf("a person with no matching role was given %v", got)
+	}
+	want := []server.Link{{Name: "Investigation", URL: launch}}
+	if got := c.Links(server.Identity{Roles: []server.Role{needRole}}); !slices.Equal(got, want) {
+		t.Errorf("links = %v, want %v", got, want)
+	}
+	// The label falls back to the id, and the operator's order is kept.
+	got := c.Links(server.Identity{Roles: []server.Role{"admin", needRole}})
+	want = append(want, server.Link{Name: "wiki", URL: "https://np.example.com/wiki/start"})
+	if !slices.Equal(got, want) {
+		t.Errorf("links = %v, want %v", got, want)
+	}
+}
+
+func TestNewComponentRefusesALaunchURLItCannotTrust(t *testing.T) {
+	k := []*ecdsa.PrivateKey{newKey(t)}
+	for name, u := range map[string]string{
+		"another host":     "https://evil.example.net/investigation/start",
+		"http":             "http://np.example.com/investigation/start",
+		"fragment":         launch + "#x",
+		"userinfo":         "https://a:b@np.example.com/start",
+		"relative":         "/investigation/start",
+		"not a url":        "https://np.example.com/%zz",
+		"a port elsewhere": "https://np.example.com:8443/start",
+	} {
+		c := launchClient()
+		c.LaunchURL = u
+		if _, err := NewComponent(state.New(nil), nil, Options{Issuer: issuerURL, Keys: k, Clients: []Client{c}}, nil); err == nil {
+			t.Errorf("%s was accepted", name)
+		}
+	}
+	local := launchClient()
+	local.RedirectURIs, local.LaunchURL = []string{"http://localhost:3000/cb"}, "http://localhost:3000/start"
+	if _, err := NewComponent(state.New(nil), nil, Options{Issuer: issuerURL, Keys: k, Clients: []Client{local}}, nil); err != nil {
+		t.Errorf("a localhost http launch_url is for development and must be accepted: %v", err)
+	}
+}
+
+// The page is what the person sees, so the links are checked where the server
+// renders them, and a role change shows on the next load with no new sign-in.
+func TestTheShellPageCarriesTheLinksTheSignedInPersonMayUse(t *testing.T) {
+	eachSite(t, siteOptions{clients: []Client{launchClient()}}, func(t *databasetest.Sub, s *site) {
+		page := func(user string, groups ...string) []server.Link {
+			c := s.browser()
+			s.signIn(c, user, "/ui/", groups...)
+			resp, err := c.Get(s.ts.URL + "/ui/")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = resp.Body.Close() }()
+			b, _ := io.ReadAll(resp.Body)
+			var info server.SessionInfo
+			raw := between(t.T, string(b), `<meta name="nitpick-session" content="`, `">`)
+			if err := json.Unmarshal([]byte(html.UnescapeString(raw)), &info); err != nil {
+				t.Fatalf("the session is not JSON: %v\n%s", err, raw)
+			}
+			if info.Links == nil {
+				t.Error("links must be an empty list, not null, when there are none")
+			}
+			return info.Links
+		}
+		if got := page("mallory"); len(got) != 0 {
+			t.Errorf("a person without the role was given %v", got)
+		}
+		if got := page("alice", "staff"); !slices.Equal(got, []server.Link{{Name: "Investigation", URL: launch}}) {
+			t.Errorf("a person with the role got %v", got)
 		}
 	})
 }

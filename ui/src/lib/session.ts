@@ -6,15 +6,19 @@ export type Session = {
   roles: string[]
   components: string[]
   csrf: string
+  /** Other applications this account may open, which the server worked out for this page. */
+  links: Link[]
 }
+
+export type Link = { name: string; url: string }
 
 function read(): Session {
   const raw = document.querySelector<HTMLMetaElement>('meta[name="nitpick-session"]')?.content
   try {
     const s = JSON.parse(raw ?? '') as Session
-    return { name: s.name, provider: s.provider, roles: s.roles ?? [], components: s.components ?? [], csrf: s.csrf }
+    return { name: s.name, provider: s.provider, roles: s.roles ?? [], components: s.components ?? [], csrf: s.csrf, links: s.links ?? [] }
   } catch {
-    return { name: '', provider: '', roles: [], components: [], csrf: '' }
+    return { name: '', provider: '', roles: [], components: [], csrf: '', links: [] }
   }
 }
 

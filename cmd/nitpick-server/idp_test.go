@@ -106,3 +106,19 @@ func TestIdPSettingsForAComponentThatIsOffOrIncompleteAreErrors(t *testing.T) {
 		t.Errorf("a valid idp block: %+v %v", cfg, err)
 	}
 }
+
+func TestAClientsNameAndLaunchURLAreReadFromTheFileAndCheckedAtStart(t *testing.T) {
+	key, hash := idpFiles(t)
+	withLink := func(url string) string {
+		return "components: [insights, idp]\n" + deviceAuth + idpRoles + idpBlock(key, hash, "") +
+			"      name: Investigation\n      launch_url: " + url + "\n"
+	}
+	_, closeStore, err := build(context.Background(), deviceConfig(t, withLink("https://np.example.com/investigation/start")), quiet)
+	if err != nil {
+		t.Fatalf("a client with a name and a launch_url on its own host was refused: %v", err)
+	}
+	closeStore()
+	if _, _, err := build(context.Background(), deviceConfig(t, withLink("https://elsewhere.example.net/start")), quiet); err == nil || !strings.Contains(err.Error(), "launch_url") {
+		t.Errorf("a launch_url on another host was accepted or unnamed: %v", err)
+	}
+}

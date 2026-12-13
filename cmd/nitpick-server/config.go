@@ -130,6 +130,12 @@ type fileConfig struct {
 			RedirectURIs []string `yaml:"redirect_uris"`
 			// Role is the role a person must hold to sign in to the client.
 			Role string `yaml:"role"`
+			// Name is the label of the link the web app shows to people who hold the role.
+			// Empty means the id.
+			Name string `yaml:"name"`
+			// LaunchURL is where that link goes, on a host one of the redirect_uris uses. Empty
+			// means no link.
+			LaunchURL string `yaml:"launch_url"`
 		} `yaml:"clients"`
 	} `yaml:"idp"`
 

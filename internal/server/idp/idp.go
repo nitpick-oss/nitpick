@@ -33,6 +33,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -79,6 +80,12 @@ type Client struct {
 	RedirectURIs []string
 	// Role is the role a person must hold to sign in to this client.
 	Role server.Role
+	// Name is the label of the link the web app shows to a person who may use this
+	// client. Empty means the id.
+	Name string
+	// LaunchURL is where that link goes: the application's own start of its
+	// sign-in. Empty means the client has no link.
+	LaunchURL string
 }
 
 // Options are what the server's configuration decides.
@@ -102,6 +109,7 @@ type Component struct {
 	issuer  string
 	signers []signer
 	clients map[string]Client
+	order   []Client // as configured, so the links keep the operator's order
 	domain  string
 }
 
@@ -148,13 +156,14 @@ func NewComponent(st *state.Store, audit server.Auditor, o Options, log *slog.Lo
 		}
 		clients[c.ID] = c
 	}
+	order := slices.Clone(o.Clients)
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
 	if audit == nil {
 		audit = discard{}
 	}
-	c := &Component{st: st, audit: audit, log: log, issuer: o.Issuer, clients: clients, domain: o.EmailDomain}
+	c := &Component{st: st, audit: audit, log: log, issuer: o.Issuer, clients: clients, order: order, domain: o.EmailDomain}
 	for _, k := range o.Keys {
 		s, err := newSigner(k)
 		if err != nil {
@@ -183,7 +192,43 @@ func checkClient(c Client) error {
 			return fmt.Errorf("idp: client %q: redirect uri %q must be https with no fragment (http only for localhost)", c.ID, ru)
 		}
 	}
-	return nil
+	return checkLaunch(c)
+}
+
+// checkLaunch holds the link to the hosts the client already redirects to, so a typo
+// in launch_url cannot send people, signed in here, to a site the operator never named.
+func checkLaunch(c Client) error {
+	if c.LaunchURL == "" {
+		return nil
+	}
+	u, err := url.Parse(c.LaunchURL)
+	loopback := err == nil && (u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1" || u.Hostname() == "::1")
+	if err != nil || u.Host == "" || u.Fragment != "" || u.User != nil || (u.Scheme != "https" && (u.Scheme != "http" || !loopback)) {
+		return fmt.Errorf("idp: client %q: launch_url %q must be https with no fragment (http only for localhost)", c.ID, c.LaunchURL)
+	}
+	for _, ru := range c.RedirectURIs {
+		if r, err := url.Parse(ru); err == nil && r.Host == u.Host {
+			return nil
+		}
+	}
+	return fmt.Errorf("idp: client %q: launch_url %q is on a host that none of its redirect_uris use", c.ID, c.LaunchURL)
+}
+
+// Links implements server.LinkLister: one link for each client with a launch_url
+// whose role the person holds, in the order the clients were configured.
+func (c *Component) Links(id server.Identity) []server.Link {
+	var out []server.Link
+	for _, cl := range c.order {
+		if cl.LaunchURL == "" || !id.Has(cl.Role) {
+			continue
+		}
+		name := cl.Name
+		if name == "" {
+			name = cl.ID
+		}
+		out = append(out, server.Link{Name: name, URL: cl.LaunchURL})
+	}
+	return out
 }
 
 // Name implements server.Component.

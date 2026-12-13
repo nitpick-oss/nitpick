@@ -538,6 +538,8 @@ idp:
       secret_hash: 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
       redirect_uris: [https://nitpick.example.com/investigation/api/v1/auth/sso/default/callback]
       role: insights                       # who may sign in to this client
+      name: Investigation                  # the label of the link in the web app
+      launch_url: https://nitpick.example.com/investigation/api/v1/auth/sso/default/start?return_to=/
 ```
 
 Make the key with `openssl ecparam -name prime256v1 -genkey -noout`. Only P-256 is
@@ -560,6 +562,14 @@ the server works out at the moment of the request, so someone removed from a gro
 refused at their next sign-in to the client, not at the next login here. The role must be
 one that a role rule grants to someone; the server refuses to start otherwise, and a
 `deny` rule does not count as a grant.
+
+**A link to the application.** A client with a `launch_url` shows a link in the web app,
+named by `name` (the id when `name` is empty), to every person who holds its `role`. The
+link opens in the same tab and is the application's own start of sign-in, so a person
+arrives signed in. The address must be https (http only for localhost) and on a host that
+one of the client's `redirect_uris` uses, so a typo cannot send people to another site.
+The list is worked out on each page load from the same roles, so it follows a role being
+granted or removed.
 
 **What the application is told.** The ID token (ES256, five minutes) carries `sub`
 (`password:alice`), `email` with `email_verified: true`, `name`, `groups` (what the

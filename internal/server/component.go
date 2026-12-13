@@ -37,6 +37,22 @@ type RoleDeclarer interface {
 	Roles() []Role
 }
 
+// Link is a place a signed-in person can go from the web app, such as another
+// application deployed with the server.
+type Link struct {
+	Name string `json:"name"`
+	URL  string `json:"url"`
+}
+
+// LinkLister is a component that offers a person links to other applications.
+// The server asks on every page it renders, with the roles resolved for that
+// request, so a link follows a role being granted or removed without a new
+// sign-in. A component lists only what the identity may use: the page shows
+// the list as it is given.
+type LinkLister interface {
+	Links(id Identity) []Link
+}
+
 // Route is one HTTP route of a component.
 type Route struct {
 	// Pattern is a net/http pattern, "METHOD /path", with the path under one of

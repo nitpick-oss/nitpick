@@ -14,6 +14,7 @@ export const session = {
   roles: ['insights', 'authoritative', 'admin'],
   components: ['insights', 'notary', 'access', 'device', 'gateway'],
   csrf: 'mock',
+  links: [{ name: 'Investigation', url: 'https://example.com/investigation/start' }],
 }
 
 /** The forge the pages link to, which the server names in the page. */
