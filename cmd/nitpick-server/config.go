@@ -107,6 +107,32 @@ type fileConfig struct {
 		TokenDays int `yaml:"token_days"`
 	} `yaml:"device"`
 
+	// IDP is the settings of the idp component, which makes this server an OpenID Connect
+	// identity provider for applications deployed with it. It is on when "idp" is in
+	// components, and these are its settings.
+	IDP struct {
+		// Issuer is the address clients are told, such as https://nitpick.example.com,
+		// with no trailing slash. It must be the address a browser and the client's
+		// server reach this one at.
+		Issuer string `yaml:"issuer"`
+		// KeyFiles are P-256 private keys as PEM. The first signs; the others are only
+		// published, so a key can be replaced without breaking a token in flight. Make one
+		// with: openssl ecparam -name prime256v1 -genkey -noout
+		KeyFiles []string `yaml:"key_files"`
+		// EmailDomain gives a password user an address, their user name at this domain. A
+		// user name that already is an address needs none.
+		EmailDomain string `yaml:"email_domain"`
+		// Clients are the applications allowed to sign people in.
+		Clients []struct {
+			ID string `yaml:"id"`
+			// SecretHash is the hex SHA-256 of the client's secret: echo -n "$secret" | sha256sum.
+			SecretHash   string   `yaml:"secret_hash"`
+			RedirectURIs []string `yaml:"redirect_uris"`
+			// Role is the role a person must hold to sign in to the client.
+			Role string `yaml:"role"`
+		} `yaml:"clients"`
+	} `yaml:"idp"`
+
 	// Gateway settles the gateway component, which lets a locally run nitpick send its model
 	// requests through the server. It is on when "gateway" is in components.
 	Gateway struct {
@@ -175,7 +201,7 @@ func loadConfig(path string) (*fileConfig, error) {
 }
 
 // knownComponents are the components this binary can run.
-var knownComponents = map[string]bool{"notary": true, "insights": true, "access": true, "scim": true, "device": true, "gateway": true}
+var knownComponents = map[string]bool{"notary": true, "insights": true, "access": true, "scim": true, "device": true, "gateway": true, "idp": true}
 
 func (c *fileConfig) check() error {
 	seen := map[string]bool{}
@@ -193,6 +219,9 @@ func (c *fileConfig) check() error {
 	} else if d != 0 && !seen["device"] {
 		// A setting for a component that is off is a setting the person thinks is in force.
 		return errors.New("device: token_days is set but the device component is not in components")
+	}
+	if err := c.checkIDP(seen["idp"]); err != nil {
+		return err
 	}
 	g := c.Gateway
 	switch {
@@ -216,6 +245,21 @@ func (c *fileConfig) check() error {
 		return errors.New("audit: retention must not be negative")
 	}
 	return c.checkSCIM(seen)
+}
+
+// checkIDP refuses idp settings for a component that is off, and an idp that is on
+// with nothing to sign people in with.
+func (c *fileConfig) checkIDP(on bool) error {
+	i := c.IDP
+	set := i.Issuer != "" || len(i.KeyFiles) > 0 || i.EmailDomain != "" || len(i.Clients) > 0
+	switch {
+	case !on && set:
+		// A setting for a component that is off is a setting the person thinks is in force.
+		return errors.New("idp: settings are given but the idp component is not in components")
+	case on && (i.Issuer == "" || len(i.KeyFiles) == 0 || len(i.Clients) == 0):
+		return errors.New("idp: issuer, key_files and at least one client are required")
+	}
+	return nil
 }
 
 // configuredProviders are the sign-in providers something sets up: the file, or for

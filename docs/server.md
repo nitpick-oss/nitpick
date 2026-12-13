@@ -519,6 +519,66 @@ How it is kept safe:
 - At most 500 grants wait at once, because the two routes the client uses need no session.
 - A client that polls faster than the interval is told to slow down, as RFC 8628 says.
 
+## Signing in to other applications
+
+With `idp` in `components`, the server is an OpenID Connect identity provider for
+applications deployed with it, so a person signed in here signs in there without a
+second password. It is the authorization code flow with PKCE (S256) and nothing else:
+no implicit or hybrid flow, no password grant, no refresh token, no consent screen. A
+client is one you wrote into the configuration, which is the consent.
+
+```yaml
+components: [notary, insights, access, idp]
+idp:
+  issuer: https://nitpick.example.com      # the address clients reach this server at
+  key_files: [/etc/nitpick-secrets/idp.pem]
+  email_domain: example.com                # a password user "alice" is alice@example.com
+  clients:
+    - id: investigation
+      secret_hash: 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
+      redirect_uris: [https://nitpick.example.com/investigation/api/v1/auth/sso/default/callback]
+      role: insights                       # who may sign in to this client
+```
+
+Make the key with `openssl ecparam -name prime256v1 -genkey -noout`. Only P-256 is
+accepted. The first key signs; the others are only published, so a key can be replaced
+without breaking a token in flight: add the new one second, wait out a token's five
+minutes, then put it first. Make the client secret with `openssl rand -base64 48`, give
+it to the application, and put only `echo -n "$secret" | sha256sum` in the file. A secret
+of 256 random bits is not guessable, so a fast hash is enough and the file holds nothing
+that is a valid secret.
+
+The application is pointed at the issuer. It finds the rest at
+`/.well-known/openid-configuration`: the authorization endpoint is
+`/ui/oauth/authorize` (under `/ui/` because that is where a sign-in may send a person
+back to), the token endpoint `/oauth/token`, the keys `/oauth/jwks`, and `/oauth/userinfo`
+answers for the access token.
+
+**Who may sign in is decided here.** A client names one `role`, and a person who does not
+hold it is sent back with `access_denied` before any code exists. The roles are the ones
+the server works out at the moment of the request, so someone removed from a group is
+refused at their next sign-in to the client, not at the next login here. The role must be
+one that a role rule grants to someone; the server refuses to start otherwise, and a
+`deny` rule does not count as a grant.
+
+**What the application is told.** The ID token (ES256, five minutes) carries `sub`
+(`password:alice`), `email` with `email_verified: true`, `name`, `groups` (what the
+sign-in provider reported) and `roles` (what the server granted), plus `nonce` and
+`auth_time`. Only a password sign-in has an email: the user name, when it already is an
+address, or the user name at `email_domain`. What another provider reports about a person is
+that provider's word, and the server will not vouch for it as verified, so a person who
+signed in with OIDC, SAML or OAuth 2.0 is refused with `access_denied` until this is
+extended.
+
+**What it does not do.** There is no consent page, no refresh token, no dynamic
+registration and no logout propagation: ending the session here does not end the one at
+the application. A code is good for a minute and for one redemption, and a wrong verifier
+burns it. A wrong client secret is refused and counted nowhere, because a lockout keyed on
+the client would let anyone lock the real one out; the secret's strength is the defence. A
+client that sees its code redeemed twice does not get its tokens revoked, since nothing
+holds them once issued beyond their five minutes. Sign-ins and refusals are in the audit
+trail as `idp.authorize` and `idp.token`, without codes, tokens or secrets.
+
 ## The model gateway (preview)
 
 With `gateway` in `components`, administrators register model providers in the server, and a

@@ -30,6 +30,7 @@ import (
 	"github.com/nitpick-oss/nitpick/internal/server/auth"
 	"github.com/nitpick-oss/nitpick/internal/server/device"
 	"github.com/nitpick-oss/nitpick/internal/server/gateway"
+	"github.com/nitpick-oss/nitpick/internal/server/idp"
 	"github.com/nitpick-oss/nitpick/internal/server/settings"
 	"github.com/nitpick-oss/nitpick/internal/server/state"
 )
@@ -458,6 +459,14 @@ func assemble(ctx context.Context, o *options, log *slog.Logger) (server.Config,
 		}
 		components = append(components, c)
 	}
+	if enabled["idp"] {
+		c, err := buildIDP(cfg, providers, db, acc, log)
+		if err != nil {
+			closeStore()
+			return zero, nil, err
+		}
+		components = append(components, c)
+	}
 	if enabled["access"] {
 		if !cfg.grantsRole(string(access.RoleAdmin)) || len(providers) == 0 {
 			closeStore()
@@ -517,6 +526,26 @@ func buildDevice(cfg *fileConfig, enabled map[string]bool, providers []server.Pr
 		grants = append(grants, device.Grant{Component: "gateway", Role: string(gateway.RoleUse)})
 	}
 	return device.NewComponent(state.New(db), acc, acc, device.Options{Approver: approver, Grants: grants, TokenDays: cfg.Device.TokenDays}, log)
+}
+
+// buildIDP builds the identity provider. A client whose role no rule grants is refused:
+// it would start, answer, and let no one in.
+func buildIDP(cfg *fileConfig, providers []server.Provider, db *database.DB, acc *access.Store, log *slog.Logger) (*idp.Component, error) {
+	if len(providers) == 0 {
+		return nil, errors.New("idp: configure a sign-in under auth, or no one could sign in to a client")
+	}
+	keys, err := idp.LoadKeys(cfg.IDP.KeyFiles)
+	if err != nil {
+		return nil, err
+	}
+	var clients []idp.Client
+	for _, c := range cfg.IDP.Clients {
+		if !cfg.grantsRole(c.Role) {
+			return nil, fmt.Errorf("idp: client %q needs the %q role, which no role rule grants to anyone", c.ID, c.Role)
+		}
+		clients = append(clients, idp.Client{ID: c.ID, SecretHash: c.SecretHash, RedirectURIs: c.RedirectURIs, Role: server.Role(c.Role)})
+	}
+	return idp.NewComponent(state.New(db), acc, idp.Options{Issuer: cfg.IDP.Issuer, Keys: keys, Clients: clients, EmailDomain: cfg.IDP.EmailDomain}, log)
 }
 
 // buildSCIM builds the SCIM component and the directory the server asks about the
