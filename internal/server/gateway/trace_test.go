@@ -61,8 +61,19 @@ func TestEveryProxiedCallEmitsOneGenerationSpan(t *testing.T) {
 				"gen_ai.operation.name": "chat", "gen_ai.request.model": "fake-model", "nitpick.alias": gatewayModel,
 				"nitpick.provider": "local", "gen_ai.usage.input_tokens": int64(1000), "gen_ai.usage.output_tokens": int64(500),
 				"nitpick.price_source": "admin", "nitpick.outcome": OutcomeOK, "http.response.status_code": int64(200), "nitpick.stream": false,
+				"langfuse.observation.cost_details": `{"input":0.001,"output":0.001,"total":0.002}`,
 			},
 			absent: []string{"nitpick.error_code", "nitpick.time_to_first_token_ms", "gen_ai.input.messages", "gen_ai.output.messages"},
+		},
+		{
+			name: "an upstream reported cost exports total cost details without fabricated parts",
+			up:   answers(1000, 500, `,"cost":0.0035`),
+			path: "/v1/gateway/chat/completions", status: 200,
+			want: map[string]any{
+				"nitpick.price_source":              SourceReported,
+				"nitpick.cost_usd":                  0.0035,
+				"langfuse.observation.cost_details": `{"total":0.0035}`,
+			},
 		},
 		{
 			name: "an embedding is named for its operation", up: newEmbeddingUpstream,
@@ -74,7 +85,7 @@ func TestEveryProxiedCallEmitsOneGenerationSpan(t *testing.T) {
 			name: "an upstream refusal is an error span with the code and no usage", up: refusing(http.StatusBadRequest),
 			path: "/v1/gateway/chat/completions", status: 400,
 			want:   map[string]any{"nitpick.error_code": "provider_rejected", "http.response.status_code": int64(400)},
-			absent: []string{"gen_ai.usage.input_tokens", "nitpick.cost_usd"},
+			absent: []string{"gen_ai.usage.input_tokens", "nitpick.cost_usd", "langfuse.observation.cost_details"},
 		},
 		{
 			name: "an upstream outage keeps its status", up: refusing(http.StatusServiceUnavailable),
@@ -85,7 +96,10 @@ func TestEveryProxiedCallEmitsOneGenerationSpan(t *testing.T) {
 			name: "a stream records time to first token and the final usage",
 			up:   sse(`{"choices":[{"delta":{"content":"hel"}}]}`, `{"choices":[],"usage":{"prompt_tokens":40,"completion_tokens":9}}`),
 			path: "/v1/gateway/chat/completions", extra: map[string]any{"stream": true}, status: 200,
-			want: map[string]any{"nitpick.stream": true, "gen_ai.usage.input_tokens": int64(40), "gen_ai.usage.output_tokens": int64(9), "nitpick.outcome": OutcomeOK},
+			want: map[string]any{
+				"nitpick.stream": true, "gen_ai.usage.input_tokens": int64(40), "gen_ai.usage.output_tokens": int64(9),
+				"nitpick.outcome": OutcomeOK, "langfuse.observation.cost_details": `{"input":0.00004,"output":0.000018,"total":0.000058}`,
+			},
 		},
 		{
 			name: "a stream with no usage is charged its reservation and says so",
@@ -156,6 +170,12 @@ func TestEveryProxiedCallEmitsOneGenerationSpan(t *testing.T) {
 				if c.extra["stream"] == true && c.want["nitpick.outcome"] == OutcomeOK {
 					if _, ok := got["nitpick.time_to_first_token_ms"]; !ok {
 						t.Error("a stream that sent text has no time to first token")
+					}
+				}
+				if c.want["nitpick.outcome"] == OutcomeEstimated {
+					details := got["langfuse.observation.cost_details"].AsString()
+					if !strings.HasPrefix(details, `{"total":`) || strings.Contains(details, `"input"`) {
+						t.Errorf("estimated cost_details = %q, want total only", details)
 					}
 				}
 				if c.status >= 400 && exp.GetSpans()[0].Status.Code.String() != "Error" {
@@ -250,5 +270,113 @@ func TestABudgetRefusalIsASpanWithNoSpend(t *testing.T) {
 		if _, ok := got["nitpick.cost_usd"]; ok {
 			t.Error("a refused call has a cost on its span")
 		}
+		if _, ok := got["langfuse.observation.cost_details"]; ok {
+			t.Error("a refused call has cost_details on its span")
+		}
 	})
+}
+
+func TestGatewaySpanExportsCacheCostBreakdownAndCacheCreationTokens(t *testing.T) {
+	card := &Card{Input: 1, Output: 2, CacheRead: 0.1, CacheWrite: 0.5}
+	extra := `,"prompt_tokens_details":{"cached_tokens":200,"cache_write_tokens":100}`
+	eachGateway(t, answers(1000, 500, extra), card, func(t *databasetest.Sub, g *gwSite) {
+		tr, exp := tracedTracer(false)
+		comp := NewComponent(g.rig.store, tokenStub{tok: server.MachineToken{Name: "t", Role: string(RoleUse), ID: 9, Owner: "oidc:ana"}}).WithTracer(tr)
+		req := httptest.NewRequest("POST", "/v1/gateway/chat/completions", bytes.NewReader(mustJSON(chatBody("hello", nil))))
+		req.Header.Set("Authorization", "Bearer anything")
+		rec := httptest.NewRecorder()
+		comp.chat(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d: %s", rec.Code, rec.Body)
+		}
+		got := attrs(t.T, exp)
+		if got["gen_ai.usage.input_tokens"].AsInt64() != 1000 {
+			t.Errorf("input_tokens = %v, want 1000", got["gen_ai.usage.input_tokens"].AsInterface())
+		}
+		if got["gen_ai.usage.cache_read.input_tokens"].AsInt64() != 200 {
+			t.Errorf("cache_read = %v, want 200", got["gen_ai.usage.cache_read.input_tokens"].AsInterface())
+		}
+		if got["gen_ai.usage.cache_creation.input_tokens"].AsInt64() != 100 {
+			t.Errorf("cache_creation = %v, want 100", got["gen_ai.usage.cache_creation.input_tokens"].AsInterface())
+		}
+		want := `{"cache_creation":0.00005,"cache_read":0.00002,"input":0.0007,"output":0.001,"total":0.00177}`
+		if got["langfuse.observation.cost_details"].AsString() != want {
+			t.Errorf("cost_details = %q, want %q", got["langfuse.observation.cost_details"].AsString(), want)
+		}
+	})
+}
+
+func TestCallSpanFinishExportsCostDetailsForCardReportedAndEstimated(t *testing.T) {
+	cases := []struct {
+		name           string
+		paid           *settled
+		wantDetails    string
+		wantCacheWrite int64
+	}{
+		{
+			name: "card pricing exports per-category breakdown and total",
+			paid: &settled{
+				usage:   Usage{Input: 700, Output: 500, CacheRead: 200, CacheWrite: 100},
+				cost:    Money(1770),
+				card:    &Card{Input: 1, Output: 2, CacheRead: 0.1, CacheWrite: 0.5},
+				source:  SourceAdmin,
+				outcome: OutcomeOK,
+			},
+			wantDetails:    `{"cache_creation":0.00005,"cache_read":0.00002,"input":0.0007,"output":0.001,"total":0.00177}`,
+			wantCacheWrite: 100,
+		},
+		{
+			name: "reported cost exports total only",
+			paid: &settled{
+				usage:   Usage{Input: 1000, Output: 500},
+				cost:    Money(3500),
+				source:  SourceReported,
+				outcome: OutcomeOK,
+			},
+			wantDetails: `{"total":0.0035}`,
+		},
+		{
+			name: "estimated call exports total only without token usage",
+			paid: &settled{
+				cost:    Money(9000),
+				source:  SourceNone,
+				outcome: OutcomeEstimated,
+			},
+			wantDetails: `{"total":0.009}`,
+		},
+		{
+			name: "unsettled call exports no cost_details",
+			paid: nil,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tr, exp := tracedTracer(false)
+			comp := (&Component{}).WithTracer(tr)
+			cl := &call{
+				who:   caller{Subject: "oidc:ana"},
+				route: Route{Kind: KindCustom, UpstreamModel: "~deepseek/deepseek-flash-latest", Alias: "deepseek-flash-latest", Provider: "or"},
+				kind:  "chat",
+			}
+			sp := comp.startSpan(t.Context(), cl)
+			sp.finish(http.StatusOK, "", tc.paid, nil, "", "")
+			got := attrs(t, exp)
+			if tc.wantDetails == "" {
+				if _, ok := got["langfuse.observation.cost_details"]; ok {
+					t.Errorf("unexpected cost_details = %q", got["langfuse.observation.cost_details"].AsString())
+				}
+				return
+			}
+			if got["langfuse.observation.cost_details"].AsString() != tc.wantDetails {
+				t.Errorf("cost_details = %q, want %q", got["langfuse.observation.cost_details"].AsString(), tc.wantDetails)
+			}
+			if tc.wantCacheWrite > 0 {
+				if got["gen_ai.usage.cache_creation.input_tokens"].AsInt64() != tc.wantCacheWrite {
+					t.Errorf("cache_creation = %v, want %d", got["gen_ai.usage.cache_creation.input_tokens"].AsInterface(), tc.wantCacheWrite)
+				}
+			} else if _, ok := got["gen_ai.usage.cache_creation.input_tokens"]; ok {
+				t.Errorf("unexpected cache_creation = %v", got["gen_ai.usage.cache_creation.input_tokens"].AsInterface())
+			}
+		})
+	}
 }

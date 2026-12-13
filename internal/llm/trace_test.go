@@ -36,7 +36,7 @@ func user(text string) []llms.Message { return []llms.Message{{Role: llms.RoleUs
 func TestAModelCallExportsItsModelRoleTokensAndReportedCost(t *testing.T) {
 	cost := 0.0042
 	inner := &countingLLM{resp: llms.Response{Content: "answer", FinishReason: llms.FinishReasonStop,
-		Usage: llms.Usage{PromptTokens: 100, CompletionTokens: 20, CacheReadTokens: 30, ReasoningTokens: 5, Cost: &cost}}}
+		Usage: llms.Usage{PromptTokens: 100, CompletionTokens: 20, CacheReadTokens: 30, CacheCreationTokens: 10, ReasoningTokens: 5, Cost: &cost}}}
 	rec := telemetry.NewRecorder(false)
 	c := tracedClient(t, inner, rec)
 
@@ -50,7 +50,9 @@ func TestAModelCallExportsItsModelRoleTokensAndReportedCost(t *testing.T) {
 	}
 	a := gens[0].Attrs
 	want := map[string]any{"gen_ai.request.model": "m", "gen_ai.system": "test", "nitpick.role": "triage",
-		"gen_ai.usage.input_tokens": 130, "gen_ai.usage.output_tokens": 20, "nitpick.cost_usd": 0.0042}
+		"gen_ai.usage.input_tokens": 140, "gen_ai.usage.output_tokens": 20,
+		"gen_ai.usage.cache_creation.input_tokens": 10,
+		"nitpick.cost_usd":                         0.0042, "langfuse.observation.cost_details": `{"total":0.0042}`}
 	for k, v := range want {
 		if a[k] != v {
 			t.Errorf("%s = %v, want %v", k, a[k], v)
@@ -68,7 +70,7 @@ func TestAnUnreportedCostOrUsageIsLeftOutNotExportedAsZero(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := generations(rec)[0].Attrs
-	for _, k := range []string{"nitpick.cost_usd", "gen_ai.usage.input_tokens", "gen_ai.usage.output_tokens"} {
+	for _, k := range []string{"nitpick.cost_usd", "langfuse.observation.cost_details", "gen_ai.usage.input_tokens", "gen_ai.usage.output_tokens"} {
 		if v, ok := a[k]; ok {
 			t.Errorf("%s = %v exported for a call that reported none", k, v)
 		}
@@ -85,6 +87,9 @@ func TestAnUnreportedCostOrUsageIsLeftOutNotExportedAsZero(t *testing.T) {
 	a = generations(rec)[0].Attrs
 	if _, ok := a["nitpick.cost_usd"]; ok || a["gen_ai.usage.input_tokens"] != 9 {
 		t.Errorf("attrs = %v, want tokens without cost", a)
+	}
+	if _, ok := a["langfuse.observation.cost_details"]; ok {
+		t.Errorf("cost_details exported without a reported cost: %v", a)
 	}
 }
 

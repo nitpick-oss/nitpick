@@ -317,7 +317,12 @@ func (c *Component) settle(cl *call, u Usage, cost Money, source, outcome string
 	if err != nil {
 		c.store.fail("write the ledger", err)
 	}
-	return &settled{usage: u, cost: cost, source: source, outcome: outcome}
+	var card *Card
+	if outcome == OutcomeOK && source != SourceReported {
+		p := cl.route.Price
+		card = &p
+	}
+	return &settled{usage: u, cost: cost, card: card, source: source, outcome: outcome}
 }
 
 // endSpan closes the call's span. It is safe on a call with no span.

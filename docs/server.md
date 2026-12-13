@@ -835,9 +835,11 @@ body that names no model the gateway has, have no span. It carries:
 | `gen_ai.operation.name`, `gen_ai.system`, `gen_ai.provider.name` | `chat` or `embeddings`, and the provider kind. |
 | `gen_ai.request.model` | The provider's own model name. |
 | `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens` | What the provider reported. Absent when it reported none. |
+| `gen_ai.usage.cache_read.input_tokens`, `gen_ai.usage.cache_creation.input_tokens` | Cached prompt tokens; `cache_creation` is set when non-zero. |
 | `nitpick.alias`, `nitpick.provider` | The alias the caller used, and the provider's name in the hub. |
 | `nitpick.caller` | A 16-character hash of the caller's owner. Never a name and never a token. |
 | `nitpick.cost_usd`, `nitpick.price_source`, `nitpick.outcome` | What the call was charged, whether the figure was `catalog`, `admin`, `reported` or `none`, and `ok` or `estimated`. |
+| `langfuse.observation.cost_details` | JSON USD cost (`total`, plus per-category parts when priced from a card) so collectors such as Investigation and Langfuse record spend automatically. |
 | `nitpick.usage_reported` | `false` when the provider gave no usage and the call was charged its reservation. |
 | `http.response.status_code`, `nitpick.error_code` | What the caller was told, and the gateway's code for a failure. Only the error's type is exported, never a provider's words. |
 | `nitpick.duration_ms`, `nitpick.time_to_first_token_ms` | The call's length, and for a stream the time to the first chunk of text. |

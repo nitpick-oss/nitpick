@@ -87,17 +87,18 @@ review                         one per run: repository, pull request number, fin
 - An answer served from the [notary](notary.md) or the response cache is a
   `model.cache_hit` event with `nitpick.cache` set to `ledger` or `replay`. No
   request ran, so there is no `model.call` for it.
-- Tokens and `nitpick.cost_usd` appear only when the provider reported them. A
-  call with no reported usage carries `nitpick.usage_reported: false`, and a call
-  with no reported cost has no cost attribute. Neither is exported as zero, which
-  would read as a free request.
+- Tokens and cost (`nitpick.cost_usd` and `langfuse.observation.cost_details`)
+  appear only when the provider reported them. A call with no reported usage
+  carries `nitpick.usage_reported: false`, and a call with no reported cost has
+  no cost attribute. Neither is exported as zero, which would read as a free
+  request.
 - A failed span records the error's Go type in `nitpick.error_kind`. The error
   text is not exported, because provider error text can echo the request.
 
 Spans follow the OpenTelemetry GenAI attribute names where one exists
 (`gen_ai.request.model`, `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`),
-plus `nitpick.*` for what nitpick adds (`nitpick.role`, `nitpick.stage`,
-`nitpick.cost_usd`).
+`langfuse.observation.cost_details` for reported USD cost, plus `nitpick.*` for
+what nitpick adds (`nitpick.role`, `nitpick.stage`, `nitpick.cost_usd`).
 
 ## What leaves your machine
 

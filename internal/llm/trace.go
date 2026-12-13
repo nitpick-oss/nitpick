@@ -68,8 +68,14 @@ func (h *traceHolder) finishGeneration(span telemetry.Span, msgs []llms.Message,
 				telemetry.Int("gen_ai.usage.output_tokens", u.CompletionTokens),
 				telemetry.Int("gen_ai.usage.cache_read.input_tokens", u.CacheReadTokens),
 				telemetry.Int("gen_ai.usage.reasoning_tokens", u.ReasoningTokens))
+			if u.CacheCreationTokens > 0 {
+				span.Set(telemetry.Int("gen_ai.usage.cache_creation.input_tokens", u.CacheCreationTokens))
+			}
 			if u.Cost != nil {
 				span.Set(telemetry.Float("nitpick.cost_usd", *u.Cost))
+				if attr, ok := telemetry.CostDetails(map[string]float64{"total": *u.Cost}); ok {
+					span.Set(attr)
+				}
 			}
 		} else {
 			span.Set(telemetry.Bool("nitpick.usage_reported", false))

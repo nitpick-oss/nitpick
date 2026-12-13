@@ -91,6 +91,9 @@ func (s *callSpan) finish(status int, code string, paid *settled, err error, inp
 			telemetry.Float("nitpick.cost_usd", paid.cost.Dollars()),
 			telemetry.String("nitpick.price_source", paid.source),
 			telemetry.String("nitpick.outcome", paid.outcome))
+		if attr, ok := telemetry.CostDetails(costParts(paid)); ok {
+			s.span.Set(attr)
+		}
 		if paid.outcome == OutcomeEstimated {
 			s.span.Set(telemetry.Bool("nitpick.usage_reported", false))
 		} else {
@@ -98,6 +101,9 @@ func (s *callSpan) finish(status int, code string, paid *settled, err error, inp
 				telemetry.Int("gen_ai.usage.input_tokens", paid.usage.Input+paid.usage.CacheRead+paid.usage.CacheWrite),
 				telemetry.Int("gen_ai.usage.output_tokens", paid.usage.Output),
 				telemetry.Int("gen_ai.usage.cache_read.input_tokens", paid.usage.CacheRead))
+			if paid.usage.CacheWrite > 0 {
+				s.span.Set(telemetry.Int("gen_ai.usage.cache_creation.input_tokens", paid.usage.CacheWrite))
+			}
 		}
 	}
 	if s.trace.CapturesContent() {
@@ -127,8 +133,29 @@ var (
 type settled struct {
 	usage   Usage
 	cost    Money
+	card    *Card
 	source  string
 	outcome string
+}
+
+func costParts(paid *settled) map[string]float64 {
+	parts := map[string]float64{"total": paid.cost.Dollars()}
+	if paid.card == nil {
+		return parts
+	}
+	if paid.usage.Input > 0 {
+		parts["input"] = float64(paid.usage.Input) * paid.card.Input / 1e6
+	}
+	if paid.usage.Output > 0 {
+		parts["output"] = float64(paid.usage.Output) * paid.card.Output / 1e6
+	}
+	if paid.usage.CacheRead > 0 {
+		parts["cache_read"] = float64(paid.usage.CacheRead) * paid.card.CacheRead / 1e6
+	}
+	if paid.usage.CacheWrite > 0 {
+		parts["cache_creation"] = float64(paid.usage.CacheWrite) * paid.card.CacheWrite / 1e6
+	}
+	return parts
 }
 
 // maxCapturedOutput bounds the answer text kept for a streamed span, so a long stream does not
