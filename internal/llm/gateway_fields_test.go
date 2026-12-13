@@ -90,7 +90,7 @@ func TestEverythingTheClientSendsIsOnTheGatewaysList(t *testing.T) {
 	// Every way the client's own options reach the body. The first part is the cross product of the
 	// spec's settings, and the second the options a stage adds to a call.
 	var calls []clientCall
-	for _, provider := range []string{"openai", "openrouter"} {
+	for _, provider := range []string{"openai", "openrouter", ProviderNitpick} {
 		for _, reasoning := range []config.ReasoningLevel{"", config.ReasoningOff, "low", "medium", "high"} {
 			for _, tier := range []string{"", "default", "flex", "priority"} {
 				for _, pins := range [][]string{nil, {"acme"}} {
@@ -106,7 +106,7 @@ func TestEverythingTheClientSendsIsOnTheGatewaysList(t *testing.T) {
 	}
 	// A user's own Extra is configuration for the provider, and the transport the gateway uses does not
 	// put it in the body. It is driven here so that stays true.
-	for _, provider := range []string{"openai", "openrouter"} {
+	for _, provider := range []string{"openai", "openrouter", ProviderNitpick} {
 		calls = append(calls, clientCall{provider + " with Extra", config.ModelSpec{Provider: provider, Model: "m", Extra: map[string]string{"anything": "at all", "api_version": "2025-01-01"}}, nil})
 	}
 	base := config.ModelSpec{Provider: "openrouter", Model: "m"}

@@ -272,6 +272,24 @@ func (c *Client) retryAfter(ctx context.Context, attempt int, started time.Time,
 				"reasoning_tokens", resp.Usage.ReasoningTokens)
 			return c.mandatoryRetryOptions(call), true
 		}
+		if askedReasoningOff(call) {
+			// The first attempt already asked for reasoning off; repeating that
+			// identical request cannot change the outcome.
+			if resp.Usage.ReasoningTokens > 0 {
+				c.logger().Warn("model hit the output cap with empty content despite reasoning off; sending again at its lowest effort with a larger cap",
+					"model", c.String(),
+					"elapsed", c.now().Sub(started).Round(time.Second),
+					"completion_tokens", resp.Usage.CompletionTokens,
+					"reasoning_tokens", resp.Usage.ReasoningTokens)
+				return c.mandatoryRetryOptions(call), true
+			}
+			c.logger().Warn("model hit the output cap with empty content; sending again with a larger cap",
+				"model", c.String(),
+				"elapsed", c.now().Sub(started).Round(time.Second),
+				"completion_tokens", resp.Usage.CompletionTokens,
+				"reasoning_tokens", resp.Usage.ReasoningTokens)
+			return c.raisedCapOptions(call), true
+		}
 		next := emptyAnswerRetryOptions(call)
 		if strings.EqualFold(strings.TrimSpace(c.Spec.Provider), "openrouter") {
 			// The neutral switch above emits thinking.type, which OpenRouter
@@ -376,6 +394,14 @@ func (c *Client) mandatoryRetryOptions(call []llms.CallOption) []llms.CallOption
 	if strings.EqualFold(strings.TrimSpace(c.Spec.Provider), "openrouter") {
 		next = append(next, llms.WithExtraBodyParam("reasoning", map[string]any{"effort": "low"}))
 	}
+	return append(next, llms.WithMaxTokens(c.nextRetryCap(call)))
+}
+
+func (c *Client) raisedCapOptions(call []llms.CallOption) []llms.CallOption {
+	return append(append([]llms.CallOption(nil), call...), llms.WithMaxTokens(c.nextRetryCap(call)))
+}
+
+func (c *Client) nextRetryCap(call []llms.CallOption) int {
 	capNow := creditCappedMaxTokens
 	if applied := llms.ApplyOptions(call...); applied.MaxTokens != nil {
 		capNow = *applied.MaxTokens
@@ -386,7 +412,7 @@ func (c *Client) mandatoryRetryOptions(call []llms.CallOption) []llms.CallOption
 	}
 	// Never below the cap the call already ran under: a ceiling under it would
 	// shrink the room, which is the opposite of the retry.
-	return append(next, llms.WithMaxTokens(max(capNow, min(2*capNow, ceiling))))
+	return max(capNow, min(2*capNow, ceiling))
 }
 
 // runawayRetryTemperature is what a request is re-sampled at after a

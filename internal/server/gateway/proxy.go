@@ -352,14 +352,18 @@ func (c *Component) endSpan(cl *call, status int, code string, paid *settled, er
 }
 
 // upstreamRequest builds the request to the provider. The JSON is the caller's with the model
-// renamed to the provider's own name. None of the caller's headers are forwarded.
+// renamed to the provider's own name and provider-dialect reasoning fields adapted for the upstream
+// kind. None of the caller's headers are forwarded.
 func (c *Component) upstreamRequest(ctx context.Context, cl *call, key string) (*http.Request, error) {
-	out := make(map[string]json.RawMessage, len(cl.body)+1)
+	out := make(map[string]json.RawMessage, len(cl.body)+2)
 	for k, v := range cl.body {
 		out[k] = v
 	}
 	name, _ := json.Marshal(cl.route.UpstreamModel)
 	out["model"] = name
+	if cl.kind == "chat" {
+		adaptUpstreamBody(cl.route.Kind, out)
+	}
 	if cl.stream {
 		opts, _ := json.Marshal(map[string]any{"include_usage": true})
 		out["stream_options"] = opts
@@ -386,6 +390,132 @@ func (c *Component) upstreamRequest(ctx context.Context, cl *call, key string) (
 	}
 	req.Header.Set("User-Agent", "nitpick-gateway")
 	return req, nil
+}
+
+// adaptUpstreamBody translates reasoning fields to the dialect the upstream
+// kind honours, because callers naming a gateway alias do not know which
+// provider backs it.
+func adaptUpstreamBody(kind Kind, out map[string]json.RawMessage) {
+	switch kind {
+	case KindOpenRouter:
+		adaptOpenRouterBody(out)
+	case KindOpenAI:
+		adaptOpenAIBody(out)
+	case KindDeepSeek, KindZAI:
+		adaptThinkingBody(out)
+	}
+}
+
+// adaptOpenRouterBody rewrites thinking and reasoning_effort into OpenRouter's
+// reasoning object and requires parameter support so OpenRouter does not route
+// a reasoning-off call to an endpoint that ignores it.
+func adaptOpenRouterBody(out map[string]json.RawMessage) {
+	if raw, ok := out["thinking"]; ok {
+		if absentOrNull(out["reasoning"]) {
+			var t struct {
+				Type         string `json:"type"`
+				BudgetTokens int    `json:"budget_tokens"`
+			}
+			if json.Unmarshal(raw, &t) == nil {
+				switch t.Type {
+				case "disabled":
+					out["reasoning"] = json.RawMessage(`{"enabled":false}`)
+				case "enabled":
+					r := map[string]any{"enabled": true}
+					if t.BudgetTokens > 0 {
+						r["max_tokens"] = t.BudgetTokens
+					}
+					if encoded, err := json.Marshal(r); err == nil {
+						out["reasoning"] = encoded
+					}
+				}
+			}
+		}
+		delete(out, "thinking")
+	}
+	if raw, ok := out["reasoning_effort"]; ok {
+		if !absentOrNull(raw) && absentOrNull(out["reasoning"]) {
+			var effort string
+			if json.Unmarshal(raw, &effort) == nil && effort != "" {
+				if encoded, err := json.Marshal(map[string]any{"effort": effort}); err == nil {
+					out["reasoning"] = encoded
+				}
+			}
+		}
+		delete(out, "reasoning_effort")
+	}
+	if !absentOrNull(out["reasoning"]) {
+		ensureRequireParameters(out)
+	}
+}
+
+func ensureRequireParameters(out map[string]json.RawMessage) {
+	if absentOrNull(out["provider"]) {
+		out["provider"] = json.RawMessage(`{"require_parameters":true}`)
+		return
+	}
+	var p map[string]json.RawMessage
+	if json.Unmarshal(out["provider"], &p) != nil || p == nil {
+		return
+	}
+	if _, set := p["require_parameters"]; set {
+		return
+	}
+	p["require_parameters"] = json.RawMessage("true")
+	if encoded, err := json.Marshal(p); err == nil {
+		out["provider"] = encoded
+	}
+}
+
+// adaptOpenAIBody promotes reasoning.effort to reasoning_effort and strips
+// non-OpenAI fields that OpenAI's Chat Completions API rejects with HTTP 400.
+func adaptOpenAIBody(out map[string]json.RawMessage) {
+	if raw, ok := out["reasoning"]; ok && !absentOrNull(raw) && absentOrNull(out["reasoning_effort"]) {
+		var r struct {
+			Effort string `json:"effort"`
+		}
+		if json.Unmarshal(raw, &r) == nil && r.Effort != "" {
+			if encoded, err := json.Marshal(r.Effort); err == nil {
+				out["reasoning_effort"] = encoded
+			}
+		}
+	}
+	delete(out, "thinking")
+	delete(out, "reasoning")
+	delete(out, "provider")
+}
+
+// adaptThinkingBody translates OpenRouter's reasoning toggle into the thinking
+// object that DeepSeek and Z.AI read, and drops OpenRouter's routing object.
+func adaptThinkingBody(out map[string]json.RawMessage) {
+	if raw, ok := out["reasoning"]; ok {
+		if !absentOrNull(raw) && absentOrNull(out["thinking"]) {
+			var r struct {
+				Enabled   *bool `json:"enabled"`
+				MaxTokens int   `json:"max_tokens"`
+			}
+			if json.Unmarshal(raw, &r) == nil && r.Enabled != nil {
+				if !*r.Enabled {
+					out["thinking"] = json.RawMessage(`{"type":"disabled"}`)
+				} else {
+					t := map[string]any{"type": "enabled"}
+					if r.MaxTokens > 0 {
+						t["budget_tokens"] = r.MaxTokens
+					}
+					if encoded, err := json.Marshal(t); err == nil {
+						out["thinking"] = encoded
+					}
+				}
+			}
+		}
+		delete(out, "reasoning")
+	}
+	delete(out, "provider")
+}
+
+func absentOrNull(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	return len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null"))
 }
 
 // plainCall makes a call that is answered in one piece.

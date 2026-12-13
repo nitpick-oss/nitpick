@@ -403,6 +403,78 @@ func TestAToolCallThatFailsForAnotherReasonOrNeverAskedForReasoningOffIsNotRetri
 	}
 }
 
+type ignoredOffLLM struct {
+	reasoningOnEmpty bool
+	caps             []int
+	efforts          []llms.ReasoningEffort
+	offAsked         []bool
+}
+
+func (m *ignoredOffLLM) GenerateContent(_ context.Context, _ []llms.Message, opts ...llms.CallOption) (*llms.Response, error) {
+	co := llms.ApplyOptions(opts...)
+	limit := 0
+	if co.MaxTokens != nil {
+		limit = *co.MaxTokens
+	}
+	var effort llms.ReasoningEffort
+	off := false
+	if co.Reasoning != nil {
+		effort = co.Reasoning.Effort
+		off = co.Reasoning.Enabled != nil && !*co.Reasoning.Enabled
+	}
+	m.caps = append(m.caps, limit)
+	m.efforts = append(m.efforts, effort)
+	m.offAsked = append(m.offAsked, off)
+	if len(m.caps) == 1 {
+		u := llms.Usage{CompletionTokens: limit}
+		if m.reasoningOnEmpty {
+			u.ReasoningTokens = limit
+		}
+		return &llms.Response{Content: "", FinishReason: llms.FinishReasonLength, Usage: u}, nil
+	}
+	return &llms.Response{Content: `{"summary":"ok"}`, FinishReason: llms.FinishReasonStop}, nil
+}
+func (m *ignoredOffLLM) Stream(context.Context, []llms.Message, ...llms.CallOption) (<-chan llms.StreamChunk, error) {
+	return nil, errors.New("not supported")
+}
+func (m *ignoredOffLLM) Provider() llms.Provider { return "ignored-off" }
+func (m *ignoredOffLLM) Model() string           { return "ignored-off" }
+
+// When a call already asked for reasoning off and still hit the cap empty,
+// repeating the identical request cannot succeed: raise the cap, and drop to
+// low effort only when the upstream spent tokens reasoning.
+func TestAnAlreadyReasoningOffCallThatHitsTheCapRaisesTheCapInsteadOfRepeating(t *testing.T) {
+	t.Run("upstream ignored reasoning off", func(t *testing.T) {
+		inner := &ignoredOffLLM{reasoningOnEmpty: true}
+		c := NewClientForTest(inner, config.ModelSpec{Provider: ProviderNitpick, Model: "deepseek-flash", MaxTokens: 16384, Reasoning: config.ReasoningOff})
+		v, err := extractOnce(c)
+		if err != nil || v.Summary != "ok" {
+			t.Fatalf("Extract: %+v, %v", v, err)
+		}
+		if len(inner.caps) != 2 || inner.caps[0] != 16384 || inner.caps[1] != 32768 {
+			t.Errorf("caps = %v, want [16384 32768]", inner.caps)
+		}
+		if inner.efforts[1] != llms.ReasoningEffortLow {
+			t.Errorf("retry effort = %q, want low", inner.efforts[1])
+		}
+	})
+
+	t.Run("upstream hit cap without reasoning", func(t *testing.T) {
+		inner := &ignoredOffLLM{reasoningOnEmpty: false}
+		c := NewClientForTest(inner, config.ModelSpec{Provider: ProviderNitpick, Model: "fast", MaxTokens: 16384, Reasoning: config.ReasoningOff})
+		v, err := extractOnce(c)
+		if err != nil || v.Summary != "ok" {
+			t.Fatalf("Extract: %+v, %v", v, err)
+		}
+		if len(inner.caps) != 2 || inner.caps[0] != 16384 || inner.caps[1] != 32768 {
+			t.Errorf("caps = %v, want [16384 32768]", inner.caps)
+		}
+		if !inner.offAsked[1] || inner.efforts[1] != "" {
+			t.Errorf("retry off=%v effort=%q, want reasoning still off without enabling effort", inner.offAsked[1], inner.efforts[1])
+		}
+	})
+}
+
 type failingLLM struct {
 	err   error
 	calls int
