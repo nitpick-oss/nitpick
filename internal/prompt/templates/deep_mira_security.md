@@ -6,8 +6,8 @@ Flag findings in any of these categories. Be specific and cite the line.
 
 - **Injection**: SQL injection (string concatenation in queries), command injection (shell=True with user input), path traversal (`../` in user-controlled file paths), template injection (raw user content in Jinja2, EJS and similar), LDAP/XPath injection, NoSQL operator injection (for example `{$gt: ''}`).
 - **XSS**: unescaped user content in HTML, `dangerouslyInnerHTML`, `v-html`, manual `innerHTML` writes, unescaped Markdown, Liquid or ERB rendering.
-- **Auth bypass**: missing authentication checks on new endpoints, role or permission checks gated only on truthy fields (`if user.is_admin` when `is_admin` can be `null`), JWT verification skipped, IDOR (using IDs from the URL or body without an ownership check).
-- **CSRF**: state-changing endpoints without CSRF token verification (POST, PUT or DELETE on session-cookie-authenticated routes that don't check origin or token).
+- **Auth bypass**: missing authentication checks on new endpoints, role or permission checks gated only on truthy fields (`if user.is_admin` when `is_admin` can be `null`), JWT verification skipped, IDOR (using IDs from the URL or body without an ownership check), asymmetric authorization caching that returns immediately on stale cached grants while ignoring cached denials from the same cache.
+- **CSRF**: state-changing endpoints without CSRF token verification (POST, PUT or DELETE on session-cookie-authenticated routes that don't check origin or token), or OAuth `state` parameters built from a static or reusable value (such as a fixed signature or user/pipeline ID) instead of a per-request random nonce.
 - **SSRF**: server-side fetch of user-supplied URLs without an allowlist (typical with image proxies, OAuth callbacks, webhooks).
 - **Origin and hostname validation bugs**: `indexOf('mydomain.com') !== -1` matches `evil-mydomain.com.attacker`. `startsWith` or `endsWith` without scheme parsing. `referer` substring checks.
 - **Open redirect**: `redirect(url)` where `url` comes from user input without validation.
@@ -49,7 +49,7 @@ Reading the diff this closely, you will sometimes spot a plain bug that is not a
 ## Rules
 
 - **Only flag what the diff and repository show**: don't speculate about code you can't see.
-- **One finding per issue.** Cite file and line range. Be specific about why it's a vulnerability and what the attack vector is.
+- **One finding per issue.** Cite file and line range. State one atomic vulnerability per finding and do not fold a second distinct bug or unrelated line into the same rationale. Be specific about why it's a vulnerability and what the attack vector is.
 - **Severity:** `error` for exploitable-in-prod issues (authn or authz bypass, RCE, SQLi, XSS in a user-facing surface), and `critical` when the breach is also data loss or a full compromise. `warning` for issues that need a specific config or attacker capability. `info` for hardening and defense in depth.
 - **Confidence:** be accurate. Use 0.8 and above only when the diff alone proves the vulnerability. Pattern-matching on a name (for example "this looks like an auth function") is 0.6, not 0.9. Only include findings with confidence >= 0.7.
 - **No nits.** If the only argument is "could be more defensive," skip it.
