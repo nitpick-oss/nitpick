@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -134,15 +135,16 @@ func (c *Component) mcpServer(who caller) *mcp.Server {
 			if err != nil {
 				return nil, HotspotsOutput{}, err
 			}
-			off, err := readCursor(in.Cursor)
+			off, as, err := readCursor(in.Cursor)
 			if err != nil {
 				return nil, HotspotsOutput{}, err
 			}
+			q = asOf(q, as)
 			v, err := c.store.View(ctx, q)
 			if err != nil {
 				return nil, HotspotsOutput{}, err
 			}
-			rows, next := cutPage(v.Hotspots(q), off, n)
+			rows, next := cutPage(v.Hotspots(q), off, n, q.Now)
 			return nil, HotspotsOutput{Hotspots: rows, Total: next.total, NextCursor: next.cursor}, nil
 		})
 	mcp.AddTool(s, &mcp.Tool{Name: "list_findings", Title: "Findings from reviews", Annotations: readOnly("Findings from reviews"),
@@ -156,10 +158,11 @@ func (c *Component) mcpServer(who caller) *mcp.Server {
 			if err != nil {
 				return nil, FindingsOutput{}, err
 			}
-			off, err := readCursor(in.Cursor)
+			off, as, err := readCursor(in.Cursor)
 			if err != nil {
 				return nil, FindingsOutput{}, err
 			}
+			q = asOf(q, as)
 			if in.MinSeverity != "" && rank(in.MinSeverity) < 0 {
 				return nil, FindingsOutput{}, fmt.Errorf("min_severity must be one of %s", strings.Join(Severities, ", "))
 			}
@@ -167,7 +170,7 @@ func (c *Component) mcpServer(who caller) *mcp.Server {
 			if err != nil {
 				return nil, FindingsOutput{}, err
 			}
-			rows, next := cutPage(v.AllFindings(FindingQuery{Query: q, Path: in.Path, Class: in.Class, MinSeverity: in.MinSeverity}), off, n)
+			rows, next := cutPage(v.AllFindings(FindingQuery{Query: q, Path: in.Path, Class: in.Class, MinSeverity: in.MinSeverity}), off, n, q.Now)
 			return nil, FindingsOutput{Findings: rows, Total: next.total, NextCursor: next.cursor}, nil
 		})
 	mcp.AddTool(s, &mcp.Tool{Name: "get_review", Title: "One review", Annotations: readOnly("One review"),
@@ -204,11 +207,10 @@ type pageTail struct {
 	cursor string
 }
 
-// cutPage cuts one page from a fully sorted list. The cursor is the offset of
-// the next row, opaque to the caller. A cursor read after the list changed
-// still yields a page, because the hub's list is recomputed per call and a
-// stale offset only shifts the window, never errors.
-func cutPage[T any](all []T, off, n int) ([]T, pageTail) {
+// cutPage cuts one page from a fully sorted list. It never returns a nil
+// slice, because a nil one is encoded as null and fails the tool's own
+// outputSchema, which turns "nothing matched" into an error.
+func cutPage[T any](all []T, off, n int, as time.Time) ([]T, pageTail) {
 	end := pageTail{total: len(all)}
 	if off > len(all) {
 		off = len(all)
@@ -216,28 +218,50 @@ func cutPage[T any](all []T, off, n int) ([]T, pageTail) {
 	rows := all[off:]
 	if len(rows) > n {
 		rows = rows[:n]
-		end.cursor = writeCursor(off + n)
+		end.cursor = writeCursor(off+n, as)
+	}
+	if rows == nil {
+		rows = []T{}
 	}
 	return rows, end
 }
 
-func writeCursor(off int) string {
-	return base64.RawURLEncoding.EncodeToString([]byte("o" + strconv.Itoa(off)))
+// writeCursor encodes where the next page starts and the instant the first
+// page was computed at. Hotspot scores decay with age and the window slides
+// with the clock, so a page read later at a later "now" could drop a file or
+// repeat one. Reading every page as of the first page's instant keeps the walk
+// over one list. A review stored after that instant is excluded from the walk.
+func writeCursor(off int, as time.Time) string {
+	return base64.RawURLEncoding.EncodeToString([]byte("o" + strconv.Itoa(off) + "@" + strconv.FormatInt(as.Unix(), 10)))
 }
 
-func readCursor(c string) (int, error) {
+// readCursor returns the offset a cursor names and the instant to compute the
+// list at. The zero time means no cursor, so the caller uses the clock.
+func readCursor(c string) (off int, as time.Time, err error) {
 	if c == "" {
-		return 0, nil
+		return 0, time.Time{}, nil
 	}
-	b, err := base64.RawURLEncoding.DecodeString(c)
-	if err != nil || len(b) < 2 || b[0] != 'o' {
-		return 0, errors.New("cursor is not one this server returned: use next_cursor from the previous page")
+	bad := errors.New("cursor is not one this server returned: use next_cursor from the previous page")
+	b, derr := base64.RawURLEncoding.DecodeString(c)
+	rest, ok := strings.CutPrefix(string(b), "o")
+	offText, atText, found := strings.Cut(rest, "@")
+	if derr != nil || !ok || !found {
+		return 0, time.Time{}, bad
 	}
-	off, err := strconv.Atoi(string(b[1:]))
-	if err != nil || off < 0 {
-		return 0, errors.New("cursor is not one this server returned: use next_cursor from the previous page")
+	off, oerr := strconv.Atoi(offText)
+	at, aerr := strconv.ParseInt(atText, 10, 64)
+	if oerr != nil || aerr != nil || off < 0 || at <= 0 {
+		return 0, time.Time{}, bad
 	}
-	return off, nil
+	return off, time.Unix(at, 0).UTC(), nil
+}
+
+// asOf pins a query to the instant a cursor was issued at.
+func asOf(q Query, as time.Time) Query {
+	if !as.IsZero() {
+		q.Now = as
+	}
+	return q
 }
 
 func (c *Component) window(in Window) (Query, error) {
