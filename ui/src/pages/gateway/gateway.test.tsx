@@ -242,6 +242,23 @@ describe('the models page', () => {
     expect(net.of('POST', '/v1/gateway/admin/models')[0].body).toEqual({ provider_id: 1, upstream_model: 'llama3', price: { input: 0, output: 0, cache_read: 0, cache_write: 0 } })
   })
 
+  it('says what the answer size is for and the number the server uses when it is blank, and does not call it a limit on answers', async () => {
+    stubFetch({
+      'GET /v1/gateway/admin/models': () => json({ catalog_version: 'v1', models: [] }),
+      'GET /v1/gateway/admin/providers': () => json({ providers: [provider()] }),
+    })
+    const user = userEvent.setup()
+    render(<Models />)
+    await screen.findByText('No models yet')
+    await user.click(screen.getByRole('button', { name: /Add a model/ }))
+    const field = screen.getByLabelText('Answer size to reserve, in tokens (optional)')
+    expect(field).toBeInTheDocument()
+    const hint = screen.getByText(/spend cap reserves room/)
+    expect(hint).toHaveTextContent('Blank reserves 32,768.')
+    expect(hint).toHaveTextContent('it does not shorten answers')
+    expect(screen.queryByText(/Longest answer/)).not.toBeInTheDocument()
+  })
+
   it('needs a provider chosen when there is more than one, and sends the one chosen', async () => {
     const net = stubFetch({
       'GET /v1/gateway/admin/models': () => json({ catalog_version: 'v1', models: [] }),

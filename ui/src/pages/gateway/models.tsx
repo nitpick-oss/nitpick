@@ -303,10 +303,10 @@ function ModelDialog({ model, providers, onClose, onDone }: { model?: GatewayMod
             )}
           </fieldset>
           <div className="space-y-1.5">
-            <Label htmlFor="gw-ceiling">Longest answer, in tokens (optional)</Label>
+            <Label htmlFor="gw-ceiling">Answer size to reserve, in tokens (optional)</Label>
             <Input id="gw-ceiling" value={ceiling} onChange={(e) => setCeiling(e.target.value)} inputMode="numeric" autoComplete="off" />
             <p className="text-muted-foreground text-xs">
-              What a request is held at when it names no limit of its own. Lower means a person near a cap is refused less often.
+              When a request sets no answer limit, the spend cap reserves room for an answer this long. Blank reserves 32,768. A lower number leaves more room under the cap; it does not shorten answers.
               {!ceilingOK && parseAmount(ceiling) !== null ? ' It must be a whole number up to 1,000,000.' : ''}
             </p>
           </div>
