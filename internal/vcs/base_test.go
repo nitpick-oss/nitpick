@@ -60,6 +60,51 @@ func TestLocalBaseRevisionMatchesTheDiffRange(t *testing.T) {
 	}
 }
 
+func TestLocalWorktreeWithBaseDiffsAgainstTheMergeBase(t *testing.T) {
+	dir := newRepo(t)
+
+	gitIn(t, dir, "checkout", "-qb", "feature")
+	write(t, dir, "a.go", "package a\n\nfunc F() int {\n\treturn 2\n}\n")
+	gitIn(t, dir, "add", "-A")
+	gitIn(t, dir, "commit", "-qm", "feature change")
+
+	gitIn(t, dir, "checkout", "-q", "main")
+	write(t, dir, "other.go", "package a\n\nvar Unrelated = true\n")
+	gitIn(t, dir, "add", "-A")
+	gitIn(t, dir, "commit", "-qm", "unrelated main change")
+
+	gitIn(t, dir, "checkout", "-q", "feature")
+	write(t, dir, "worktree.go", "package a\n\nvar Uncommitted = 1\n")
+	gitIn(t, dir, "add", "worktree.go")
+
+	local := NewLocal(dir, nil)
+	ctx := context.Background()
+	ref := Ref{Base: "main"}
+
+	raw, err := local.Diff(ctx, ref)
+	if err != nil {
+		t.Fatalf("Diff: %v", err)
+	}
+	diffText := string(raw)
+	if !strings.Contains(diffText, "return 2") {
+		t.Errorf("Diff missed committed feature change:\n%s", diffText)
+	}
+	if !strings.Contains(diffText, "Uncommitted") {
+		t.Errorf("Diff missed working-tree edit:\n%s", diffText)
+	}
+	if strings.Contains(diffText, "other.go") || strings.Contains(diffText, "Unrelated") {
+		t.Errorf("Diff surfaced an unrelated commit from main:\n%s", diffText)
+	}
+
+	gotBase, err := local.BaseRevision(ctx, ref)
+	if err != nil {
+		t.Fatalf("BaseRevision: %v", err)
+	}
+	if want := gitIn(t, dir, "merge-base", "main", "HEAD"); gotBase != want {
+		t.Errorf("BaseRevision = %s, want merge base %s", gotBase, want)
+	}
+}
+
 // TestLocalBaseRevisionOfTheWorkingTreeSkipsUncommittedEdits is the whole point
 // of resolving policy at a base: reading through it must not return the version
 // the author is currently writing.
