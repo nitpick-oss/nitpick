@@ -237,9 +237,9 @@ export function buildGateway(now: number) {
   const ago = (ms: number) => new Date(now - ms).toISOString()
   const ahead = (ms: number) => new Date(now + ms).toISOString()
   const providers: GatewayProvider[] = [
-    { id: 1, name: 'openai', kind: 'openai', base_url: 'https://api.openai.com/v1', enabled: true, allow_private: false, key_set: true, key_hint: '7f3a', sealed_under: 'aaaa0000bbbb1111', needs_rotation: false, models: 2, created_by: 'github:jdziat', created_at: ago(30 * DAY), updated_at: ago(2 * DAY) },
-    { id: 2, name: 'openrouter', kind: 'openrouter', base_url: 'https://openrouter.ai/api/v1', enabled: true, allow_private: false, key_set: true, key_hint: 'c0de', sealed_under: '91ab22c0e17d4f03', needs_rotation: true, models: 2, created_by: 'github:jdziat', created_at: ago(20 * DAY), updated_at: ago(20 * DAY) },
-    { id: 3, name: 'local', kind: 'ollama', base_url: 'http://10.0.4.7:11434/v1', enabled: false, allow_private: true, key_set: false, key_hint: '', sealed_under: '', needs_rotation: false, models: 1, created_by: 'github:jdziat', created_at: ago(3 * DAY), updated_at: ago(3 * DAY) },
+    { id: 1, name: 'openai', kind: 'openai', base_url: 'https://api.openai.com/v1', enabled: true, allow_private: false, allow_all_models: false, default_price: null, ceiling_price: null, key_set: true, key_hint: '7f3a', sealed_under: 'aaaa0000bbbb1111', needs_rotation: false, models: 2, created_by: 'github:jdziat', created_at: ago(30 * DAY), updated_at: ago(2 * DAY) },
+    { id: 2, name: 'openrouter', kind: 'openrouter', base_url: 'https://openrouter.ai/api/v1', enabled: true, allow_private: false, allow_all_models: false, default_price: null, ceiling_price: null, key_set: true, key_hint: 'c0de', sealed_under: '91ab22c0e17d4f03', needs_rotation: true, models: 2, created_by: 'github:jdziat', created_at: ago(20 * DAY), updated_at: ago(20 * DAY) },
+    { id: 3, name: 'local', kind: 'ollama', base_url: 'http://10.0.4.7:11434/v1', enabled: false, allow_private: true, allow_all_models: false, default_price: null, ceiling_price: null, key_set: false, key_hint: '', sealed_under: '', needs_rotation: false, models: 1, created_by: 'github:jdziat', created_at: ago(3 * DAY), updated_at: ago(3 * DAY) },
   ]
   const model = (id: number, p: GatewayProvider, upstream: string, price: GatewayModel['price'], catalog: GatewayModel['catalog'], over: Partial<GatewayModel> = {}): GatewayModel => {
     const card = price ?? catalog
