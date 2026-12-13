@@ -1,5 +1,13 @@
 # Changelog
 
+## [3.10.1](https://github.com/nitpick-oss/nitpick/compare/v3.10.0...v3.10.1) (2026-12-13)
+
+
+### Fixes
+
+* repair security, slop, full-review, review, and standards bugs ([#521](https://github.com/nitpick-oss/nitpick/issues/521)) ([d152974](https://github.com/nitpick-oss/nitpick/commit/d15297443323cdbeb19d6ff6937f3c17b2cc0525))
+* **telemetry:** export langfuse.observation.cost_details on generation spans ([#520](https://github.com/nitpick-oss/nitpick/issues/520)) ([3dc1464](https://github.com/nitpick-oss/nitpick/commit/3dc146458079b0dec0af0494917ca2fee1145b9f))
+
 ## [3.10.0](https://github.com/nitpick-oss/nitpick/compare/v3.9.0...v3.10.0) (2026-12-13)
 
 
