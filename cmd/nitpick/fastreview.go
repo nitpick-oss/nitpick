@@ -63,9 +63,12 @@ func applyFastReviewScope(cfg *config.Config) {
 			cfg.Models.Default.Model = fastReviewFallbackModel
 		}
 	}
-	// A small output cap and disabled reasoning keep the pass responsive
-	// without cancelling a provider that needs longer to finish.
-	cfg.Models.Default.MaxTokens = 4096
+	// A bounded output cap and disabled reasoning keep the pass responsive
+	// without cancelling a provider that needs longer to finish. The cap is
+	// wide enough that a model that ignores the off switch can think and still
+	// answer: at 4096, deepseek-flash-latest spent every token on reasoning
+	// and returned an empty answer.
+	cfg.Models.Default.MaxTokens = fastReviewMaxTokens
 	cfg.Models.Default.Reasoning = config.ReasoningOff
 	cfg.Models.Default.StructuredOutput = config.StructuredText
 	cfg.Models.Routes = nil
@@ -76,6 +79,9 @@ func applyFastReviewScope(cfg *config.Config) {
 	reviewModel := cfg.Models.Default
 	cfg.Models.Review = &reviewModel
 }
+
+// fastReviewMaxTokens is the answer cap a fast review sets on its model.
+const fastReviewMaxTokens = 16384
 
 // fastReviewConcurrency chooses a conservative starting width by provider.
 // Account-specific rate limits can be lower than these defaults.
