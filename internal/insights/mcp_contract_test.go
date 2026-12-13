@@ -2,15 +2,21 @@ package insights
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/nitpick-oss/nitpick/internal/skillsmcp"
 )
 
 func listedTools(t *testing.T, token string) map[string]*mcp.Tool {
@@ -241,4 +247,139 @@ func TestAWalkReadsEveryPageAsOfTheFirstEvenWhenTheClockMovesOn(t *testing.T) {
 		}
 	}
 	c.now = func() time.Time { return t0 }
+}
+
+func TestGetOverviewAndGetReviewReturnEmptyArraysNotNull(t *testing.T) {
+	ts, _ := newHub(t)
+	cs := connect(t, ts, readSecret)
+
+	ovRes, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "get_overview", Arguments: map[string]any{}})
+	if err != nil || ovRes.IsError {
+		t.Fatalf("get_overview on empty store: %v %+v", err, ovRes)
+	}
+	raw, _ := json.Marshal(ovRes.StructuredContent)
+	var ov struct {
+		Series []json.RawMessage `json:"series"`
+	}
+	if err := json.Unmarshal(raw, &ov); err != nil || ov.Series == nil {
+		t.Fatalf("get_overview returned null series: %s", raw)
+	}
+
+	body := `{"repo":"acme/api","commit":"c0","at":"2026-10-31T10:00:00Z","report":{"result":"clean","complete":true,"findings":[]}}`
+	code, out := do(t, "POST", ts.URL+"/v1/reviews", writeSecret, body)
+	if code/100 != 2 {
+		t.Fatalf("seed clean review: %d %s", code, out)
+	}
+	var posted struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal([]byte(out), &posted); err != nil {
+		t.Fatal(err)
+	}
+	rvRes, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "get_review", Arguments: map[string]any{"id": posted.ID}})
+	if err != nil || rvRes.IsError {
+		t.Fatalf("get_review on clean review: %v %+v", err, rvRes)
+	}
+	raw, _ = json.Marshal(rvRes.StructuredContent)
+	var rv struct {
+		Findings []json.RawMessage `json:"findings"`
+	}
+	if err := json.Unmarshal(raw, &rv); err != nil || rv.Findings == nil {
+		t.Fatalf("get_review returned null findings: %s", raw)
+	}
+}
+
+func TestInsightsMCPAdvertisesAndScopesSkillsByTokenRole(t *testing.T) {
+	ts, _ := newHub(t)
+
+	// Unauthenticated skills/list must still be refused before skillsmcp runs.
+	if code, _ := do(t, "POST", ts.URL+"/mcp", "", `{"jsonrpc":"2.0","id":1,"method":"skills/list"}`); code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated skills/list = %d, want 401", code)
+	}
+
+	readCS := connect(t, ts, readSecret)
+	if _, ok := readCS.InitializeResult().Capabilities.Extensions[skillsmcp.Extension]; !ok {
+		t.Fatalf("read session missing %s capability", skillsmcp.Extension)
+	}
+	writeCS := connect(t, ts, writeSecret)
+	if _, ok := writeCS.InitializeResult().Capabilities.Extensions[skillsmcp.Extension]; !ok {
+		t.Fatalf("write session missing %s capability", skillsmcp.Extension)
+	}
+
+	listSkills := func(token string) []skillsmcp.Skill {
+		t.Helper()
+		code, body := do(t, "POST", ts.URL+"/mcp", token, `{"jsonrpc":"2.0","id":1,"method":"skills/list"}`)
+		if code != http.StatusOK {
+			t.Fatalf("skills/list %d: %s", code, body)
+		}
+		var env struct {
+			Result struct {
+				Skills []skillsmcp.Skill `json:"skills"`
+			} `json:"result"`
+		}
+		if err := json.Unmarshal([]byte(body), &env); err != nil {
+			t.Fatalf("decode skills/list: %v (%s)", err, body)
+		}
+		return env.Result.Skills
+	}
+
+	names := func(skills []skillsmcp.Skill) []string {
+		out := make([]string, len(skills))
+		for i, sk := range skills {
+			out[i], _ = sk.Frontmatter["name"].(string)
+		}
+		return out
+	}
+
+	readSkills := listSkills(readSecret)
+	if got := names(readSkills); !slices.Equal(got, []string{"find-hotspots"}) {
+		t.Errorf("read token skills = %v, want [find-hotspots]", got)
+	}
+	writeSkills := listSkills(writeSecret)
+	if got := names(writeSkills); !slices.Equal(got, []string{"find-hotspots", "report-review"}) {
+		t.Errorf("write token skills = %v, want [find-hotspots report-review]", got)
+	}
+
+	code, body := do(t, "POST", ts.URL+"/mcp", readSecret, `{"jsonrpc":"2.0","id":2,"method":"skills/get","params":{"uri":"skill://report-review/SKILL.md"}}`)
+	if code != http.StatusOK || !strings.Contains(body, `"error"`) {
+		t.Errorf("read token skills/get report-review = %d %s, want JSON-RPC error", code, body)
+	}
+	if _, err := readCS.ReadResource(context.Background(), &mcp.ReadResourceParams{URI: "skill://report-review/SKILL.md"}); err == nil {
+		t.Error("read token read skill://report-review/SKILL.md, want resource not found")
+	}
+
+	// Served resource bytes must match the listed SHA-256 digest.
+	res, err := readCS.ReadResource(context.Background(), &mcp.ReadResourceParams{URI: "skill://find-hotspots/SKILL.md"})
+	if err != nil || len(res.Contents) == 0 {
+		t.Fatalf("read find-hotspots: %v %+v", err, res)
+	}
+	sum := sha256.Sum256([]byte(res.Contents[0].Text))
+	wantDigest := "sha256:" + hex.EncodeToString(sum[:])
+	if got := readSkills[0].Resources[0].Digest; got != wantDigest {
+		t.Errorf("digest = %s, want %s", got, wantDigest)
+	}
+}
+
+func TestInsightsMCPInfoEndpointReportsToolsAndSkills(t *testing.T) {
+	ts, _ := newHub(t)
+	if code, _ := do(t, "GET", ts.URL+"/v1/insights/mcp", "", ""); code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated GET /v1/insights/mcp = %d, want 401", code)
+	}
+	code, body := do(t, "GET", ts.URL+"/v1/insights/mcp", readSecret, "")
+	if code != http.StatusOK {
+		t.Fatalf("GET /v1/insights/mcp = %d: %s", code, body)
+	}
+	var info MCPInfo
+	if err := json.Unmarshal([]byte(body), &info); err != nil {
+		t.Fatalf("decode MCPInfo: %v", err)
+	}
+	if info.Endpoint != "/mcp" || info.Extension != skillsmcp.Extension {
+		t.Errorf("endpoint=%q extension=%q", info.Endpoint, info.Extension)
+	}
+	if len(info.Tools) != 5 {
+		t.Errorf("tools = %d, want 5", len(info.Tools))
+	}
+	if len(info.Skills) != 2 {
+		t.Errorf("skills = %d, want 2", len(info.Skills))
+	}
 }

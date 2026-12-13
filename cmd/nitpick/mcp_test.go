@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -11,16 +13,23 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/nitpick-oss/nitpick/internal/skillsmcp"
 )
 
 // mcpSession connects a client to the server over in-memory transports.
 func mcpSession(t *testing.T, root string) *mcp.ClientSession {
 	t.Helper()
-	server := newMCPServer(root, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	server, skills := newMCPServer(root, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	st, ct := mcp.NewInMemoryTransports()
+	var serverTransport mcp.Transport = st
+	if skills != nil {
+		serverTransport = skills.Wrap(st)
+	}
 	ctx := context.Background()
-	if _, err := server.Connect(ctx, st, nil); err != nil {
+	if _, err := server.Connect(ctx, serverTransport, nil); err != nil {
 		t.Fatal(err)
 	}
 	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil)
@@ -216,5 +225,52 @@ func TestTheLocalServerRoutesAnAgentToTheRightTool(t *testing.T) {
 		if !strings.Contains(text, name) {
 			t.Errorf("instructions never route to %s: %q", name, text)
 		}
+	}
+}
+
+func TestTheLocalServerServesItsEmbeddedSkillsOverMCP(t *testing.T) {
+	session := mcpSession(t, t.TempDir())
+	if _, ok := session.InitializeResult().Capabilities.Extensions[skillsmcp.Extension]; !ok {
+		t.Fatalf("capabilities omit %s: %+v", skillsmcp.Extension, session.InitializeResult().Capabilities.Extensions)
+	}
+
+	_, cat := newMCPServer(t.TempDir(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if cat == nil {
+		t.Fatal("local skills catalog is nil")
+	}
+	msg, err := jsonrpc.DecodeMessage([]byte(`{"jsonrpc":"2.0","id":1,"method":"skills/list","params":{}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reply, handled := cat.Answer(msg)
+	if !handled || reply.Error != nil {
+		t.Fatalf("skills/list: handled=%v err=%+v", handled, reply.Error)
+	}
+	var listed struct {
+		Skills []skillsmcp.Skill `json:"skills"`
+	}
+	if err := json.Unmarshal(reply.Result, &listed); err != nil || len(listed.Skills) != 5 {
+		t.Fatalf("skills/list = %v %s, want 5 skills", err, reply.Result)
+	}
+
+	read, err := session.ReadResource(context.Background(), &mcp.ReadResourceParams{URI: "skill://review-change/SKILL.md"})
+	if err != nil || len(read.Contents) == 0 {
+		t.Fatalf("resources/read review-change: %v %+v", err, read)
+	}
+	sum := sha256.Sum256([]byte(read.Contents[0].Text))
+	wantDigest := "sha256:" + hex.EncodeToString(sum[:])
+	found := false
+	for _, sk := range listed.Skills {
+		for _, f := range sk.Resources {
+			if f.URI == "skill://review-change/SKILL.md" {
+				found = true
+				if f.Digest != wantDigest {
+					t.Errorf("listed digest = %s, served bytes digest = %s", f.Digest, wantDigest)
+				}
+			}
+		}
+	}
+	if !found {
+		t.Error("skill://review-change/SKILL.md was not in skills/list")
 	}
 }

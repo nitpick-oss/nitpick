@@ -12,3 +12,11 @@ var Skills embed.FS
 
 // SkillsRoot is the directory inside Skills that holds the skill folders.
 const SkillsRoot = "nitpick/skills"
+
+// InsightsSkills holds the skills served by the insights hub's MCP endpoint.
+//
+//go:embed insights/skills
+var InsightsSkills embed.FS
+
+// InsightsSkillsRoot is the directory inside InsightsSkills holding its skill folders.
+const InsightsSkillsRoot = "insights/skills"

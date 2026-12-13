@@ -19,7 +19,9 @@ import (
 	"github.com/nitpick-oss/nitpick/internal/fullreview"
 	"github.com/nitpick-oss/nitpick/internal/practices"
 	"github.com/nitpick-oss/nitpick/internal/review"
+	"github.com/nitpick-oss/nitpick/internal/skillsmcp"
 	"github.com/nitpick-oss/nitpick/internal/vcs"
+	"github.com/nitpick-oss/nitpick/plugins"
 )
 
 // runMCP serves the review engine to an agent session over the Model
@@ -60,8 +62,12 @@ func runMCP(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	server := newMCPServer(root, newLogger(verbose, "text"))
-	return server.Run(ctx, &mcp.StdioTransport{})
+	server, skills := newMCPServer(root, newLogger(verbose, "text"))
+	var transport mcp.Transport = &mcp.StdioTransport{}
+	if skills != nil {
+		transport = skills.Wrap(transport)
+	}
+	return server.Run(ctx, transport)
 }
 
 // mcpTools holds what every tool needs: the default repository and a log.
@@ -85,10 +91,16 @@ func localOnly(title string) *mcp.ToolAnnotations {
 	return &mcp.ToolAnnotations{Title: title, ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: &closed}
 }
 
-// newMCPServer builds the server with its tools registered.
-func newMCPServer(root string, log *slog.Logger) *mcp.Server {
+// newMCPServer builds the server with its tools and embedded skills registered,
+// returning the skills catalog so callers can wrap their transport for
+// skills/list and skills/get.
+func newMCPServer(root string, log *slog.Logger) (*mcp.Server, *skillsmcp.Catalog) {
 	t := &mcpTools{root: root, log: log}
-	server := mcp.NewServer(&mcp.Implementation{Name: "nitpick", Title: "nitpick", Version: version}, &mcp.ServerOptions{
+	skills, err := skillsmcp.New(plugins.Skills, plugins.SkillsRoot)
+	if err != nil {
+		log.Warn("local MCP skills could not be loaded", "error", err)
+	}
+	opts := &mcp.ServerOptions{
 		Instructions: "Review code in the local repository.\n" +
 			"- Before committing or opening a PR: review.\n" +
 			"- Audit a tree or directory with no diff: full_review (repo_score for a per-thousand-lines scorecard).\n" +
@@ -96,7 +108,14 @@ func newMCPServer(root string, log *slog.Logger) *mcp.Server {
 			"- Vulnerabilities, secrets, advisories: security_scan.\n" +
 			"- Why a setting behaves as it does: explain_config.\n" +
 			"Model-backed tools cost a model call; pass paths to keep them cheap.",
-	})
+	}
+	if skills != nil {
+		opts = skillsmcp.Options(opts)
+	}
+	server := mcp.NewServer(&mcp.Implementation{Name: "nitpick", Title: "nitpick", Version: version}, opts)
+	if skills != nil {
+		skills.Register(server)
+	}
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "review",
 		Title:       "Review a change",
@@ -151,7 +170,7 @@ func newMCPServer(root string, log *slog.Logger) *mcp.Server {
 		Annotations: localOnly("Explain the configuration"),
 		Description: "The resolved nitpick configuration for a repository: config source, models per role, validation, gating, budget, analyzers, persona, and the instructions that apply to a given path.",
 	}, t.explainConfig)
-	return server
+	return server, skills
 }
 
 // Finding is one finding as the tools return it.

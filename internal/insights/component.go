@@ -116,6 +116,7 @@ func (c *Component) Routes() []server.Route {
 		{Pattern: "GET /v1/insights/learnings", Handler: h(c.learnings)},
 		{Pattern: "GET /v1/insights/facets", Handler: h(c.facets)},
 		{Pattern: "GET /v1/insights/findings", Handler: h(c.findings)},
+		{Pattern: "GET /v1/insights/mcp", Handler: h(c.mcpInfo)},
 		{Pattern: "/mcp/", Handler: c.mcpHandler()},
 		{Pattern: "/mcp", Handler: c.mcpHandler()},
 	}

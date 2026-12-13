@@ -8,12 +8,53 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/nitpick-oss/nitpick/internal/skillsmcp"
+	"github.com/nitpick-oss/nitpick/plugins"
 )
 
 type callerKey struct{}
+
+var (
+	insightsSkillsOnce  sync.Once
+	insightsSkillsFull  *skillsmcp.Catalog
+	insightsSkillsRead  *skillsmcp.Catalog
+	insightsSkillsError error
+)
+
+func loadInsightsSkills() (*skillsmcp.Catalog, *skillsmcp.Catalog, error) {
+	insightsSkillsOnce.Do(func() {
+		full, err := skillsmcp.New(plugins.InsightsSkills, plugins.InsightsSkillsRoot)
+		if err != nil {
+			insightsSkillsError = err
+			return
+		}
+		read, err := full.Subset("find-hotspots")
+		if err != nil {
+			insightsSkillsError = err
+			return
+		}
+		insightsSkillsFull = full
+		insightsSkillsRead = read
+	})
+	return insightsSkillsFull, insightsSkillsRead, insightsSkillsError
+}
+
+func (c *Component) skillsFor(who caller) *skillsmcp.Catalog {
+	full, read, err := loadInsightsSkills()
+	if err != nil {
+		c.log.Warn("insights MCP skills could not be loaded", "error", err)
+		return nil
+	}
+	if who.Write {
+		return full
+	}
+	return read
+}
 
 // mcpHandler serves the insights tools over streamable HTTP, so an agent can
 // ask the server where the bugs are and report a review it ran.
@@ -32,7 +73,11 @@ func (c *Component) mcpHandler() http.Handler {
 		if !ok {
 			return
 		}
-		h.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), callerKey{}, who)))
+		next := http.Handler(h)
+		if cat := c.skillsFor(who); cat != nil {
+			next = cat.Handler(h)
+		}
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), callerKey{}, who)))
 	})
 }
 
@@ -102,15 +147,23 @@ func readOnly(title string) *mcp.ToolAnnotations {
 	return &mcp.ToolAnnotations{Title: title, ReadOnlyHint: true, OpenWorldHint: &closed}
 }
 
+const mcpInstructions = "Findings that nitpick reviews reported, by repository and file.\n" +
+	"- Where do bugs keep appearing: list_hotspots.\n" +
+	"- What are the findings in a file, class or severity: list_findings.\n" +
+	"- How is a repository doing overall, or how many reviews did not finish: get_overview.\n" +
+	"- Everything one run found and why it stopped: get_review, with an id from list_findings.\n" +
+	"Lists carry total and next_cursor; pass next_cursor back as cursor for the next page."
+
 func (c *Component) mcpServer(who caller) *mcp.Server {
-	s := mcp.NewServer(&mcp.Implementation{Name: "nitpick-insights", Title: "nitpick insights", Version: "1"}, &mcp.ServerOptions{
-		Instructions: "Findings that nitpick reviews reported, by repository and file.\n" +
-			"- Where do bugs keep appearing: list_hotspots.\n" +
-			"- What are the findings in a file, class or severity: list_findings.\n" +
-			"- How is a repository doing overall, or how many reviews did not finish: get_overview.\n" +
-			"- Everything one run found and why it stopped: get_review, with an id from list_findings.\n" +
-			"Lists carry total and next_cursor; pass next_cursor back as cursor for the next page.",
-	})
+	opts := &mcp.ServerOptions{Instructions: mcpInstructions}
+	cat := c.skillsFor(who)
+	if cat != nil {
+		opts = skillsmcp.Options(opts)
+	}
+	s := mcp.NewServer(&mcp.Implementation{Name: "nitpick-insights", Title: "nitpick insights", Version: "1"}, opts)
+	if cat != nil {
+		cat.Register(s)
+	}
 	mcp.AddTool(s, &mcp.Tool{Name: "get_overview", Title: "Overview of a window", Annotations: readOnly("Overview of a window"),
 		Description: "Counts of reviews, findings and repositories in a window, how many reviews did not finish, and a per-day series. Start here for a repository's health. To read the findings themselves use list_findings."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in Window) (*mcp.CallToolResult, OverviewOutput, error) {
@@ -122,7 +175,11 @@ func (c *Component) mcpServer(who caller) *mcp.Server {
 			if err != nil {
 				return nil, OverviewOutput{}, err
 			}
-			return nil, OverviewOutput{Overview: v.Overview(q), Series: v.Series(q)}, nil
+			series := v.Series(q)
+			if series == nil {
+				series = []Point{}
+			}
+			return nil, OverviewOutput{Overview: v.Overview(q), Series: series}, nil
 		})
 	mcp.AddTool(s, &mcp.Tool{Name: "list_hotspots", Title: "Files where findings cluster", Annotations: readOnly("Files where findings cluster"),
 		Description: "Files ranked by how many findings, how severe and how recent. Trend compares the window with the one before it. Use it to choose where to look; it does not return the findings, list_findings does."},
@@ -182,6 +239,9 @@ func (c *Component) mcpServer(who caller) *mcp.Server {
 			}
 			if !ok {
 				return nil, Review{}, errors.New("no such review: pass an id from list_findings")
+			}
+			if rv.Findings == nil {
+				rv.Findings = []Finding{}
 			}
 			return nil, rv, nil
 		})
@@ -283,4 +343,101 @@ func capLimit(n, def int) (int, error) {
 		return 0, errors.New("limit must be a whole number from 1 to 500")
 	}
 	return n, nil
+}
+
+// MCPToolInfo describes one insights MCP tool for the hub UI.
+type MCPToolInfo struct {
+	Name          string `json:"name"`
+	Title         string `json:"title"`
+	Description   string `json:"description"`
+	ReadOnly      bool   `json:"read_only"`
+	Idempotent    bool   `json:"idempotent"`
+	RequiresWrite bool   `json:"requires_write"`
+}
+
+// MCPSkillInfo describes one SEP-2640 skill served by the hub's MCP endpoint.
+type MCPSkillInfo struct {
+	Name          string   `json:"name"`
+	URI           string   `json:"uri"`
+	Description   string   `json:"description"`
+	RequiresWrite bool     `json:"requires_write"`
+	Resources     []string `json:"resources"`
+}
+
+// MCPInfo is returned by GET /v1/insights/mcp so the hub UI displays live
+// endpoint metadata, tools and skills without duplicating them in TypeScript.
+type MCPInfo struct {
+	Endpoint     string         `json:"endpoint"`
+	Extension    string         `json:"extension"`
+	Instructions string         `json:"instructions"`
+	Tools        []MCPToolInfo  `json:"tools"`
+	Skills       []MCPSkillInfo `json:"skills"`
+}
+
+func (c *Component) mcpInfo(w http.ResponseWriter, r *http.Request) {
+	if _, ok := c.need(w, r, false); !ok {
+		return
+	}
+	tools := []MCPToolInfo{
+		{
+			Name:        "get_overview",
+			Title:       "Overview of a window",
+			Description: "Counts of reviews, findings and repositories in a window, how many reviews did not finish, and a per-day series.",
+			ReadOnly:    true,
+		},
+		{
+			Name:        "list_hotspots",
+			Title:       "Files where findings cluster",
+			Description: "Files ranked by how many findings, how severe and how recent, with trend and cursor pagination.",
+			ReadOnly:    true,
+		},
+		{
+			Name:        "list_findings",
+			Title:       "Findings from reviews",
+			Description: "Findings from reviews, newest first, filtered by path, class or min_severity with cursor pagination.",
+			ReadOnly:    true,
+		},
+		{
+			Name:        "get_review",
+			Title:       "One review",
+			Description: "One review with all its findings, and why it did not finish if it did not.",
+			ReadOnly:    true,
+		},
+		{
+			Name:          "submit_review",
+			Title:         "Report a review that ran",
+			Description:   "Report a review that ran, as `nitpick review -format json` printed it. Idempotent per review.",
+			Idempotent:    true,
+			RequiresWrite: true,
+		},
+	}
+	skills := []MCPSkillInfo{}
+	if full, read, err := loadInsightsSkills(); err == nil {
+		readURIs := map[string]bool{}
+		for _, sk := range read.Skills() {
+			readURIs[sk.URI] = true
+		}
+		for _, sk := range full.Skills() {
+			name, _ := sk.Frontmatter["name"].(string)
+			desc, _ := sk.Frontmatter["description"].(string)
+			res := make([]string, len(sk.Resources))
+			for i, f := range sk.Resources {
+				res[i] = f.URI
+			}
+			skills = append(skills, MCPSkillInfo{
+				Name:          name,
+				URI:           sk.URI,
+				Description:   desc,
+				RequiresWrite: !readURIs[sk.URI],
+				Resources:     res,
+			})
+		}
+	}
+	writeJSON(w, http.StatusOK, MCPInfo{
+		Endpoint:     "/mcp",
+		Extension:    skillsmcp.Extension,
+		Instructions: mcpInstructions,
+		Tools:        tools,
+		Skills:       skills,
+	})
 }
