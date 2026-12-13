@@ -14,6 +14,7 @@ const names: Record<string, string> = {
   reviews: 'Reviews',
   repos: 'Repositories',
   learnings: 'Learnings',
+  mcp: 'MCP',
   notary: 'Notary',
   records: 'Records',
   settings: 'Settings',
@@ -29,8 +30,8 @@ export function SiteHeader() {
   const title = usePageTitleValue()
   const { pathname, search } = useLocation()
   const parts = pathname.split('/').filter(Boolean)
-  // Insights pages share a period and repository; the notary has neither.
-  const insights = parts[0] === 'insights'
+  // Insights data pages share a period and repository; MCP and the notary do not.
+  const insights = parts[0] === 'insights' && parts[1] !== 'mcp'
 
   const crumbs = parts.map((part, i) => {
     const last = i === parts.length - 1

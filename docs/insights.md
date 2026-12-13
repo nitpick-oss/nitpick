@@ -219,9 +219,19 @@ Every tool has a title and annotations. The four read tools are marked
 and not destructive. Each tool publishes an `outputSchema` and returns the same
 object as `structuredContent` and as JSON text, so a client may read either.
 `list_findings` and `list_hotspots` return `total` and, when more rows remain,
-`next_cursor`; pass it back as `cursor` for the next page. A cursor the server
-did not issue is refused in the result, with what to pass instead. A tool error
-comes back as a result with `isError` set, so the model reads it and can retry.
+`next_cursor`; pass it back as `cursor` for the next page. Cursors pin the walk
+to the first page's timestamp so results do not shift mid-walk. A cursor the
+server did not issue is refused in the result, with what to pass instead. A tool
+error comes back as a result with `isError` set, so the model reads it and can
+retry.
+
+Both MCP servers (`nitpick mcp` and `/mcp`) advertise the Skills extension
+(`io.modelcontextprotocol/skills`), answer `skills/list` and `skills/get` with
+SHA-256 digests, and expose each skill file as a `skill://` resource. On the
+hub, a read token sees only `find-hotspots`; a write token sees both
+`find-hotspots` and `report-review`. The **MCP** page in the hub UI
+(`/insights/mcp`) lists the endpoint, copyable client configuration snippets,
+tools and skills.
 
 ## HTTP
 
@@ -229,7 +239,7 @@ comes back as a result with `isError` set, so the model reads it and can retry.
 |---|---|
 | `POST /v1/reviews` | write |
 | `GET /v1/reviews`, `GET /v1/reviews/{id}` | read |
-| `GET /v1/insights/overview`, `/hotspots`, `/findings`, `/repos`, `/facets` | read |
+| `GET /v1/insights/overview`, `/hotspots`, `/findings`, `/repos`, `/facets`, `/mcp` | read |
 
 The read routes take `days` (1 to 365, default 30) and `repo`. A bad value is a
 400, not a default.

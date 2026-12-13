@@ -264,6 +264,34 @@ export type SystemInfo = {
   limits: Record<string, string>
 }
 
+/** One insights MCP tool as GET /v1/insights/mcp describes it. */
+export type MCPToolInfo = {
+  name: string
+  title: string
+  description: string
+  read_only: boolean
+  idempotent: boolean
+  requires_write: boolean
+}
+
+/** One SEP-2640 agent skill served by the insights MCP endpoint. */
+export type MCPSkillInfo = {
+  name: string
+  uri: string
+  description: string
+  requires_write: boolean
+  resources: string[]
+}
+
+/** What GET /v1/insights/mcp returns for the MCP & Agents hub page. */
+export type MCPInfo = {
+  endpoint: string
+  extension: string
+  instructions: string
+  tools: MCPToolInfo[]
+  skills: MCPSkillInfo[]
+}
+
 /** A provisioned machine credential as the server lists it. It never carries the secret. */
 export type MachineToken = {
   id: number

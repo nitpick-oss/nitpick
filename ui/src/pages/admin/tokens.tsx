@@ -258,6 +258,11 @@ function SecretDialog({ made, onClose }: { made: Made; onClose: () => void }) {
             For <strong>{made.token.name}</strong> on {made.token.component} as <code>{made.token.role}</code>. As a variable:
           </p>
           <code className="bg-muted block rounded-md p-2 text-xs break-all select-all">{line}</code>
+          {made.token.component === 'insights' && (
+            <p className="text-muted-foreground text-xs">
+              MCP endpoint: <code className="bg-muted rounded px-1 py-0.5">{`${window.location.origin}/mcp`}</code>
+            </p>
+          )}
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={copy}>

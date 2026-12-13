@@ -267,6 +267,24 @@ export function createMock(now = Date.now()) {
         const rows = inRepo(hasText(f.learningRows, q), q).map((r) => (one ? r : { ...r, entries: undefined }))
         return ok(paged(ordered(rows, q), q))
       }
+      if (p === '/v1/insights/mcp') {
+        return ok({
+          endpoint: '/mcp',
+          extension: 'io.modelcontextprotocol/skills',
+          instructions: 'Findings that nitpick reviews reported, by repository and file.',
+          tools: [
+            { name: 'get_overview', title: 'Overview of a window', description: 'Counts of reviews, findings and repositories in a window, how many reviews did not finish, and a per-day series.', read_only: true, idempotent: false, requires_write: false },
+            { name: 'list_hotspots', title: 'Files where findings cluster', description: 'Files ranked by how many findings, how severe and how recent, with trend and cursor pagination.', read_only: true, idempotent: false, requires_write: false },
+            { name: 'list_findings', title: 'Findings from reviews', description: 'Findings from reviews, newest first, filtered by path, class or min_severity with cursor pagination.', read_only: true, idempotent: false, requires_write: false },
+            { name: 'get_review', title: 'One review', description: 'One review with all its findings, and why it did not finish if it did not.', read_only: true, idempotent: false, requires_write: false },
+            { name: 'submit_review', title: 'Report a review that ran', description: 'Report a review that ran, as `nitpick review -format json` printed it. Idempotent per review.', read_only: false, idempotent: true, requires_write: true },
+          ],
+          skills: [
+            { name: 'find-hotspots', uri: 'skill://find-hotspots/SKILL.md', description: 'Find where bugs keep appearing in a repository and read the findings behind them.', requires_write: false, resources: ['skill://find-hotspots/SKILL.md'] },
+            { name: 'report-review', uri: 'skill://report-review/SKILL.md', description: 'Report a nitpick review that already ran to the insights hub with submit_review.', requires_write: true, resources: ['skill://report-review/SKILL.md'] },
+          ],
+        })
+      }
       if (p === '/v1/reviews') {
         const complete = q.get('complete')
         const rows = inRepo(hasText(f.reviews, q), q).filter((r) => !complete || String(r.complete) === complete)
