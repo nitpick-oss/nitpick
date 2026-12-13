@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.10.2](https://github.com/nitpick-oss/nitpick/compare/v3.10.1...v3.10.2) (2026-12-13)
+
+
+### Fixes
+
+* **gateway:** route pass-through names written provider:model ([#523](https://github.com/nitpick-oss/nitpick/issues/523)) ([1a56392](https://github.com/nitpick-oss/nitpick/commit/1a563921db09e584b8be4d41ee7c86012280f034))
+
 ## [3.10.1](https://github.com/nitpick-oss/nitpick/compare/v3.10.0...v3.10.1) (2026-12-13)
 
 
