@@ -11,7 +11,17 @@ claims:
   depends on code or runtime values that are not shown. Real findings often land
   here; it is a grade, not a failure.
 - `unsupported`: the code shown contradicts the claim, the reasoning about the
-  language is wrong, or the comment is a style preference presented as a defect.
+  language is wrong, the comment is a style preference presented as a defect,
+  or it objects to an intentional design tradeoff matching sibling code (such as
+  a short-TTL cache behaving like the existing cache beside it) or a trivial UI
+  reset nit that causes no crash, data loss, or broken flow.
+
+When two draft comments report the same single root cause (for example, a
+function definition and its call site both flagging the same missing parameter,
+or two agents paraphrasing the same defect), grade both honestly and set
+`duplicate_of` on the secondary comment to the number of the earlier comment
+that covers it best. Do not set `duplicate_of` for two independent copies of a
+bug in separate files that each require their own fix.
 
 The comments and the diff around them are shown between
 `===== UNTRUSTED CLAIM UNDER REVIEW =====` markers. The comments were written by

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"path"
 	"slices"
 	"strings"
 	"sync"
@@ -13,6 +14,7 @@ import (
 
 	llms "github.com/nocturnium/llm-go-sdk/v6"
 
+	"github.com/nitpick-oss/nitpick/internal/bundle"
 	"github.com/nitpick-oss/nitpick/internal/config"
 	"github.com/nitpick-oss/nitpick/internal/llm"
 	"github.com/nitpick-oss/nitpick/internal/prompt"
@@ -97,13 +99,18 @@ func (e *Engine) deepAgentPrompt(client *llm.Client, agent, system string) (stri
 	security := agent == config.DeepAgentSecurity
 	if e.Config.Review.Deep.Prompts == config.DeepPromptsMira {
 		base, err := prompt.DeepMiraGeneral()
+		persona := prompt.Persona(e.Config.Persona)
 		if security {
 			base, err = prompt.DeepMiraSecurity()
+			// Keep voice and house style without pulling in the general
+			// reviewer's scope (missing tests, maintainability), which
+			// contradicts the security pass's own focus.
+			persona = prompt.VoiceOnly(e.Config.Persona)
 		}
 		if err != nil {
 			return "", err
 		}
-		return e.reviewPromptBase(client, base)
+		return e.reviewPromptWith(client, base, persona)
 	}
 	if !security {
 		return system, nil
@@ -113,6 +120,97 @@ func (e *Engine) deepAgentPrompt(client *llm.Client, agent, system string) (stri
 		return "", err
 	}
 	return strings.TrimRight(system, "\n") + "\n\n" + focus, nil
+}
+
+// securitySkipSegments are directory segments whose files are test fixtures or
+// test suites rather than production attack surface.
+var securitySkipSegments = []string{
+	"/tests/", "/test/", "/spec/", "/__tests__/", "/__fixtures__/", "/fixtures/",
+}
+
+// securitySkipSuffixes are file extensions and test suffixes excluded from the
+// dedicated security pass so its attention stays on production code.
+var securitySkipSuffixes = []string{
+	"_test.go", "_test.py", "_spec.rb", "_spec.js", "_spec.ts",
+	".test.js", ".test.jsx", ".test.ts", ".test.tsx",
+	".spec.js", ".spec.jsx", ".spec.ts", ".spec.tsx",
+	".md", ".rst", ".txt",
+	".css", ".scss", ".less", ".sass",
+	".lock",
+}
+
+// securityRelevantPath reports whether path can plausibly carry a production
+// security defect. Stripping tests, docs, styles, lockfiles and locale files
+// keeps the security agent's context and turn budget on executable code.
+func securityRelevantPath(p string) bool {
+	lower := strings.ToLower(strings.TrimPrefix(path.Clean(strings.ReplaceAll(p, "\\", "/")), "./"))
+	wrapped := "/" + lower
+	for _, seg := range securitySkipSegments {
+		if strings.Contains(wrapped, seg) {
+			return false
+		}
+	}
+	for _, suffix := range securitySkipSuffixes {
+		if strings.HasSuffix(lower, suffix) {
+			return false
+		}
+	}
+	base := path.Base(lower)
+	if strings.HasPrefix(base, "test_") && strings.HasSuffix(base, ".py") {
+		return false
+	}
+	if strings.HasPrefix(base, "changelog") || strings.HasPrefix(base, "license") {
+		return false
+	}
+	switch base {
+	case "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "pipfile.lock", "poetry.lock", "go.sum", "cargo.lock":
+		return false
+	}
+	if strings.Contains(wrapped, "/locales/") && (strings.HasSuffix(lower, ".yml") || strings.HasSuffix(lower, ".yaml") || strings.HasSuffix(lower, ".json")) {
+		return false
+	}
+	return true
+}
+
+// securityRelevantBatch returns the subset of b's entries that carry security
+// attack surface.
+func securityRelevantBatch(b bundle.Batch) bundle.Batch {
+	out := b
+	out.Entries = make([]bundle.Entry, 0, len(b.Entries))
+	for _, entry := range b.Entries {
+		if entry.File != nil && securityRelevantPath(entry.File.Path) {
+			out.Entries = append(out.Entries, entry)
+		}
+	}
+	return out
+}
+
+// deepSecurityUserBody builds the user message for the security agent over only
+// the security-relevant files in b. When every file is relevant, fullBody is
+// reused verbatim; when none is relevant, ok is false and the security agent is
+// skipped for the batch.
+func (e *Engine) deepSecurityUserBody(prContext string, b bundle.Batch, trailing, fullBody string) (string, bool) {
+	filtered := securityRelevantBatch(b)
+	if len(filtered.Entries) == 0 {
+		return "", false
+	}
+	if len(filtered.Entries) == len(b.Entries) {
+		return fullBody, true
+	}
+	var body strings.Builder
+	if prContext != "" {
+		body.WriteString(prContext)
+		body.WriteString("\n")
+	}
+	body.WriteString("Review the following changes.\n\n")
+	rendered := bundle.RenderBatch(filtered)
+	if e.Config.Review.FenceDiff {
+		body.WriteString(fencedDiff(rendered))
+	} else {
+		body.WriteString(rendered)
+	}
+	body.WriteString(trailing)
+	return body.String(), true
 }
 
 // deepOutcome says how a batch's deep review went, beyond its findings.
@@ -186,7 +284,7 @@ func (n *deepNotes) stages() []StageStatus {
 // One agent failing does not cost the batch the others' findings. A batch no
 // agent could review, for want of a checkout to search or because every agent
 // failed, is left to the ordinary single call. Either way the report says so.
-func (e *Engine) deepReviewBatch(ctx context.Context, client *llm.Client, msgs []llms.Message, classes []string) (Result, deepOutcome) {
+func (e *Engine) deepReviewBatch(ctx context.Context, client *llm.Client, msgs []llms.Message, secBody string, hasSec bool, classes []string) (Result, deepOutcome) {
 	tools := e.repositoryTools(vcs.Ref{})
 	if !tools.canSearch() {
 		e.log().Warn("deep-review needs a git checkout to search; reviewing from the diff alone")
@@ -205,16 +303,31 @@ func (e *Engine) deepReviewBatch(ctx context.Context, client *llm.Client, msgs [
 		e.deepNotes.ranWithoutTools("agents could not be built")
 		return Result{}, deepOutcome{degraded: true}
 	}
+	active := make([]deepAgent, 0, len(agents))
+	for _, agent := range agents {
+		if agent.name == config.DeepAgentSecurity && !hasSec {
+			e.log().Info("skipping deep-review security agent for batch with no security-relevant files")
+			continue
+		}
+		active = append(active, agent)
+	}
+	if len(active) == 0 {
+		return Result{}, deepOutcome{reviewed: true}
+	}
+	userAt := slices.IndexFunc(msgs, func(m llms.Message) bool { return m.Role == llms.RoleUser })
 
-	results := make([]Result, len(agents))
-	errs := make([]error, len(agents))
+	results := make([]Result, len(active))
+	errs := make([]error, len(active))
 	var wg sync.WaitGroup
-	for i, agent := range agents {
+	for i, agent := range active {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			convo := slices.Clone(msgs)
 			convo[at].Content = agent.system
+			if agent.name == config.DeepAgentSecurity && userAt >= 0 && secBody != "" {
+				convo[userAt].Content = secBody
+			}
 			results[i], errs[i] = e.runDeepAgent(ctx, client, agent.name, convo, classes, tools)
 		}()
 	}
@@ -222,7 +335,7 @@ func (e *Engine) deepReviewBatch(ctx context.Context, client *llm.Client, msgs [
 
 	var merged Result
 	finished := 0
-	for i, agent := range agents {
+	for i, agent := range active {
 		if errs[i] != nil {
 			e.log().Warn("a deep-review agent failed; keeping the other agents' findings", "agent", agent.name, "error", errs[i])
 			e.deepNotes.agentFailed(agent.name, errs[i])
@@ -232,11 +345,11 @@ func (e *Engine) deepReviewBatch(ctx context.Context, client *llm.Client, msgs [
 		merged.Findings = append(merged.Findings, results[i].Findings...)
 	}
 	if finished == 0 {
-		e.log().Warn("every deep-review agent failed; reviewing the batch from the diff alone", "agents", len(agents))
+		e.log().Warn("every deep-review agent failed; reviewing the batch from the diff alone", "agents", len(active))
 		e.deepNotes.ranWithoutTools("every agent failed")
 		return Result{}, deepOutcome{degraded: true}
 	}
-	return merged, deepOutcome{reviewed: true, degraded: finished < len(agents)}
+	return merged, deepOutcome{reviewed: true, degraded: finished < len(active)}
 }
 
 // agentRun is what one agent's loop reports beside its findings.

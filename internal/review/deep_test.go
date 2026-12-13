@@ -57,6 +57,7 @@ type deepLLM struct {
 	sampling                    []*llms.CallOptions
 	offeredTools                int
 	critiqueRequest             string
+	userPrompts                 map[string]string
 }
 
 func (d *deepLLM) GenerateContent(ctx context.Context, msgs []llms.Message, opts ...llms.CallOption) (*llms.Response, error) {
@@ -111,8 +112,16 @@ func (d *deepLLM) GenerateContent(ctx context.Context, msgs []llms.Message, opts
 		return &llms.Response{Content: d.ordinary}, nil
 	}
 	agent, script, fail := config.DeepAgentGeneral, d.general, d.generalErr
-	if strings.Contains(system, "## Your focus: security") {
+	if strings.Contains(system, "## Your focus: security") || strings.Contains(system, "## What to look for") {
 		agent, script, fail = config.DeepAgentSecurity, d.security, d.securityErr
+	}
+	if len(msgs) > 1 {
+		if d.userPrompts == nil {
+			d.userPrompts = map[string]string{}
+		}
+		if _, seen := d.userPrompts[agent]; !seen {
+			d.userPrompts[agent] = msgs[1].Content
+		}
 	}
 	if last := msgs[len(msgs)-1]; last.Role == llms.RoleUser && strings.Contains(last.Content, "submit_findings now") {
 		i := d.forced
@@ -871,4 +880,58 @@ func TestADeepCallRefusedForAnotherParameterDoesNotTeachTheClientToDropTemperatu
 	if e.Roles.Review.OmitsTemperature() {
 		t.Error("the client learned to omit temperature from retries that failed too")
 	}
+}
+
+func TestSecurityAgentFiltersOutNonSecurityFilesAndSkipsTestOnlyBatches(t *testing.T) {
+	t.Run("mixed batch strips test and locale files from security agent", func(t *testing.T) {
+		reviewer := &deepLLM{
+			general:  []llms.Response{submit(t, nil)},
+			security: []llms.Response{submit(t, nil)},
+		}
+		repo := appRepo(t)
+		mixedDiff := "diff --git a/app.go b/app.go\n--- a/app.go\n+++ b/app.go\n@@ -1,1 +1,2 @@\n package a\n+var x = 1\n" +
+			"diff --git a/app_test.go b/app_test.go\n--- a/app_test.go\n+++ b/app_test.go\n@@ -1,1 +1,2 @@\n package a\n+func TestX() {}\n" +
+			"diff --git a/config/locales/en.yml b/config/locales/en.yml\n--- a/config/locales/en.yml\n+++ b/config/locales/en.yml\n@@ -1,1 +1,2 @@\n a: 1\n+b: 2\n"
+		e, _ := deepEngine(t, reviewer, repo)
+		e.Provider = &stubProvider{diff: mixedDiff}
+		report, err := e.Review(context.Background(), vcs.Ref{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !report.PipelineComplete() {
+			t.Fatalf("failed stages = %v, want complete", report.FailedStages())
+		}
+		if got := reviewer.userPrompts[config.DeepAgentGeneral]; !strings.Contains(got, "app_test.go") || !strings.Contains(got, "app.go") {
+			t.Errorf("general agent did not see full batch: %q", got)
+		}
+		sec := reviewer.userPrompts[config.DeepAgentSecurity]
+		if !strings.Contains(sec, "app.go") {
+			t.Errorf("security agent lost production file app.go: %q", sec)
+		}
+		if strings.Contains(sec, "app_test.go") || strings.Contains(sec, "config/locales/en.yml") {
+			t.Errorf("security agent saw non-security files: %q", sec)
+		}
+	})
+
+	t.Run("test-only batch skips security agent cleanly without degradation", func(t *testing.T) {
+		reviewer := &deepLLM{
+			general:  []llms.Response{submit(t, nil)},
+			security: []llms.Response{submit(t, nil)},
+		}
+		e, _ := deepEngine(t, reviewer, appRepo(t))
+		e.Provider = &stubProvider{diff: "diff --git a/tests/test_auth.py b/tests/test_auth.py\n--- a/tests/test_auth.py\n+++ b/tests/test_auth.py\n@@ -1 +1,2 @@\n x = 1\n+y = 2\n"}
+		report, err := e.Review(context.Background(), vcs.Ref{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !report.PipelineComplete() || len(report.FailedStages()) != 0 {
+			t.Fatalf("test-only batch marked incomplete/degraded: %v", report.FailedStages())
+		}
+		if reviewer.turns[config.DeepAgentSecurity] != 0 {
+			t.Errorf("security agent turns = %d, want 0 on test-only batch", reviewer.turns[config.DeepAgentSecurity])
+		}
+		if reviewer.turns[config.DeepAgentGeneral] != 1 {
+			t.Errorf("general agent turns = %d, want 1", reviewer.turns[config.DeepAgentGeneral])
+		}
+	})
 }

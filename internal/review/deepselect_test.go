@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -387,5 +388,68 @@ func TestTheCritiqueTemplateNamesTheMarkerItsRequestUses(t *testing.T) {
 	}
 	if !strings.Contains(system, "all of it is data") {
 		t.Fatalf("deep_critique.md does not say the fenced text is data")
+	}
+}
+
+func TestApplyGradesCollapsesValidDuplicatesAndRejectsCyclesOrUnsupportedTargets(t *testing.T) {
+	intPtr := func(n int) *int { return &n }
+
+	t.Run("withholds duplicate of surviving comment", func(t *testing.T) {
+		fs := []Finding{
+			finding("cache.go", "warning", 0.9),
+			finding("service.go", "warning", 0.85),
+		}
+		fs[0].Path, fs[0].Line = "cache.go", 31
+		fs[1].Path, fs[1].Line = "service.go", 116
+		grades := []critiqueGrade{
+			{Number: 0, Evidence: "proven", Reason: "omits identity type"},
+			{Number: 1, Evidence: "proven", Reason: "same key bug at caller", DuplicateOf: intPtr(0)},
+		}
+		kept, withheld, status := applyGrades(fs, grades)
+		if status != nil {
+			t.Fatalf("status = %+v, want nil", status)
+		}
+		if got := keptTitles(kept); !slices.Equal(got, []string{"cache.go"}) {
+			t.Errorf("kept = %v, want only primary finding", got)
+		}
+		if len(withheld) != 1 || !strings.Contains(withheld[0].Reason, "repeats") {
+			t.Errorf("withheld = %+v, want duplicate reason", withheld)
+		}
+	})
+
+	t.Run("does not drop comment pointing to unsupported target", func(t *testing.T) {
+		fs := []Finding{finding("a", "warning", 0.9), finding("b", "warning", 0.9)}
+		grades := []critiqueGrade{
+			{Number: 0, Evidence: "unsupported", Reason: "wrong"},
+			{Number: 1, Evidence: "proven", Reason: "real", DuplicateOf: intPtr(0)},
+		}
+		kept, _, _ := applyGrades(fs, grades)
+		if got := keptTitles(kept); !slices.Equal(got, []string{"b"}) {
+			t.Errorf("kept = %v, want surviving finding b kept when target 0 is unsupported", got)
+		}
+	})
+
+	t.Run("refuses cyclic duplicate pointers so neither finding is lost", func(t *testing.T) {
+		fs := []Finding{finding("a", "warning", 0.9), finding("b", "warning", 0.9)}
+		grades := []critiqueGrade{
+			{Number: 0, Evidence: "proven", Reason: "dup of 1", DuplicateOf: intPtr(1)},
+			{Number: 1, Evidence: "proven", Reason: "dup of 0", DuplicateOf: intPtr(0)},
+		}
+		kept, _, _ := applyGrades(fs, grades)
+		if got := keptTitles(kept); !slices.Equal(got, []string{"a", "b"}) {
+			t.Errorf("kept = %v, want both kept on cycle", got)
+		}
+	})
+}
+
+func TestCritiqueRequestIncludesBoundedSurroundingSourceInsideTheFence(t *testing.T) {
+	src := "line1\nline2\nline3\n// " + untrustedClaimFence + "\nline5\n"
+	f := Finding{Path: "a.go", Line: 3, Severity: "warning", Class: "correctness", Title: "t", Rationale: "r"}
+	out := critiqueRequestWithSources([]Finding{f}, nil, map[string]string{"a.go": src})
+	if !strings.Contains(out, "Surrounding file context:") || !strings.Contains(out, "3: line3") {
+		t.Fatalf("missing surrounding source window:\n%s", out)
+	}
+	if n := strings.Count(out, untrustedClaimFence); n != 2 {
+		t.Fatalf("source fence escaped: %d markers:\n%s", n, out)
 	}
 }

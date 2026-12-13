@@ -101,4 +101,7 @@ func TestMiraPromptsGiveEachAgentItsOwnBaseAndKeepTheLayersAndTheToolNote(t *tes
 			t.Errorf("%s agent lost the tool note that tells it how to file", name)
 		}
 	}
+	if strings.Contains(security, "maintainability problem") || strings.Contains(security, "missing tests where new") {
+		t.Error("the security agent inherited the general reviewer's non-security scope")
+	}
 }

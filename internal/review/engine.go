@@ -2271,6 +2271,7 @@ func (e *Engine) analyzeBatchWith(ctx context.Context, client *llm.Client, base,
 		rendered = ""
 	}
 
+	var trailing strings.Builder
 	// After the diff, not before it. The change is what the model is being
 	// asked about, and reference material placed first reads as the subject.
 	// Widened out of the if, because the findings below carry which entries
@@ -2279,13 +2280,13 @@ func (e *Engine) analyzeBatchWith(ctx context.Context, client *llm.Client, base,
 	// this repository writes code is the cheapest context in the prompt and
 	// the only part of it no model could have been taught.
 	if rules := e.Standards.forClasses(e.standardsClasses(style)); len(rules) > 0 {
-		body.WriteString(standardsSection(rules))
+		trailing.WriteString(standardsSection(rules))
 	}
 
 	hits := e.retrieveKnowledge(ctx, b, style)
-	body.WriteString(e.retrieveLearnings(b, style))
+	trailing.WriteString(e.retrieveLearnings(b, style))
 	if len(hits) > 0 {
-		body.WriteString(knowledgeSection(hits))
+		trailing.WriteString(knowledgeSection(hits))
 		// pool beside entries, at the level an operator runs at. A pool at or
 		// below Keep means every entry the cuts allowed reached the prompt, so
 		// nothing chose between them, which is the number docs/findings.md
@@ -2295,6 +2296,7 @@ func (e *Engine) analyzeBatchWith(ctx context.Context, client *llm.Client, base,
 			"entries", ids(hits),
 			"pool", e.Knowledge.PoolSize(b, e.knowledgeClasses(style)))
 	}
+	body.WriteString(trailing.String())
 
 	msgs := []llms.Message{
 		{Role: llms.RoleSystem, Content: base},
@@ -2361,7 +2363,8 @@ func (e *Engine) analyzeBatchWith(ctx context.Context, client *llm.Client, base,
 			// make many, bounded each and as a whole by review.deep. Under it
 			// they were cut off partway, and the fallback below inherited the
 			// expired context and failed the batch.
-			result, deep = e.deepReviewBatch(ctx, client, msgs, offeredClasses(e.Config.Review.Slop))
+			secBody, hasSec := e.deepSecurityUserBody(prContext, b, trailing.String(), body.String())
+			result, deep = e.deepReviewBatch(ctx, client, msgs, secBody, hasSec, offeredClasses(e.Config.Review.Slop))
 		}
 		if !deep.reviewed {
 			callCtx := ctx
@@ -3105,6 +3108,13 @@ func (e *Engine) reviewPromptFor(client *llm.Client) (string, error) {
 // not empty. Every layer after the base, the voice, persona, model notes and
 // instructions, is applied as it is for the ordinary prompt.
 func (e *Engine) reviewPromptBase(client *llm.Client, base string) (string, error) {
+	return e.reviewPromptWith(client, base, prompt.Persona(e.Config.Persona))
+}
+
+// reviewPromptWith builds the review prompt with an explicit base override and
+// persona layer so specialized agents can keep voice settings without
+// inheriting the general reviewer's defect-category scope.
+func (e *Engine) reviewPromptWith(client *llm.Client, base, personaText string) (string, error) {
 	if e.FastReview {
 		p, err := prompt.Build(prompt.NameFastReview, prompt.Options{Run: e.Instruction})
 		if err != nil {
@@ -3126,7 +3136,7 @@ func (e *Engine) reviewPromptBase(client *llm.Client, base string) (string, erro
 	}
 	p, err := prompt.Build(prompt.NameReview, prompt.Options{
 		Override:    base,
-		PersonaText: prompt.Persona(e.Config.Persona),
+		PersonaText: personaText,
 		ModelText:   modelText,
 		SlopText:    slopText,
 		Run:         e.Instruction,
