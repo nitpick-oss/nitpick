@@ -224,8 +224,8 @@ type NewProvider struct {
 	BaseURL      string
 	APIKey       string
 	AllowPrivate bool
-	// AllowAllModels lets a caller name any model of this provider as provider/model, priced by
-	// the catalog, then DefaultPrice, then CeilingPrice.
+	// AllowAllModels lets a caller name any model of this provider as provider/model or provider:model,
+	// priced by the catalog, then the provider's own listing, then DefaultPrice, then CeilingPrice.
 	AllowAllModels bool
 	DefaultPrice   *Card
 	CeilingPrice   *Card

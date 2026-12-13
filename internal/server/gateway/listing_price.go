@@ -2,11 +2,12 @@ package gateway
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"math"
-	"math/rand/v2"
 	"sync"
 	"time"
 )
@@ -126,13 +127,20 @@ func newListingPrices() *listingPrices {
 	return &listingPrices{
 		entries: map[uint]*listingEntry{}, flights: map[uint]*listingFlight{},
 		ttl: listingTTL, grace: listingStaleGrace, retryAfter: listingRetryAfter, timeout: listingFetchTimeout,
-		now: time.Now,
-		jitter: func(d time.Duration) time.Duration {
-			//nolint:gosec // spreads refresh times; it protects nothing
-			f := 1 + listingJitter*(2*rand.Float64()-1)
-			return time.Duration(float64(d) * f)
-		},
+		now:    time.Now,
+		jitter: spread,
 	}
+}
+
+// spread moves d by up to listingJitter either way, so providers whose listings were fetched together
+// do not all refresh together. If no random bytes are available the duration is left as it is.
+func spread(d time.Duration) time.Duration {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return d
+	}
+	unit := float64(binary.BigEndian.Uint64(b[:])>>11) / (1 << 53)
+	return time.Duration(float64(d) * (1 + listingJitter*(2*unit-1)))
 }
 
 // printOf summarizes what a fetch for this provider depends on. The sealed key is hashed, so the print
