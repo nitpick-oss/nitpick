@@ -56,6 +56,11 @@ func newRig(t *testing.T, db *database.DB) *rig {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A test never reaches a provider's real address for its prices. One that needs a listing points
+	// the provider at a stand-in and puts fetchListing back, as listed() does.
+	st.listing.fetch = func(context.Context, providerRow) ([]Listed, string) {
+		return nil, "the test has no network"
+	}
 	return &rig{db: db, acc: acc, store: st, key: key}
 }
 

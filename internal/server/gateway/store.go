@@ -113,6 +113,8 @@ type Store struct {
 	db     *database.DB
 	sealer *seal.Sealer
 	audit  server.Auditor
+	// listing keeps the prices providers state in their own list of models, for pass-through calls.
+	listing *listingPrices
 	// OnError is told of a failure that is reported and not returned.
 	OnError func(op string, err error)
 }
@@ -123,7 +125,24 @@ func NewStore(db *database.DB, sealer *seal.Sealer, audit server.Auditor) (*Stor
 	if db == nil || sealer == nil {
 		return nil, errors.New("the gateway store needs a database and a sealer")
 	}
-	return &Store{db: db, sealer: sealer, audit: audit}, nil
+	s := &Store{db: db, sealer: sealer, audit: audit, listing: newListingPrices()}
+	s.listing.fetch = s.fetchListing
+	s.listing.warn = s.fail
+	return s, nil
+}
+
+// fetchListing asks a provider for its models with the key its row carries, so it reads nothing from
+// the database and cannot run inside a transaction.
+func (s *Store) fetchListing(ctx context.Context, p providerRow) ([]Listed, string) {
+	key := ""
+	if p.SealedKey != "" {
+		plain, err := s.sealer.Open(providerPurpose(p.Name), p.SealedKey)
+		if err != nil {
+			return nil, "the provider's key could not be opened"
+		}
+		key = string(plain)
+	}
+	return askForModels(ctx, p.BaseURL, key, p.AllowPrivate)
 }
 
 func (s *Store) fail(op string, err error) {
@@ -215,30 +234,34 @@ type NewProvider struct {
 // Provider is a registered provider as the admin API lists it. It never carries the key, the
 // sealed value, or anything that could be turned back into either.
 type Provider struct {
-	ID            uint      `json:"id"`
-	Name          string    `json:"name"`
-	Kind          Kind      `json:"kind"`
-	BaseURL       string    `json:"base_url"`
-	Enabled       bool      `json:"enabled"`
-	AllowPrivate  bool      `json:"allow_private"`
-	AllowAll      bool      `json:"allow_all_models"`
-	DefaultPrice  *Card     `json:"default_price"`
-	CeilingPrice  *Card     `json:"ceiling_price"`
-	KeySet        bool      `json:"key_set"`
-	KeyHint       string    `json:"key_hint"`
-	SealedUnder   string    `json:"sealed_under"`
-	NeedsRotation bool      `json:"needs_rotation"`
-	Models        int       `json:"models"`
-	CreatedBy     string    `json:"created_by"`
-	CreatedAt     time.Time `json:"created_at"`
-	UpdatedAt     time.Time `json:"updated_at"`
+	ID           uint   `json:"id"`
+	Name         string `json:"name"`
+	Kind         Kind   `json:"kind"`
+	BaseURL      string `json:"base_url"`
+	Enabled      bool   `json:"enabled"`
+	AllowPrivate bool   `json:"allow_private"`
+	AllowAll     bool   `json:"allow_all_models"`
+	DefaultPrice *Card  `json:"default_price"`
+	CeilingPrice *Card  `json:"ceiling_price"`
+	// PricesFromListing is true when the provider's kind states model prices in its list of models, so
+	// a pass-through model the catalog lacks is priced from that list before the default and ceiling.
+	PricesFromListing bool      `json:"prices_from_listing"`
+	KeySet            bool      `json:"key_set"`
+	KeyHint           string    `json:"key_hint"`
+	SealedUnder       string    `json:"sealed_under"`
+	NeedsRotation     bool      `json:"needs_rotation"`
+	Models            int       `json:"models"`
+	CreatedBy         string    `json:"created_by"`
+	CreatedAt         time.Time `json:"created_at"`
+	UpdatedAt         time.Time `json:"updated_at"`
 }
 
 func (s *Store) providerOf(r providerRow, models int) Provider {
 	p := Provider{ID: r.ID, Name: r.Name, Kind: Kind(r.Kind), BaseURL: r.BaseURL, Enabled: r.Enabled, AllowPrivate: r.AllowPrivate,
 		AllowAll: r.AllowAllModels, DefaultPrice: cardFromColumns(r.DefaultInput, r.DefaultOutput, r.DefaultCacheRead, r.DefaultCacheWrite),
-		CeilingPrice: cardFromColumns(r.CeilingInput, r.CeilingOutput, r.CeilingCacheRead, r.CeilingCacheWrite),
-		KeySet:       r.SealedKey != "", KeyHint: r.KeyHint, Models: models, CreatedBy: r.CreatedBy, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt}
+		CeilingPrice:      cardFromColumns(r.CeilingInput, r.CeilingOutput, r.CeilingCacheRead, r.CeilingCacheWrite),
+		PricesFromListing: ReportsPrices(Kind(r.Kind)),
+		KeySet:            r.SealedKey != "", KeyHint: r.KeyHint, Models: models, CreatedBy: r.CreatedBy, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt}
 	if r.SealedKey != "" {
 		if id, err := seal.KeyID(r.SealedKey); err == nil {
 			p.SealedUnder = id
@@ -432,6 +455,12 @@ func (s *Store) UpdateProvider(ctx context.Context, id uint, p ProviderPatch, by
 	if err != nil {
 		return Provider{}, err
 	}
+	for _, c := range changed {
+		if c == "key" || c == "base_url" || strings.HasPrefix(c, "allow_private") {
+			s.listing.invalidate(id)
+			break
+		}
+	}
 	if len(changed) > 0 {
 		s.record(ctx, by, "gateway.provider.update", out.Name, strings.Join(changed, ","))
 	}
@@ -459,6 +488,7 @@ func (s *Store) DeleteProvider(ctx context.Context, id uint, by string) error {
 	if err != nil {
 		return err
 	}
+	s.listing.invalidate(id)
 	s.record(ctx, by, "gateway.provider.delete", name, "")
 	return nil
 }

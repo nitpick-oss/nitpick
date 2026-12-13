@@ -205,7 +205,7 @@ function AddDialog({ options, onClose, onDone }: { options: GatewayOptions; onCl
             <div>
               <Label htmlFor="gw-all">Allow all models</Label>
               <p className="text-muted-foreground text-xs">
-                Callers may name any model as <code>{name.trim() || 'name'}/model</code>. A model with no catalog price needs a default or ceiling price, set through the API.
+                Callers may name any model as <code>{name.trim() || 'name'}/model</code>. A model with no catalog price is priced from the provider's own listing where it states one (OpenRouter), else it needs a default or ceiling price, set through the API.
               </p>
             </div>
             <Switch id="gw-all" checked={allowAll} onCheckedChange={setAllowAll} />

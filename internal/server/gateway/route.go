@@ -101,7 +101,14 @@ func (s *Store) resolvePassThrough(ctx context.Context, asked string) (Route, er
 	if !p.Enabled {
 		return Route{}, ErrModelOff
 	}
-	eff := ResolvePassThroughPrice(Kind(p.Kind), upstream,
+	var listed *Card
+	if _, inCatalog := Catalog(Kind(p.Kind), upstream); !inCatalog {
+		// The read above is done and holds no transaction; a cache hit here does no network either.
+		if c, ok := s.listing.price(ctx, p, upstream); ok {
+			listed = &c
+		}
+	}
+	eff := ResolvePassThroughPrice(Kind(p.Kind), upstream, listed,
 		cardFromColumns(p.DefaultInput, p.DefaultOutput, p.DefaultCacheRead, p.DefaultCacheWrite),
 		cardFromColumns(p.CeilingInput, p.CeilingOutput, p.CeilingCacheRead, p.CeilingCacheWrite))
 	if eff.Card == nil {

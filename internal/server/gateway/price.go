@@ -33,6 +33,8 @@ const (
 	// keeps the source is 16 characters wide, which "provider_default" fills exactly.
 	SourceProviderDefault = "provider_default"
 	SourceCeiling         = "ceiling"
+	// SourceProviderListing is the price the provider states for the model in its own list of models.
+	SourceProviderListing = "provider_listing"
 )
 
 // Effective is the price a request is held to, and where it came from.
@@ -74,20 +76,22 @@ func ResolvePrice(kind Kind, upstream string, admin *Card) Effective {
 }
 
 // ResolvePassThroughPrice prices a model nobody defined, so the administrator has not seen it. The
-// first rule that has a price wins: the catalog for that kind and model, the provider's default
-// price, then its ceiling, a deliberately high fixed rate that over-counts so that a cap holds. With
-// none of the three there is no price, and the caller refuses the call and does not skip the cap.
-func ResolvePassThroughPrice(kind Kind, upstream string, def, ceiling *Card) Effective {
+// first rule that has a price wins: the catalog for that kind and model, the price the provider lists
+// for that model, the provider's default price, then its ceiling, a deliberately high fixed rate that
+// over-counts so that a cap holds. With none of them there is no price, and the caller refuses the
+// call and does not skip the cap. listed is nil when the provider states no usable price for the model.
+func ResolvePassThroughPrice(kind Kind, upstream string, listed, def, ceiling *Card) Effective {
 	if c, ok := Catalog(kind, upstream); ok {
 		return Effective{Source: SourceCatalog, Card: &c}
 	}
-	if def != nil {
-		c := *def
-		return Effective{Source: SourceProviderDefault, Card: &c}
-	}
-	if ceiling != nil {
-		c := *ceiling
-		return Effective{Source: SourceCeiling, Card: &c}
+	for _, rule := range []struct {
+		source string
+		card   *Card
+	}{{SourceProviderListing, listed}, {SourceProviderDefault, def}, {SourceCeiling, ceiling}} {
+		if rule.card != nil {
+			c := *rule.card
+			return Effective{Source: rule.source, Card: &c}
+		}
 	}
 	return Effective{Source: SourceNone}
 }
