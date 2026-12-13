@@ -1,4 +1,14 @@
-# nitpick's rubocop config: the defaults, with no extension nagging.
+# nitpick's rubocop config: lint and security cops only, with style and layout
+# noise disabled and no extension nagging.
 AllCops:
   SuggestExtensions: false
   NewCops: disable
+
+Style:
+  Enabled: false
+Layout:
+  Enabled: false
+Metrics:
+  Enabled: false
+Naming:
+  Enabled: false

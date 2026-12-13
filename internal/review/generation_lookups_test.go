@@ -20,6 +20,11 @@ func TestGenerationResumeInvalidatesEmptyAnswerWhenCapabilitiesChange(t *testing
 				return &llms.Response{ToolCalls: []llms.ToolCall{boundedCall("submit", "submit_findings", `{"findings":[]}`)}}, nil
 			}}
 			e, client, _, tools := boundedTestEngine(t, model, &stubProvider{})
+			var searchRoot string
+			if change == "search available" {
+				searchRoot = gitRepo(t, map[string]string{"a.go": "package a"})
+				tools.ref = vcs.Ref{Head: commitLookupTree(t, searchRoot)}
+			}
 			e.Config.Review.GenerationLookups = true
 			e.lookups = tools
 			e.progress = &reviewProgress{current: map[string]json.RawMessage{}, rank: map[string]int{}}
@@ -31,7 +36,7 @@ func TestGenerationResumeInvalidatesEmptyAnswerWhenCapabilitiesChange(t *testing
 				if run == 2 {
 					switch change {
 					case "search available":
-						e.lookups = newRepoTools(gitRepo(t, map[string]string{"a.go": "package a"}), e.Provider, tools.ref)
+						e.lookups = newRepoTools(searchRoot, e.Provider, tools.ref)
 					case "reviewed ref changed":
 						e.lookups = newRepoTools("", e.Provider, vcs.Ref{Head: "another-commit"})
 					}

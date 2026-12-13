@@ -34,6 +34,7 @@ const (
 // the pull request's files, and search where a git checkout exists.
 type repoTools struct {
 	root        string
+	headPresent bool
 	provider    vcs.Provider
 	ref         vcs.Ref
 	files       memo.Cache[string, capturedFile]
@@ -81,14 +82,25 @@ func (t *repoTools) retainBytes(size int64) bool {
 }
 
 // newRepoTools reads from root when it is a git checkout, and otherwise from
-// the provider, which can read a file but cannot search.
+// the provider, which can read a file but cannot search. When a commit is
+// pinned, headPresent checks that the checkout contains that commit (shallow or
+// merge CI checkouts often do not).
 func newRepoTools(root string, p vcs.Provider, ref vcs.Ref) *repoTools {
+	headPresent := true
 	if root != "" {
 		if info, err := os.Stat(filepath.Join(root, ".git")); err != nil || info == nil {
 			root = ""
+		} else if ref.Head != vcs.Worktree {
+			if strings.HasPrefix(ref.Head, "-") {
+				headPresent = false
+			} else {
+				cmd := exec.Command("git", "cat-file", "-e", ref.Head+"^{commit}")
+				cmd.Dir = root
+				headPresent = cmd.Run() == nil
+			}
 		}
 	}
-	return &repoTools{root: root, provider: p, ref: ref, grepTimeout: toolGrepTimeout}
+	return &repoTools{root: root, headPresent: headPresent, provider: p, ref: ref, grepTimeout: toolGrepTimeout}
 }
 
 func (e *Engine) repositoryTools(ref vcs.Ref) *repoTools {
@@ -98,8 +110,8 @@ func (e *Engine) repositoryTools(ref vcs.Ref) *repoTools {
 	return newRepoTools(e.RepoRoot, e.Provider, ref)
 }
 
-// canSearch reports whether grep_repo works.
-func (t *repoTools) canSearch() bool { return t.root != "" }
+// canSearch reports whether grep_repo works against the reviewed tree.
+func (t *repoTools) canSearch() bool { return t.root != "" && (!t.pinned() || t.headPresent) }
 
 // read returns a numbered window of one file. Missing, escaping and oversized
 // paths come back as text the checker can read, never as errors, because a
@@ -164,7 +176,7 @@ func (t *repoTools) loadFile(ctx context.Context, path string) ([]byte, error) {
 	// attributed to code the reviewer never saw, so a failed lookup does not
 	// fall back to the checkout.
 	if t.pinned() {
-		if t.root != "" {
+		if t.root != "" && t.headPresent {
 			if data, err := t.showAtRevision(ctx, path); err == nil || t.provider == nil {
 				return data, err
 			}
@@ -275,8 +287,11 @@ func (t *repoTools) grep(ctx context.Context, pattern, glob string) string {
 }
 
 func (t *repoTools) search(ctx context.Context, pattern, glob string) (string, error) {
-	if !t.canSearch() {
+	if t.root == "" {
 		return "search is unavailable: there is no git checkout, so read files by path", nil
+	}
+	if t.pinned() && !t.headPresent {
+		return "the search failed: reviewed revision is not present in the local checkout", errors.New("reviewed revision is not present in the local checkout")
 	}
 	pattern = strings.TrimSpace(pattern)
 	if pattern == "" {

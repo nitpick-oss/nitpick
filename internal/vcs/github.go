@@ -282,7 +282,7 @@ func (g *GitHub) Diff(ctx context.Context, ref Ref) ([]byte, error) {
 // localDiff is the pull request's diff from a checkout: head against the
 // merge base with base, which is what the API's diff shows.
 func localDiff(ctx context.Context, checkout, base, head string) ([]byte, error) {
-	return (&Local{Dir: checkout}).gitRaw(ctx, "diff", "--no-color", "--no-ext-diff", "--find-renames", base+"..."+head)
+	return (&Local{Dir: checkout}).gitRaw(ctx, "diff", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", "--find-renames", base+"..."+head)
 }
 
 // BaseRevision returns the commit the pull request is measured against.

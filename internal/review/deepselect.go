@@ -226,7 +226,7 @@ type critiqueGrade struct {
 // deepCritiqueKeeps is the rule that turns a grade into a decision. It lives in
 // code, where a test can see the dial move, rather than in the prompt's wording.
 func deepCritiqueKeeps(evidence string, f Finding) bool {
-	switch evidence {
+	switch strings.ToLower(strings.TrimSpace(evidence)) {
 	case "proven":
 		return true
 	case "plausible":
@@ -257,7 +257,7 @@ func (e *Engine) deepCritique(ctx context.Context, findings []Finding, plan *bun
 
 	key := e.stageKeyFor("critique", client, system, msgs[1].Content, findingPaths(findings), opts...)
 	if grades, reused := loadStageChecked[[]critiqueGrade](e.progress, key, rankStage, func(grades []critiqueGrade) bool {
-		return len(grades) > 0
+		return hasUsableGrades(grades, len(findings))
 	}); reused {
 		e.log().Info("reusing completed deep-review critique", "findings", len(findings))
 		return applyGrades(findings, grades)
@@ -267,8 +267,9 @@ func (e *Engine) deepCritique(ctx context.Context, findings []Finding, plan *bun
 	var ok bool
 	if err == nil {
 		grades, ok = parseGrades(resp)
+		grades = normalizeGradeNumbers(grades, len(findings))
 	}
-	if err == nil && (!ok || len(grades) == 0) {
+	if err == nil && (!ok || !hasUsableGrades(grades, len(findings))) {
 		// A critique that gave no usable grades is asked once more without
 		// reasoning. It can be cut at the output cap, empty or part way through
 		// its grades, or it can spend its whole output thinking and end without
@@ -280,6 +281,7 @@ func (e *Engine) deepCritique(ctx context.Context, findings []Finding, plan *bun
 		resp, err = e.generateDeep(ctx, client, msgs, opts, deepCallTimeout)
 		if err == nil {
 			grades, ok = parseGrades(resp)
+			grades = normalizeGradeNumbers(grades, len(findings))
 		}
 	}
 	if err != nil {
@@ -289,12 +291,54 @@ func (e *Engine) deepCritique(ctx context.Context, findings []Finding, plan *bun
 	e.log().Info("deep-review critique answered", "findings", len(findings),
 		"prompt_tokens", resp.Usage.PromptTokens, "completion_tokens", resp.Usage.CompletionTokens,
 		"reasoning_tokens", resp.Usage.ReasoningTokens)
-	if !ok || len(grades) == 0 {
-		e.log().Warn("the critique returned no grades; keeping every finding", "findings", len(findings))
+	if !ok || !hasUsableGrades(grades, len(findings)) {
+		e.log().Warn("the critique returned no usable grades; keeping every finding", "findings", len(findings))
 		return findings, nil, &StageStatus{Stage: "critique", Reason: "no grades"}
 	}
 	saveStage(e.progress, key, rankStage, grades)
 	return applyGrades(findings, grades)
+}
+
+// normalizeGradeNumbers converts cleanly 1-based grade numbering (1..n with no
+// 0 entry) to 0-based numbering so a model that uses 1-based numbering does not
+// shift every grade or drop finding 0.
+func normalizeGradeNumbers(grades []critiqueGrade, n int) []critiqueGrade {
+	if len(grades) == 0 || n <= 0 {
+		return grades
+	}
+	allOneBased := true
+	hasN := false
+	for _, g := range grades {
+		if g.Number < 1 || g.Number > n {
+			allOneBased = false
+			break
+		}
+		if g.Number == n {
+			hasN = true
+		}
+	}
+	if !allOneBased || !hasN {
+		return grades
+	}
+	out := make([]critiqueGrade, len(grades))
+	for i, g := range grades {
+		g.Number--
+		if g.DuplicateOf != nil && *g.DuplicateOf >= 1 && *g.DuplicateOf <= n {
+			d := *g.DuplicateOf - 1
+			g.DuplicateOf = &d
+		}
+		out[i] = g
+	}
+	return out
+}
+
+func hasUsableGrades(grades []critiqueGrade, n int) bool {
+	for _, g := range normalizeGradeNumbers(grades, n) {
+		if g.Number >= 0 && g.Number < n {
+			return true
+		}
+	}
+	return false
 }
 
 // applyGrades keeps or withholds each finding by its grade. A finding with no
@@ -303,6 +347,7 @@ func (e *Engine) deepCritique(ctx context.Context, findings []Finding, plan *bun
 // does not form a cycle, so a broken or cyclic duplicate pointer never drops
 // the only copy of a real defect.
 func applyGrades(findings []Finding, grades []critiqueGrade) ([]Finding, []Overruled, *StageStatus) {
+	grades = normalizeGradeNumbers(grades, len(findings))
 	byNumber := make(map[int]critiqueGrade, len(grades))
 	for _, g := range grades {
 		if g.Number >= 0 && g.Number < len(findings) {

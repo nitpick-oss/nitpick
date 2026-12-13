@@ -1,6 +1,6 @@
-# nitpick's yamllint config: the tool's default ruleset with formatting-only
-# layout nits disabled, stated in a file so no .yamllint in the tree under
-# review is read instead.
+# nitpick's yamllint config: syntax and structural defect rules only, with
+# formatting and style nits disabled, stated in a file so no .yamllint in the
+# tree under review is read instead.
 extends: default
 
 rules:
@@ -8,3 +8,14 @@ rules:
   document-start: disable
   comments: disable
   comments-indentation: disable
+  indentation: disable
+  truthy: disable
+  trailing-spaces: disable
+  new-line-at-end-of-file: disable
+  colons: disable
+  hyphens: disable
+  brackets: disable
+  braces: disable
+  commas: disable
+  empty-lines: disable
+  quoted-strings: disable

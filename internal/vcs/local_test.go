@@ -61,6 +61,23 @@ func TestLocalDiffOfWorkingTree(t *testing.T) {
 	}
 }
 
+func TestLocalDiffForcesStandardPrefixesAgainstGitDiffConfig(t *testing.T) {
+	for _, cfg := range [][]string{{"diff.mnemonicPrefix", "true"}, {"diff.noprefix", "true"}} {
+		t.Run(cfg[0], func(t *testing.T) {
+			dir := newRepo(t)
+			gitIn(t, dir, "config", cfg[0], cfg[1])
+			write(t, dir, "a.go", "package a\n\nfunc F() int {\n\treturn 2\n}\n")
+			got, err := NewLocal(dir, nil).Diff(context.Background(), Ref{})
+			if err != nil {
+				t.Fatalf("Diff: %v", err)
+			}
+			if !bytes.Contains(got, []byte("--- a/a.go")) || !bytes.Contains(got, []byte("+++ b/a.go")) {
+				t.Errorf("diff ignored standard a/ b/ prefixes under %s=%s:\n%s", cfg[0], cfg[1], got)
+			}
+		})
+	}
+}
+
 func TestLocalFileContentReadsWorkingTree(t *testing.T) {
 	dir := newRepo(t)
 	write(t, dir, "a.go", "package a\n// edited\n")

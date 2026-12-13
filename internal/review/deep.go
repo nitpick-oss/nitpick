@@ -596,8 +596,16 @@ func (e *Engine) forceSubmission(ctx context.Context, client *llm.Client, msgs [
 	return Result{}, last
 }
 
-// parseSubmission reads the arguments of a submit_findings call.
+// parseSubmission reads the arguments of a submit_findings call, rejecting
+// empty or wrong-key JSON objects so malformed tool calls trigger repair.
 func parseSubmission(raw string) (Result, error) {
+	var envelope map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(raw), &envelope); err != nil || envelope == nil {
+		return Result{}, fmt.Errorf("the submitted findings did not parse: %w", err)
+	}
+	if _, ok := envelope["findings"]; !ok {
+		return Result{}, errors.New("the submitted findings object is missing the required \"findings\" field")
+	}
 	var r Result
 	if err := json.Unmarshal([]byte(raw), &r); err != nil {
 		return Result{}, fmt.Errorf("the submitted findings did not parse: %w", err)

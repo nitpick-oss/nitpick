@@ -86,6 +86,8 @@ func (l *Local) PullRequest(ctx context.Context, ref Ref) (*PullRequest, error) 
 // reviewing your work before committing is the point of running locally.
 const Worktree = ""
 
+const emptyTreeSHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+
 // Diff returns the unified diff for the ref's range.
 //
 // When a base is given, diffing against the merge base with head (or HEAD for
@@ -94,7 +96,7 @@ const Worktree = ""
 // base branch after the fork point as reversions, attributing unrelated work
 // to the author.
 func (l *Local) Diff(ctx context.Context, ref Ref) ([]byte, error) {
-	args := []string{"diff", "--no-color", "--no-ext-diff", "--find-renames"}
+	args := []string{"diff", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", "--find-renames"}
 
 	switch {
 	case ref.Head == Worktree && ref.Base == "":
@@ -108,7 +110,14 @@ func (l *Local) Diff(ctx context.Context, ref Ref) ([]byte, error) {
 		}
 		args = append(args, base)
 	case ref.Base == "":
-		args = append(args, ref.Head)
+		// An explicit head with no base reviews that commit against its parent
+		// so Diff, BaseRevision, FileContent, and PullRequest agree on Head.
+		parent, err := l.revParse(ctx, ref.Head+"^")
+		if err != nil {
+			args = append(args, emptyTreeSHA, ref.Head)
+		} else {
+			args = append(args, parent, ref.Head)
+		}
 	default:
 		args = append(args, ref.Base+"..."+ref.Head)
 	}
@@ -129,9 +138,11 @@ func (l *Local) BaseRevision(ctx context.Context, ref Ref) (string, error) {
 	case ref.Head == Worktree:
 		return l.mergeBase(ctx, ref.Base, "HEAD")
 	case ref.Base == "":
-		// `git diff <head>` compares the working tree against head, so head is
-		// what these changes were measured against.
-		return l.revParse(ctx, ref.Head)
+		parent, err := l.revParse(ctx, ref.Head+"^")
+		if err != nil {
+			return "", fmt.Errorf("local: %s has no parent commit: %w", ref.Head, ErrNoBaseRevision)
+		}
+		return parent, nil
 	default:
 		return l.mergeBase(ctx, ref.Base, ref.Head)
 	}

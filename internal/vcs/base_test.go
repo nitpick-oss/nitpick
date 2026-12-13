@@ -134,16 +134,25 @@ func TestLocalBaseRevisionOfTheWorkingTreeSkipsUncommittedEdits(t *testing.T) {
 
 func TestLocalBaseRevisionOfAnExplicitHead(t *testing.T) {
 	dir := newRepo(t)
-	// `git diff <head>` compares the working tree against head, so head is what
-	// the change was measured against.
-	write(t, dir, "a.go", "package a\n// edited\n")
+	first := gitIn(t, dir, "rev-parse", "HEAD")
+	write(t, dir, "a.go", "package a\n// second commit\n")
+	gitIn(t, dir, "add", "-A")
+	gitIn(t, dir, "commit", "-qm", "second")
 
-	got, err := NewLocal(dir, nil).BaseRevision(context.Background(), Ref{Head: "HEAD"})
+	local := NewLocal(dir, nil)
+	got, err := local.BaseRevision(context.Background(), Ref{Head: "HEAD"})
 	if err != nil {
 		t.Fatalf("BaseRevision: %v", err)
 	}
-	if want := gitIn(t, dir, "rev-parse", "HEAD"); got != want {
-		t.Errorf("BaseRevision = %s, want %s", got, want)
+	if got != first {
+		t.Errorf("BaseRevision = %s, want parent commit %s", got, first)
+	}
+	raw, err := local.Diff(context.Background(), Ref{Head: "HEAD"})
+	if err != nil {
+		t.Fatalf("Diff: %v", err)
+	}
+	if !strings.Contains(string(raw), "+// second commit") {
+		t.Errorf("Diff(Ref{Head: HEAD}) did not diff HEAD against its parent:\n%s", raw)
 	}
 }
 

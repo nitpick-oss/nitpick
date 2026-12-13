@@ -50,6 +50,12 @@ func applyFastReviewScope(cfg *config.Config) {
 	cfg.Review.Knowledge = false
 	cfg.Review.Standards = false
 	cfg.Validation.Enabled = false
+	cfg.Review.Critique = nil
+	cfg.Review.Verify = ""
+	cfg.Review.Jev = config.JevFilter{}
+	cfg.Review.Votes = 0
+	cfg.Review.Flow = false
+	cfg.Execution.Enabled = false
 	cfg.Review.Incremental = false
 	cfg.Review.Approve.Enabled = false
 	// The fallback model belongs to OpenRouter, so it is set only when the

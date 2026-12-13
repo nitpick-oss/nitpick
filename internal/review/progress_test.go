@@ -557,10 +557,10 @@ func TestResumeChecksAgainWhenRepositorySearchBecomesAvailable(t *testing.T) {
 	checker := &toolLLM{script: map[string][]llms.Response{fs[0].Title: {verdict(verdictUncertain, "no search available")}}}
 	e, _ := verifyEngine(t, checker, config.VerifyConfirmed)
 	e.progress = &reviewProgress{now: "abcdef", current: map[string]json.RawMessage{}}
-	ref := vcs.Ref{Head: "abcdef"}
+	root := gitRepo(t, map[string]string{"sibling.go": "package sample\n"})
+	ref := vcs.Ref{Head: commitLookupTree(t, root)}
 	e.verifyCached(t.Context(), ref, "system", newRepoTools("", nil, ref), fs[0], nil)
 	e.progress = &reviewProgress{now: "abcdef", prior: e.progress.current, current: map[string]json.RawMessage{}}
-	root := gitRepo(t, map[string]string{"sibling.go": "package sample\n"})
 	e.verifyCached(t.Context(), ref, "system", newRepoTools(root, nil, ref), fs[0], nil)
 	if checker.calls != 2 || e.progress.reused != 0 {
 		t.Fatalf("a limited checker result survived the new search capability: calls=%d reused=%d", checker.calls, e.progress.reused)

@@ -167,6 +167,16 @@ func absorb(survivor *Finding, merged Finding) {
 	}
 
 	survivor.FromAnalyzer = survivor.FromAnalyzer || merged.FromAnalyzer
+	if merged.Confidence != nil && (survivor.Confidence == nil || *merged.Confidence > *survivor.Confidence) {
+		c := *merged.Confidence
+		survivor.Confidence = &c
+	}
+	if survivor.Citation == "" && merged.Citation != "" {
+		survivor.Citation = merged.Citation
+	}
+	if survivor.Suggestion == "" && merged.Suggestion != "" {
+		survivor.Suggestion = merged.Suggestion
+	}
 }
 
 // union appends what b adds to a, keeping a's order.
