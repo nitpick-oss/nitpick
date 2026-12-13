@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.10.3](https://github.com/nitpick-oss/nitpick/compare/v3.10.2...v3.10.3) (2026-12-13)
+
+
+### Fixes
+
+* **gateway:** translate reasoning fields per upstream provider ([#525](https://github.com/nitpick-oss/nitpick/issues/525)) ([d3d3db1](https://github.com/nitpick-oss/nitpick/commit/d3d3db10c3833fe008a362960ec1793e7b9905a3))
+
 ## [3.10.2](https://github.com/nitpick-oss/nitpick/compare/v3.10.1...v3.10.2) (2026-12-13)
 
 
