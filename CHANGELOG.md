@@ -1,5 +1,22 @@
 # Changelog
 
+## [3.10.0](https://github.com/nitpick-oss/nitpick/compare/v3.9.0...v3.10.0) (2026-12-13)
+
+
+### Features
+
+* **chart:** pass extra environment variables to the server ([#519](https://github.com/nitpick-oss/nitpick/issues/519)) ([74a9076](https://github.com/nitpick-oss/nitpick/commit/74a90767f0f605c53c7b6b4e07461f8f38df8b45))
+* **gateway:** allow all models for a provider ([#514](https://github.com/nitpick-oss/nitpick/issues/514)) ([ae159e8](https://github.com/nitpick-oss/nitpick/commit/ae159e823d3747b122e709abbdb475d37646f01f))
+* **gateway:** export one generation span per proxied model call ([#516](https://github.com/nitpick-oss/nitpick/issues/516)) ([242e71e](https://github.com/nitpick-oss/nitpick/commit/242e71e9e85fe11d4057bba639b558bec7b3d24b))
+* **mcp:** serve SEP-2640 skills and add hub MCP page ([#518](https://github.com/nitpick-oss/nitpick/issues/518)) ([dae651c](https://github.com/nitpick-oss/nitpick/commit/dae651ca1712be0d8107946465e6e1c17a1fe776))
+* **server:** link signed-in people to the applications they may open ([#513](https://github.com/nitpick-oss/nitpick/issues/513)) ([e22f8fe](https://github.com/nitpick-oss/nitpick/commit/e22f8fe2baee7a0b324f08d6d357c1bb67533340))
+* **ui:** edit and add gateway models in a drawer that does not overflow ([#512](https://github.com/nitpick-oss/nitpick/issues/512)) ([c6d045b](https://github.com/nitpick-oss/nitpick/commit/c6d045b8a6babccc400a809020dd54c8f00886e6))
+
+
+### Fixes
+
+* **review:** improve deep-review recall and precision ([#517](https://github.com/nitpick-oss/nitpick/issues/517)) ([b7143f9](https://github.com/nitpick-oss/nitpick/commit/b7143f96c168db5d209cc3cc8efb4313cff7a220))
+
 ## [3.9.0](https://github.com/nitpick-oss/nitpick/compare/v3.8.0...v3.9.0) (2026-12-13)
 
 
