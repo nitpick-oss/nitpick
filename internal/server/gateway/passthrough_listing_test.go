@@ -537,6 +537,7 @@ func TestTheListingCacheHoldsAtMostAFixedNumberOfProviders(t *testing.T) {
 
 func TestAListedPriceIsLedgeredAsProviderListingAndChargedAtTheListedRate(t *testing.T) {
 	eachGateway(t, func(tb testing.TB) *upstream {
+		tb.Helper()
 		return newUpstream(tb, func(w http.ResponseWriter, r *http.Request, body []byte) {
 			if strings.HasSuffix(r.URL.Path, "/models") {
 				_, _ = w.Write([]byte(goodListing))
