@@ -62,6 +62,7 @@ func (c *Client) ObserveCalls(fn func(CallRecord)) {
 
 type observedLLM struct {
 	inner     llms.LLM
+	provider  string
 	model     string
 	mu        sync.RWMutex
 	observers []func(CallRecord)
@@ -71,12 +72,19 @@ type observedLLM struct {
 func (o *observedLLM) Provider() llms.Provider { return o.inner.Provider() }
 func (o *observedLLM) Model() string           { return o.model }
 
+func (o *observedLLM) providerName() string {
+	if o.provider != "" {
+		return o.provider
+	}
+	return string(o.Provider())
+}
+
 func (o *observedLLM) GenerateContent(ctx context.Context, msgs []llms.Message, opts ...llms.CallOption) (*llms.Response, error) {
 	o.mu.RLock()
 	observers := slices.Clone(o.observers)
 	o.mu.RUnlock()
 	started := time.Now().UTC()
-	ctx, span := o.trace.generation(ctx, string(o.Provider()), o.model)
+	ctx, span := o.trace.generation(ctx, o.providerName(), o.model)
 	resp, err := o.inner.GenerateContent(ctx, msgs, opts...)
 	o.trace.finishGeneration(span, msgs, resp, err)
 	if len(observers) == 0 {
@@ -86,7 +94,7 @@ func (o *observedLLM) GenerateContent(ctx context.Context, msgs []llms.Message, 
 	if role == "" {
 		role = "unclassified"
 	}
-	record := CallRecord{Provider: string(o.Provider()), Model: o.model, Role: role,
+	record := CallRecord{Provider: o.providerName(), Model: o.model, Role: role,
 		StartedAt: started, DurationMS: time.Since(started).Milliseconds(), Failed: err != nil}
 	if resp != nil && reportedUsage(resp.Usage) {
 		usage := resp.Usage
@@ -100,7 +108,7 @@ func (o *observedLLM) GenerateContent(ctx context.Context, msgs []llms.Message, 
 
 func (o *observedLLM) Stream(ctx context.Context, msgs []llms.Message, opts ...llms.CallOption) (<-chan llms.StreamChunk, error) {
 	started := time.Now().UTC()
-	ctx, span := o.trace.generation(ctx, string(o.Provider()), o.model)
+	ctx, span := o.trace.generation(ctx, o.providerName(), o.model)
 	input, err := o.inner.Stream(ctx, msgs, opts...)
 	if err != nil {
 		o.trace.finishGeneration(span, msgs, nil, err)
@@ -111,18 +119,23 @@ func (o *observedLLM) Stream(ctx context.Context, msgs []llms.Message, opts ...l
 	go func() {
 		defer close(output)
 		var usage *llms.Usage
+		var respModel string
+		var finishReason llms.FinishReason
+		var chunkErr error
 		failed := true
 		var text strings.Builder
 		defer func() {
-			var final *llms.Response
+			final := &llms.Response{Content: text.String(), Model: respModel, FinishReason: finishReason}
 			if usage != nil {
-				final = &llms.Response{Content: text.String(), Usage: *usage}
-			} else {
-				final = &llms.Response{Content: text.String()}
+				final.Usage = *usage
 			}
 			var streamErr error
 			if failed {
-				streamErr = errStreamIncomplete
+				if chunkErr != nil {
+					streamErr = chunkErr
+				} else {
+					streamErr = errStreamIncomplete
+				}
 			}
 			o.trace.finishGeneration(span, msgs, final, streamErr)
 			o.recordStream(ctx, started, usage, failed)
@@ -136,6 +149,12 @@ func (o *observedLLM) Stream(ctx context.Context, msgs []llms.Message, opts ...l
 					return
 				}
 				text.WriteString(chunk.Content)
+				if chunk.Model != "" {
+					respModel = chunk.Model
+				}
+				if chunk.FinishReason != "" {
+					finishReason = chunk.FinishReason
+				}
 				if chunk.Usage != nil {
 					copied := *chunk.Usage
 					usage = &copied
@@ -146,6 +165,7 @@ func (o *observedLLM) Stream(ctx context.Context, msgs []llms.Message, opts ...l
 					return
 				}
 				if chunk.Error != nil {
+					chunkErr = chunk.Error
 					return
 				}
 				if chunk.Done {
@@ -163,8 +183,15 @@ func (o *observedLLM) recordStream(ctx context.Context, started time.Time, usage
 	observers := slices.Clone(o.observers)
 	o.mu.RUnlock()
 	role, _ := ctx.Value(callRoleKey{}).(string)
-	record := CallRecord{Provider: string(o.Provider()), Model: o.Model(), Role: role, StartedAt: started,
-		DurationMS: time.Since(started).Milliseconds(), Failed: failed, Usage: usage}
+	if role == "" {
+		role = "unclassified"
+	}
+	record := CallRecord{Provider: o.providerName(), Model: o.Model(), Role: role, StartedAt: started,
+		DurationMS: time.Since(started).Milliseconds(), Failed: failed}
+	if usage != nil && reportedUsage(*usage) {
+		copied := *usage
+		record.Usage = &copied
+	}
 	for _, observe := range observers {
 		observe(record)
 	}

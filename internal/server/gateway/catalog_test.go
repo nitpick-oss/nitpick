@@ -212,7 +212,8 @@ func TestAProviderIsNeverFollowedThroughARedirectWhenItsModelsAreListed(t *testi
 func TestAPriceTheProviderReportsIsOfferedButOnlyThePositiveOnes(t *testing.T) {
 	eachSite(t, func(t *databasetest.Sub, s *site) {
 		up := newUpstream(t, modelsAnswer(`{"data":[
-			{"id":"paid","pricing":{"prompt":"0.000003","completion":"0.000015"}},
+			{"id":"paid","pricing":{"prompt":"0.000003","completion":"0.000015","input_cache_read":"0.0000003","input_cache_write":"0.00000375"}},
+			{"id":"embed","pricing":{"prompt":"0.0000001","completion":"0"}},
 			{"id":"free","pricing":{"prompt":"0","completion":"0"}},
 			{"id":"odd","pricing":{"prompt":"-1","completion":"x"}},
 			{"id":"huge","pricing":{"prompt":"1","completion":"1"}},
@@ -224,8 +225,13 @@ func TestAPriceTheProviderReportsIsOfferedButOnlyThePositiveOnes(t *testing.T) {
 			by[m.ID] = m
 		}
 		paid := by["paid"]
-		if paid.Price == nil || paid.PriceSource != "provider" || paid.Price.Input < 2.99 || paid.Price.Input > 3.01 || paid.Price.Output < 14.99 || paid.Price.Output > 15.01 {
+		if paid.Price == nil || paid.PriceSource != "provider" || paid.Price.Input < 2.99 || paid.Price.Input > 3.01 || paid.Price.Output < 14.99 || paid.Price.Output > 15.01 ||
+			paid.Price.CacheRead < 0.29 || paid.Price.CacheRead > 0.31 || paid.Price.CacheWrite < 3.74 || paid.Price.CacheWrite > 3.76 {
 			t.Errorf("the provider's price was not read as dollars per million: %+v", paid)
+		}
+		embed := by["embed"]
+		if embed.Price == nil || embed.PriceSource != "provider" || embed.Price.Input < 0.09 || embed.Price.Input > 0.11 || embed.Price.Output != 0 {
+			t.Errorf("an embedding model with zero completion rate was not priced: %+v", embed)
 		}
 		for _, id := range []string{"free", "odd", "huge", "none"} {
 			if by[id].Price != nil || by[id].PriceSource != SourceNone {

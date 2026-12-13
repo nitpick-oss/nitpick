@@ -105,6 +105,9 @@ func runFix(ctx context.Context, gh *vcs.GitHub, cfg *config.Config, ref vcs.Ref
 	// A client built outside Roles gets no logger otherwise, and a fix that
 	// spent two minutes being rate limited would say only that it was slow.
 	client.SetLogger(log)
+	if err := attachClientTracer(client, cfg.Observability, log); err != nil {
+		return err
+	}
 	var usage engineeringUsage
 	usage.reset()
 	usage.attach(&llm.Roles{Review: client})

@@ -112,6 +112,9 @@ func runLearningDraft(ctx context.Context, args []string, out io.Writer) error {
 		if err != nil {
 			return err
 		}
+		if err := attachClientTracer(client, cfg.Observability, nil); err != nil {
+			return err
+		}
 		meter = evals.MeterClient(client)
 	}
 	draft, err := learnings.Propose(ctx, feedback, *consent || *fixture != "", security.RedactSecrets, func(ctx context.Context, text string) (learnings.Entry, error) {

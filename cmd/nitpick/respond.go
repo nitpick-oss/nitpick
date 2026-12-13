@@ -294,6 +294,9 @@ func runRespond(ctx context.Context, args []string) error {
 				return learnings.Entry{}, err
 			}
 			client.SetLogger(log)
+			if err := attachClientTracer(client, policy.Observability, log); err != nil {
+				return learnings.Entry{}, err
+			}
 			return learnDrafter(client)(ctx, text)
 		}
 		drafted, err := runLearn(ctx, gh, policy, ref, ev, text, mention, generate, log)
@@ -337,6 +340,9 @@ func runRespond(ctx context.Context, args []string) error {
 			return err
 		}
 		client.SetLogger(log)
+		if err := attachClientTracer(client, policy.Observability, log); err != nil {
+			return err
+		}
 		pr, err := gh.PullRequest(ctx, ref)
 		if err != nil {
 			return err

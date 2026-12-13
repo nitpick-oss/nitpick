@@ -49,14 +49,19 @@ func TestAModelCallExportsItsModelRoleTokensAndReportedCost(t *testing.T) {
 		t.Fatalf("generations = %+v", gens)
 	}
 	a := gens[0].Attrs
-	want := map[string]any{"gen_ai.request.model": "m", "gen_ai.system": "test", "nitpick.role": "triage",
+	want := map[string]any{"gen_ai.request.model": "m", "gen_ai.system": "test", "gen_ai.provider.name": "test", "nitpick.role": "triage",
 		"gen_ai.usage.input_tokens": 140, "gen_ai.usage.output_tokens": 20,
+		"gen_ai.usage.cache_read.input_tokens":     30,
 		"gen_ai.usage.cache_creation.input_tokens": 10,
+		"gen_ai.usage.reasoning.output_tokens":     5,
 		"nitpick.cost_usd":                         0.0042, "langfuse.observation.cost_details": `{"total":0.0042}`}
 	for k, v := range want {
 		if a[k] != v {
 			t.Errorf("%s = %v, want %v", k, a[k], v)
 		}
+	}
+	if _, ok := a["gen_ai.usage.reasoning_tokens"]; ok {
+		t.Error("deprecated gen_ai.usage.reasoning_tokens must not be emitted")
 	}
 }
 
@@ -90,6 +95,45 @@ func TestAnUnreportedCostOrUsageIsLeftOutNotExportedAsZero(t *testing.T) {
 	}
 	if _, ok := a["langfuse.observation.cost_details"]; ok {
 		t.Errorf("cost_details exported without a reported cost: %v", a)
+	}
+	for _, k := range []string{"gen_ai.usage.cache_read.input_tokens", "gen_ai.usage.cache_creation.input_tokens", "gen_ai.usage.reasoning.output_tokens"} {
+		if v, ok := a[k]; ok {
+			t.Errorf("%s = %v exported when zero", k, v)
+		}
+	}
+
+	// A negative cost is invalid and must be omitted from both cost attributes.
+	badCost := -0.5
+	inner.resp.Usage = llms.Usage{PromptTokens: 9, CompletionTokens: 1, Cost: &badCost}
+	rec = telemetry.NewRecorder(false)
+	c = tracedClient(t, inner, rec)
+	_, _ = c.LLM.GenerateContent(t.Context(), user("p"))
+	a = generations(rec)[0].Attrs
+	for _, k := range []string{"nitpick.cost_usd", "langfuse.observation.cost_details"} {
+		if v, ok := a[k]; ok {
+			t.Errorf("%s = %v exported for a negative cost", k, v)
+		}
+	}
+}
+
+func TestClientUseTracerPropagatesToFallbackAndPreservesSpecProvider(t *testing.T) {
+	inner := &countingLLM{resp: llms.Response{Content: "ok", FinishReason: llms.FinishReasonStop,
+		Usage: llms.Usage{PromptTokens: 5, CompletionTokens: 2}}}
+	fb := NewClientForTest(inner, config.ModelSpec{Provider: "openrouter", Model: "fb-model"})
+	primary := NewClientForTest(inner, config.ModelSpec{Provider: "openrouter", Model: "primary-model"})
+	primary.fallback = fb
+	rec := telemetry.NewRecorder(false)
+	primary.UseTracer(rec)
+
+	if _, err := fb.LLM.GenerateContent(t.Context(), user("p")); err != nil {
+		t.Fatal(err)
+	}
+	gens := generations(rec)
+	if len(gens) != 1 {
+		t.Fatalf("got %d spans from fallback, want 1", len(gens))
+	}
+	if gens[0].Attrs["gen_ai.provider.name"] != "openrouter" || gens[0].Attrs["gen_ai.system"] != "openrouter" {
+		t.Errorf("provider attrs = %v, want openrouter", gens[0].Attrs)
 	}
 }
 

@@ -165,6 +165,8 @@ func observationType(k Kind) string {
 	switch k {
 	case KindGeneration:
 		return "generation"
+	case KindEmbedding:
+		return "embedding"
 	case KindTool:
 		return "tool"
 	case KindEvent:
@@ -193,7 +195,16 @@ func (s *otlpSpan) Content(input, output string) {
 	if s.tracer.langfuse {
 		in, out = "langfuse.observation.input", "langfuse.observation.output"
 	}
-	s.span.SetAttributes(attribute.String(in, captured(input)), attribute.String(out, captured(output)))
+	var kvs []attribute.KeyValue
+	if input != "" {
+		kvs = append(kvs, attribute.String(in, captured(input)))
+	}
+	if output != "" {
+		kvs = append(kvs, attribute.String(out, captured(output)))
+	}
+	if len(kvs) > 0 {
+		s.span.SetAttributes(kvs...)
+	}
 }
 
 func (s *otlpSpan) End(err error) {

@@ -98,6 +98,10 @@ func TestACallCostsItsTokensTimesTheRateRoundedUp(t *testing.T) {
 	if got := (Card{}).Cost(Usage{Input: 5_000_000}); got != 0 {
 		t.Errorf("a free model cost %d", got)
 	}
+	// Omitting cache rates falls back to the input rate rather than billing cached tokens as free.
+	if got := (Card{Input: 2, Output: 4}).Cost(Usage{Input: 100, CacheRead: 400, CacheWrite: 500}); got != 2000 {
+		t.Errorf("omitted cache rates cost %d, want 2000 (input fallback)", got)
+	}
 }
 
 func TestAnEstimateCountsEveryByteAsAnInputTokenAndTheWholeAnswerCeiling(t *testing.T) {

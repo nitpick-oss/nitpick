@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -49,22 +50,28 @@ func (c *Component) startSpan(ctx context.Context, cl *call) *callSpan {
 		return nil
 	}
 	t := c.tracer
-	_, sp := t.Start(ctx, "gateway."+cl.kind, telemetry.KindGeneration,
+	kind := telemetry.KindGeneration
+	if cl.kind == "embeddings" {
+		kind = telemetry.KindEmbedding
+	}
+	callerID := subjectHash(cl.who.Subject)
+	_, sp := t.Start(ctx, "gateway."+cl.kind, kind,
 		telemetry.String("gen_ai.operation.name", operation(cl.kind)),
 		telemetry.String("gen_ai.system", string(cl.route.Kind)),
 		telemetry.String("gen_ai.provider.name", string(cl.route.Kind)),
 		telemetry.String("gen_ai.request.model", cl.route.UpstreamModel),
+		telemetry.String("user.id", callerID),
 		telemetry.String("nitpick.alias", cl.route.Alias),
 		telemetry.String("nitpick.provider", cl.route.Provider),
-		telemetry.String("nitpick.caller", subjectHash(cl.who.Subject)),
+		telemetry.String("nitpick.caller", callerID),
 		telemetry.Bool("nitpick.stream", cl.stream))
-	return &callSpan{span: sp, trace: t, begin: time.Now()}
+	return &callSpan{span: sp, trace: t, begin: time.Now().UTC()}
 }
 
 // firstToken notes the moment the first answer chunk reached the caller. Only the first counts.
 func (s *callSpan) firstToken() {
 	if s != nil && s.first.IsZero() {
-		s.first = time.Now()
+		s.first = time.Now().UTC()
 	}
 }
 
@@ -72,7 +79,7 @@ func (s *callSpan) firstToken() {
 // was given, and code the gateway's error code when it refused or failed the call. Usage, cost and
 // the price source are set only when the call settled, because an unreported figure is unknown and
 // a zero would read as a free call. err marks the span failed; only its type leaves the process.
-func (s *callSpan) finish(status int, code string, paid *settled, err error, input, output string) {
+func (s *callSpan) finish(status int, code string, paid *settled, err error, input, output, respModel, finishReason string) {
 	if s == nil || s.done {
 		return
 	}
@@ -80,11 +87,19 @@ func (s *callSpan) finish(status int, code string, paid *settled, err error, inp
 	s.span.Set(
 		telemetry.Int("http.response.status_code", status),
 		telemetry.Float("nitpick.duration_ms", millis(time.Since(s.begin))))
+	if respModel != "" {
+		s.span.Set(telemetry.String("gen_ai.response.model", respModel))
+	}
+	if finishReason != "" {
+		s.span.Set(telemetry.String("gen_ai.response.finish_reasons", finishReason))
+	}
 	if code != "" {
 		s.span.Set(telemetry.String("nitpick.error_code", code))
 	}
 	if !s.first.IsZero() {
-		s.span.Set(telemetry.Float("nitpick.time_to_first_token_ms", millis(s.first.Sub(s.begin))))
+		s.span.Set(
+			telemetry.Float("nitpick.time_to_first_token_ms", millis(s.first.Sub(s.begin))),
+			telemetry.String("langfuse.observation.completion_start_time", s.first.Format(time.RFC3339Nano)))
 	}
 	if paid != nil {
 		s.span.Set(
@@ -99,10 +114,15 @@ func (s *callSpan) finish(status int, code string, paid *settled, err error, inp
 		} else {
 			s.span.Set(
 				telemetry.Int("gen_ai.usage.input_tokens", paid.usage.Input+paid.usage.CacheRead+paid.usage.CacheWrite),
-				telemetry.Int("gen_ai.usage.output_tokens", paid.usage.Output),
-				telemetry.Int("gen_ai.usage.cache_read.input_tokens", paid.usage.CacheRead))
+				telemetry.Int("gen_ai.usage.output_tokens", paid.usage.Output))
+			if paid.usage.CacheRead > 0 {
+				s.span.Set(telemetry.Int("gen_ai.usage.cache_read.input_tokens", paid.usage.CacheRead))
+			}
 			if paid.usage.CacheWrite > 0 {
 				s.span.Set(telemetry.Int("gen_ai.usage.cache_creation.input_tokens", paid.usage.CacheWrite))
+			}
+			if paid.usage.Reasoning > 0 {
+				s.span.Set(telemetry.Int("gen_ai.usage.reasoning.output_tokens", paid.usage.Reasoning))
 			}
 		}
 	}
@@ -134,6 +154,7 @@ type settled struct {
 	usage   Usage
 	cost    Money
 	card    *Card
+	tier    int
 	source  string
 	outcome string
 }
@@ -143,17 +164,18 @@ func costParts(paid *settled) map[string]float64 {
 	if paid.card == nil {
 		return parts
 	}
+	factor := float64(max(1, paid.tier))
 	if paid.usage.Input > 0 {
-		parts["input"] = float64(paid.usage.Input) * paid.card.Input / 1e6
+		parts["input"] = float64(paid.usage.Input) * paid.card.Input * factor / 1e6
 	}
 	if paid.usage.Output > 0 {
-		parts["output"] = float64(paid.usage.Output) * paid.card.Output / 1e6
+		parts["output"] = float64(paid.usage.Output) * paid.card.Output * factor / 1e6
 	}
 	if paid.usage.CacheRead > 0 {
-		parts["cache_read"] = float64(paid.usage.CacheRead) * paid.card.CacheRead / 1e6
+		parts["cache_read"] = float64(paid.usage.CacheRead) * paid.card.cacheReadRate() * factor / 1e6
 	}
 	if paid.usage.CacheWrite > 0 {
-		parts["cache_creation"] = float64(paid.usage.CacheWrite) * paid.card.CacheWrite / 1e6
+		parts["cache_creation"] = float64(paid.usage.CacheWrite) * paid.card.cacheWriteRate() * factor / 1e6
 	}
 	return parts
 }
@@ -185,17 +207,44 @@ func outputOf(answer []byte) string {
 	return a.Choices[0].Message.Content
 }
 
-// deltaOf is the answer text of one streamed chunk.
-func deltaOf(rest []byte) string {
+// sseData strips the SSE "data:" field prefix and an optional single space.
+func sseData(line []byte) ([]byte, bool) {
+	rest, ok := bytes.CutPrefix(line, []byte("data:"))
+	if !ok {
+		return nil, false
+	}
+	if len(rest) > 0 && rest[0] == ' ' {
+		rest = rest[1:]
+	}
+	return rest, true
+}
+
+func hasUsageData(u usageBody) bool {
+	if u.PromptTokens > 0 || u.CompletionTokens > 0 {
+		return true
+	}
+	_, ok := reportedCost(u)
+	return ok
+}
+
+// streamChunkMeta extracts answer delta text, response model, and finish reason from one streamed chunk.
+func streamChunkMeta(rest []byte) (delta, model, finishReason string) {
 	var ch struct {
+		Model   string `json:"model"`
 		Choices []struct {
 			Delta struct {
 				Content string `json:"content"`
 			} `json:"delta"`
+			FinishReason string `json:"finish_reason"`
 		} `json:"choices"`
 	}
-	if json.Unmarshal(rest, &ch) != nil || len(ch.Choices) == 0 {
-		return ""
+	if json.Unmarshal(rest, &ch) != nil {
+		return "", "", ""
 	}
-	return ch.Choices[0].Delta.Content
+	model = ch.Model
+	if len(ch.Choices) > 0 {
+		delta = ch.Choices[0].Delta.Content
+		finishReason = ch.Choices[0].FinishReason
+	}
+	return delta, model, finishReason
 }

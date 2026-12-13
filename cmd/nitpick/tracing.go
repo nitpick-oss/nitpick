@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nitpick-oss/nitpick/internal/config"
+	"github.com/nitpick-oss/nitpick/internal/llm"
 	"github.com/nitpick-oss/nitpick/internal/telemetry"
 )
 
@@ -42,6 +43,17 @@ func tracerFor(cfg config.Observability, log *slog.Logger) (telemetry.Tracer, er
 	}
 	tracers.built[cfg] = t
 	return t, nil
+}
+
+func attachClientTracer(client *llm.Client, cfg config.Observability, log *slog.Logger) error {
+	tracer, err := tracerFor(cfg, log)
+	if err != nil {
+		return err
+	}
+	if tracer != nil {
+		client.UseTracer(tracer)
+	}
+	return nil
 }
 
 // flushTraces sends what is queued and forgets the exporters. A failure is

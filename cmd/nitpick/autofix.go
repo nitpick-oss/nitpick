@@ -245,6 +245,9 @@ func autofixPass(ctx context.Context, gh autofixForge, cfg *config.Config, repo 
 				return err
 			}
 			client.SetLogger(log)
+			if err := attachClientTracer(client, policy.Observability, log); err != nil {
+				return err
+			}
 			deps.Model = func(ctx context.Context, r fix.Request) (fix.Result, error) {
 				return fix.Apply(llm.WithCallRole(ctx, "fix"), client, r)
 			}
@@ -263,6 +266,9 @@ func autofixPass(ctx context.Context, gh autofixForge, cfg *config.Config, repo 
 						return err
 					}
 					c.SetLogger(log)
+					if err := attachClientTracer(c, policy.Observability, log); err != nil {
+						return err
+					}
 					*role.into = c
 				}
 				deps.Roles = rolesFor(gh, atHead, clients, ac, deps.Guards.DeniedPaths, out)

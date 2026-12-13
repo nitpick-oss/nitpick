@@ -25,6 +25,8 @@ const (
 	KindStage Kind = "stage"
 	// KindGeneration is one model request.
 	KindGeneration Kind = "generation"
+	// KindEmbedding is one vector-encoding call, distinct from a chat generation.
+	KindEmbedding Kind = "embedding"
 	// KindTool is one lookup a model asked for.
 	KindTool Kind = "tool"
 	// KindEvent is an instant with no duration, such as an answer served from a

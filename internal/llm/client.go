@@ -207,7 +207,7 @@ func BuildContext(ctx context.Context, spec config.ModelSpec) (*Client, error) {
 	// and the Client needs the resilient client, so the logger cannot be known
 	// yet. It arrives later through setLog.
 	rl := &retryLog{model: spec.Provider + "/" + spec.Model}
-	observed := &observedLLM{inner: client, model: spec.Model}
+	observed := &observedLLM{inner: client, provider: spec.Provider, model: spec.Model}
 	var inner llms.LLM = observed
 	var replay *replayLLM
 	if (os.Getenv(EnvPurchaseBudget) != "" || os.Getenv(EnvReplayOnly) != "") && strings.TrimSpace(os.Getenv(EnvResponseCache)) == "" {

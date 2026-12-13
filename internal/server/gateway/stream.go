@@ -108,25 +108,34 @@ feed:
 			if !open {
 				break feed
 			}
-			if rest, ok := bytes.CutPrefix(line, []byte("data: ")); ok && capturing {
-				cl.capture(deltaOf(rest))
-			}
-			if rest, ok := bytes.CutPrefix(line, []byte("data: ")); ok && seen == nil && bytes.Contains(rest, []byte(`"usage"`)) {
-				var chunk struct {
-					Usage *usageBody `json:"usage"`
+			if rest, ok := sseData(line); ok {
+				delta, model, reason := streamChunkMeta(rest)
+				if model != "" {
+					cl.respModel = model
 				}
-				if json.Unmarshal(rest, &chunk) == nil && chunk.Usage != nil {
-					seen = chunk.Usage
-					u, cost, source, outcome = c.priced(cl, seen)
-					line = append([]byte("data: "), withCost(rest, cost)...)
+				if reason != "" {
+					cl.finishReason = reason
+				}
+				if delta != "" {
+					cl.sp.firstToken()
+					if capturing {
+						cl.capture(delta)
+					}
+				}
+				if bytes.Contains(rest, []byte(`"usage"`)) {
+					var chunk struct {
+						Usage *usageBody `json:"usage"`
+					}
+					if json.Unmarshal(rest, &chunk) == nil && chunk.Usage != nil && (seen == nil || hasUsageData(*chunk.Usage)) {
+						seen = chunk.Usage
+						u, cost, source, outcome = c.priced(cl, seen)
+						line = append([]byte("data: "), withCost(rest, cost)...)
+					}
 				}
 			}
 			c.extendWriteDeadline(rc, &warned)
 			if _, err := w.Write(append(line, '\n')); err != nil {
 				break feed
-			}
-			if len(line) > 0 && !bytes.HasPrefix(line, []byte(":")) {
-				cl.sp.firstToken()
 			}
 			if len(line) == 0 {
 				_ = rc.Flush()

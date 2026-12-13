@@ -129,6 +129,6 @@ still flushes what it has.
 
 ## Where it applies
 
-The exporter is attached wherever the commands share an engine: `review`,
-`fast-review`, `deep-review`, `full-review`, `security`, the MCP tools and the
-engineering review. `nitpick improve` builds its own engine and is not traced.
+The exporter is attached across `review`, `fast-review`, `deep-review`,
+`full-review`, `security`, `slop`, `improve`, `fix`, `autofix`, `respond`,
+`reply`, `learn draft`, the MCP tools, and the engineering review.

@@ -71,6 +71,9 @@ func runReply(ctx context.Context, gh *vcs.GitHub, policy *config.Config, ref vc
 		return err
 	}
 	client.SetLogger(log)
+	if err := attachClientTracer(client, policy.Observability, log); err != nil {
+		return err
+	}
 	pr, err := gh.PullRequest(ctx, ref)
 	if err != nil {
 		return err

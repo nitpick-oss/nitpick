@@ -81,25 +81,44 @@ const StatusOverBudget = http.StatusPaymentRequired
 
 // usageBody is the part of an OpenAI-compatible usage object the gateway reads.
 type usageBody struct {
-	PromptTokens     int      `json:"prompt_tokens"`
-	CompletionTokens int      `json:"completion_tokens"`
-	Cost             *float64 `json:"cost"`
-	PromptDetails    *struct {
+	PromptTokens         int      `json:"prompt_tokens"`
+	CompletionTokens     int      `json:"completion_tokens"`
+	PromptCacheHitTokens int      `json:"prompt_cache_hit_tokens"`
+	Cost                 *float64 `json:"cost"`
+	PromptDetails        *struct {
 		Cached     int `json:"cached_tokens"`
 		CacheWrite int `json:"cache_write_tokens"`
 	} `json:"prompt_tokens_details"`
+	CompletionDetails *struct {
+		Reasoning int `json:"reasoning_tokens"`
+	} `json:"completion_tokens_details"`
 }
 
-// usageOf maps a usage object to the four counts a price applies to. Prompt tokens include the
-// cached ones, so those come out of the plain input.
-func usageOf(u usageBody) Usage {
-	out := Usage{Input: u.PromptTokens, Output: u.CompletionTokens}
-	if d := u.PromptDetails; d != nil {
-		out.CacheRead, out.CacheWrite = d.Cached, d.CacheWrite
-		out.Input -= d.Cached + d.CacheWrite
+func clampNonNegative(n int) int {
+	if n < 0 {
+		return 0
 	}
-	if out.Input < 0 {
-		out.Input = 0
+	return n
+}
+
+// usageOf maps a usage object to the counts a price and trace apply to. Prompt tokens include the
+// cached ones, so those come out of the plain input. Negative counts are clamped to zero so a
+// malformed upstream response cannot invert spend.
+func usageOf(u usageBody) Usage {
+	out := Usage{
+		Input:  clampNonNegative(u.PromptTokens),
+		Output: clampNonNegative(u.CompletionTokens),
+	}
+	if d := u.PromptDetails; d != nil {
+		out.CacheRead = clampNonNegative(d.Cached)
+		out.CacheWrite = clampNonNegative(d.CacheWrite)
+	}
+	if out.CacheRead == 0 && u.PromptCacheHitTokens > 0 {
+		out.CacheRead = u.PromptCacheHitTokens
+	}
+	out.Input = clampNonNegative(out.Input - out.CacheRead - out.CacheWrite)
+	if d := u.CompletionDetails; d != nil {
+		out.Reasoning = clampNonNegative(d.Reasoning)
 	}
 	return out
 }
@@ -127,8 +146,10 @@ type call struct {
 	tier int
 	// sp is the call's trace span, nil when the gateway is not tracing, and output the answer text
 	// kept for it when content capture is on.
-	sp     *callSpan
-	output string
+	sp           *callSpan
+	output       string
+	respModel    string
+	finishReason string
 }
 
 func (c *Component) chat(w http.ResponseWriter, r *http.Request) { c.forward(w, r, "chat") }
@@ -322,12 +343,12 @@ func (c *Component) settle(cl *call, u Usage, cost Money, source, outcome string
 		p := cl.route.Price
 		card = &p
 	}
-	return &settled{usage: u, cost: cost, card: card, source: source, outcome: outcome}
+	return &settled{usage: u, cost: cost, card: card, tier: cl.tier, source: source, outcome: outcome}
 }
 
 // endSpan closes the call's span. It is safe on a call with no span.
 func (c *Component) endSpan(cl *call, status int, code string, paid *settled, err error) {
-	cl.sp.finish(status, code, paid, err, string(cl.raw), cl.output)
+	cl.sp.finish(status, code, paid, err, string(cl.raw), cl.output, cl.respModel, cl.finishReason)
 }
 
 // upstreamRequest builds the request to the provider. The JSON is the caller's with the model
@@ -404,9 +425,17 @@ func (c *Component) plainCall(w http.ResponseWriter, r *http.Request, cl *call, 
 		return
 	}
 	var parsed struct {
-		Usage *usageBody `json:"usage"`
+		Model   string     `json:"model"`
+		Usage   *usageBody `json:"usage"`
+		Choices []struct {
+			FinishReason string `json:"finish_reason"`
+		} `json:"choices"`
 	}
 	_ = json.Unmarshal(answer, &parsed)
+	cl.respModel = parsed.Model
+	if len(parsed.Choices) > 0 {
+		cl.finishReason = parsed.Choices[0].FinishReason
+	}
 	u, cost, source, outcome := c.priced(cl, parsed.Usage)
 	paid := c.settle(cl, u, cost, source, outcome)
 	if c.tracer != nil && c.tracer.CapturesContent() && cl.kind == "chat" {
@@ -453,10 +482,10 @@ func (c *Component) priced(cl *call, ub *usageBody) (Usage, Money, string, strin
 	if m, ok := reportedCost(*ub); ok && m > 0 {
 		return u, m, SourceReported, OutcomeOK
 	}
-	if ub.PromptTokens == 0 && ub.CompletionTokens == 0 {
+	if ub.PromptTokens <= 0 && ub.CompletionTokens <= 0 {
 		return Usage{}, cl.hold.Amount, SourceNone, OutcomeEstimated
 	}
-	return u, cl.route.Price.Cost(u), cl.route.PriceSource, OutcomeOK
+	return u, scaled(cl.route.Price.Cost(u), cl.tier), cl.route.PriceSource, OutcomeOK
 }
 
 // withCost sets usage.cost in an answer to the figure the cap used. An answer that is not a JSON

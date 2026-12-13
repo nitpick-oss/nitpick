@@ -227,18 +227,30 @@ func providerPrice(raw json.RawMessage) (Card, bool) {
 		return Card{}, false
 	}
 	var p struct {
-		Prompt     string `json:"prompt"`
-		Completion string `json:"completion"`
+		Prompt          string `json:"prompt"`
+		Completion      string `json:"completion"`
+		InputCacheRead  string `json:"input_cache_read"`
+		InputCacheWrite string `json:"input_cache_write"`
 	}
 	if json.Unmarshal(raw, &p) != nil {
 		return Card{}, false
 	}
 	in, err1 := strconv.ParseFloat(p.Prompt, 64)
 	out, err2 := strconv.ParseFloat(p.Completion, 64)
-	if err1 != nil || err2 != nil || !finite(in) || !finite(out) || in <= 0 || out <= 0 {
+	if err1 != nil || err2 != nil || !finite(in) || !finite(out) || in <= 0 || out < 0 {
 		return Card{}, false
 	}
 	c := Card{Input: in * 1e6, Output: out * 1e6}
+	if p.InputCacheRead != "" {
+		if r, err := strconv.ParseFloat(p.InputCacheRead, 64); err == nil && finite(r) && r > 0 {
+			c.CacheRead = r * 1e6
+		}
+	}
+	if p.InputCacheWrite != "" {
+		if w, err := strconv.ParseFloat(p.InputCacheWrite, 64); err == nil && finite(w) && w > 0 {
+			c.CacheWrite = w * 1e6
+		}
+	}
 	if c.Check() != nil {
 		return Card{}, false
 	}

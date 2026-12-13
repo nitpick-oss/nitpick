@@ -41,6 +41,7 @@ func (h *traceHolder) generation(ctx context.Context, provider, model string) (c
 	}
 	return t.Start(ctx, "model.call", telemetry.KindGeneration,
 		telemetry.String("gen_ai.system", provider),
+		telemetry.String("gen_ai.provider.name", provider),
 		telemetry.String("gen_ai.request.model", model),
 		telemetry.String("nitpick.role", CallRole(ctx)))
 }
@@ -65,16 +66,19 @@ func (h *traceHolder) finishGeneration(span telemetry.Span, msgs []llms.Message,
 			u := resp.Usage
 			span.Set(
 				telemetry.Int("gen_ai.usage.input_tokens", u.PromptTokens+u.CacheReadTokens+u.CacheCreationTokens),
-				telemetry.Int("gen_ai.usage.output_tokens", u.CompletionTokens),
-				telemetry.Int("gen_ai.usage.cache_read.input_tokens", u.CacheReadTokens),
-				telemetry.Int("gen_ai.usage.reasoning_tokens", u.ReasoningTokens))
+				telemetry.Int("gen_ai.usage.output_tokens", u.CompletionTokens))
+			if u.CacheReadTokens > 0 {
+				span.Set(telemetry.Int("gen_ai.usage.cache_read.input_tokens", u.CacheReadTokens))
+			}
 			if u.CacheCreationTokens > 0 {
 				span.Set(telemetry.Int("gen_ai.usage.cache_creation.input_tokens", u.CacheCreationTokens))
 			}
+			if u.ReasoningTokens > 0 {
+				span.Set(telemetry.Int("gen_ai.usage.reasoning.output_tokens", u.ReasoningTokens))
+			}
 			if u.Cost != nil {
-				span.Set(telemetry.Float("nitpick.cost_usd", *u.Cost))
 				if attr, ok := telemetry.CostDetails(map[string]float64{"total": *u.Cost}); ok {
-					span.Set(attr)
+					span.Set(telemetry.Float("nitpick.cost_usd", *u.Cost), attr)
 				}
 			}
 		} else {
@@ -119,7 +123,7 @@ func responseText(resp *llms.Response) string {
 func (c *Client) UseTracer(t telemetry.Tracer) {
 	c.tracer = t
 	if c.observed == nil {
-		c.observed = &observedLLM{inner: c.LLM, model: c.Spec.Model}
+		c.observed = &observedLLM{inner: c.LLM, provider: c.Spec.Provider, model: c.Spec.Model}
 		c.LLM = c.observed
 	}
 	c.observed.trace.set(t)
@@ -128,6 +132,9 @@ func (c *Client) UseTracer(t telemetry.Tracer) {
 	}
 	if c.ledgered != nil {
 		c.ledgered.trace.set(t)
+	}
+	if c.fallback != nil {
+		c.fallback.UseTracer(t)
 	}
 }
 

@@ -78,8 +78,8 @@ func TestEveryProxiedCallEmitsOneGenerationSpan(t *testing.T) {
 		{
 			name: "an embedding is named for its operation", up: newEmbeddingUpstream,
 			path: "/v1/gateway/embeddings", status: 200,
-			want:   map[string]any{"gen_ai.operation.name": "embeddings", "gen_ai.usage.input_tokens": int64(7), "gen_ai.usage.output_tokens": int64(0)},
-			absent: []string{"gen_ai.output.messages"},
+			want:   map[string]any{"langfuse.observation.type": "embedding", "gen_ai.operation.name": "embeddings", "gen_ai.usage.input_tokens": int64(7), "gen_ai.usage.output_tokens": int64(0)},
+			absent: []string{"gen_ai.output.messages", "gen_ai.usage.cache_read.input_tokens"},
 		},
 		{
 			name: "an upstream refusal is an error span with the code and no usage", up: refusing(http.StatusBadRequest),
@@ -164,12 +164,15 @@ func TestEveryProxiedCallEmitsOneGenerationSpan(t *testing.T) {
 						t.Error("a secret in the prompt reached the span unredacted")
 					}
 				}
-				if want := subjectHash("oidc:ana"); got["nitpick.caller"].AsString() != want || strings.Contains(got["nitpick.caller"].AsString(), "ana") {
-					t.Errorf("nitpick.caller = %q, want the hash %q", got["nitpick.caller"].AsString(), want)
+				if want := subjectHash("oidc:ana"); got["nitpick.caller"].AsString() != want || got["user.id"].AsString() != want || strings.Contains(got["nitpick.caller"].AsString(), "ana") {
+					t.Errorf("nitpick.caller / user.id = %q / %q, want the hash %q", got["nitpick.caller"].AsString(), got["user.id"].AsString(), want)
 				}
 				if c.extra["stream"] == true && c.want["nitpick.outcome"] == OutcomeOK {
 					if _, ok := got["nitpick.time_to_first_token_ms"]; !ok {
 						t.Error("a stream that sent text has no time to first token")
+					}
+					if _, ok := got["langfuse.observation.completion_start_time"]; !ok {
+						t.Error("a stream that sent text has no completion_start_time")
 					}
 				}
 				if c.want["nitpick.outcome"] == OutcomeEstimated {
@@ -359,8 +362,11 @@ func TestCallSpanFinishExportsCostDetailsForCardReportedAndEstimated(t *testing.
 				kind:  "chat",
 			}
 			sp := comp.startSpan(t.Context(), cl)
-			sp.finish(http.StatusOK, "", tc.paid, nil, "", "")
+			sp.finish(http.StatusOK, "", tc.paid, nil, "", "", "deepseek-v4", "stop")
 			got := attrs(t, exp)
+			if got["gen_ai.response.model"].AsString() != "deepseek-v4" || got["gen_ai.response.finish_reasons"].AsString() != "stop" {
+				t.Errorf("response meta = %v / %v", got["gen_ai.response.model"].AsInterface(), got["gen_ai.response.finish_reasons"].AsInterface())
+			}
 			if tc.wantDetails == "" {
 				if _, ok := got["langfuse.observation.cost_details"]; ok {
 					t.Errorf("unexpected cost_details = %q", got["langfuse.observation.cost_details"].AsString())
@@ -378,5 +384,51 @@ func TestCallSpanFinishExportsCostDetailsForCardReportedAndEstimated(t *testing.
 				t.Errorf("unexpected cache_creation = %v", got["gen_ai.usage.cache_creation.input_tokens"].AsInterface())
 			}
 		})
+	}
+}
+
+func TestGatewayUsageParsingTierScalingAndSSEHelpers(t *testing.T) {
+	u := usageOf(usageBody{
+		PromptTokens:         1000,
+		CompletionTokens:     250,
+		PromptCacheHitTokens: 400,
+		CompletionDetails: &struct {
+			Reasoning int `json:"reasoning_tokens"`
+		}{Reasoning: 80},
+	})
+	if u.Input != 600 || u.CacheRead != 400 || u.Output != 250 || u.Reasoning != 80 {
+		t.Fatalf("DeepSeek/reasoning usage = %+v", u)
+	}
+	neg := usageOf(usageBody{
+		PromptTokens:     -10,
+		CompletionTokens: -5,
+		PromptDetails: &struct {
+			Cached     int `json:"cached_tokens"`
+			CacheWrite int `json:"cache_write_tokens"`
+		}{Cached: -3, CacheWrite: -2},
+	})
+	if neg != (Usage{}) {
+		t.Fatalf("negative usage was not clamped to zero: %+v", neg)
+	}
+
+	comp := &Component{}
+	cl := &call{
+		route: Route{Price: Card{Input: 1, Output: 2}, PriceSource: SourceAdmin},
+		kind:  "chat",
+		tier:  2,
+	}
+	_, cost, _, outcome := comp.priced(cl, &usageBody{PromptTokens: 1000, CompletionTokens: 500})
+	if outcome != OutcomeOK || cost != 4000 {
+		t.Fatalf("tier=2 priced = (%d, %s), want (4000, ok)", cost, outcome)
+	}
+
+	if rest, ok := sseData([]byte(`data:{"x":1}`)); !ok || string(rest) != `{"x":1}` {
+		t.Fatalf("space-less SSE data = (%q, %v)", rest, ok)
+	}
+	if hasUsageData(usageBody{}) {
+		t.Error("empty usageBody must not latch as final usage")
+	}
+	if !hasUsageData(usageBody{PromptTokens: 1}) {
+		t.Error("non-empty usageBody must count as usage data")
 	}
 }

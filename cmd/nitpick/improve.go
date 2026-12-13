@@ -57,9 +57,16 @@ func runImprove(ctx context.Context, gh *vcs.GitHub, repo string, cfg *config.Co
 	// change clean at pedantic scope, a verdict this command has never given.
 	icfg.Review.Approve.Enabled = false
 
-	roles, err := llm.BuildRoles(&icfg)
+	tracer, err := tracerFor(icfg.Observability, log)
 	if err != nil {
 		return err
+	}
+	roles, err := llm.BuildRolesContext(ctx, &icfg)
+	if err != nil {
+		return err
+	}
+	if tracer != nil {
+		roles.UseTracer(tracer)
 	}
 
 	// The wrapper implements Provider and nothing else, which is three
@@ -106,9 +113,17 @@ func runImprove(ctx context.Context, gh *vcs.GitHub, repo string, cfg *config.Co
 	// replaces Config wholesale with whatever the resolver returned. Scoping
 	// only the roles would leave a substituted policy reviewing at the ordinary
 	// scope, which is a pass that says it was pedantic and was not.
+	buildRoles := func(policy *config.Config) (*llm.Roles, error) {
+		built, err := llm.BuildRolesContext(ctx, policy)
+		if err == nil && tracer != nil {
+			built.UseTracer(tracer)
+		}
+		return built, err
+	}
 	engine := review.NewEngine(&icfg, held,
 		improveScoped{&config.BasePolicy{RepoRoot: repo, Loaded: &icfg, Provider: gh}},
-		llm.BuildRoles, log)
+		buildRoles, log)
+	engine.Tracer = tracer
 	engine.Roles = roles
 	engine.Knowledge = k
 	engine.Standards = std

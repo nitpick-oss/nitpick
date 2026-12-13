@@ -39,16 +39,35 @@ func ParseDollars(d float64) (Money, error) {
 }
 
 // Usage is what one model call used. Input counts only the tokens that were neither read from
-// nor written to a cache, so the four add up to what the caller was billed for.
+// nor written to a cache, so the four add up to what the caller was billed for. Reasoning is
+// included in Output (matching OpenAI and OpenTelemetry) and kept for trace attribution.
 type Usage struct {
-	Input, Output, CacheRead, CacheWrite int
+	Input, Output, CacheRead, CacheWrite, Reasoning int
+}
+
+func (c Card) cacheReadRate() float64 {
+	if c.CacheRead > 0 {
+		return c.CacheRead
+	}
+	return c.Input
+}
+
+func (c Card) cacheWriteRate() float64 {
+	if c.CacheWrite > 0 {
+		return c.CacheWrite
+	}
+	return c.Input
 }
 
 // Cost is the price of a call, rounded up to the next millionth of a dollar so that a sum of
-// many small calls can only be too high, never too low.
+// many small calls can only be too high, never too low. When a card omits a cache rate, cached
+// tokens fall back to the input rate rather than billing as free.
 func (c Card) Cost(u Usage) Money {
 	v := float64(u.Input)*c.Input + float64(u.Output)*c.Output +
-		float64(u.CacheRead)*c.CacheRead + float64(u.CacheWrite)*c.CacheWrite
+		float64(u.CacheRead)*c.cacheReadRate() + float64(u.CacheWrite)*c.cacheWriteRate()
+	if !finite(v) || v < 0 {
+		return 0
+	}
 	return Money(math.Ceil(v))
 }
 
