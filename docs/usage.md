@@ -89,7 +89,7 @@ of up to 65,536 tokens when it is made to submit.
 
 With no model configured it selects `deepseek/deepseek-v4.1-flash` over
 OpenRouter, needing `OPENROUTER_API_KEY`. It aims for feedback in under a minute
-through parallel diff-only requests, disabled reasoning, and a 4096-token
+through parallel diff-only requests, disabled reasoning, and a 16,384-token
 output cap. There is no hard wall-clock ceiling; provider timeouts still apply.
 It skips related repository context, linters, validation and model triage,
 and refuses the engineering profile. Its output lists omissions and
@@ -121,7 +121,7 @@ missed defect is expensive.
 The percentages come from the table below, rounded to the figures shown there. Nobody
 has run `fast-review` through the benchmark, so no quality or cost figure for it is
 published here. What is known is what it leaves out: the critique against the cited code, triage, the
-related context, linters and validation, and it uses a 4096-token answer cap and disabled reasoning. Expect it to
+related context, linters and validation, and it uses a 16,384-token answer cap and disabled reasoning. Expect it to
 be the fastest and the cheapest of the three and to miss more. That expectation is a
 reading of what it skips and has no number behind it.
 

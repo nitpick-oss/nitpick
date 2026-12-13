@@ -33,7 +33,7 @@ func TestFastReviewScopeBoundsTheModelWork(t *testing.T) {
 	if cfg.Practices.Profile != "" || cfg.Review.Knowledge || cfg.Review.Standards || cfg.Validation.Enabled || cfg.Review.Approve.Enabled {
 		t.Error("fast review retained an optional deep stage")
 	}
-	if cfg.Models.Default.Provider != "openrouter" || cfg.Models.Default.Model != "openai/gpt-5.6-luna" || cfg.Models.Default.Timeout != 3*time.Minute || cfg.Models.Default.MaxTokens != 4096 || cfg.Models.Default.Reasoning != config.ReasoningOff || cfg.Models.Default.StructuredOutput != config.StructuredText || len(cfg.Models.Routes) != 0 || len(cfg.Models.Ensemble) != 0 {
+	if cfg.Models.Default.Provider != "openrouter" || cfg.Models.Default.Model != "openai/gpt-5.6-luna" || cfg.Models.Default.Timeout != 3*time.Minute || cfg.Models.Default.MaxTokens != 16384 || cfg.Models.Default.Reasoning != config.ReasoningOff || cfg.Models.Default.StructuredOutput != config.StructuredText || len(cfg.Models.Routes) != 0 || len(cfg.Models.Ensemble) != 0 {
 		t.Error("fast review did not bound every selected model request")
 	}
 	if cfg.Models.Review == nil || cfg.Models.Review.Provider != "openrouter" || cfg.Models.Review.Model != "openai/gpt-5.6-luna" || cfg.Models.Review.Timeout != 3*time.Minute {
