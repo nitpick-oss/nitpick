@@ -1,5 +1,18 @@
 # Changelog
 
+## [3.9.0](https://github.com/nitpick-oss/nitpick/compare/v3.8.0...v3.9.0) (2026-12-13)
+
+
+### Features
+
+* **server:** sign people in to other apps as an OpenID Connect provider ([#508](https://github.com/nitpick-oss/nitpick/issues/508)) ([5a4afaf](https://github.com/nitpick-oss/nitpick/commit/5a4afaf6de77459ed25f6f8cdcf30e68d7e51bf3))
+
+
+### Fixes
+
+* **review:** give fast-review room to think and still answer ([#511](https://github.com/nitpick-oss/nitpick/issues/511)) ([3736de6](https://github.com/nitpick-oss/nitpick/commit/3736de63288993dc6ac80eb40218208a42da8504))
+* **ui:** say what the answer size on a model is for ([#510](https://github.com/nitpick-oss/nitpick/issues/510)) ([59922e2](https://github.com/nitpick-oss/nitpick/commit/59922e2d7c28642e0b55aa6a23f412ad379b465b))
+
 ## [3.8.0](https://github.com/nitpick-oss/nitpick/compare/v3.7.0...v3.8.0) (2026-12-12)
 
 
