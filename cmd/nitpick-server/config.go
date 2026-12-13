@@ -19,6 +19,7 @@ import (
 	"github.com/crewjam/saml"
 	"gopkg.in/yaml.v3"
 
+	"github.com/nitpick-oss/nitpick/internal/config"
 	"github.com/nitpick-oss/nitpick/internal/server"
 	"github.com/nitpick-oss/nitpick/internal/server/access"
 	"github.com/nitpick-oss/nitpick/internal/server/auth"
@@ -148,6 +149,11 @@ type fileConfig struct {
 		// PreviousKeyFiles are earlier master keys, kept only to open what they sealed until
 		// nitpick-server rotate-gateway-key has moved it.
 		PreviousKeyFiles []string `yaml:"previous_key_files"`
+		// Observability exports one OpenTelemetry generation span per proxied model call to an
+		// OTLP/HTTP collector. It takes the keys of the review exporter's observability block, and
+		// is off until enabled is true. With capture_content on, prompts and answers leave the
+		// host after secret redaction.
+		Observability config.Observability `yaml:"observability"`
 	} `yaml:"gateway"`
 
 	// SCIM turns the server's people and groups over to a provisioning feed.
@@ -188,6 +194,7 @@ type fileOIDC struct {
 // sign-in, so no UI, which is how the notary alone has always run.
 func loadConfig(path string) (*fileConfig, error) {
 	cfg := &fileConfig{}
+	cfg.Gateway.Observability = config.DefaultObservability()
 	if path == "" {
 		return cfg, nil
 	}
@@ -238,6 +245,17 @@ func (c *fileConfig) check() error {
 	case !seen["gateway"] && (g.MasterKeyFile != "" || len(g.PreviousKeyFiles) > 0):
 		// A setting for a component that is off is a setting the person thinks is in force.
 		return errors.New("gateway: master_key_file is set but the gateway component is not in components")
+	}
+	if o := g.Observability; o.Enabled {
+		if !seen["gateway"] {
+			return errors.New("gateway: observability is enabled but the gateway component is not in components")
+		}
+		if o.Exporter != config.ExporterOTLP {
+			return errors.New("gateway: observability.exporter must be otlp")
+		}
+		if err := o.Validate(); err != nil {
+			return fmt.Errorf("gateway: %w", err)
+		}
 	}
 	for _, f := range g.PreviousKeyFiles {
 		if f == "" || f == g.MasterKeyFile {

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/nitpick-oss/nitpick/internal/database"
@@ -19,6 +20,7 @@ import (
 	"github.com/nitpick-oss/nitpick/internal/server/access"
 	"github.com/nitpick-oss/nitpick/internal/server/gateway"
 	"github.com/nitpick-oss/nitpick/internal/server/gateway/seal"
+	"github.com/nitpick-oss/nitpick/internal/telemetry"
 )
 
 const gatewayAuth = "auth:\n  password:\n    users_file: USERS\nroles:\n  - {role: admin, provider: password, user: alice}\n"
@@ -259,4 +261,75 @@ func TestAMasterKeyFileOtherAccountsCanReadIsWarnedAboutAndStillUsed(t *testing.
 	if !strings.Contains(logs.String(), "readable by every account") || !strings.Contains(logs.String(), master) {
 		t.Errorf("no warning about the key file's mode: %s", logs.String())
 	}
+}
+
+func TestGatewayTraceExportIsCheckedAtStartAndNamesWhatIsWrong(t *testing.T) {
+	keys := t.TempDir()
+	master, _ := newKeyFile(t, keys, "master")
+	on := "components: [notary, access, gateway]\n" + gatewayAuth + "gateway:\n  master_key_file: " + master + "\n  observability:\n    enabled: true\n"
+	for name, tc := range map[string]struct{ yaml, env, want string }{
+		"no endpoint":              {on + "    exporter: otlp\n", "", "observability.endpoint"},
+		"a bad sample ratio":       {on + "    endpoint: http://127.0.0.1:1\n    sample_ratio: 2\n", "", "sample_ratio"},
+		"langfuse is not offered":  {on + "    exporter: langfuse\n", "", "must be otlp"},
+		"headers_env is not set":   {on + "    endpoint: http://127.0.0.1:1\n    headers_env: NP_TRACE_TEST_HEADERS\n", "", "NP_TRACE_TEST_HEADERS"},
+		"on with the gateway off":  {"components: [notary, access]\n" + gatewayAuth + "gateway:\n  observability:\n    enabled: true\n    endpoint: http://127.0.0.1:1\n", "", "not in components"},
+		"an unknown observability": {on + "    endpoint: http://127.0.0.1:1\n    nonsense: 1\n", "", "nonsense"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, closeStore, err := build(context.Background(), gatewayOptions(t, tc.yaml), quiet)
+			if err == nil {
+				closeStore()
+				t.Fatal("trace export that cannot work was started")
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("err = %v, want it to name %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestGatewayTraceExportStartsAndFlushesSpansOnShutdown(t *testing.T) {
+	var (
+		mu   sync.Mutex
+		hits int
+		auth string
+	)
+	collector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.URL.Path == "/v1/traces" {
+			hits++
+			auth = r.Header.Get("Authorization")
+		}
+	}))
+	defer collector.Close()
+	t.Setenv("NP_TRACE_TEST_HEADERS", "Authorization=Bearer test-project-key")
+	keys := t.TempDir()
+	master, _ := newKeyFile(t, keys, "master")
+	yaml := "components: [notary, access, gateway]\n" + gatewayAuth + "gateway:\n  master_key_file: " + master +
+		"\n  observability:\n    enabled: true\n    endpoint: " + collector.URL + "\n    headers_env: NP_TRACE_TEST_HEADERS\n    capture_content: false\n"
+	cfg, err := loadConfig(gatewayOptions(t, yaml).config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tracer, err := telemetry.Build(cfg.Gateway.Observability, quiet)
+	if err != nil {
+		t.Fatalf("a valid trace configuration was refused: %v", err)
+	}
+	_, sp := tracer.Start(context.Background(), "gateway.chat", telemetry.KindGeneration)
+	sp.End(nil)
+	if err := tracer.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if hits == 0 || auth != "Bearer test-project-key" {
+		t.Errorf("collector saw %d exports with auth %q, want the span flushed with the configured header", hits, auth)
+	}
+
+	_, closeStore, err := build(context.Background(), gatewayOptions(t, yaml), quiet)
+	if err != nil {
+		t.Fatalf("a gateway with trace export was refused: %v", err)
+	}
+	closeStore()
 }

@@ -420,10 +420,15 @@ func assemble(ctx context.Context, o *options, log *slog.Logger) (server.Config,
 			// Built after the others, once every role is known.
 			continue
 		case "gateway":
-			c, err := buildGateway(ctx, cfg, db, acc, acc, log)
+			c, flush, err := buildGateway(ctx, cfg, db, acc, acc, log)
 			if err != nil {
 				closeStore()
 				return zero, nil, err
+			}
+			closeDB := closeStore
+			closeStore = func() {
+				flush()
+				closeDB()
 			}
 			components = append(components, c)
 			continue

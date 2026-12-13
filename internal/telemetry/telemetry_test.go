@@ -19,6 +19,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 
 	"github.com/nitpick-oss/nitpick/internal/config"
 )
@@ -352,5 +353,44 @@ func TestRecorderLinksChildrenAndAppliesTheSameRedaction(t *testing.T) {
 	sp.Content("in", "out")
 	if got := off.Spans()[0]; got.Input != "" || got.Output != "" {
 		t.Fatalf("a recorder with content off kept %+v", got)
+	}
+}
+
+func TestBuildWithSendsSpansToTheGivenExporterAndKeepsTheContentSetting(t *testing.T) {
+	for name, tc := range map[string]struct {
+		capture bool
+		sample  float64
+		spans   int
+		content bool
+	}{
+		"capture on keeps redacted content":   {true, 1, 1, true},
+		"capture off keeps none":              {false, 1, 1, false},
+		"a sample ratio of zero keeps no run": {true, 0, 0, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			exp := tracetest.NewInMemoryExporter()
+			cfg := config.DefaultObservability()
+			cfg.Enabled, cfg.CaptureContent, cfg.SampleRatio = true, tc.capture, tc.sample
+			tr := BuildWith(cfg, exp)
+			_, sp := tr.Start(context.Background(), "gateway.chat", KindGeneration)
+			sp.Content("in sk-proj-abcdefghijklmnopqrstuvwxyz0123456789ABCD", "out")
+			sp.End(nil)
+			got := exp.GetSpans()
+			if len(got) != tc.spans {
+				t.Fatalf("%d spans, want %d", len(got), tc.spans)
+			}
+			if tc.spans == 0 {
+				return
+			}
+			var in string
+			for _, kv := range got[0].Attributes {
+				if kv.Key == "gen_ai.input.messages" {
+					in = kv.Value.AsString()
+				}
+			}
+			if (in != "") != tc.content || strings.Contains(in, "sk-proj-abcdefghij") {
+				t.Errorf("input attribute = %q, want content=%v and no secret", in, tc.content)
+			}
+		})
 	}
 }

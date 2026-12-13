@@ -53,23 +53,34 @@ func Build(cfg config.Observability, log *slog.Logger) (Tracer, error) {
 	if err != nil {
 		return nil, fmt.Errorf("observability: building the %s exporter: %w", cfg.Exporter, err)
 	}
+	return newTracer(cfg, sdktrace.WithBatcher(&loggingExporter{SpanExporter: exp, log: log},
+		sdktrace.WithMaxQueueSize(queueSize),
+		sdktrace.WithBatchTimeout(time.Second),
+		sdktrace.WithExportTimeout(exportTimeout))), nil
+}
+
+// BuildWith is Build over an exporter the caller supplies, processed one span
+// at a time so a test reads what was sent as soon as a span ends. The sampler,
+// resource and content setting are the ones Build applies.
+func BuildWith(cfg config.Observability, exp sdktrace.SpanExporter) Tracer {
+	return newTracer(cfg, sdktrace.WithSyncer(exp))
+}
+
+func newTracer(cfg config.Observability, processor sdktrace.TracerProviderOption) Tracer {
 	res := resource.NewSchemaless(attribute.String("service.name", cfg.ServiceName))
 	tp := sdktrace.NewTracerProvider(
 		sdktrace.WithResource(res),
 		// The root decides for the whole run, so a sampled-out review leaves no
 		// orphaned generation spans behind.
 		sdktrace.WithSampler(sdktrace.ParentBased(sdktrace.TraceIDRatioBased(cfg.SampleRatio))),
-		sdktrace.WithBatcher(&loggingExporter{SpanExporter: exp, log: log},
-			sdktrace.WithMaxQueueSize(queueSize),
-			sdktrace.WithBatchTimeout(time.Second),
-			sdktrace.WithExportTimeout(exportTimeout)),
+		processor,
 	)
 	return &otlpTracer{
 		provider: tp,
 		tracer:   tp.Tracer("github.com/nitpick-oss/nitpick"),
 		content:  cfg.CaptureContent,
 		langfuse: cfg.Exporter == config.ExporterLangfuse,
-	}, nil
+	}
 }
 
 func exporterOptions(cfg config.Observability) ([]otlptracehttp.Option, error) {

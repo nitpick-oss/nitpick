@@ -800,6 +800,51 @@ Who a cap counts is worth knowing:
 The ledger holds one row per call: who, which model, token counts, cost, where the price came from.
 It holds no prompt and no answer. `GET /v1/gateway/admin/usage` sums it by person, model and day.
 
+### Exporting a trace of every call
+
+With `gateway.observability` enabled, the gateway sends one OpenTelemetry span for every call it
+proxies, to any OTLP/HTTP collector. The keys are the ones of the review exporter's `observability`
+block, except that only `exporter: otlp` is offered here.
+
+```yaml
+gateway:
+  master_key_file: /etc/nitpick-secrets/gateway-master-key
+  observability:
+    enabled: true
+    endpoint: https://investigation.example.com   # spans go to <endpoint>/v1/traces
+    headers_env: NITPICK_GATEWAY_TRACE_HEADERS    # holds "Authorization=Bearer <project key>"
+    capture_content: false
+    sample_ratio: 1
+    service_name: nitpick-gateway
+```
+
+The headers are read from the environment variable named by `headers_env`, never from the file.
+With `enabled: true` the server will not start if the endpoint is not an http or https URL, the
+variable is empty, or the gateway is not in `components`. The server flushes queued spans when it
+shuts down. A collector that is down loses spans and never fails a call.
+
+A span is a generation, named `gateway.chat` or `gateway.embeddings`, and covers one call from the
+moment its model was found to the moment it settled. Calls refused before that, for a bad token or a
+body that names no model the gateway has, have no span. It carries:
+
+| Attribute | Meaning |
+|---|---|
+| `gen_ai.operation.name`, `gen_ai.system`, `gen_ai.provider.name` | `chat` or `embeddings`, and the provider kind. |
+| `gen_ai.request.model` | The provider's own model name. |
+| `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens` | What the provider reported. Absent when it reported none. |
+| `nitpick.alias`, `nitpick.provider` | The alias the caller used, and the provider's name in the hub. |
+| `nitpick.caller` | A 16-character hash of the caller's owner. Never a name and never a token. |
+| `nitpick.cost_usd`, `nitpick.price_source`, `nitpick.outcome` | What the call was charged, whether the figure was `catalog`, `admin`, `reported` or `none`, and `ok` or `estimated`. |
+| `nitpick.usage_reported` | `false` when the provider gave no usage and the call was charged its reservation. |
+| `http.response.status_code`, `nitpick.error_code` | What the caller was told, and the gateway's code for a failure. Only the error's type is exported, never a provider's words. |
+| `nitpick.duration_ms`, `nitpick.time_to_first_token_ms` | The call's length, and for a stream the time to the first chunk of text. |
+| `nitpick.stream` | Whether the call was streamed. |
+
+With `capture_content: false` a span holds metadata only. With `true` it also holds the request body
+and the answer text, after the same secret redaction the review exporter applies. A streamed answer
+is kept to its first 64 KiB, and an embedding's vector is not kept. Content leaves the host, so turn
+it on only for a collector you run or trust.
+
 ### Making calls
 
 A gateway token has the role `use`. `nitpick login` mints one for a signed-in person when `gateway` is

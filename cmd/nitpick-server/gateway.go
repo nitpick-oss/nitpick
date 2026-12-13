@@ -9,12 +9,14 @@ import (
 	"log/slog"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/nitpick-oss/nitpick/internal/database"
 	"github.com/nitpick-oss/nitpick/internal/server"
 	"github.com/nitpick-oss/nitpick/internal/server/access"
 	"github.com/nitpick-oss/nitpick/internal/server/gateway"
 	"github.com/nitpick-oss/nitpick/internal/server/gateway/seal"
+	"github.com/nitpick-oss/nitpick/internal/telemetry"
 )
 
 // loadSealer builds the sealer from the configured master key files. The first is the key new
@@ -49,29 +51,29 @@ func loadSealer(cfg *fileConfig, log *slog.Logger) (*seal.Sealer, error) {
 
 // buildGateway builds the gateway component. It proves the master key works before the server
 // listens, because a gateway that cannot open its keys would start, answer, and fail every call.
-func buildGateway(ctx context.Context, cfg *fileConfig, db *database.DB, audit server.Auditor, tokens server.TokenSource, log *slog.Logger) (*gateway.Component, error) {
+func buildGateway(ctx context.Context, cfg *fileConfig, db *database.DB, audit server.Auditor, tokens server.TokenSource, log *slog.Logger) (*gateway.Component, func(), error) {
 	sealer, err := loadSealer(cfg, log)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	store, err := gateway.NewStore(db, sealer, audit)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	store.OnError = func(op string, err error) { log.Error("gateway: "+op, "error", err) }
 	if err := store.Health(ctx); err != nil {
-		return nil, fmt.Errorf("gateway: %w", err)
+		return nil, nil, fmt.Errorf("gateway: %w", err)
 	}
 	lost, err := store.Unreadable(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("gateway: %w", err)
+		return nil, nil, fmt.Errorf("gateway: %w", err)
 	}
 	if len(lost) > 0 {
-		return nil, fmt.Errorf("gateway: these providers are sealed under a master key that no key file provides: %s. Add the old key file to previous_key_files", strings.Join(lost, ", "))
+		return nil, nil, fmt.Errorf("gateway: these providers are sealed under a master key that no key file provides: %s. Add the old key file to previous_key_files", strings.Join(lost, ", "))
 	}
 	providers, err := store.Providers(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("gateway: %w", err)
+		return nil, nil, fmt.Errorf("gateway: %w", err)
 	}
 	stale := 0
 	for _, p := range providers {
@@ -83,7 +85,18 @@ func buildGateway(ctx context.Context, cfg *fileConfig, db *database.DB, audit s
 		log.Warn("gateway: provider keys are sealed under an earlier master key; move them with nitpick-server rotate-gateway-key, then drop the old key file",
 			"keys", stale, "current", sealer.CurrentID())
 	}
-	return gateway.NewComponent(store, tokens), nil
+	tracer, err := telemetry.Build(cfg.Gateway.Observability, log)
+	if err != nil {
+		return nil, nil, fmt.Errorf("gateway: %w", err)
+	}
+	flush := func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := tracer.Shutdown(ctx); err != nil {
+			log.Warn("gateway: " + err.Error())
+		}
+	}
+	return gateway.NewComponent(store, tokens).WithTracer(tracer), flush, nil
 }
 
 // runGatewayKeygen prints a new master key, as text the server reads.

@@ -1,0 +1,174 @@
+package gateway
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"time"
+
+	"github.com/nitpick-oss/nitpick/internal/telemetry"
+)
+
+// WithTracer reports every proxied model call to t as one generation span. Nil, the default,
+// reports nothing. It returns the component so construction reads as one expression.
+func (c *Component) WithTracer(t telemetry.Tracer) *Component {
+	c.tracer = t
+	return c
+}
+
+// callSpan is the span of one proxied call. It is opened when the request has been resolved to a
+// route, so a call refused before that (a bad token, a malformed body, an unknown model) is not a
+// generation, and it ends exactly once, on whichever path the call leaves by.
+type callSpan struct {
+	span  telemetry.Span
+	trace telemetry.Tracer
+	begin time.Time
+	first time.Time
+	done  bool
+}
+
+// subjectHash is how a caller appears on a span: a short digest of the owner, never the owner and
+// never a token. The same person always gets the same value, so calls can be grouped.
+func subjectHash(subject string) string {
+	sum := sha256.Sum256([]byte("nitpick-gateway-subject\x00" + subject))
+	return hex.EncodeToString(sum[:8])
+}
+
+// operation is the gen_ai.operation.name of a call kind.
+func operation(kind string) string {
+	if kind == "embeddings" {
+		return "embeddings"
+	}
+	return "chat"
+}
+
+// startSpan opens the call's span. With no tracer configured it returns a span that does nothing.
+func (c *Component) startSpan(ctx context.Context, cl *call) *callSpan {
+	if c.tracer == nil {
+		return nil
+	}
+	t := c.tracer
+	_, sp := t.Start(ctx, "gateway."+cl.kind, telemetry.KindGeneration,
+		telemetry.String("gen_ai.operation.name", operation(cl.kind)),
+		telemetry.String("gen_ai.system", string(cl.route.Kind)),
+		telemetry.String("gen_ai.provider.name", string(cl.route.Kind)),
+		telemetry.String("gen_ai.request.model", cl.route.UpstreamModel),
+		telemetry.String("nitpick.alias", cl.route.Alias),
+		telemetry.String("nitpick.provider", cl.route.Provider),
+		telemetry.String("nitpick.caller", subjectHash(cl.who.Subject)),
+		telemetry.Bool("nitpick.stream", cl.stream))
+	return &callSpan{span: sp, trace: t, begin: time.Now()}
+}
+
+// firstToken notes the moment the first answer chunk reached the caller. Only the first counts.
+func (s *callSpan) firstToken() {
+	if s != nil && s.first.IsZero() {
+		s.first = time.Now()
+	}
+}
+
+// finish records what the call came to and closes the span. status is the HTTP status the caller
+// was given, and code the gateway's error code when it refused or failed the call. Usage, cost and
+// the price source are set only when the call settled, because an unreported figure is unknown and
+// a zero would read as a free call. err marks the span failed; only its type leaves the process.
+func (s *callSpan) finish(status int, code string, paid *settled, err error, input, output string) {
+	if s == nil || s.done {
+		return
+	}
+	s.done = true
+	s.span.Set(
+		telemetry.Int("http.response.status_code", status),
+		telemetry.Float("nitpick.duration_ms", millis(time.Since(s.begin))))
+	if code != "" {
+		s.span.Set(telemetry.String("nitpick.error_code", code))
+	}
+	if !s.first.IsZero() {
+		s.span.Set(telemetry.Float("nitpick.time_to_first_token_ms", millis(s.first.Sub(s.begin))))
+	}
+	if paid != nil {
+		s.span.Set(
+			telemetry.Float("nitpick.cost_usd", paid.cost.Dollars()),
+			telemetry.String("nitpick.price_source", paid.source),
+			telemetry.String("nitpick.outcome", paid.outcome))
+		if paid.outcome == OutcomeEstimated {
+			s.span.Set(telemetry.Bool("nitpick.usage_reported", false))
+		} else {
+			s.span.Set(
+				telemetry.Int("gen_ai.usage.input_tokens", paid.usage.Input+paid.usage.CacheRead+paid.usage.CacheWrite),
+				telemetry.Int("gen_ai.usage.output_tokens", paid.usage.Output),
+				telemetry.Int("gen_ai.usage.cache_read.input_tokens", paid.usage.CacheRead))
+		}
+	}
+	if s.trace.CapturesContent() {
+		s.span.Content(input, output)
+	}
+	s.span.End(err)
+}
+
+func millis(d time.Duration) float64 { return float64(d) / float64(time.Millisecond) }
+
+// The errors a failed span carries. Only their types are exported, so these name the kind of
+// failure for the backend without carrying a provider's words.
+type (
+	upstreamError   struct{}
+	unreadableError struct{}
+)
+
+func (upstreamError) Error() string   { return "the provider refused the request" }
+func (unreadableError) Error() string { return "the provider's answer could not be read" }
+
+var (
+	errUpstream   error = upstreamError{}
+	errUnreadable error = unreadableError{}
+)
+
+// settled is what a call was charged, as the ledger records it.
+type settled struct {
+	usage   Usage
+	cost    Money
+	source  string
+	outcome string
+}
+
+// maxCapturedOutput bounds the answer text kept for a streamed span, so a long stream does not
+// grow the gateway's memory to fill a span attribute.
+const maxCapturedOutput = 64 << 10
+
+// capture appends streamed answer text to the call's output while capture is on and room is left.
+func (cl *call) capture(text string) {
+	if room := maxCapturedOutput - len(cl.output); room > 0 {
+		cl.output += text[:min(len(text), room)]
+	}
+}
+
+// outputOf is the answer text of a chat completion body, and "" for anything else, such as an
+// embedding, whose vector is not content worth a span.
+func outputOf(answer []byte) string {
+	var a struct {
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	if json.Unmarshal(answer, &a) != nil || len(a.Choices) == 0 {
+		return ""
+	}
+	return a.Choices[0].Message.Content
+}
+
+// deltaOf is the answer text of one streamed chunk.
+func deltaOf(rest []byte) string {
+	var ch struct {
+		Choices []struct {
+			Delta struct {
+				Content string `json:"content"`
+			} `json:"delta"`
+		} `json:"choices"`
+	}
+	if json.Unmarshal(rest, &ch) != nil || len(ch.Choices) == 0 {
+		return ""
+	}
+	return ch.Choices[0].Delta.Content
+}

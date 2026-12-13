@@ -11,6 +11,7 @@ import (
 
 	"github.com/nitpick-oss/nitpick/internal/server"
 	"github.com/nitpick-oss/nitpick/internal/server/access"
+	"github.com/nitpick-oss/nitpick/internal/telemetry"
 )
 
 // Prefix is the path the component owns. The admin API sits under it and not under
@@ -29,6 +30,7 @@ const maxBody = 16 << 10
 type Component struct {
 	store  *Store
 	tokens server.TokenSource
+	tracer telemetry.Tracer
 }
 
 // NewComponent returns the component over a store. tokens finds the gateway tokens that

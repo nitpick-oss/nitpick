@@ -125,6 +125,10 @@ type call struct {
 	stream bool
 	// tier is how many times the standard price the request may bill, from its service tier.
 	tier int
+	// sp is the call's trace span, nil when the gateway is not tracing, and output the answer text
+	// kept for it when content capture is on.
+	sp     *callSpan
+	output string
 }
 
 func (c *Component) chat(w http.ResponseWriter, r *http.Request) { c.forward(w, r, "chat") }
@@ -189,16 +193,19 @@ func (c *Component) forward(w http.ResponseWriter, r *http.Request, kind string)
 	var stream bool
 	_ = json.Unmarshal(fields["stream"], &stream)
 	cl.stream = stream && kind == "chat"
+	cl.sp = c.startSpan(r.Context(), cl)
 
 	want := c.estimate(cl)
 	hold, refused, err := c.store.Reserve(r.Context(), who.Subject, want, 0)
 	if err != nil {
 		c.store.fail("reserve room for a call", err)
 		openAIError(w, http.StatusServiceUnavailable, "server_error", "gateway_error", "the gateway could not check your budget, so it did not make the call")
+		c.endSpan(cl, http.StatusServiceUnavailable, "gateway_error", nil, err)
 		return
 	}
 	if len(refused) > 0 {
 		c.refuseBudget(w, refused)
+		c.endSpan(cl, StatusOverBudget, "budget_exceeded", nil, nil)
 		return
 	}
 	cl.hold = hold
@@ -208,6 +215,7 @@ func (c *Component) forward(w http.ResponseWriter, r *http.Request, kind string)
 		c.store.fail("open a provider key", err)
 		c.giveBack(cl)
 		openAIError(w, http.StatusBadGateway, "server_error", "provider_unavailable", "the gateway could not use the provider's key; tell an administrator")
+		c.endSpan(cl, http.StatusBadGateway, "provider_unavailable", nil, err)
 		return
 	}
 	if cl.stream {
@@ -303,12 +311,18 @@ func (c *Component) giveBack(cl *call) {
 
 // settle writes the call to the ledger whatever happened to the caller. A caller that hung up has
 // cancelled the request's context, so settle does not use it. Spend that happened is recorded.
-func (c *Component) settle(cl *call, u Usage, cost Money, source, outcome string) {
+func (c *Component) settle(cl *call, u Usage, cost Money, source, outcome string) *settled {
 	err := c.store.Settle(context.WithoutCancel(context.Background()), cl.hold, Call{Subject: cl.who.Subject, TokenID: cl.who.TokenID,
 		Provider: cl.route.Provider, Model: cl.route.Alias, Usage: u, Cost: cost, PriceSource: source, Outcome: outcome})
 	if err != nil {
 		c.store.fail("write the ledger", err)
 	}
+	return &settled{usage: u, cost: cost, source: source, outcome: outcome}
+}
+
+// endSpan closes the call's span. It is safe on a call with no span.
+func (c *Component) endSpan(cl *call, status int, code string, paid *settled, err error) {
+	cl.sp.finish(status, code, paid, err, string(cl.raw), cl.output)
 }
 
 // upstreamRequest builds the request to the provider. The JSON is the caller's with the model
@@ -357,6 +371,7 @@ func (c *Component) plainCall(w http.ResponseWriter, r *http.Request, cl *call, 
 		c.store.fail("build an upstream request", err)
 		c.giveBack(cl)
 		openAIError(w, http.StatusInternalServerError, "server_error", "gateway_error", "the gateway could not build the request")
+		c.endSpan(cl, http.StatusInternalServerError, "gateway_error", nil, err)
 		return
 	}
 	resp, err := upstreamClient(cl.route.AllowPrivate).Do(req)
@@ -364,6 +379,7 @@ func (c *Component) plainCall(w http.ResponseWriter, r *http.Request, cl *call, 
 		c.store.fail("call the provider", err)
 		c.giveBack(cl)
 		openAIError(w, http.StatusBadGateway, "server_error", "provider_unreachable", "the gateway could not reach the provider")
+		c.endSpan(cl, http.StatusBadGateway, "provider_unreachable", nil, err)
 		return
 	}
 	defer func() { _ = resp.Body.Close() }()
@@ -371,13 +387,15 @@ func (c *Component) plainCall(w http.ResponseWriter, r *http.Request, cl *call, 
 	if err != nil || len(answer) > maxResponseBody {
 		// The provider may have done the work and billed it. The call is charged at its reservation,
 		// because the real figure is not known and a free call is the wrong guess.
-		c.settle(cl, Usage{}, cl.hold.Amount, SourceNone, OutcomeEstimated)
+		paid := c.settle(cl, Usage{}, cl.hold.Amount, SourceNone, OutcomeEstimated)
 		openAIError(w, http.StatusBadGateway, "server_error", "provider_response", "the provider's answer could not be read")
+		c.endSpan(cl, http.StatusBadGateway, "provider_response", paid, errUnreadable)
 		return
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		c.giveBack(cl)
-		c.passUpstreamError(w, resp.StatusCode, resp.Header.Get("Retry-After"), answer)
+		status, code := c.passUpstreamError(w, resp.StatusCode, resp.Header.Get("Retry-After"), answer)
+		c.endSpan(cl, status, code, nil, errUpstream)
 		return
 	}
 	var parsed struct {
@@ -385,7 +403,10 @@ func (c *Component) plainCall(w http.ResponseWriter, r *http.Request, cl *call, 
 	}
 	_ = json.Unmarshal(answer, &parsed)
 	u, cost, source, outcome := c.priced(cl, parsed.Usage)
-	c.settle(cl, u, cost, source, outcome)
+	paid := c.settle(cl, u, cost, source, outcome)
+	if c.tracer != nil && c.tracer.CapturesContent() && cl.kind == "chat" {
+		cl.output = outputOf(answer)
+	}
 
 	answer = withCost(answer, cost)
 	// The server's write timeout runs from when the request was read, and a slow answer has used it
@@ -397,6 +418,7 @@ func (c *Component) plainCall(w http.ResponseWriter, r *http.Request, cl *call, 
 	w.Header().Set("X-Nitpick-Cost-USD", fmt.Sprintf("%.6f", cost.Dollars()))
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(answer)
+	c.endSpan(cl, http.StatusOK, "", paid, nil)
 }
 
 // extendWriteDeadline gives an answer a fresh deadline to be written in. The server's own runs from the
@@ -456,15 +478,17 @@ func withCost(answer []byte, cost Money) []byte {
 // account, so they are left out. A rate limit or a server fault keeps its status, and the SDK
 // retries it. A refusal of the gateway's key becomes 502, which the caller cannot mistake for a
 // fault in its own token.
-func (c *Component) passUpstreamError(w http.ResponseWriter, status int, retryAfter string, body []byte) {
+func (c *Component) passUpstreamError(w http.ResponseWriter, status int, retryAfter string, body []byte) (int, string) {
 	switch {
 	case status == http.StatusTooManyRequests || status >= 500:
 		if retryAfter != "" && len(retryAfter) < 16 {
 			w.Header().Set("Retry-After", retryAfter)
 		}
 		openAIError(w, status, "server_error", "provider_busy", "the provider could not take the request now")
+		return status, "provider_busy"
 	case status == http.StatusUnauthorized || status == http.StatusForbidden || status == http.StatusPaymentRequired:
 		openAIError(w, http.StatusBadGateway, "server_error", "provider_refused", "the provider refused the gateway's key or account; tell an administrator")
+		return http.StatusBadGateway, "provider_refused"
 	default:
 		// A refusal of the request itself, such as a prompt over the model's limit, says something the
 		// person can act on and names no account, so its message is passed on, shortened.
@@ -473,6 +497,7 @@ func (c *Component) passUpstreamError(w http.ResponseWriter, status int, retryAf
 			msg += ": " + said
 		}
 		openAIError(w, http.StatusBadRequest, "invalid_request_error", "provider_rejected", msg)
+		return http.StatusBadRequest, "provider_rejected"
 	}
 }
 

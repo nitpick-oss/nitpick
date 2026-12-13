@@ -1,0 +1,254 @@
+package gateway
+
+import (
+	"bytes"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+
+	"github.com/nitpick-oss/nitpick/internal/config"
+	"github.com/nitpick-oss/nitpick/internal/database/databasetest"
+	"github.com/nitpick-oss/nitpick/internal/server"
+	"github.com/nitpick-oss/nitpick/internal/telemetry"
+)
+
+const secretInPrompt = "sk-proj-abcdefghijklmnopqrstuvwxyz0123456789ABCD"
+
+func tracedTracer(capture bool) (telemetry.Tracer, *tracetest.InMemoryExporter) {
+	exp := tracetest.NewInMemoryExporter()
+	cfg := config.DefaultObservability()
+	cfg.Enabled, cfg.CaptureContent = true, capture
+	return telemetry.BuildWith(cfg, exp), exp
+}
+
+func attrs(t *testing.T, exp *tracetest.InMemoryExporter) map[string]attribute.Value {
+	t.Helper()
+	spans := exp.GetSpans()
+	if len(spans) != 1 {
+		t.Fatalf("got %d spans, want exactly one per call", len(spans))
+	}
+	out := map[string]attribute.Value{}
+	for _, kv := range spans[0].Attributes {
+		out[string(kv.Key)] = kv.Value
+	}
+	return out
+}
+
+func TestEveryProxiedCallEmitsOneGenerationSpan(t *testing.T) {
+	sse := func(chunks, usage string) func(testing.TB) *upstream {
+		return sseUpstream([]string{chunks}, usage)
+	}
+	cases := []struct {
+		name    string
+		up      func(testing.TB) *upstream
+		path    string
+		extra   map[string]any
+		capture bool
+		status  int
+		want    map[string]any
+		absent  []string
+		input   string
+		output  string
+	}{
+		{
+			name: "a plain success carries usage, cost, price source and the caller's hash", up: answers(1000, 500, ""),
+			path: "/v1/gateway/chat/completions", status: 200,
+			want: map[string]any{
+				"gen_ai.operation.name": "chat", "gen_ai.request.model": "fake-model", "nitpick.alias": gatewayModel,
+				"nitpick.provider": "local", "gen_ai.usage.input_tokens": int64(1000), "gen_ai.usage.output_tokens": int64(500),
+				"nitpick.price_source": "admin", "nitpick.outcome": OutcomeOK, "http.response.status_code": int64(200), "nitpick.stream": false,
+			},
+			absent: []string{"nitpick.error_code", "nitpick.time_to_first_token_ms", "gen_ai.input.messages", "gen_ai.output.messages"},
+		},
+		{
+			name: "an embedding is named for its operation", up: newEmbeddingUpstream,
+			path: "/v1/gateway/embeddings", status: 200,
+			want:   map[string]any{"gen_ai.operation.name": "embeddings", "gen_ai.usage.input_tokens": int64(7), "gen_ai.usage.output_tokens": int64(0)},
+			absent: []string{"gen_ai.output.messages"},
+		},
+		{
+			name: "an upstream refusal is an error span with the code and no usage", up: refusing(http.StatusBadRequest),
+			path: "/v1/gateway/chat/completions", status: 400,
+			want:   map[string]any{"nitpick.error_code": "provider_rejected", "http.response.status_code": int64(400)},
+			absent: []string{"gen_ai.usage.input_tokens", "nitpick.cost_usd"},
+		},
+		{
+			name: "an upstream outage keeps its status", up: refusing(http.StatusServiceUnavailable),
+			path: "/v1/gateway/chat/completions", status: 503,
+			want: map[string]any{"nitpick.error_code": "provider_busy", "http.response.status_code": int64(503)},
+		},
+		{
+			name: "a stream records time to first token and the final usage",
+			up:   sse(`{"choices":[{"delta":{"content":"hel"}}]}`, `{"choices":[],"usage":{"prompt_tokens":40,"completion_tokens":9}}`),
+			path: "/v1/gateway/chat/completions", extra: map[string]any{"stream": true}, status: 200,
+			want: map[string]any{"nitpick.stream": true, "gen_ai.usage.input_tokens": int64(40), "gen_ai.usage.output_tokens": int64(9), "nitpick.outcome": OutcomeOK},
+		},
+		{
+			name: "a stream with no usage is charged its reservation and says so",
+			up:   sse(`{"choices":[{"delta":{"content":"hel"}}]}`, ""),
+			path: "/v1/gateway/chat/completions", extra: map[string]any{"stream": true}, status: 200,
+			want:   map[string]any{"nitpick.outcome": OutcomeEstimated, "nitpick.usage_reported": false},
+			absent: []string{"gen_ai.usage.input_tokens"},
+		},
+		{
+			name: "capture on keeps the prompt and answer, redacted", up: answers(10, 10, ""),
+			path: "/v1/gateway/chat/completions", extra: map[string]any{"messages": []map[string]string{{"role": "user", "content": "key " + secretInPrompt}}},
+			capture: true, status: 200, input: "key", output: "ok",
+		},
+		{
+			name: "capture on keeps a streamed answer", up: sse(`{"choices":[{"delta":{"content":"hel"}}]}`, `{"choices":[],"usage":{"prompt_tokens":1,"completion_tokens":1}}`),
+			path: "/v1/gateway/chat/completions", extra: map[string]any{"stream": true}, capture: true, status: 200, input: "messages", output: "hel",
+		},
+		{
+			name: "capture off keeps neither", up: answers(10, 10, ""),
+			path: "/v1/gateway/chat/completions", status: 200,
+			absent: []string{"gen_ai.input.messages", "gen_ai.output.messages"},
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			eachGateway(t, c.up, cheap, func(t *databasetest.Sub, g *gwSite) {
+				tr, exp := tracedTracer(c.capture)
+				comp := NewComponent(g.rig.store, tokenStub{tok: server.MachineToken{Name: "t", Role: string(RoleUse), ID: 9, Owner: "oidc:ana"}}).WithTracer(tr)
+				body := chatBody("hello", c.extra)
+				if strings.HasSuffix(c.path, "embeddings") {
+					body = map[string]any{"model": gatewayModel, "input": "hello"}
+				}
+				h := comp.chat
+				if strings.HasSuffix(c.path, "embeddings") {
+					h = comp.embeddings
+				}
+				req := httptest.NewRequest("POST", c.path, bytes.NewReader(mustJSON(body)))
+				req.Header.Set("Authorization", "Bearer anything")
+				rec := httptest.NewRecorder()
+				h(rec, req)
+				if rec.Code != c.status {
+					t.Fatalf("status = %d, want %d: %s", rec.Code, c.status, rec.Body)
+				}
+				got := attrs(t.T, exp)
+				for k, want := range c.want {
+					v, ok := got[k]
+					if !ok || v.AsInterface() != want {
+						t.Errorf("%s = %v (present %v), want %v", k, v.AsInterface(), ok, want)
+					}
+				}
+				for _, k := range c.absent {
+					if _, ok := got[k]; ok {
+						t.Errorf("%s is on the span, want it absent", k)
+					}
+				}
+				if c.input != "" {
+					in, out := got["gen_ai.input.messages"].AsString(), got["gen_ai.output.messages"].AsString()
+					if !strings.Contains(in, c.input) || !strings.Contains(out, c.output) {
+						t.Errorf("content = %q / %q, want %q / %q", in, out, c.input, c.output)
+					}
+					if strings.Contains(in, secretInPrompt) {
+						t.Error("a secret in the prompt reached the span unredacted")
+					}
+				}
+				if want := subjectHash("oidc:ana"); got["nitpick.caller"].AsString() != want || strings.Contains(got["nitpick.caller"].AsString(), "ana") {
+					t.Errorf("nitpick.caller = %q, want the hash %q", got["nitpick.caller"].AsString(), want)
+				}
+				if c.extra["stream"] == true && c.want["nitpick.outcome"] == OutcomeOK {
+					if _, ok := got["nitpick.time_to_first_token_ms"]; !ok {
+						t.Error("a stream that sent text has no time to first token")
+					}
+				}
+				if c.status >= 400 && exp.GetSpans()[0].Status.Code.String() != "Error" {
+					t.Errorf("status = %s, want Error", exp.GetSpans()[0].Status.Code)
+				}
+			})
+		})
+	}
+}
+
+func TestACallThatNeverReachedAModelIsNotAGeneration(t *testing.T) {
+	eachGateway(t, answers(1, 1, ""), cheap, func(t *databasetest.Sub, g *gwSite) {
+		tr, exp := tracedTracer(true)
+		comp := NewComponent(g.rig.store, tokenStub{tok: server.MachineToken{Name: "t", Role: string(RoleUse), ID: 9, Owner: "oidc:ana"}}).WithTracer(tr)
+		for name, body := range map[string]string{"unknown model": `{"model":"nope","messages":[]}`, "bad json": `{`} {
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest("POST", "/v1/gateway/chat/completions", strings.NewReader(body))
+			req.Header.Set("Authorization", "Bearer anything")
+			comp.chat(rec, req)
+			if rec.Code < 400 {
+				t.Fatalf("%s: status = %d, want a refusal", name, rec.Code)
+			}
+		}
+		if n := len(exp.GetSpans()); n != 0 {
+			t.Errorf("%d spans for calls that named no routable model, want none", n)
+		}
+	})
+}
+
+func TestWithNoTracerTheProxyEmitsNothingAndStillAnswers(t *testing.T) {
+	for name, tr := range map[string]telemetry.Tracer{"nil": nil, "noop": telemetry.Noop()} {
+		t.Run(name, func(t *testing.T) {
+			eachGateway(t, answers(10, 10, ""), cheap, func(t *databasetest.Sub, g *gwSite) {
+				comp := NewComponent(g.rig.store, tokenStub{tok: server.MachineToken{Name: "t", Role: string(RoleUse), ID: 9, Owner: "oidc:ana"}}).WithTracer(tr)
+				req := httptest.NewRequest("POST", "/v1/gateway/chat/completions", bytes.NewReader(mustJSON(chatBody("x", nil))))
+				req.Header.Set("Authorization", "Bearer anything")
+				rec := httptest.NewRecorder()
+				comp.chat(rec, req)
+				if rec.Code != 200 {
+					t.Errorf("status = %d, want 200 with tracing off", rec.Code)
+				}
+			})
+		})
+	}
+}
+
+func TestACallerIsHashedAndNeverNamed(t *testing.T) {
+	a, b := subjectHash("oidc:ana"), subjectHash("oidc:bob")
+	if a == b || a != subjectHash("oidc:ana") {
+		t.Errorf("hashes %q and %q: want stable per person and different between people", a, b)
+	}
+	if strings.Contains(a, "ana") || len(a) != 16 {
+		t.Errorf("hash %q must not contain the subject and must be 16 hex characters", a)
+	}
+}
+
+func newEmbeddingUpstream(tb testing.TB) *upstream {
+	tb.Helper()
+	return newUpstream(tb, func(w http.ResponseWriter, _ *http.Request, _ []byte) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[{"embedding":[0.1]}],"usage":{"prompt_tokens":7,"total_tokens":7}}`))
+	})
+}
+
+func refusing(status int) func(testing.TB) *upstream {
+	return func(tb testing.TB) *upstream {
+		tb.Helper()
+		return newUpstream(tb, func(w http.ResponseWriter, _ *http.Request, _ []byte) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(`{"error":{"message":"boom for acct-1"}}`))
+		})
+	}
+}
+
+func TestABudgetRefusalIsASpanWithNoSpend(t *testing.T) {
+	eachGateway(t, answers(10, 10, ""), &Card{Input: 0, Output: 1000}, func(t *databasetest.Sub, g *gwSite) {
+		setBudget(t, g.rig, ScopePerson, "oidc:ana", WindowDay, 0.001)
+		tr, exp := tracedTracer(false)
+		comp := NewComponent(g.rig.store, tokenStub{tok: server.MachineToken{Name: "t", Role: string(RoleUse), ID: 9, Owner: "oidc:ana"}}).WithTracer(tr)
+		req := httptest.NewRequest("POST", "/v1/gateway/chat/completions", bytes.NewReader(mustJSON(chatBody("x", nil))))
+		req.Header.Set("Authorization", "Bearer anything")
+		rec := httptest.NewRecorder()
+		comp.chat(rec, req)
+		if rec.Code != StatusOverBudget {
+			t.Fatalf("status = %d, want %d", rec.Code, StatusOverBudget)
+		}
+		got := attrs(t.T, exp)
+		if got["nitpick.error_code"].AsString() != "budget_exceeded" {
+			t.Errorf("error_code = %q, want budget_exceeded", got["nitpick.error_code"].AsString())
+		}
+		if _, ok := got["nitpick.cost_usd"]; ok {
+			t.Error("a refused call has a cost on its span")
+		}
+	})
+}

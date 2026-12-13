@@ -71,6 +71,10 @@ func DefaultObservability() Observability {
 	}
 }
 
+// Validate reports whether an enabled section can be built, for a caller that
+// holds the section outside a Config, such as the server's gateway block.
+func (o Observability) Validate() error { return o.validate() }
+
 func (o Observability) validate() error {
 	if !o.Enabled {
 		return nil
