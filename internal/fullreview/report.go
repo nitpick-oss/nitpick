@@ -19,6 +19,13 @@ import (
 // bugs. Each section says when it is empty, since an absent heading reads
 // as "not looked at".
 func Sections(report *review.Report) string {
+	return SectionsFor(report, nil)
+}
+
+// SectionsFor is Sections restricted to the classes in allowed when non-nil,
+// omitting sections whose classes were filtered out so a filtered view never
+// claims "none reported" for a hidden class.
+func SectionsFor(report *review.Report, allowed map[string]bool) string {
 	var advisories, security, bugs, slop []review.Finding
 	for _, f := range report.Findings {
 		switch {
@@ -32,10 +39,21 @@ func Sections(report *review.Report) string {
 			bugs = append(bugs, f)
 		}
 	}
+	showSecurity := allowed == nil || allowed[string(config.ClassSecurity)]
+	showSlop := allowed == nil || allowed[string(config.ClassSlop)]
+	showBugs := allowed == nil
+	for cls := range allowed {
+		if cls != string(config.ClassSecurity) && cls != string(config.ClassSlop) {
+			showBugs = true
+			break
+		}
+	}
 	var setAside []review.LinterDiscard
-	for _, d := range report.Discarded {
-		if review.IsAdvisoryRule(d.Rule) {
-			setAside = append(setAside, d)
+	if showSecurity {
+		for _, d := range report.Discarded {
+			if review.IsAdvisoryRule(d.Rule) {
+				setAside = append(setAside, d)
+			}
 		}
 	}
 	for _, list := range [][]review.Finding{advisories, security, bugs, slop} {
@@ -52,19 +70,25 @@ func Sections(report *review.Report) string {
 	}
 
 	var b strings.Builder
-	b.WriteString("\nKnown advisories (from the dependency scanner; not judged by the model):\n")
-	if len(advisories) == 0 && len(setAside) == 0 {
-		b.WriteString("  none reported. If osv-scanner is not installed, no lockfile was scanned; see the analyzer roster above.\n")
+	if showSecurity {
+		b.WriteString("\nKnown advisories (from the dependency scanner; not judged by the model):\n")
+		if len(advisories) == 0 && len(setAside) == 0 {
+			b.WriteString("  none reported. If osv-scanner is not installed, no lockfile was scanned; see the analyzer roster above.\n")
+		}
+		for _, f := range advisories {
+			fmt.Fprintf(&b, "  %s  %s:%d  %s\n", f.Source, f.Path, f.Line, f.Title)
+		}
+		for _, d := range setAside {
+			fmt.Fprintf(&b, "  %s  %s:%d  (reported by the scanner, set aside by the review: %s)\n", d.Rule, d.Path, d.Line, d.Reason)
+		}
+		writeSection(&b, "Security risks", security)
 	}
-	for _, f := range advisories {
-		fmt.Fprintf(&b, "  %s  %s:%d  %s\n", f.Source, f.Path, f.Line, f.Title)
+	if showBugs {
+		writeSection(&b, "Bugs", bugs)
 	}
-	for _, d := range setAside {
-		fmt.Fprintf(&b, "  %s  %s:%d  (reported by the scanner, set aside by the review: %s)\n", d.Rule, d.Path, d.Line, d.Reason)
+	if showSlop {
+		writeSection(&b, "AI slop (rule by rule; see the slop layer of the prompt)", slop)
 	}
-	writeSection(&b, "Security risks", security)
-	writeSection(&b, "Bugs", bugs)
-	writeSection(&b, "AI slop (rule by rule; see the slop layer of the prompt)", slop)
 	return b.String()
 }
 
@@ -185,10 +209,24 @@ func Reviewed(report *review.Report, t *vcs.Tree) (reviewed, failed []string) {
 	for _, p := range report.Incomplete {
 		lost[p] = true
 	}
+	planSkipped := map[string]bool{}
+	if report.Plan != nil {
+		for _, s := range report.Plan.Skipped {
+			r := strings.ToLower(s.Reason)
+			if strings.Contains(r, "spend") || strings.Contains(r, "budget") {
+				lost[s.Path] = true
+			} else {
+				planSkipped[s.Path] = true
+			}
+		}
+	}
 	for _, p := range t.Covered {
-		if lost[p] {
+		switch {
+		case lost[p]:
 			failed = append(failed, p)
-		} else {
+		case planSkipped[p]:
+			// Excluded by ignore/generated rules before model review; never inflate denominators.
+		default:
 			reviewed = append(reviewed, p)
 		}
 	}
@@ -204,17 +242,27 @@ func Reviewed(report *review.Report, t *vcs.Tree) (reviewed, failed []string) {
 func CoverageNotice(report *review.Report, t *vcs.Tree) string {
 	var b strings.Builder
 	reviewed, failed := Reviewed(report, t)
-	fmt.Fprintf(&b, "\nReviewed %d of %d file(s).\n", len(reviewed), len(t.Covered))
+	entered := len(reviewed) + len(failed)
+	fmt.Fprintf(&b, "\nReviewed %d of %d file(s).\n", len(reviewed), entered)
 	if len(failed) > 0 {
 		fmt.Fprintf(&b, "Not reviewed, the model call for their batch failed (%d file(s)): %s\n", len(failed), strings.Join(failed, ", "))
 	}
 	if len(t.Unbudgeted) > 0 {
 		fmt.Fprintf(&b, "Not reviewed, the budget ran out first (%d file(s)): %s\n", len(t.Unbudgeted), strings.Join(t.Unbudgeted, ", "))
 	}
-	if len(t.Skipped) > 0 {
-		fmt.Fprintf(&b, "Left out (%d file(s)):\n", len(t.Skipped))
+	planSkipped := 0
+	if report.Plan != nil {
+		planSkipped = len(report.Plan.Skipped)
+	}
+	if len(t.Skipped)+planSkipped > 0 {
+		fmt.Fprintf(&b, "Left out (%d file(s)):\n", len(t.Skipped)+planSkipped)
 		for _, s := range t.Skipped {
 			fmt.Fprintf(&b, "  %s: %s\n", s.Path, s.Reason)
+		}
+		if report.Plan != nil {
+			for _, s := range report.Plan.Skipped {
+				fmt.Fprintf(&b, "  %s: %s\n", s.Path, s.Reason)
+			}
 		}
 	}
 	if failed := FailedAnalyzers(report); len(failed) > 0 {

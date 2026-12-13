@@ -10,6 +10,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // Tell is one occurrence of a rule at a line.
@@ -107,9 +109,182 @@ var (
 	// version. It is a commit message living past the commit that carried it.
 	changelog = regexp.MustCompile(`(?i)\b(used to (be|say|live|read|do|call|apply)|previously|the bug (this|that) (fixes|caused)|this used to|was once|had been|outlived|before this (change|fix)|the fix (above|below)|no longer (does|says|reads))\b`)
 	identRe   = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*`)
-	declRe    = regexp.MustCompile(`^\s*(func |def |class |type |export |function |const |let |var |public |private |protected |static |async )`)
+	declRe    = regexp.MustCompile(`^\s*(func |def |class |type |export |function |const |let |var |public |private |protected |static |async |fn |pub |struct |enum |trait |impl )`)
 	stopword  = map[string]bool{"the": true, "and": true, "for": true, "this": true, "that": true, "with": true, "from": true, "into": true, "then": true, "returns": true, "return": true, "a": true, "an": true, "of": true, "to": true, "is": true}
 )
+
+type sourceScanner struct {
+	marker         string
+	inRawString    bool
+	inBlockComment bool
+	docstringDelim string
+}
+
+func (s *sourceScanner) next(raw string) (commentText string, isComment bool, trailing string) {
+	if s.marker == "" {
+		return "", false, ""
+	}
+	if s.inRawString {
+		if strings.Count(raw, "`")%2 == 1 {
+			s.inRawString = false
+		}
+		return "", false, ""
+	}
+	if s.docstringDelim != "" {
+		if idx := strings.Index(raw, s.docstringDelim); idx >= 0 {
+			s.docstringDelim = ""
+			return strings.TrimSpace(raw[:idx]), true, ""
+		}
+		return strings.TrimSpace(raw), true, ""
+	}
+	if s.inBlockComment {
+		nextBlock := blockCommentAfter(raw, true)
+		text := strings.TrimSpace(raw)
+		if idx := strings.Index(text, "*/"); idx >= 0 {
+			text = text[:idx]
+		}
+		text = strings.TrimSpace(strings.TrimPrefix(text, "*"))
+		s.inBlockComment = nextBlock
+		return text, true, ""
+	}
+
+	t := strings.TrimSpace(raw)
+	switch s.marker {
+	case "#":
+		if rest, ok := strings.CutPrefix(t, "#"); ok {
+			return strings.TrimSpace(rest), true, ""
+		}
+		for _, delim := range []string{`"""`, `'''`} {
+			if rest, ok := strings.CutPrefix(t, delim); ok {
+				if end := strings.Index(rest, delim); end >= 0 {
+					return strings.TrimSpace(rest[:end]), true, ""
+				}
+				s.docstringDelim = delim
+				return strings.TrimSpace(rest), true, ""
+			}
+		}
+	case "--":
+		if rest, ok := strings.CutPrefix(t, "--"); ok {
+			return strings.TrimSpace(rest), true, ""
+		}
+	case "//":
+		for _, prefix := range []string{"///", "//!", "//"} {
+			if rest, ok := strings.CutPrefix(t, prefix); ok {
+				return strings.TrimSpace(rest), true, ""
+			}
+		}
+		if rest, ok := strings.CutPrefix(t, "/*"); ok {
+			s.inBlockComment = blockCommentAfter(raw, false)
+			if end := strings.Index(rest, "*/"); end >= 0 {
+				rest = rest[:end]
+			}
+			return strings.TrimSpace(rest), true, ""
+		}
+	}
+
+	codePart := raw
+	if idx := trailingCommentIndex(raw, s.marker); idx >= 0 {
+		codePart = raw[:idx]
+		trailing = raw[idx+len(s.marker)+2:]
+	}
+	if s.marker == "//" && hasUnclosedBacktick(codePart) {
+		s.inRawString = true
+		return "", false, ""
+	}
+	if s.marker == "//" {
+		s.inBlockComment = blockCommentAfter(codePart, false)
+	}
+	return "", false, trailing
+}
+
+func trailingCommentIndex(raw, marker string) int {
+	needle := " " + marker + " "
+	inSingle, inDouble, inBacktick := false, false, false
+	for i := 0; i < len(raw); i++ {
+		ch := raw[i]
+		if inBacktick {
+			if ch == '`' {
+				inBacktick = false
+			}
+			continue
+		}
+		if inDouble {
+			if ch == '\\' && i+1 < len(raw) {
+				i++
+				continue
+			}
+			if ch == '"' {
+				inDouble = false
+			}
+			continue
+		}
+		if inSingle {
+			if ch == '\\' && i+1 < len(raw) {
+				i++
+				continue
+			}
+			if ch == '\'' {
+				inSingle = false
+			}
+			continue
+		}
+		switch ch {
+		case '`':
+			inBacktick = true
+		case '"':
+			inDouble = true
+		case '\'':
+			inSingle = true
+		default:
+			if strings.HasPrefix(raw[i:], needle) {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+func hasUnclosedBacktick(code string) bool {
+	inSingle, inDouble, inBacktick := false, false, false
+	for i := 0; i < len(code); i++ {
+		ch := code[i]
+		if inBacktick {
+			if ch == '`' {
+				inBacktick = false
+			}
+			continue
+		}
+		if inDouble {
+			if ch == '\\' && i+1 < len(code) {
+				i++
+				continue
+			}
+			if ch == '"' {
+				inDouble = false
+			}
+			continue
+		}
+		if inSingle {
+			if ch == '\\' && i+1 < len(code) {
+				i++
+				continue
+			}
+			if ch == '\'' {
+				inSingle = false
+			}
+			continue
+		}
+		switch ch {
+		case '`':
+			inBacktick = true
+		case '"':
+			inDouble = true
+		case '\'':
+			inSingle = true
+		}
+	}
+	return inBacktick
+}
 
 // Scan finds the tells in one file. Prose files (Markdown, plain text) are
 // scanned whole; source files are scanned in their comments only, so a
@@ -120,42 +295,17 @@ func Scan(p, content string) []Tell {
 	prose, comment := kind(p)
 	inFence := false
 	var block []int // comment lines gathered for the two multi-line rules
+	var blockText []string
 	flush := func(next string) {
 		if len(block) > 0 {
-			out = append(out, commentRules(p, lines, block, next, comment)...)
+			out = append(out, commentRules(p, lines, block, blockText, next)...)
 		}
 		block = nil
+		blockText = nil
 	}
-	inRawString := false
-	inBlockComment := false
+	sc := sourceScanner{marker: comment}
 	for i, raw := range lines {
 		n := i + 1
-
-		// A raw string literal holds other people's text. This package's own
-		// tests embed Kotlin and TypeScript fixtures whose doc comments start
-		// with the Go comment marker, and scanning them reported findings
-		// against source that is data here.
-		//
-		// Counting backquotes per line tracks the literal without parsing:
-		// an odd count opens or closes one. It is wrong for a backquote inside
-		// an interpreted string, which nothing in this tree writes.
-		if !prose {
-			if inRawString {
-				if strings.Count(raw, "`")%2 == 1 {
-					inRawString = false
-				}
-				continue
-			}
-			// Skip comment lines: a backtick inside a // comment is prose,
-			// not a raw-string delimiter, and counting it toggles inRawString
-			// incorrectly, silencing all subsequent lines until the next odd backtick.
-			trimmed := strings.TrimSpace(raw)
-			isCommentLine := comment != "" && strings.HasPrefix(trimmed, comment)
-			if !isCommentLine && strings.Count(raw, "`")%2 == 1 {
-				inRawString = true
-			}
-		}
-
 		var text string
 		if prose {
 			t := strings.TrimSpace(raw)
@@ -168,22 +318,17 @@ func Scan(p, content string) []Tell {
 			}
 			text = stripInlineCode(raw)
 		} else {
-			c, ok := commentTextIn(raw, comment, inBlockComment)
-			inBlockComment = blockCommentAfter(raw, inBlockComment)
+			c, ok, trail := sc.next(raw)
 			if !ok {
 				flush(raw)
-				// A comment after code on the same line carries the line
-				// rules too; the marker with a space on each side keeps a
-				// URL's // and a shell's $# out of it.
-				if comment != "" {
-					if idx := strings.Index(raw, " "+comment+" "); idx >= 0 {
-						out = append(out, lineRules(p, n, raw[idx+len(comment)+2:])...)
-					}
+				if trail != "" {
+					out = append(out, lineRules(p, n, stripInlineCode(trail))...)
 				}
 				continue
 			}
 			block = append(block, i)
-			text = c
+			blockText = append(blockText, c)
+			text = stripInlineCode(c)
 		}
 		out = append(out, lineRules(p, n, text)...)
 	}
@@ -213,10 +358,9 @@ func Scan(p, content string) []Tell {
 // and counting them would score a file by how many struct fields it declares.
 func commentLines(lines []string, marker string) []string {
 	var out []string
-	inBlock := false
+	sc := sourceScanner{marker: marker}
 	for _, l := range lines {
-		c, ok := commentTextIn(l, marker, inBlock)
-		inBlock = blockCommentAfter(l, inBlock)
+		c, ok, _ := sc.next(l)
 		if ok {
 			out = append(out, c)
 		}
@@ -225,28 +369,66 @@ func commentLines(lines []string, marker string) []string {
 }
 
 // blockCommentAfter reports whether a `/* */` block is open once the line has
-// been read. It counts markers rather than parsing, which is wrong for one
-// inside a string literal and right for every block comment written here.
+// been read, skipping string literals and `//` line comments.
 func blockCommentAfter(raw string, inBlock bool) bool {
-	for i := 0; i+1 < len(raw); i++ {
-		switch raw[i : i+2] {
-		case "/*":
-			inBlock = true
-		case "*/":
-			inBlock = false
+	inSingle, inDouble, inBacktick := false, false, false
+	for i := 0; i < len(raw); i++ {
+		if inBlock {
+			if i+1 < len(raw) && raw[i] == '*' && raw[i+1] == '/' {
+				inBlock = false
+				i++
+			}
+			continue
+		}
+		ch := raw[i]
+		if inBacktick {
+			if ch == '`' {
+				inBacktick = false
+			}
+			continue
+		}
+		if inDouble {
+			if ch == '\\' && i+1 < len(raw) {
+				i++
+				continue
+			}
+			if ch == '"' {
+				inDouble = false
+			}
+			continue
+		}
+		if inSingle {
+			if ch == '\\' && i+1 < len(raw) {
+				i++
+				continue
+			}
+			if ch == '\'' {
+				inSingle = false
+			}
+			continue
+		}
+		switch ch {
+		case '`':
+			inBacktick = true
+		case '"':
+			inDouble = true
+		case '\'':
+			inSingle = true
+		case '/':
+			if i+1 < len(raw) && raw[i+1] == '/' {
+				return false
+			}
+			if i+1 < len(raw) && raw[i+1] == '*' {
+				inBlock = true
+				i++
+			}
 		}
 	}
 	return inBlock
 }
 
-// cadenceLimit is how many cadence markers per hundred prose lines stop being
-// sentences and start being a voice.
-//
-// It is a threshold rather than a per-line rule because every component is
-// ordinary English. The number comes from this repository's own documentation
-// at the point a reader called it out as machine-written: the front page was at
-// 15.9 and the trust model at 16.4, while the pages nobody complained about sat
-// between 6 and 9. Ten is the gap between them.
+// cadenceLimit is the cadence-marker ceiling per 100 prose lines. Set between
+// this repo's human docs (6-9) and generated docs (15.9-16.4).
 const cadenceLimit = 10.0
 
 // cadence measures a prose file's sentence rhythm as a whole.
@@ -307,8 +489,11 @@ func lineRules(p string, n int, text string) []Tell {
 		out = append(out, Tell{Path: p, Line: n, Rule: rule, Excerpt: excerpt(text, loc[0]), Fix: fixFor(rule)})
 	}
 	add("em-dash", emDash.FindStringIndex(text))
-	if loc := enDash.FindStringIndex(text); loc != nil && !numericRange(text, loc) {
-		add("en-dash-separator", loc)
+	for _, loc := range enDash.FindAllStringIndex(text, -1) {
+		if !numericRange(text, loc) {
+			add("en-dash-separator", loc)
+			break
+		}
 	}
 	add("arrow-in-prose", arrow.FindStringIndex(text))
 	add("filler-qualifier", filler.FindStringIndex(text))
@@ -322,13 +507,14 @@ func lineRules(p string, n int, text string) []Tell {
 	add("stock-word", stockWord.FindStringIndex(text))
 	add("summary-opener", summaryOpener.FindStringIndex(text))
 	add("not-just-but", notJustBut.FindStringIndex(text))
-	if m := triplet.FindStringSubmatchIndex(text); m != nil {
+	for _, m := range triplet.FindAllStringSubmatchIndex(text, -1) {
 		a, b, c := strings.ToLower(text[m[2]:m[3]]), strings.ToLower(text[m[4]:m[5]]), strings.ToLower(text[m[6]:m[7]])
 		// A list of three nouns (tools, files, names) is a list; the tell
 		// is three adjectives of praise, which the suffix and the short
 		// list below catch and a list of tool names does not.
 		if adjective(a) && adjective(b) && adjective(c) && a != b && b != c {
 			add("triplet-rhythm", m[:2])
+			break
 		}
 	}
 	return out
@@ -352,13 +538,13 @@ func adjective(w string) bool {
 // it: a comment that restates its line, a doc comment longer than the
 // declaration it documents, and an essay justification whose halves sit on
 // consecutive lines of the same block.
-func commentRules(p string, lines []string, block []int, next, comment string) []Tell {
+func commentRules(p string, lines []string, block []int, parts []string, next string) []Tell {
 	var out []Tell
 	last := block[len(block)-1]
 	if last+1 < len(lines) {
 		code := lines[last+1]
-		c, _ := commentText(lines[last], comment)
-		if restates(c, code) && !declRe.MatchString(code) {
+		joined := strings.Join(parts, " ")
+		if restates(joined, code) && !declRe.MatchString(code) {
 			out = append(out, Tell{Path: p, Line: last + 1, Rule: "restating-comment", Excerpt: excerpt(strings.TrimSpace(lines[last]), 0), Fix: fixFor("restating-comment")})
 		}
 	}
@@ -374,13 +560,11 @@ func commentRules(p string, lines []string, block []int, next, comment string) [
 	// Joining catches a comparative split across two lines of one block
 	// without double-counting the same-line case.
 	if len(block) >= 2 {
-		var parts []string
 		sameLine := false
-		for _, i := range block {
-			c, _ := commentText(lines[i], comment)
-			parts = append(parts, c)
+		for _, c := range parts {
 			if essay.MatchString(c) {
 				sameLine = true
+				break
 			}
 		}
 		if !sameLine {
@@ -388,9 +572,8 @@ func commentRules(p string, lines []string, block []int, next, comment string) [
 			if loc := essay.FindStringIndex(joined); loc != nil {
 				at := block[0]
 				cursor := 0
-				for _, i := range block {
-					c, _ := commentText(lines[i], comment)
-					nextCursor := cursor + len(c) + 1
+				for idx, i := range block {
+					nextCursor := cursor + len(parts[idx]) + 1
 					if loc[0] < nextCursor {
 						at = i
 						break
@@ -408,11 +591,18 @@ func declLength(lines []string, start int) int {
 	if start >= len(lines) {
 		return 0
 	}
+	if strings.Contains(lines[start], "{") && strings.Contains(lines[start], "}") {
+		return 1
+	}
 	indent := leading(lines[start])
+	hasBrace := strings.Contains(lines[start], "{")
 	for i := start + 1; i < len(lines); i++ {
 		t := strings.TrimSpace(lines[i])
-		if t == "" && !strings.Contains(lines[start], "{") {
+		if t == "" && !hasBrace {
 			return i - start
+		}
+		if strings.Contains(lines[i], "{") {
+			hasBrace = true
 		}
 		if (t == "}" || strings.HasPrefix(t, "}")) && leading(lines[i]) == indent {
 			return i - start + 1
@@ -423,7 +613,7 @@ func declLength(lines []string, start int) int {
 
 func leading(s string) int { return len(s) - len(strings.TrimLeft(s, " \t")) }
 
-var numberEdge = regexp.MustCompile(`[0-9%$.]`)
+var numberEdge = regexp.MustCompile(`[0-9%$]`)
 
 // numericRange reports whether the en dash at loc sits between two numbers
 // ("0.21 – 0.38", "$3 – $5"), which is a range and not a separator.
@@ -433,63 +623,74 @@ func numericRange(text string, loc []int) bool {
 	return before != "" && after != "" && numberEdge.MatchString(before[len(before)-1:]) && numberEdge.MatchString(after[:1])
 }
 
-// restates reports whether most of a comment's words appear in the code
-// line under it.
+// restates reports whether most of a comment's words appear as identifier
+// words in the code line under it. Matching whole sub-words avoids flagging
+// short prose words ("not", "all", "out", "use") inside unrelated identifiers.
 func restates(comment, code string) bool {
-	codeLower := strings.ToLower(code)
+	codeWords := identifierWords(code)
 	hits, words := 0, 0
 	for _, w := range identRe.FindAllString(strings.ToLower(comment), -1) {
 		if len(w) <= 2 || stopword[w] {
 			continue
 		}
 		words++
-		if strings.Contains(codeLower, w) {
+		if codeWords[w] {
 			hits++
 		}
 	}
 	return words >= 2 && float64(hits)/float64(words) >= 0.5
 }
 
+func identifierWords(code string) map[string]bool {
+	out := map[string]bool{}
+	for _, id := range identRe.FindAllString(code, -1) {
+		out[strings.ToLower(id)] = true
+		for _, part := range strings.Split(id, "_") {
+			if part == "" {
+				continue
+			}
+			out[strings.ToLower(part)] = true
+			for _, sub := range splitCamel(part) {
+				out[strings.ToLower(sub)] = true
+			}
+		}
+	}
+	return out
+}
+
+func splitCamel(s string) []string {
+	var parts []string
+	start := 0
+	runes := []rune(s)
+	for i := 1; i < len(runes); i++ {
+		if unicode.IsUpper(runes[i]) && (unicode.IsLower(runes[i-1]) || (i+1 < len(runes) && unicode.IsLower(runes[i+1]))) {
+			parts = append(parts, string(runes[start:i]))
+			start = i
+		}
+	}
+	if start < len(runes) {
+		parts = append(parts, string(runes[start:]))
+	}
+	return parts
+}
+
 // kind says whether a file is prose and, if not, what starts a comment.
 func kind(p string) (prose bool, comment string) {
+	switch path.Base(p) {
+	case "Makefile", "Dockerfile", "Jenkinsfile":
+		return false, "#"
+	}
 	switch strings.ToLower(path.Ext(p)) {
 	case ".md", ".markdown", ".txt", ".rst":
 		return true, ""
-	case ".py", ".rb", ".sh", ".bash", ".yaml", ".yml", ".toml", ".r", ".pl":
+	case ".py", ".rb", ".sh", ".bash", ".yaml", ".yml", ".toml", ".r", ".pl", ".tf", ".tfvars", ".hcl":
 		return false, "#"
+	case ".sql", ".lua":
+		return false, "--"
 	case ".go", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".java", ".kt", ".kts", ".rs", ".c", ".cc", ".cpp", ".h", ".hpp", ".cs", ".swift", ".scala", ".php", ".dart", ".proto":
 		return false, "//"
 	}
 	return false, ""
-}
-
-// commentText returns a line's comment text when the line is a comment in
-// the language whose comment marker is given: the marker itself, and for
-// the // languages the block forms (/*, *, ///, //!); for the # languages
-// the docstring quotes. A bare * is a comment only where /* */ exists.
-func commentText(raw, comment string) (string, bool) {
-	return commentTextIn(raw, comment, true)
-}
-
-// commentTextIn is commentText told whether the line sits inside a `/* */`
-// block. The `*` continuation prefix is only a comment there. Outside one it
-// is Go's embedded pointer field, `*vcs.Local`, and reading that as prose
-// scored ten struct lines in this tree as comments they are not.
-func commentTextIn(raw, comment string, inBlock bool) (string, bool) {
-	t := strings.TrimSpace(raw)
-	prefixes := []string{"//", "///", "//!", "/*"}
-	if inBlock {
-		prefixes = append(prefixes, "*")
-	}
-	if comment == "#" {
-		prefixes = []string{"#", "\"\"\"", "'''"}
-	}
-	for _, prefix := range prefixes {
-		if rest, ok := strings.CutPrefix(t, prefix); ok {
-			return strings.TrimSpace(rest), true
-		}
-	}
-	return "", false
 }
 
 var inlineCode = regexp.MustCompile("`[^`]*`")
@@ -498,7 +699,13 @@ func stripInlineCode(s string) string { return inlineCode.ReplaceAllString(s, "`
 
 func excerpt(text string, at int) string {
 	start := max(0, at-30)
+	for start > 0 && !utf8.RuneStart(text[start]) {
+		start--
+	}
 	end := min(len(text), at+50)
+	for end < len(text) && !utf8.RuneStart(text[end]) {
+		end++
+	}
 	e := strings.TrimSpace(text[start:end])
 	if start > 0 {
 		e = "..." + e

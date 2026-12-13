@@ -96,12 +96,17 @@ func Score(report *review.Report, tree *vcs.Tree) Scorecard {
 		return r
 	}
 	reviewed, failed := Reviewed(report, tree)
+	reviewedSet := make(map[string]bool, len(reviewed))
 	for _, p := range reviewed {
+		reviewedSet[p] = true
 		r := row(languageOf(p))
 		r.Files++
 		r.Lines += tree.Lines[p]
 	}
 	for _, f := range report.Findings {
+		if !reviewedSet[f.Path] {
+			continue
+		}
 		r := row(languageOf(f.Path))
 		w := weight(f.Severity)
 		switch {

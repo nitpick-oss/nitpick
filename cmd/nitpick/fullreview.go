@@ -66,7 +66,8 @@ func runTreeReview(ctx context.Context, name string, args []string, score bool) 
 		return err
 	}
 
-	fmt.Fprintf(os.Stderr, "\nReviewed %d file(s): %s\n", report.Plan.Files(), report.Counts)
+	reviewed, failed := fullreview.Reviewed(report, tree)
+	fmt.Fprintf(os.Stderr, "\nReviewed %d file(s): %s\n", len(reviewed), report.Counts)
 	printPolicy(report)
 	printLinters(report)
 	printOverruled(report)
@@ -81,7 +82,7 @@ func runTreeReview(ctx context.Context, name string, args []string, score bool) 
 	// After the output, not instead of it. full-review and repo-score returned
 	// nil unconditionally, so a tree review whose triage died exited 0 and read
 	// as a finished score.
-	if !report.PipelineComplete() {
+	if !report.PipelineComplete() || len(failed) > 0 {
 		return errIncomplete
 	}
 	return nil
@@ -93,6 +94,10 @@ func runTreeReview(ctx context.Context, name string, args []string, score bool) 
 // its stdout is the protocol. Shared by the commands and the server so the
 // overrides below are made once.
 func treeReview(ctx context.Context, f *reviewFlags, paths []string, budget int, log *slog.Logger, out io.Writer) (*review.Report, *vcs.Tree, error) {
+	return treeReviewWithOptions(ctx, f, paths, budget, false, log, out)
+}
+
+func treeReviewWithOptions(ctx context.Context, f *reviewFlags, paths []string, budget int, pedantic bool, log *slog.Logger, out io.Writer) (*review.Report, *vcs.Tree, error) {
 	repo, err := filepath.Abs(f.repo)
 	if err != nil {
 		return nil, nil, fmt.Errorf("resolve repo path: %w", err)
@@ -116,6 +121,12 @@ func treeReview(ctx context.Context, f *reviewFlags, paths []string, budget int,
 	cfg.Review.RelatedContext = true
 	cfg.Review.RelatedContextCallers = true
 	cfg.Review.Slop = true
+	// Most slop rules (9 of 12) and style findings are filed at nit; lower the
+	// floor so a repository's PR min_severity does not silently drop them.
+	cfg.Review.MinSeverity = config.SeverityNit
+	if pedantic {
+		cfg.Persona.Nitpick = config.NitpickPedantic
+	}
 	cfg.Review.MaxFiles = 1 << 30 // the whole tree is the point; -budget bounds it
 	cfg.Review.Incremental = false
 	// osv-scanner is opt-in for a pull request review because it queries
@@ -129,6 +140,13 @@ func treeReview(ctx context.Context, f *reviewFlags, paths []string, budget int,
 	tree := vcs.NewTree(vcs.NewLocal(repo, out), paths)
 	tree.MaxBytes = cfg.Review.MaxFileBytes
 	tree.Budget = budget
+	// Skip ignored non-lockfile paths before they can consume -budget.
+	tree.Ignore = func(p string) bool {
+		if !cfg.Ignored(p) {
+			return false
+		}
+		return !isLockfilePath(p)
+	}
 	ref := vcs.Ref{Head: vcs.Worktree}
 
 	log.Info("reviewing the tree", "repo", repo, "paths", strings.Join(paths, ","), "budget", budget)
@@ -158,4 +176,14 @@ func enableAdvisoryScanner(cfg *config.Config) {
 		return
 	}
 	cfg.Linters.Enabled = append(cfg.Linters.Enabled, "osv-scanner")
+}
+
+func isLockfilePath(p string) bool {
+	switch filepath.Base(p) {
+	case "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "go.mod", "Cargo.lock",
+		"poetry.lock", "Pipfile.lock", "requirements.txt", "Gemfile.lock", "composer.lock",
+		"pubspec.lock", "packages.lock.json", "gradle.lockfile", "pom.xml":
+		return true
+	}
+	return false
 }

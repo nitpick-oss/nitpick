@@ -45,17 +45,20 @@ exclusion applies, the finding stands.
 
 ## Severity in this domain
 
-Stay on the reviewer's scale. Style findings are `nit` unless a reader is
-demonstrably misled:
+Stay on the slop rules' own scale:
 
-- `critical` — never in this domain. If it is critical, it is not a style
+- `critical` — never in this domain. If it is critical, it is not a slop
   finding, and the severity should be rated on the real consequence.
-- `error` — reserved for a name, comment, or signature that states something
-  false about behavior a caller relies on.
-- `warning` — a name or comment that will actively mislead the next reader into
-  a mistake you can describe.
+- `error` — reserved for a comment or signature that states something false
+  about behavior a caller relies on and will break callers directly.
+- `warning` — the three slop rules that hide real failures: a comment
+  describing behaviour the code lacks (rule 2), an error swallowed and carried
+  on from without a stated reason (rule 5), or a test that asserts nothing
+  (rule 9).
 - `info` — a readability cost worth accepting or rejecting knowingly.
-- `nit` — everything else here, which is most of it.
+- `nit` — the other nine slop rules (restating comments, dead code beside its
+  replacement, tautological checks, generic naming, boilerplate repetition,
+  chat prose, selling headings, marketing words, redundant link blurbs).
 
 Rate the consequence you can demonstrate, not the worst one imaginable, and when
 torn between two levels choose the lower one.

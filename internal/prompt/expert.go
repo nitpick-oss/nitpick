@@ -329,6 +329,14 @@ var classExpert = map[config.Class]string{
 // and an empty class, and the roster is checked at startup so a mistyped route
 // cannot produce an expert with no expertise.
 func ExpertFor(class, title, rationale string) Expert {
+	// Normalize early so class=slop always reaches the slop expert, which owns
+	// the twelve slop rules (including rule 9 "asserts nothing" and rule 4
+	// "tautological", which decisiveRoutes would otherwise route to tests).
+	cls, _ := config.Class(class).Normalize()
+	if cls == config.ClassSlop {
+		return experts[keySlop]
+	}
+
 	text := signalText(title + " " + rationale)
 
 	for _, r := range decisiveRoutes {
@@ -336,11 +344,6 @@ func ExpertFor(class, title, rationale string) Expert {
 			return experts[r.expert]
 		}
 	}
-
-	// Normalize so a model's synonym ("vulnerability", "race", "performance")
-	// routes like the class it means, and anything unrecognized lands on
-	// ClassUnknown rather than matching nothing.
-	cls, _ := config.Class(class).Normalize()
 
 	for _, r := range classRoutes[cls] {
 		if r.matches(text) {

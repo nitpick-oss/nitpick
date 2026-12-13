@@ -330,17 +330,17 @@ func (t *mcpTools) review(ctx context.Context, req *mcp.CallToolRequest, in Revi
 	return textResult(reviewText(out)), out, nil
 }
 
-func (t *mcpTools) fullReview(ctx context.Context, _ *mcp.CallToolRequest, in TreeIn) (*mcp.CallToolResult, TreeOut, error) {
-	return t.tree(ctx, in, false)
+func (t *mcpTools) fullReview(ctx context.Context, req *mcp.CallToolRequest, in TreeIn) (*mcp.CallToolResult, TreeOut, error) {
+	return t.tree(ctx, req, in, false, false)
 }
 
-func (t *mcpTools) repoScore(ctx context.Context, _ *mcp.CallToolRequest, in TreeIn) (*mcp.CallToolResult, TreeOut, error) {
-	return t.tree(ctx, in, true)
+func (t *mcpTools) repoScore(ctx context.Context, req *mcp.CallToolRequest, in TreeIn) (*mcp.CallToolResult, TreeOut, error) {
+	return t.tree(ctx, req, in, true, false)
 }
 
-func (t *mcpTools) codeSmell(ctx context.Context, _ *mcp.CallToolRequest, in TreeIn) (*mcp.CallToolResult, TreeOut, error) {
+func (t *mcpTools) codeSmell(ctx context.Context, req *mcp.CallToolRequest, in TreeIn) (*mcp.CallToolResult, TreeOut, error) {
 	in.Classes = []string{string(config.ClassMaintainability), string(config.ClassStyle), string(config.ClassSlop)}
-	return t.tree(ctx, in, false)
+	return t.tree(ctx, req, in, false, true)
 }
 
 // SlopIn selects the tree for ai_slop.
@@ -353,9 +353,11 @@ type SlopIn struct {
 	NoLinters   bool     `json:"no_linters,omitempty"`
 }
 
-func (t *mcpTools) aiSlop(ctx context.Context, _ *mcp.CallToolRequest, in SlopIn) (*mcp.CallToolResult, SlopResult, error) {
+func (t *mcpTools) aiSlop(ctx context.Context, req *mcp.CallToolRequest, in SlopIn) (*mcp.CallToolResult, SlopResult, error) {
+	ctx, log, finish := startMCPReview(ctx, req, t.log, 30*time.Minute, 30*time.Second)
+	defer finish()
 	f := &reviewFlags{repo: t.repoFor(in.Repo), instruction: in.Instruction, noLinters: in.NoLinters}
-	res, err := slopScore(ctx, f, in.Paths, in.Budget, in.NoModel, t.log)
+	res, err := slopScore(ctx, f, in.Paths, in.Budget, in.NoModel, log)
 	if err != nil {
 		return nil, SlopResult{}, err
 	}
@@ -373,18 +375,37 @@ type SecurityIn struct {
 	AllowCleanWithNoGate bool     `json:"allow_clean_with_no_gate,omitempty" jsonschema:"loud waiver required before fail_on none may green a complete run"`
 }
 
-func (t *mcpTools) securityScan(ctx context.Context, _ *mcp.CallToolRequest, in SecurityIn) (*mcp.CallToolResult, SecurityResult, error) {
+func (t *mcpTools) securityScan(ctx context.Context, req *mcp.CallToolRequest, in SecurityIn) (*mcp.CallToolResult, SecurityResult, error) {
+	ctx, log, finish := startMCPReview(ctx, req, t.log, 30*time.Minute, 30*time.Second)
+	defer finish()
 	f := &reviewFlags{repo: t.repoFor(in.Repo), instruction: in.Instruction}
-	res, err := securityScan(ctx, f, in.Paths, in.NoModel, in.FailOn, in.AllowCleanWithNoGate, t.log)
+	res, err := securityScan(ctx, f, in.Paths, in.NoModel, in.FailOn, in.AllowCleanWithNoGate, log)
 	if err != nil {
 		return nil, SecurityResult{}, err
 	}
 	return textResult(strings.TrimSpace(res.Text())), *res, nil
 }
 
-func (t *mcpTools) tree(ctx context.Context, in TreeIn, score bool) (*mcp.CallToolResult, TreeOut, error) {
+func (t *mcpTools) tree(ctx context.Context, req *mcp.CallToolRequest, in TreeIn, score, pedantic bool) (*mcp.CallToolResult, TreeOut, error) {
+	want := map[string]bool{}
+	var normClasses []string
+	if len(in.Classes) > 0 {
+		for _, raw := range in.Classes {
+			cls, ok := config.Class(raw).Normalize()
+			if !ok {
+				return nil, TreeOut{}, fmt.Errorf("unknown finding class %q", raw)
+			}
+			s := string(cls)
+			if !want[s] {
+				want[s] = true
+				normClasses = append(normClasses, s)
+			}
+		}
+	}
+	ctx, log, finish := startMCPReview(ctx, req, t.log, 30*time.Minute, 30*time.Second)
+	defer finish()
 	f := &reviewFlags{repo: t.repoFor(in.Repo), instruction: in.Instruction, noLinters: in.NoLinters}
-	report, tree, err := treeReview(ctx, f, in.Paths, in.Budget, t.log, io.Discard)
+	report, tree, err := treeReviewWithOptions(ctx, f, in.Paths, in.Budget, pedantic, log, io.Discard)
 	if err != nil {
 		return nil, TreeOut{}, err
 	}
@@ -399,17 +420,17 @@ func (t *mcpTools) tree(ctx context.Context, in TreeIn, score bool) (*mcp.CallTo
 		Unbudgeted: tree.Unbudgeted,
 	}
 	out.Covered, out.Unreviewed = fullreview.Reviewed(report, tree)
+	out.Files = len(out.Covered)
 	for _, s := range tree.Skipped {
 		out.Skipped = append(out.Skipped, s.Path+": "+s.Reason)
 	}
-	if score {
-		out.Score = strings.TrimSpace(fullreview.Score(report, tree).String())
-	}
-	if len(in.Classes) > 0 {
-		want := map[string]bool{}
-		for _, c := range in.Classes {
-			want[strings.ToLower(strings.TrimSpace(c))] = true
+	if report.Plan != nil {
+		for _, s := range report.Plan.Skipped {
+			out.Skipped = append(out.Skipped, s.Path+": "+s.Reason)
 		}
+	}
+	scoredReport := report
+	if len(want) > 0 {
 		var kept, hidden []Finding
 		for _, f := range out.Findings {
 			if want[f.Class] {
@@ -432,15 +453,26 @@ func (t *mcpTools) tree(ctx context.Context, in TreeIn, score bool) (*mcp.CallTo
 				filtered.Findings = append(filtered.Findings, f)
 			}
 		}
-		out.Sections = strings.TrimSpace(fullreview.Sections(&filtered))
+		if !want[string(config.ClassSecurity)] {
+			filtered.Discarded = nil
+		}
+		out.Sections = strings.TrimSpace(fullreview.SectionsFor(&filtered, want))
 		out.Plan = strings.TrimSpace(fullreview.RemediationPlan(filtered.Findings))
 		out.Failed = filtered.Failed(failOn)
+		scoredReport = &filtered
 		if report.Practices != nil {
 			out.Summary += "\n\nThe class filter changes displayed findings; the engineering policy gate still evaluates every required practice."
 		}
-		out.Summary = strings.TrimSpace(out.Summary) + fmt.Sprintf("\n\nFiltered to %s: %d of %d finding(s) shown.", strings.Join(in.Classes, ", "), len(kept), total)
+		out.Summary = strings.TrimSpace(out.Summary) + fmt.Sprintf("\n\nFiltered to %s: %d of %d finding(s) shown.", strings.Join(normClasses, ", "), len(kept), total)
 	}
-	text := reviewText(out.ReviewOut) + "\n\n" + out.Sections + "\n\n" + out.Plan + "\n" + strings.TrimSpace(fullreview.CoverageNotice(report, tree))
+	if score {
+		out.Score = strings.TrimSpace(fullreview.Score(scoredReport, tree).String())
+	}
+	text := reviewText(out.ReviewOut) + "\n\n" + out.Sections + "\n\n" + out.Plan
+	if esc := strings.TrimSpace(review.EscalationNotice(report)); esc != "" {
+		text += "\n\n" + esc
+	}
+	text += "\n" + strings.TrimSpace(fullreview.CoverageNotice(report, tree))
 	if len(out.Hidden) > 0 {
 		text += fmt.Sprintf("\n\n%d finding(s) outside the filter, in hidden:", len(out.Hidden))
 		for _, f := range out.Hidden {

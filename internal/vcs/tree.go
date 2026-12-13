@@ -39,6 +39,11 @@ type Tree struct {
 	// means no ceiling.
 	Budget int
 
+	// Ignore, when set, skips matching paths before they consume Budget or
+	// enter Covered, so ignored files (such as vendor/ or lockfiles) cannot
+	// exhaust a token budget before real source files are reached.
+	Ignore func(string) bool
+
 	// Covered, Unbudgeted and Skipped are filled by Diff: the files in the
 	// review, the files the budget stopped before, and the files left out
 	// for what they are (binary, oversized), each with its reason.
@@ -211,6 +216,9 @@ func (t *Tree) Diff(ctx context.Context, ref Ref) ([]byte, error) {
 			return nil, err
 		}
 		if !t.wanted(name) {
+			continue
+		}
+		if t.Ignore != nil && t.Ignore(name) {
 			continue
 		}
 		if t.Budget > 0 && spent >= t.Budget {
