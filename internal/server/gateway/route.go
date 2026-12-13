@@ -76,13 +76,19 @@ func (s *Store) Resolve(ctx context.Context, alias string) (Route, error) {
 }
 
 // resolvePassThrough routes a name no alias row defines to the provider its prefix names, when that
-// provider allows all models. The name after the first slash goes upstream as the caller wrote it,
+// provider allows all models. The name after the first colon or slash goes upstream as the caller wrote it,
 // because an upstream may be case-sensitive where aliases are not. The prefix is the only way to pick
 // the provider: guessing from the bare name could send a caller's prompt to a provider they never
 // meant, so a name with no matching prefix stays an unknown model.
 func (s *Store) resolvePassThrough(ctx context.Context, asked string) (Route, error) {
-	name, upstream, ok := strings.Cut(asked, "/")
-	if !ok || upstream == "" || len(upstream) > 200 || strings.ContainsFunc(upstream, unicode.IsControl) {
+	// The prefix ends at the first colon or slash: the nitpick CLI writes provider:model, an API caller
+	// may write provider/model, and either way the rest, which may hold more of both, goes upstream.
+	cut := strings.IndexAny(asked, ":/")
+	if cut < 0 {
+		return Route{}, ErrNoSuchModel
+	}
+	name, upstream := asked[:cut], asked[cut+1:]
+	if upstream == "" || len(upstream) > 200 || strings.ContainsFunc(upstream, unicode.IsControl) {
 		return Route{}, ErrNoSuchModel
 	}
 	var p providerRow

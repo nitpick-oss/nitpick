@@ -668,8 +668,9 @@ upstream model name, and a price. The price is the first of these that exists:
 #### Allowing all models
 
 A provider with `allow_all_models` set takes a model nobody defined. A caller writes the provider's name,
-a slash and the upstream model, such as `openrouter/qwen/qwen3.8-27b`, and the server sends `qwen/qwen3.8-27b`
-to that provider. The prefix is the only way a provider is chosen: a name with no matching prefix is an
+a slash or a colon and the upstream model, such as `openrouter/qwen/qwen3.8-27b` or `openrouter:qwen/qwen3.8-27b`
+(the form `nitpick` itself writes), and the server sends `qwen/qwen3.8-27b` to that provider. The prefix ends at
+the first colon or slash. The prefix is the only way a provider is chosen: a name with no matching prefix is an
 unknown model. A defined model always wins, so an alias that happens to look like a prefix still means
 the model it was defined as. A provider that is turned off refuses its pass-through names as it refuses
 its models.
