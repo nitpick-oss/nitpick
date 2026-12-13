@@ -471,11 +471,11 @@ func ReadAtRevision(ctx context.Context, r TreeReader, rev string, skipDir func(
 // path for itself, and the two have to agree or a base and a working tree are
 // measured over different sets.
 func skipPath(p string, skipDir func(string) bool) bool {
-	if skipDir == nil {
-		return false
-	}
 	for _, seg := range strings.Split(p, "/") {
-		if skipDir(seg) {
+		if seg == ".git" || seg == "node_modules" || seg == "vendor" {
+			return true
+		}
+		if skipDir != nil && skipDir(seg) {
 			return true
 		}
 	}

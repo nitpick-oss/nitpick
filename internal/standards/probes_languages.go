@@ -98,9 +98,17 @@ func pascalName(name string) bool {
 
 func functionNames(s *source, ruby bool) []Site {
 	var sites []Site
-	for _, t := range s.codeTokens() {
+	tokens := s.codeTokens()
+	for i, t := range tokens {
 		if t.Type != chroma.NameFunction && t.Type != chroma.NameFunctionMagic {
 			continue
+		}
+		// Chroma marks dunder calls (such as super().__init__()) as NameFunctionMagic
+		// outside declarations; only count magic names when preceded by def.
+		if !ruby && t.Type == chroma.NameFunctionMagic {
+			if i == 0 || !tokens[i-1].Type.InCategory(chroma.Keyword) || tokens[i-1].Value != "def" {
+				continue
+			}
 		}
 		name := t.Value
 		if ruby {
@@ -117,8 +125,21 @@ func functionNames(s *source, ruby bool) []Site {
 func typeNames(s *source, keywords ...string) []Site {
 	var sites []Site
 	tokens := s.codeTokens()
+	lang := bundle.Language(s.path)
 	for i, t := range tokens {
+		// Property accesses like obj.class, el.class, or obj.module are expressions,
+		// not type declarations.
+		if i > 0 && tokens[i-1].Value == "." {
+			continue
+		}
 		isTypeKeyword := t.Type.InCategory(chroma.Keyword) || t.Type == chroma.NameDecorator && t.Value == "@interface"
+		// Chroma's Java lexer only tags line-initial records as KeywordDeclaration;
+		// contextual "record Name(" or "record Name<" catches nested/annotated/final records.
+		if !isTypeKeyword && lang == "java" && t.Type == chroma.Name && t.Value == "record" &&
+			i+2 < len(tokens) && tokens[i+1].Type.InCategory(chroma.Name) &&
+			(tokens[i+2].Value == "(" || tokens[i+2].Value == "<") {
+			isTypeKeyword = true
+		}
 		if !isTypeKeyword {
 			continue
 		}
@@ -127,7 +148,7 @@ func typeNames(s *source, keywords ...string) []Site {
 				continue
 			}
 			nameIndex := i + 1
-			if bundle.Language(s.path) == "ruby" && tokens[nameIndex].Value == "::" && nameIndex+1 < len(tokens) {
+			if lang == "ruby" && tokens[nameIndex].Value == "::" && nameIndex+1 < len(tokens) {
 				nameIndex++
 			}
 			name := tokens[nameIndex]
@@ -135,7 +156,7 @@ func typeNames(s *source, keywords ...string) []Site {
 				continue
 			}
 			value := name.Value
-			if bundle.Language(s.path) == "ruby" {
+			if lang == "ruby" {
 				for j := nameIndex + 1; j+1 < len(tokens) && tokens[j].Value == "::" && tokens[j+1].Type.InCategory(chroma.Name); j += 2 {
 					value += "::" + tokens[j+1].Value
 				}
@@ -146,7 +167,7 @@ func typeNames(s *source, keywords ...string) []Site {
 				sites = append(sites, s.tokenSite(name, conforms))
 				continue
 			}
-			if bundle.Language(s.path) == "python" {
+			if lang == "python" {
 				value = strings.TrimLeft(value, "_")
 			}
 			sites = append(sites, s.tokenSite(name, pascalName(value)))

@@ -145,10 +145,15 @@ func band(r Result) string {
 		level = "95%+"
 	case share >= 0.90:
 		level = "90%+"
-	default:
+	case share >= 0.85:
 		level = "85%+"
+	default:
+		level = fmt.Sprintf("%d%%+", int(share*100)/5*5)
 	}
 
+	if r.Total < 10 {
+		return fmt.Sprintf("%s of %d places", level, r.Total)
+	}
 	scale := 10
 	for scale*10 <= r.Total {
 		scale *= 10
