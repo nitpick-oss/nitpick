@@ -308,6 +308,9 @@ export type GatewayProvider = {
   base_url: string
   enabled: boolean
   allow_private: boolean
+  allow_all_models: boolean
+  default_price: PriceCard | null
+  ceiling_price: PriceCard | null
   key_set: boolean
   key_hint: string
   sealed_under: string
@@ -322,7 +325,7 @@ export type GatewayProvider = {
 export type PriceCard = { input: number; output: number; cache_read: number; cache_write: number }
 
 /** The price a model is held to and where it came from: the administrator, the SDK catalog, or none. */
-export type EffectivePrice = { source: 'admin' | 'catalog' | 'none'; card: PriceCard | null }
+export type EffectivePrice = { source: 'admin' | 'catalog' | 'provider_default' | 'ceiling' | 'none'; card: PriceCard | null }
 
 export type GatewayModel = {
   id: number

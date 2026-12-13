@@ -10,6 +10,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode"
 
 	"gorm.io/gorm"
 )
@@ -43,11 +44,12 @@ var (
 // has no price is refused with the reason, so that a caller can tell a typing mistake from an
 // administrator's decision.
 func (s *Store) Resolve(ctx context.Context, alias string) (Route, error) {
-	alias = strings.ToLower(strings.TrimSpace(alias))
+	asked := strings.TrimSpace(alias)
+	alias = strings.ToLower(asked)
 	var m modelRow
 	if err := s.db.WithContext(ctx).Where("alias = ?", alias).Take(&m).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return Route{}, ErrNoSuchModel
+			return s.resolvePassThrough(ctx, asked)
 		}
 		return Route{}, fmt.Errorf("read the model: %w", err)
 	}
@@ -71,6 +73,56 @@ func (s *Store) Resolve(ctx context.Context, alias string) (Route, error) {
 		r.MaxOutputTokens = *m.MaxOutputTokens
 	}
 	return r, nil
+}
+
+// resolvePassThrough routes a name no alias row defines to the provider its prefix names, when that
+// provider allows all models. The name after the first slash goes upstream as the caller wrote it,
+// because an upstream may be case-sensitive where aliases are not. The prefix is the only way to pick
+// the provider: guessing from the bare name could send a caller's prompt to a provider they never
+// meant, so a name with no matching prefix stays an unknown model.
+func (s *Store) resolvePassThrough(ctx context.Context, asked string) (Route, error) {
+	name, upstream, ok := strings.Cut(asked, "/")
+	if !ok || upstream == "" || len(upstream) > 200 || strings.ContainsFunc(upstream, unicode.IsControl) {
+		return Route{}, ErrNoSuchModel
+	}
+	var p providerRow
+	if err := s.db.WithContext(ctx).Where("name = ? AND allow_all_models = ?", strings.ToLower(name), true).Take(&p).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return Route{}, ErrNoSuchModel
+		}
+		return Route{}, fmt.Errorf("read the provider: %w", err)
+	}
+	if !p.Enabled {
+		return Route{}, ErrModelOff
+	}
+	eff := ResolvePassThroughPrice(Kind(p.Kind), upstream,
+		cardFromColumns(p.DefaultInput, p.DefaultOutput, p.DefaultCacheRead, p.DefaultCacheWrite),
+		cardFromColumns(p.CeilingInput, p.CeilingOutput, p.CeilingCacheRead, p.CeilingCacheWrite))
+	if eff.Card == nil {
+		return Route{}, ErrUnpriced
+	}
+	return Route{ProviderID: p.ID, Provider: p.Name, Kind: Kind(p.Kind), BaseURL: p.BaseURL, AllowPrivate: p.AllowPrivate,
+		UpstreamModel: upstream, Alias: strings.ToLower(asked), Price: *eff.Card, PriceSource: eff.Source}, nil
+}
+
+// PassThrough is a provider that takes any model name, shown in the model listing so a caller knows
+// the prefix to write. The names it would take are not listed: they are not known.
+type PassThrough struct {
+	Provider string `json:"provider"`
+	Prefix   string `json:"prefix"`
+}
+
+// PassThroughs lists the providers that are on and allow all models.
+func (s *Store) PassThroughs(ctx context.Context) ([]PassThrough, error) {
+	var rows []providerRow
+	if err := s.db.WithContext(ctx).Where("allow_all_models = ? AND enabled = ?", true, true).Order("id").Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("read the providers: %w", err)
+	}
+	out := make([]PassThrough, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, PassThrough{Provider: r.Name, Prefix: r.Name + "/"})
+	}
+	return out, nil
 }
 
 // Callable is a model a caller may ask for, with the price it will be held to.

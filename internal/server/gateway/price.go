@@ -28,6 +28,11 @@ const (
 	SourceAdmin   = "admin"
 	SourceCatalog = "catalog"
 	SourceNone    = "none"
+
+	// SourceProviderDefault and SourceCeiling price a pass-through call. The ledger column that
+	// keeps the source is 16 characters wide, which "provider_default" fills exactly.
+	SourceProviderDefault = "provider_default"
+	SourceCeiling         = "ceiling"
 )
 
 // Effective is the price a request is held to, and where it came from.
@@ -64,6 +69,25 @@ func ResolvePrice(kind Kind, upstream string, admin *Card) Effective {
 	}
 	if c, ok := Catalog(kind, upstream); ok {
 		return Effective{Source: SourceCatalog, Card: &c}
+	}
+	return Effective{Source: SourceNone}
+}
+
+// ResolvePassThroughPrice prices a model nobody defined, so the administrator has not seen it. The
+// first rule that has a price wins: the catalog for that kind and model, the provider's default
+// price, then its ceiling, a deliberately high fixed rate that over-counts so that a cap holds. With
+// none of the three there is no price, and the caller refuses the call and does not skip the cap.
+func ResolvePassThroughPrice(kind Kind, upstream string, def, ceiling *Card) Effective {
+	if c, ok := Catalog(kind, upstream); ok {
+		return Effective{Source: SourceCatalog, Card: &c}
+	}
+	if def != nil {
+		c := *def
+		return Effective{Source: SourceProviderDefault, Card: &c}
+	}
+	if ceiling != nil {
+		c := *ceiling
+		return Effective{Source: SourceCeiling, Card: &c}
 	}
 	return Effective{Source: SourceNone}
 }

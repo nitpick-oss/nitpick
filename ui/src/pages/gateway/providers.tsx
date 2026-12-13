@@ -41,7 +41,10 @@ export default function GatewayProviders() {
       cell: (p) => (
         <div className="min-w-0">
           <span className="font-medium break-all">{p.name}</span>
-          <div className="text-muted-foreground text-xs">{p.kind}</div>
+          <div className="text-muted-foreground text-xs">
+            {p.kind}
+            {p.allow_all_models && <Badge variant="outline" className="ml-1.5">All models</Badge>}
+          </div>
           <RowActions>
             <Button variant="outline" size="sm" onClick={() => setRekeying(p)} aria-label={`Replace the key of ${p.name}`}>
               Replace key
@@ -145,6 +148,7 @@ function AddDialog({ options, onClose, onDone }: { options: GatewayOptions; onCl
   const [baseURL, setBaseURL] = useState('')
   const [apiKey, setApiKey] = useState('')
   const [priv, setPriv] = useState(false)
+  const [allowAll, setAllowAll] = useState(false)
   const { busy, error, run } = useAction(onDone)
   const info = options.kinds.find((k) => k.kind === kind)
   const ready = kind !== '' && name.trim() !== '' && baseURL.trim() !== '' && (priv || apiKey.trim() !== '')
@@ -161,7 +165,7 @@ function AddDialog({ options, onClose, onDone }: { options: GatewayOptions; onCl
   function submit(e: FormEvent) {
     e.preventDefault()
     if (!ready || busy) return
-    void run(() => sendJSON('POST', '/v1/gateway/admin/providers', { name: name.trim(), kind, base_url: baseURL.trim(), api_key: apiKey.trim(), allow_private: priv }))
+    void run(() => sendJSON('POST', '/v1/gateway/admin/providers', { name: name.trim(), kind, base_url: baseURL.trim(), api_key: apiKey.trim(), allow_private: priv, allow_all_models: allowAll }))
   }
 
   return (
@@ -196,6 +200,15 @@ function AddDialog({ options, onClose, onDone }: { options: GatewayOptions; onCl
               <p className="text-muted-foreground text-xs">Allows http and a private address, and no key. For a model server of your own.</p>
             </div>
             <Switch id="gw-private" checked={priv} onCheckedChange={setPriv} />
+          </div>
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <Label htmlFor="gw-all">Allow all models</Label>
+              <p className="text-muted-foreground text-xs">
+                Callers may name any model as <code>{name.trim() || 'name'}/model</code>. A model with no catalog price needs a default or ceiling price, set through the API.
+              </p>
+            </div>
+            <Switch id="gw-all" checked={allowAll} onCheckedChange={setAllowAll} />
           </div>
           <Failure message={error} />
           <DialogFooter>

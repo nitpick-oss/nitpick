@@ -49,7 +49,13 @@ func (c *Component) callableModels(w http.ResponseWriter, r *http.Request) {
 		data = append(data, map[string]any{"id": m.Alias, "object": "model", "owned_by": m.Provider,
 			"price_source": m.PriceSource, "input_usd_per_million": m.InputUSD, "output_usd_per_million": m.OutputUSD})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"object": "list", "data": data})
+	open, err := c.store.PassThroughs(r.Context())
+	if err != nil {
+		c.store.fail("list the pass-through providers", err)
+		openAIError(w, http.StatusInternalServerError, "server_error", "gateway_error", "the gateway could not list the models")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"object": "list", "data": data, "allow_all_models": open})
 }
 
 // standing is where the caller stands against each cap that applies to them.

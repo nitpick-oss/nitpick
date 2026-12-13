@@ -21,7 +21,7 @@ const options: GatewayOptions = {
   current_key: 'abc',
 }
 const provider = (over: Partial<GatewayProvider> = {}): GatewayProvider => ({
-  id: 1, name: 'openai', kind: 'openai', base_url: 'https://api.openai.com/v1', enabled: true, allow_private: false, key_set: true, key_hint: '7f3a', sealed_under: 'abc',
+  id: 1, name: 'openai', kind: 'openai', base_url: 'https://api.openai.com/v1', enabled: true, allow_private: false, allow_all_models: false, default_price: null, ceiling_price: null, key_set: true, key_hint: '7f3a', sealed_under: 'abc',
   needs_rotation: false, models: 2, created_by: 'password:root', created_at: '2026-11-30T12:00:00Z', updated_at: '2026-11-30T12:00:00Z', ...over,
 })
 const card = { input: 2.5, output: 10, cache_read: 1.25, cache_write: 0 }
@@ -80,7 +80,7 @@ describe('the providers page', () => {
     await user.click(screen.getByRole('button', { name: 'Add the provider' }))
     await waitFor(() => expect(net.of('POST', '/v1/gateway/admin/providers')).toHaveLength(1))
     const sent = net.of('POST', '/v1/gateway/admin/providers')[0]
-    expect(sent.body).toEqual({ name: 'openai', kind: 'openai', base_url: 'https://api.openai.com/v1', api_key: 'fake-key-for-the-test', allow_private: false })
+    expect(sent.body).toEqual({ name: 'openai', kind: 'openai', base_url: 'https://api.openai.com/v1', api_key: 'fake-key-for-the-test', allow_private: false, allow_all_models: false })
     expect(sent.headers['X-CSRF-Token']).toBe('tok-7')
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
     expect(document.body.textContent).not.toContain('fake-key-for-the-test')

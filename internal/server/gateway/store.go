@@ -37,6 +37,19 @@ type providerRow struct {
 	CreatedBy    string    `gorm:"size:200"`
 	CreatedAt    time.Time `gorm:"precision:6;not null"`
 	UpdatedAt    time.Time `gorm:"precision:6;not null"`
+
+	// The columns below were added after the table first shipped. AllowAllModels carries a default
+	// so that adding the column to a table that has rows is not refused for want of a value; the
+	// price columns are null on every provider that has none, which is the same as not set.
+	AllowAllModels    bool     `gorm:"not null;default:false"`
+	DefaultInput      *float64 `gorm:"type:double precision"`
+	DefaultOutput     *float64 `gorm:"type:double precision"`
+	DefaultCacheRead  *float64 `gorm:"type:double precision"`
+	DefaultCacheWrite *float64 `gorm:"type:double precision"`
+	CeilingInput      *float64 `gorm:"type:double precision"`
+	CeilingOutput     *float64 `gorm:"type:double precision"`
+	CeilingCacheRead  *float64 `gorm:"type:double precision"`
+	CeilingCacheWrite *float64 `gorm:"type:double precision"`
 }
 
 func (providerRow) TableName() string { return "gateway_providers" }
@@ -192,6 +205,11 @@ type NewProvider struct {
 	BaseURL      string
 	APIKey       string
 	AllowPrivate bool
+	// AllowAllModels lets a caller name any model of this provider as provider/model, priced by
+	// the catalog, then DefaultPrice, then CeilingPrice.
+	AllowAllModels bool
+	DefaultPrice   *Card
+	CeilingPrice   *Card
 }
 
 // Provider is a registered provider as the admin API lists it. It never carries the key, the
@@ -203,6 +221,9 @@ type Provider struct {
 	BaseURL       string    `json:"base_url"`
 	Enabled       bool      `json:"enabled"`
 	AllowPrivate  bool      `json:"allow_private"`
+	AllowAll      bool      `json:"allow_all_models"`
+	DefaultPrice  *Card     `json:"default_price"`
+	CeilingPrice  *Card     `json:"ceiling_price"`
 	KeySet        bool      `json:"key_set"`
 	KeyHint       string    `json:"key_hint"`
 	SealedUnder   string    `json:"sealed_under"`
@@ -215,7 +236,9 @@ type Provider struct {
 
 func (s *Store) providerOf(r providerRow, models int) Provider {
 	p := Provider{ID: r.ID, Name: r.Name, Kind: Kind(r.Kind), BaseURL: r.BaseURL, Enabled: r.Enabled, AllowPrivate: r.AllowPrivate,
-		KeySet: r.SealedKey != "", KeyHint: r.KeyHint, Models: models, CreatedBy: r.CreatedBy, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt}
+		AllowAll: r.AllowAllModels, DefaultPrice: cardFromColumns(r.DefaultInput, r.DefaultOutput, r.DefaultCacheRead, r.DefaultCacheWrite),
+		CeilingPrice: cardFromColumns(r.CeilingInput, r.CeilingOutput, r.CeilingCacheRead, r.CeilingCacheWrite),
+		KeySet:       r.SealedKey != "", KeyHint: r.KeyHint, Models: models, CreatedBy: r.CreatedBy, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt}
 	if r.SealedKey != "" {
 		if id, err := seal.KeyID(r.SealedKey); err == nil {
 			p.SealedUnder = id
@@ -269,7 +292,12 @@ func (s *Store) CreateProvider(ctx context.Context, in NewProvider, by string) (
 	}
 	now := time.Now().UTC()
 	row := providerRow{Name: in.Name, Kind: string(in.Kind), BaseURL: baseURL, Enabled: true, AllowPrivate: in.AllowPrivate,
-		CreatedBy: clip(by, 200), CreatedAt: now, UpdatedAt: now}
+		AllowAllModels: in.AllowAllModels, CreatedBy: clip(by, 200), CreatedAt: now, UpdatedAt: now}
+	if err := checkFallbackCards(in.DefaultPrice, in.CeilingPrice); err != nil {
+		return Provider{}, err
+	}
+	row.DefaultInput, row.DefaultOutput, row.DefaultCacheRead, row.DefaultCacheWrite = priceColumns(in.DefaultPrice)
+	row.CeilingInput, row.CeilingOutput, row.CeilingCacheRead, row.CeilingCacheWrite = priceColumns(in.CeilingPrice)
 	if in.APIKey != "" {
 		if row.SealedKey, err = s.sealer.Seal(providerPurpose(in.Name), []byte(in.APIKey)); err != nil {
 			return Provider{}, fmt.Errorf("seal the key: %w", err)
@@ -316,6 +344,13 @@ type ProviderPatch struct {
 	BaseURL      *string
 	AllowPrivate *bool
 	APIKey       *string
+	// AllowAllModels turns pass-through on or off. The two prices are replaced when a card is
+	// given and removed when the matching Clear flag is set.
+	AllowAllModels    *bool
+	DefaultPrice      *Card
+	ClearDefaultPrice bool
+	CeilingPrice      *Card
+	ClearCeilingPrice bool
 }
 
 // UpdateProvider changes a provider and returns it. The fields are checked together as they
@@ -340,6 +375,21 @@ func (s *Store) UpdateProvider(ctx context.Context, id uint, p ProviderPatch, by
 		if p.AllowPrivate != nil && *p.AllowPrivate != row.AllowPrivate {
 			row.AllowPrivate = *p.AllowPrivate
 			changed = append(changed, fmt.Sprintf("allow_private=%t", row.AllowPrivate))
+		}
+		if p.AllowAllModels != nil && *p.AllowAllModels != row.AllowAllModels {
+			row.AllowAllModels = *p.AllowAllModels
+			changed = append(changed, fmt.Sprintf("allow_all_models=%t", row.AllowAllModels))
+		}
+		if err := checkFallbackCards(p.DefaultPrice, p.CeilingPrice); err != nil {
+			return err
+		}
+		if p.ClearDefaultPrice || p.DefaultPrice != nil {
+			row.DefaultInput, row.DefaultOutput, row.DefaultCacheRead, row.DefaultCacheWrite = priceColumns(p.DefaultPrice)
+			changed = append(changed, "default_price")
+		}
+		if p.ClearCeilingPrice || p.CeilingPrice != nil {
+			row.CeilingInput, row.CeilingOutput, row.CeilingCacheRead, row.CeilingCacheWrite = priceColumns(p.CeilingPrice)
+			changed = append(changed, "ceiling_price")
 		}
 		oldURL := row.BaseURL
 		if p.BaseURL != nil {
@@ -506,17 +556,36 @@ type ModelInfo struct {
 }
 
 func adminCard(r modelRow) *Card {
-	if r.PriceInput == nil || r.PriceOutput == nil {
+	return cardFromColumns(r.PriceInput, r.PriceOutput, r.PriceCacheRead, r.PriceCacheWrite)
+}
+
+// cardFromColumns is the card four nullable price columns hold, or nil when the pair a price
+// needs is not both there.
+func cardFromColumns(in, out, cacheRead, cacheWrite *float64) *Card {
+	if in == nil || out == nil {
 		return nil
 	}
-	c := Card{Input: *r.PriceInput, Output: *r.PriceOutput}
-	if r.PriceCacheRead != nil {
-		c.CacheRead = *r.PriceCacheRead
+	c := Card{Input: *in, Output: *out}
+	if cacheRead != nil {
+		c.CacheRead = *cacheRead
 	}
-	if r.PriceCacheWrite != nil {
-		c.CacheWrite = *r.PriceCacheWrite
+	if cacheWrite != nil {
+		c.CacheWrite = *cacheWrite
 	}
 	return &c
+}
+
+// checkFallbackCards refuses a provider's default or ceiling price that cannot be a price.
+func checkFallbackCards(cards ...*Card) error {
+	for _, c := range cards {
+		if c == nil {
+			continue
+		}
+		if err := c.Check(); err != nil {
+			return invalid("%s", err)
+		}
+	}
+	return nil
 }
 
 func modelInfo(r modelRow, p providerRow) ModelInfo {
