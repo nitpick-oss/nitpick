@@ -75,6 +75,13 @@ config:
 # file is not bounded.
 secretsExistingSecret: ""
 
+# Extra environment variables for the server, as Kubernetes env entries. A
+# setting that names a variable, such as gateway.observability.headers_env,
+# reads its value from here, so a secret can come from a Secret you manage:
+#   - name: INVESTIGATION_HEADERS
+#     valueFrom: {secretKeyRef: {name: my-secret, key: headers}}
+extraEnv: []
+
 # The database. By default the chart runs one of its own, from the official
 # image of the engine, with a password it generates once and keeps in a Secret.
 database:

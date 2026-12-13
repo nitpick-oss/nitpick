@@ -823,6 +823,9 @@ With `enabled: true` the server will not start if the endpoint is not an http or
 variable is empty, or the gateway is not in `components`. The server flushes queued spans when it
 shuts down. A collector that is down loses spans and never fails a call.
 
+On the Helm chart, put the variable in `extraEnv` and take its value from a Secret you manage:
+`valueFrom: {secretKeyRef: {name: my-secret, key: headers}}`.
+
 A span is a generation, named `gateway.chat` or `gateway.embeddings`, and covers one call from the
 moment its model was found to the moment it settled. Calls refused before that, for a bad token or a
 body that names no model the gateway has, have no span. It carries:
