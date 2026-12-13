@@ -5,9 +5,9 @@ import { PageHeader } from '@/components/page-header'
 import { EmptyState } from '@/components/state'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { Switch } from '@/components/ui/switch'
 import { useApi } from '@/hooks/use-api'
 import { describe, sendJSON } from '@/lib/api'
@@ -263,64 +263,102 @@ function ModelDialog({ model, providers, onClose, onDone }: { model?: GatewayMod
     )
   }
 
+  // Typing is kept when the page behind is clicked. Escape and the close button still leave, since they are asked for.
+  const dirty = model
+    ? upstream !== model.upstream_model || ceiling !== (model.max_output_tokens ? String(model.max_output_tokens) : '') || JSON.stringify(price) !== JSON.stringify(priceDraftOf(model.price))
+    : providerId !== '' || upstream !== '' || alias !== '' || ceiling !== '' || JSON.stringify(price) !== JSON.stringify(emptyPrice)
+
   return (
-    <Dialog open onOpenChange={(open) => !open && !busy && onClose()}>
-      <DialogContent>
-        <form onSubmit={submit} className="space-y-4">
-          <DialogHeader>
-            <DialogTitle>{model ? `Edit ${model.alias}` : 'Add a model'}</DialogTitle>
-            <DialogDescription>Leave the price empty to use the catalog's, where it has one. A price of zero is a price.</DialogDescription>
-          </DialogHeader>
-          {!model && <Choice label="Provider" value={providerId} items={providers.map((p) => ({ value: String(p.id), label: p.name }))} onChange={chooseProvider} />}
-          {model ? (
-            <div className="space-y-1.5">
-              <Label htmlFor="gw-upstream">The provider&apos;s name for it</Label>
-              <Input id="gw-upstream" value={upstream} onChange={(e) => setUpstream(e.target.value)} placeholder="gpt-4o" autoComplete="off" spellCheck={false} />
-            </div>
-          ) : (
-            <ModelPicker providerId={providerId} value={upstream} onType={type} onPick={pick} />
-          )}
-          {preview && !model && <p className="text-muted-foreground -mt-2 text-xs">People ask for it as <code>{alias.trim() || preview}</code>.</p>}
-          {!model && (
-            <div className="space-y-1.5">
-              <Label htmlFor="gw-alias">Name for it here (optional)</Label>
-              <Input id="gw-alias" value={alias} onChange={(e) => setAlias(e.target.value)} placeholder={preview || 'provider:model'} autoComplete="off" spellCheck={false} />
-            </div>
-          )}
-          <fieldset className="space-y-2">
-            <legend className="text-sm font-medium">Price, dollars per million tokens</legend>
-            <div className="grid grid-cols-2 gap-3">
-              <Rate id="gw-in" label="Input" value={price.input} onChange={(v) => edit({ ...price, input: v })} />
-              <Rate id="gw-out" label="Output" value={price.output} onChange={(v) => edit({ ...price, output: v })} />
-              <Rate id="gw-cr" label="Cache read" value={price.cacheRead} onChange={(v) => edit({ ...price, cacheRead: v })} hint="optional" />
-              <Rate id="gw-cw" label="Cache write" value={price.cacheWrite} onChange={(v) => edit({ ...price, cacheWrite: v })} hint="optional" />
-            </div>
-            {priceError && <p className="text-destructive text-xs" role="alert">{priceError}</p>}
-            {(price.input || price.output || price.cacheRead || price.cacheWrite) && (
-              <Button type="button" variant="link" size="sm" className="h-auto p-0" onClick={() => edit(emptyPrice)}>
-                Clear the price, to use the catalog&apos;s where it has one
-              </Button>
-            )}
-          </fieldset>
-          <div className="space-y-1.5">
-            <Label htmlFor="gw-ceiling">Answer size to reserve, in tokens (optional)</Label>
-            <Input id="gw-ceiling" value={ceiling} onChange={(e) => setCeiling(e.target.value)} inputMode="numeric" autoComplete="off" />
-            <p className="text-muted-foreground text-xs">
-              When a request sets no answer limit, the spend cap reserves room for an answer this long. Blank reserves 32,768. A lower number leaves more room under the cap; it does not shorten answers.
-              {!ceilingOK && parseAmount(ceiling) !== null ? ' It must be a whole number up to 1,000,000.' : ''}
-            </p>
+    <Sheet
+      open
+      onOpenChange={(open, details) => {
+        if (open || busy) return
+        if (dirty && details.reason === 'outside-press') return details.cancel()
+        onClose()
+      }}
+    >
+      <SheetContent className="data-[side=right]:w-full data-[side=right]:sm:max-w-lg gap-0 p-0">
+        <form onSubmit={submit} className="flex min-h-0 flex-1 flex-col">
+          <SheetHeader className="gap-1 border-b p-5 pr-14">
+            <SheetTitle className="text-lg">{model ? `Edit ${model.alias}` : 'Add a model'}</SheetTitle>
+            <SheetDescription>{model ? 'Change what the provider calls it, what it costs, or the answer size a request reserves.' : 'Choose a model a provider offers, or type its name. People can then call it through the gateway.'}</SheetDescription>
+          </SheetHeader>
+          <div className="min-h-0 flex-1 space-y-7 overflow-y-auto p-5">
+            <Section title="Which model">
+              {!model && <Choice label="Provider" value={providerId} items={providers.map((p) => ({ value: String(p.id), label: p.name }))} onChange={chooseProvider} />}
+              {model ? (
+                <div className="space-y-1.5">
+                  <Label htmlFor="gw-upstream">The provider&apos;s name for it</Label>
+                  <Input id="gw-upstream" value={upstream} onChange={(e) => setUpstream(e.target.value)} placeholder="gpt-4o" autoComplete="off" spellCheck={false} />
+                </div>
+              ) : (
+                <ModelPicker providerId={providerId} value={upstream} onType={type} onPick={pick} />
+              )}
+              {preview && !model && (
+                <p className="text-muted-foreground text-xs">
+                  People ask for it as <code className="text-foreground break-all">{alias.trim() || preview}</code>.
+                </p>
+              )}
+              {!model && (
+                <div className="space-y-1.5">
+                  <Label htmlFor="gw-alias">Name for it here (optional)</Label>
+                  <Input id="gw-alias" value={alias} onChange={(e) => setAlias(e.target.value)} placeholder={preview || 'provider:model'} autoComplete="off" spellCheck={false} />
+                </div>
+              )}
+            </Section>
+            <Section title="Price" hint="Dollars per million tokens. Leave it empty to use the catalog's, where it has one. A price of zero is a price.">
+              <div className="grid grid-cols-2 gap-3">
+                <Rate id="gw-in" label="Input" value={price.input} onChange={(v) => edit({ ...price, input: v })} />
+                <Rate id="gw-out" label="Output" value={price.output} onChange={(v) => edit({ ...price, output: v })} />
+                <Rate id="gw-cr" label="Cache read" value={price.cacheRead} onChange={(v) => edit({ ...price, cacheRead: v })} hint="optional" />
+                <Rate id="gw-cw" label="Cache write" value={price.cacheWrite} onChange={(v) => edit({ ...price, cacheWrite: v })} hint="optional" />
+              </div>
+              {priceError && (
+                <p className="text-destructive text-xs" role="alert">
+                  {priceError}
+                </p>
+              )}
+              {(price.input || price.output || price.cacheRead || price.cacheWrite) && (
+                <Button type="button" variant="link" size="sm" className="h-auto justify-start p-0" onClick={() => edit(emptyPrice)}>
+                  Clear the price, to use the catalog&apos;s where it has one
+                </Button>
+              )}
+            </Section>
+            <Section title="Spend cap">
+              <div className="space-y-1.5">
+                <Label htmlFor="gw-ceiling">Answer size to reserve, in tokens (optional)</Label>
+                <Input id="gw-ceiling" value={ceiling} onChange={(e) => setCeiling(e.target.value)} inputMode="numeric" autoComplete="off" aria-describedby="gw-ceiling-hint" />
+                <p id="gw-ceiling-hint" className="text-muted-foreground text-xs">
+                  When a request sets no answer limit, the spend cap reserves room for an answer this long. Blank reserves 32,768. A lower number leaves more room under the cap; it does not shorten answers.
+                  {!ceilingOK && parseAmount(ceiling) !== null ? ' It must be a whole number up to 1,000,000.' : ''}
+                </p>
+              </div>
+            </Section>
+            <Failure message={error} />
           </div>
-          <Failure message={error} />
-          <DialogFooter>
+          <SheetFooter className="bg-muted/40 flex-row justify-end gap-2 border-t p-4">
             <Button type="button" variant="outline" onClick={onClose} disabled={busy}>
               Cancel
             </Button>
             <Button type="submit" disabled={!ready || busy}>
               {busy ? 'Saving' : model ? 'Save' : 'Add the model'}
             </Button>
-          </DialogFooter>
+          </SheetFooter>
         </form>
-      </DialogContent>
-    </Dialog>
+      </SheetContent>
+    </Sheet>
+  )
+}
+
+/** A titled group of fields in the drawer, so a long form reads as three short ones. */
+function Section({ title, hint, children }: { title: string; hint?: string; children: React.ReactNode }) {
+  return (
+    <section className="min-w-0 space-y-3">
+      <div>
+        <h3 className="text-sm font-semibold">{title}</h3>
+        {hint && <p className="text-muted-foreground text-xs">{hint}</p>}
+      </div>
+      {children}
+    </section>
   )
 }

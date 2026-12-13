@@ -441,6 +441,64 @@ describe('picking a model from what the provider offers', () => {
     expect(posted(net)).toMatchObject({ provider_id: 2, price: { input: 7, output: 21 } })
   })
 
+  it('is a drawer with the form in a body that scrolls between a header and a footer that stay, so nothing is cut off by the screen', async () => {
+    await open(live)
+    const drawer = screen.getByRole('dialog')
+    expect(drawer).toHaveAttribute('data-slot', 'sheet-content')
+    const form = drawer.querySelector('form') as HTMLElement
+    expect(form).toHaveClass('flex', 'flex-col', 'min-h-0')
+    const body = screen.getByLabelText("The provider's name for it").closest('.overflow-y-auto')
+    expect(body).toHaveClass('flex-1', 'min-h-0')
+    expect(within(drawer).getByRole('button', { name: 'Add the model' }).closest('[data-slot=sheet-footer]')).not.toBeNull()
+  })
+
+  it('lets a long model id and a long price wrap inside the list and never widen it', async () => {
+    const long = 'a-provider/an-extremely-long-model-identifier-that-would-otherwise-push-the-whole-form-wider-than-the-drawer'
+    await open({ source: 'live', models: [listed(long, { name: 'A long display name, '.repeat(6), price: reported, price_source: 'provider' })] })
+    const row = await screen.findByRole('button', { name: new RegExp(long.slice(0, 20)) })
+    expect(row).toHaveClass('min-w-0', 'flex-col')
+    expect(screen.getByText(long)).toHaveAttribute('title', long)
+    expect(screen.getByText(long)).toHaveClass('truncate', 'min-w-0')
+    expect(screen.getByText('$3 in, $15 out, as the provider says').className).toContain('[overflow-wrap:anywhere]')
+  })
+
+  it('keeps what was typed when the page behind the drawer is clicked, and leaves when nothing was typed', async () => {
+    const { user } = await open(live)
+    await user.type(screen.getByLabelText("The provider's name for it"), 'gpt-4o')
+    await user.click(document.querySelector('[data-slot=sheet-overlay]') as HTMLElement)
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+    expect(screen.getByLabelText("The provider's name for it")).toHaveValue('gpt-4o')
+  })
+
+  it('closes on an outside click when the form is untouched', async () => {
+    stubFetch({
+      'GET /v1/gateway/admin/models': () => json({ catalog_version: 'v1', models: [] }),
+      'GET /v1/gateway/admin/providers': () => json({ providers: [provider(), provider({ id: 2, name: 'other' })] }),
+    })
+    const user = userEvent.setup()
+    render(<Models />)
+    await screen.findByText('No models yet')
+    await user.click(screen.getByRole('button', { name: /Add a model/ }))
+    await user.click(document.querySelector('[data-slot=sheet-overlay]') as HTMLElement)
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  })
+
+  it('moves through the list with the arrow keys, from the name field in and back out, and picks with Enter', async () => {
+    const { user } = await open(live)
+    const field = screen.getByLabelText("The provider's name for it")
+    await user.click(field)
+    await user.keyboard('{ArrowDown}')
+    const list = await screen.findByRole('list', { name: 'Models the provider offers' })
+    const rows = within(list).getAllByRole('button').filter((b) => !(b as HTMLButtonElement).disabled)
+    expect(rows[0]).toHaveFocus()
+    await user.keyboard('{ArrowDown}')
+    expect(rows[1]).toHaveFocus()
+    await user.keyboard('{ArrowUp}{ArrowUp}')
+    expect(field).toHaveFocus()
+    await user.keyboard('{ArrowDown}{ArrowDown}{Enter}')
+    expect(field).toHaveValue(rows[1].querySelector('span > span')?.textContent)
+  })
+
   it('takes the reported price back out when the name is typed over after a pick', async () => {
     const { net, user } = await open(live)
     await user.click(await screen.findByRole('button', { name: /anthropic\/claude-sonnet-4/ }))

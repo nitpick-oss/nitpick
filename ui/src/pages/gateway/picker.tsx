@@ -1,5 +1,5 @@
 import { CheckIcon } from 'lucide-react'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -15,6 +15,8 @@ import type { ListedModel, ModelListing } from '@/lib/types'
  */
 export function ModelPicker({ providerId, value, onType, onPick }: { providerId: string; value: string; onType: (id: string) => void; onPick: (m: ListedModel) => void }) {
   const [search, setSearch] = useState('')
+  const inputRef = useRef<HTMLInputElement>(null)
+  const listRef = useRef<HTMLUListElement>(null)
   const list = useApi<ModelListing>(providerId ? `/v1/gateway/admin/providers/${providerId}/models` : null)
   const listing = providerId ? list.data : undefined
   const found = listing ? pickModels(listing.models, search) : undefined
@@ -24,6 +26,15 @@ export function ModelPicker({ providerId, value, onType, onPick }: { providerId:
       <Label htmlFor="gw-upstream">The provider&apos;s name for it</Label>
       <Input
         id="gw-upstream"
+        ref={inputRef}
+        onKeyDown={(e) => {
+          if (e.key !== 'ArrowDown') return
+          const first = listRef.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')
+          if (first) {
+            e.preventDefault()
+            first.focus()
+          }
+        }}
         value={value}
         onChange={(e) => {
           onType(e.target.value)
@@ -41,12 +52,25 @@ export function ModelPicker({ providerId, value, onType, onPick }: { providerId:
         </p>
       )}
       {found && found.shown.length > 0 && (
-        <ul className="max-h-48 overflow-y-auto rounded-md border" aria-label="Models the provider offers">
+        <ul
+          ref={listRef}
+          className="max-h-72 divide-y overflow-y-auto rounded-md border"
+          aria-label="Models the provider offers"
+          onKeyDown={(e) => {
+            if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
+            const rows = [...e.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')]
+            const at = rows.indexOf(document.activeElement as HTMLButtonElement)
+            const next = e.key === 'ArrowDown' ? at + 1 : at - 1
+            e.preventDefault()
+            if (next < 0) return void inputRef.current?.focus()
+            rows[Math.min(next, rows.length - 1)]?.focus()
+          }}
+        >
           {found.shown.map((m) => (
-            <li key={m.id}>
+            <li key={m.id} className="min-w-0">
               <button
                 type="button"
-                className="hover:bg-accent focus-visible:bg-accent flex w-full items-center justify-between gap-3 px-2.5 py-1.5 text-left text-sm disabled:cursor-default disabled:opacity-60"
+                className="hover:bg-accent focus-visible:bg-accent flex w-full min-w-0 flex-col gap-0.5 px-3 py-2 text-left text-sm outline-none disabled:cursor-default disabled:opacity-60"
                 onClick={() => {
                   onPick(m)
                   setSearch('')
@@ -54,14 +78,21 @@ export function ModelPicker({ providerId, value, onType, onPick }: { providerId:
                 disabled={m.added}
                 aria-pressed={m.id === value}
               >
-                <span className="min-w-0">
-                  <span className="block truncate font-medium">{m.id}</span>
-                  <span className="text-muted-foreground block truncate text-xs">{[m.name, m.context_length ? `${m.context_length.toLocaleString()} tokens of context` : ''].filter(Boolean).join(', ')}</span>
+                <span className="flex min-w-0 items-center justify-between gap-3">
+                  <span className="min-w-0 truncate font-medium" title={m.id}>
+                    {m.id}
+                  </span>
+                  <span className="flex shrink-0 items-center gap-1.5 text-xs">
+                    {m.id === value && <CheckIcon className="size-3.5" aria-label="Chosen" />}
+                    {m.added ? <Badge variant="secondary">Added</Badge> : !m.price && <Badge variant="outline">No price</Badge>}
+                  </span>
                 </span>
-                <span className="flex shrink-0 items-center gap-1.5 text-xs">
-                  {m.id === value && <CheckIcon className="size-3.5" aria-label="Chosen" />}
-                  {m.added ? <Badge variant="secondary">Added</Badge> : m.price ? <span className="text-muted-foreground">{listedPriceLabel(m)}</span> : <Badge variant="outline">No price</Badge>}
-                </span>
+                {(m.name || m.context_length) && (
+                  <span className="text-muted-foreground block text-xs [overflow-wrap:anywhere]">
+                    {[m.name, m.context_length ? `${m.context_length.toLocaleString()} tokens of context` : ''].filter(Boolean).join(', ')}
+                  </span>
+                )}
+                {m.price && !m.added && <span className="block text-xs [overflow-wrap:anywhere]">{listedPriceLabel(m)}</span>}
               </button>
             </li>
           ))}
