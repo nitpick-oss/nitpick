@@ -285,6 +285,7 @@ func (s *Set) Run(ctx context.Context, files diff.Files) ([]review.Finding, erro
 	}
 
 	paths, rejected := safePaths(reviewablePaths(s.cfg, files))
+	lockfilePaths, _ := safePaths(lockfileChangedPaths(files))
 	for _, p := range rejected {
 		// A path an analyzer would read as a flag. Reported rather than
 		// silently dropped, since it is more likely an attack than an
@@ -294,7 +295,7 @@ func (s *Set) Run(ctx context.Context, files diff.Files) ([]review.Finding, erro
 		s.uncover([]review.LinterUncovered{{Linter: "analyzers", Path: p, Reason: review.UncoveredNotSelected}})
 	}
 	s.uncover(s.binaryUncovered(ctx, files))
-	if len(paths) == 0 {
+	if len(paths) == 0 && len(lockfilePaths) == 0 {
 		return nil, nil
 	}
 
@@ -306,7 +307,13 @@ func (s *Set) Run(ctx context.Context, files diff.Files) ([]review.Finding, erro
 	)
 
 	for _, r := range s.runners {
-		if err := r.Detect(ctx, s.repoRoot, paths); err != nil {
+		runnerPaths := paths
+		if r.Name() == "osv-scanner" {
+			// Lockfiles such as package-lock.json and Cargo.lock are in DefaultIgnore
+			// for model reviews, so hand osv-scanner all changed non-binary files.
+			runnerPaths = lockfilePaths
+		}
+		if err := r.Detect(ctx, s.repoRoot, runnerPaths); err != nil {
 			// The runner's OWN reason, never a reconstruction. What was here
 			// sniffed the runner's state string for "not configured" and
 			// replaced everything else with a guess between a missing binary
@@ -352,7 +359,7 @@ func (s *Set) Run(ctx context.Context, files diff.Files) ([]review.Finding, erro
 				// analyzed package to excuse one, so every withheld Go file is
 				// named. A change this analyzer has no stake in still
 				// produces nothing, because notSelected filters on extension.
-				s.uncover(s.coverage(ctx, r, paths, files))
+				s.uncover(s.coverage(ctx, r, runnerPaths, files))
 				continue
 			}
 
@@ -369,7 +376,7 @@ func (s *Set) Run(ctx context.Context, files diff.Files) ([]review.Finding, erro
 		}
 
 		wg.Add(1)
-		go func(r Runner) {
+		go func(r Runner, targets []string) {
 			defer wg.Done()
 
 			runCtx := ctx
@@ -379,7 +386,7 @@ func (s *Set) Run(ctx context.Context, files diff.Files) ([]review.Finding, erro
 				defer cancel()
 			}
 
-			found, err := r.Run(runCtx, s.repoRoot, paths)
+			found, err := r.Run(runCtx, s.repoRoot, targets)
 
 			// Asked whether or not the analyzer found anything, since an
 			// analyzer silent about a file it never read is the state this
@@ -390,7 +397,7 @@ func (s *Set) Run(ctx context.Context, files diff.Files) ([]review.Finding, erro
 			// serializes every analyzer's result tail.
 			var gaps []review.LinterUncovered
 			if err == nil {
-				gaps = s.coverage(ctx, r, paths, files)
+				gaps = s.coverage(ctx, r, targets, files)
 			}
 
 			mu.Lock()
@@ -417,7 +424,7 @@ func (s *Set) Run(ctx context.Context, files diff.Files) ([]review.Finding, erro
 				f.Rule = prefixRule(r.Name(), f.Rule)
 				all = append(all, f)
 			}
-		}(r)
+		}(r, runnerPaths)
 	}
 
 	wg.Wait()
@@ -467,9 +474,19 @@ func (s *Set) normalize(found []Finding, files diff.Files) []review.Finding {
 		// A pull request review should discuss what the pull request did.
 		// Pre-existing lint debt on untouched lines is somebody else's problem
 		// and reporting it is the fastest way to get the bot switched off.
+		// Lockfile advisories from osv-scanner lack a SARIF line region and
+		// default to line 1; anchor them to the lockfile's first changed line
+		// so PR dependency bumps do not discard them as unchanged.
 		if s.cfg.Linters.OnlyChangedLines && !file.IsChangedLine(f.Line) {
-			s.discard(f, review.DiscardUnchangedLine)
-			continue
+			if f.Line == 1 && (review.IsAdvisoryRule(f.Rule) || strings.HasPrefix(strings.ToLower(f.Rule), "osv-scanner(")) {
+				if changed := file.ChangedLines(); len(changed) > 0 {
+					f.Line = changed[0]
+				}
+			}
+			if !file.IsChangedLine(f.Line) {
+				s.discard(f, review.DiscardUnchangedLine)
+				continue
+			}
 		}
 		if _, ok := file.Position(f.Line); !ok {
 			s.discard(f, review.DiscardUnanchorable)
@@ -653,7 +670,9 @@ func classForRule(rule string) config.Class {
 	case strings.Contains(r, "gosec"), strings.Contains(r, "semgrep"),
 		strings.Contains(r, "gitleaks"), strings.Contains(r, "security"),
 		strings.Contains(r, "bandit"), strings.Contains(r, "injection"),
-		strings.Contains(r, "crypto"):
+		strings.Contains(r, "crypto"), strings.Contains(r, "checkov"),
+		strings.Contains(r, "zizmor"), strings.Contains(r, "brakeman"),
+		strings.Contains(r, "osv-scanner"):
 		return config.ClassSecurity
 
 	case strings.Contains(r, "race"), strings.Contains(r, "concurren"),
@@ -679,7 +698,9 @@ func classForRule(rule string) config.Class {
 	case strings.Contains(r, "lll"), strings.Contains(r, "gofmt"),
 		strings.Contains(r, "goimports"), strings.Contains(r, "revive"),
 		strings.Contains(r, "stylecheck"), strings.Contains(r, "misspell"),
-		strings.Contains(r, "godot"), strings.Contains(r, "whitespace"):
+		strings.Contains(r, "godot"), strings.Contains(r, "whitespace"),
+		strings.Contains(r, "style/"), strings.Contains(r, "layout/"),
+		strings.Contains(r, "metrics/"), strings.Contains(r, "naming/"):
 		return config.ClassStyle
 	}
 
@@ -736,6 +757,20 @@ func reviewablePaths(cfg *config.Config, files diff.Files) []string {
 		out = append(out, f.Path)
 	}
 
+	return out
+}
+
+// lockfileChangedPaths returns non-binary, non-deleted changed files without
+// applying review.ignore so dependency scanners still inspect lockfiles that
+// DefaultIgnore withholds from model prompts.
+func lockfileChangedPaths(files diff.Files) []string {
+	out := make([]string, 0, len(files))
+	for _, f := range files {
+		if f.Binary || f.Kind == diff.ChangeDeleted || len(f.ChangedLines()) == 0 {
+			continue
+		}
+		out = append(out, f.Path)
+	}
 	return out
 }
 

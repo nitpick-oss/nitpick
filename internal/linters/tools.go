@@ -94,6 +94,10 @@ type toolSpec struct {
 	prefixes []string
 	globs    []string
 
+	// requireFile names a repo-relative file that must exist for this tool
+	// to apply (for example config/application.rb for Brakeman).
+	requireFile string
+
 	isolation isolation
 
 	// shipped names the file under configs/ this package writes outside the
@@ -242,12 +246,17 @@ func errUnconfigured(name string) error {
 // Reads reports whether the tool reads a file by its name or extension.
 func (t *catalogTool) Reads(file string) bool { return len(t.spec.targets([]string{file})) > 0 }
 
-func (t *catalogTool) Detect(_ context.Context, _ string, files []string) error {
+func (t *catalogTool) Detect(_ context.Context, repoRoot string, files []string) error {
 	if t.cfg.Err != nil {
 		return t.cfg.Err
 	}
 	if len(t.spec.targets(files)) == 0 {
 		return errNoTargets
+	}
+	if t.spec.requireFile != "" {
+		if _, err := os.Stat(filepath.Join(repoRoot, filepath.FromSlash(t.spec.requireFile))); err != nil {
+			return errNoTargets
+		}
 	}
 	if t.spec.trusted && !t.trusted {
 		return errUntrusted(t.spec.name)

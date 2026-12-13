@@ -176,6 +176,9 @@ func securityScan(ctx context.Context, f *reviewFlags, paths []string, noModel b
 	}
 
 	applySecurityOverlay(cfg)
+	if failOn != config.SeverityNone && failOn.Valid() && cfg.Review.MinSeverity.Rank() > failOn.Rank() {
+		cfg.Review.MinSeverity = failOn
+	}
 	gateWaived := failOn == config.SeverityNone && allowNone
 
 	var (
@@ -222,9 +225,9 @@ func securityScan(ctx context.Context, f *reviewFlags, paths []string, noModel b
 	}
 	for _, s := range tree.Skipped {
 		out.Skipped = append(out.Skipped, bundle.PromptSafe(s.Path)+": "+s.Reason)
-		// Oversized files never reach scanners; treating the run as complete
+		// Oversized or unreadable files never reach scanners; treating the run as complete
 		// would greenwash a secret or vuln that lived only in the omitted file.
-		if strings.Contains(s.Reason, "larger than") {
+		if strings.Contains(s.Reason, "larger than") || strings.HasPrefix(s.Reason, "unreadable:") {
 			out.Complete = false
 			out.FailedStages = append(out.FailedStages, bundle.PromptSafe(s.Path)+": "+s.Reason)
 		}
@@ -325,11 +328,23 @@ func refuseSeverityMute(cfg *config.Config, gate config.Severity) error {
 }
 
 func applySecurityOverlay(cfg *config.Config) {
+	if cfg.Linters.Mode == config.LinterOff {
+		cfg.Linters.Mode = config.LinterAuto
+	}
 	cfg.Linters.ForceGosec = true
 	cfg.Review.RelatedContext = true
 	cfg.Review.RelatedContextCallers = true
 	cfg.Review.MaxFiles = 1 << 30
 	cfg.Review.Incremental = false
+	// Lower review.min_severity so a repo's PR floor (e.g. error/critical)
+	// cannot silently drop security findings or advisories below the gate.
+	floor := cfg.Security.FailOn
+	if floor == config.SeverityNone || !floor.Valid() {
+		floor = config.SeverityInfo
+	}
+	if cfg.Review.MinSeverity.Rank() > floor.Rank() {
+		cfg.Review.MinSeverity = floor
+	}
 	// Advisories must count toward the security gate, not be capped away.
 	if !cfg.Linters.MaxSeverity.AtLeast(config.SeverityCritical) {
 		cfg.Linters.MaxSeverity = config.SeverityCritical
@@ -391,6 +406,8 @@ func securityTreeReview(ctx context.Context, f *reviewFlags, cfg *config.Config,
 	runCfg := *cfg
 	sec := cfg.Models.ResolveSecurity()
 	runCfg.Models.Review = &sec
+	runCfg.Models.Routes = nil
+	runCfg.Models.Ensemble = nil
 	engine, err := newEngine(ctx, f, repo, &runCfg, tree, ref, log)
 	if err != nil {
 		return nil, nil, err

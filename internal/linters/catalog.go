@@ -93,7 +93,8 @@ func brakemanSpec() toolSpec {
 	}
 	return toolSpec{
 		name: "brakeman", auto: true, languages: "Ruby on Rails (security)",
-		exts: []string{".rb", ".erb", ".haml", ".slim"},
+		exts:        []string{".rb", ".erb", ".haml", ".slim"},
+		requireFile: "config/application.rb",
 		// Brakeman scans an application, not a file list; it is asked for
 		// the whole app and the diff's own filter keeps what landed on a
 		// changed line. --config-file and --ignore-config point at shipped
@@ -101,16 +102,25 @@ func brakemanSpec() toolSpec {
 		// from the tree is read.
 		isolation: isolatedByShipped, shipped: "brakeman.yml",
 		args: func(inv invocation) []string {
-			return []string{"--quiet", "--no-pager", "--no-color", "--no-exit-on-warn", "--no-exit-on-error",
+			return []string{"--quiet", "--no-pager", "--no-color", "--no-exit-on-warn",
 				"--format", "json", "--config-file", inv.config, "--ignore-config", inv.report("brakeman.ignore"),
 				"--only-files", strings.Join(inv.files, ","), "--path", inv.repoRoot}
 		},
 		parse: func(inv invocation, report []byte, exit int) ([]Finding, error) {
+			if exit != 0 && exit != 3 {
+				return nil, fmt.Errorf("brakeman exited %d", exit)
+			}
 			var out struct {
 				Warnings []warning `json:"warnings"`
+				Errors   []struct {
+					Message string `json:"error"`
+				} `json:"errors"`
 			}
 			if err := decodeJSON(report, &out); err != nil {
 				return nil, fmt.Errorf("parse brakeman output: %w", err)
+			}
+			if len(out.Errors) > 0 {
+				return nil, fmt.Errorf("brakeman reported %d error(s): %s", len(out.Errors), out.Errors[0].Message)
 			}
 			var findings []Finding
 			for _, w := range out.Warnings {
@@ -339,18 +349,30 @@ func gitleaksSpec() toolSpec {
 	return toolSpec{
 		name: "gitleaks", auto: true, languages: "secrets in any file",
 		// Everything text-like; the secret is what matters, not the language.
-		exts: []string{".go", ".py", ".js", ".ts", ".tsx", ".jsx", ".rb", ".php", ".java", ".kt", ".rs", ".cs", ".swift", ".scala",
-			".yml", ".yaml", ".json", ".toml", ".ini", ".cfg", ".conf", ".env", ".sh", ".bash", ".ps1", ".tf", ".tfvars", ".xml",
-			".properties", ".txt", ".md", ".sql", ".c", ".cc", ".cpp", ".h", ".hpp", ".lua", ".pl", ".ex", ".exs", ".dart", ".m", ".mm"},
-		names: []string{"Dockerfile", "Makefile", "Jenkinsfile"}, prefixes: []string{".env"},
+		exts: []string{".go", ".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".vue", ".svelte", ".html",
+			".rb", ".erb", ".haml", ".slim", ".php", ".java", ".kt", ".rs", ".cs", ".swift", ".scala",
+			".yml", ".yaml", ".json", ".toml", ".ini", ".cfg", ".conf", ".env", ".sh", ".bash", ".ps1",
+			".tf", ".tfvars", ".hcl", ".tfstate", ".bicep", ".xml", ".properties", ".txt", ".md", ".sql",
+			".c", ".cc", ".cpp", ".h", ".hpp", ".lua", ".pl", ".ex", ".exs", ".dart", ".m", ".mm",
+			".pem", ".key", ".p8", ".crt"},
+		names: []string{"Dockerfile", "Makefile", "Jenkinsfile",
+			".npmrc", ".pypirc", ".netrc", ".htpasswd", ".pgpass", "id_rsa", "id_ed25519"},
+		prefixes:  []string{".env"},
 		isolation: isolatedByShipped, shipped: "gitleaks.toml",
 		perFile: true,
 		args: func(inv invocation) []string {
+			// Remove any prior per-file report so a failing run cannot be masked by stale output.
+			_ = os.Remove(inv.report("gitleaks.json"))
 			return []string{"detect", "--no-git", "--no-banner", "--exit-code", "0", "--redact",
-				"--config", inv.config, "--report-format", "json", "--report-path", inv.report("gitleaks.json"),
+				"--config", inv.config, "--gitleaks-ignore-path", inv.report("gitleaks.ignore"),
+				"--report-format", "json", "--report-path", inv.report("gitleaks.json"),
 				"--source", inv.abs()[0]}
 		},
 		parse: func(inv invocation, report []byte, exit int) ([]Finding, error) {
+			defer func() { _ = os.Remove(inv.report("gitleaks.json")) }()
+			if exit != 0 {
+				return nil, fmt.Errorf("gitleaks exited %d", exit)
+			}
 			data, err := readJSONReport(inv, "gitleaks.json")
 			if err != nil {
 				return nil, err
@@ -975,6 +997,12 @@ func osvScannerSpec() toolSpec {
 			return []string{"scan", "source", "--format", "sarif", "--config", inv.config, "--lockfile", inv.abs()[0]}
 		},
 		parse: func(inv invocation, report []byte, exit int) ([]Finding, error) {
+			// osv-scanner exits 0 when clean and 1 when vulnerabilities are found;
+			// any other code (such as 127 on network/API failure) is an error even
+			// if stdout still carries an empty SARIF document.
+			if exit != 0 && exit != 1 {
+				return nil, fmt.Errorf("osv-scanner exited %d", exit)
+			}
 			findings, err := parseSARIF(report, config.SeverityWarning)
 			if err != nil {
 				return nil, err
