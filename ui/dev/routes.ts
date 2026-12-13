@@ -412,7 +412,7 @@ export function createMock(now = Date.now()) {
         if (key !== '' && keyProblem(key)) return bad(keyProblem(key) as string)
         if (key === '' && !b.allow_private) return bad('an API key is required unless the provider is marked private')
         const row: GatewayProvider = {
-          id: nextGW++, name, kind: String(b.kind), base_url: String(b.base_url), enabled: true, allow_private: Boolean(b.allow_private), key_set: key !== '',
+          id: nextGW++, name, kind: String(b.kind), base_url: String(b.base_url), enabled: true, allow_private: Boolean(b.allow_private), allow_all_models: Boolean(b.allow_all_models), default_price: null, ceiling_price: null, key_set: key !== '',
           key_hint: key.length >= 16 ? key.slice(-4) : '', sealed_under: gatewayOptions.current_key, needs_rotation: false, models: 0, created_by: 'Jordan', created_at: new Date(now).toISOString(), updated_at: new Date(now).toISOString(),
         }
         gw.providers.push(row)
