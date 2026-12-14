@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -16,8 +17,9 @@ import (
 type Observability struct {
 	// Enabled turns the exporter on. Nothing is sent while it is false.
 	Enabled bool `yaml:"enabled"`
-	// Exporter selects otlp (any OTLP/HTTP collector) or langfuse, which fills
-	// in Langfuse's OTLP path and Basic auth from the langfuse block.
+	// Exporter selects otlp (any OTLP/HTTP collector), langfuse, which fills
+	// in Langfuse's OTLP path and Basic auth from the langfuse block, or
+	// investigation, which adds the bearer key from the investigation block.
 	Exporter string `yaml:"exporter"`
 	// Endpoint is the collector's base URL for the otlp exporter, for example
 	// http://localhost:4318. Spans go to <endpoint>/v1/traces.
@@ -27,6 +29,9 @@ type Observability struct {
 	HeadersEnv string `yaml:"headers_env"`
 	// Langfuse locates the Langfuse project the langfuse exporter writes to.
 	Langfuse LangfuseExport `yaml:"langfuse"`
+	// Investigation locates the Investigation server the investigation
+	// exporter writes to and where its key is read from.
+	Investigation InvestigationExport `yaml:"investigation"`
 	// CaptureContent includes prompts and model outputs on generation spans,
 	// after secret redaction. Set it to false to send metadata only.
 	CaptureContent bool `yaml:"capture_content"`
@@ -48,10 +53,23 @@ type LangfuseExport struct {
 	SecretKeyEnv string `yaml:"secret_key_env"`
 }
 
+// InvestigationExport names an Investigation server. The exporter builds the
+// /v1/traces path and the bearer header itself, so the section holds no header.
+type InvestigationExport struct {
+	// URL is the Investigation server's base URL. Spans go to <url>/v1/traces.
+	URL string `yaml:"url"`
+	// KeyEnv names the environment variable holding the key. It is tried first.
+	KeyEnv string `yaml:"key_env"`
+	// KeyFile is a file holding the key, tried after KeyEnv. It must be a
+	// regular file that group and others cannot read.
+	KeyFile string `yaml:"key_file"`
+}
+
 // Exporters an operator may select.
 const (
-	ExporterOTLP     = "otlp"
-	ExporterLangfuse = "langfuse"
+	ExporterOTLP          = "otlp"
+	ExporterLangfuse      = "langfuse"
+	ExporterInvestigation = "investigation"
 )
 
 // DefaultObservability is the disabled section. Content capture defaults on so
@@ -97,10 +115,46 @@ func (o Observability) validate() error {
 		if o.Langfuse.PublicKeyEnv == "" || o.Langfuse.SecretKeyEnv == "" {
 			return errors.New("observability.langfuse needs public_key_env and secret_key_env")
 		}
+	case ExporterInvestigation:
+		return o.Investigation.validate()
 	default:
-		return fmt.Errorf("observability.exporter %q must be %s or %s", o.Exporter, ExporterOTLP, ExporterLangfuse)
+		return fmt.Errorf("observability.exporter %q must be %s, %s or %s", o.Exporter, ExporterOTLP, ExporterLangfuse, ExporterInvestigation)
 	}
 	return nil
+}
+
+var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// keyPrefix is what an Investigation key starts with. A value that starts
+// with it in key_env is a key pasted where a name belongs, and no message may
+// repeat it.
+const keyPrefix = "inv_"
+
+// Validate reports whether the section can be built.
+func (i InvestigationExport) Validate() error { return i.validate() }
+
+func (i InvestigationExport) validate() error {
+	if err := validateCollectorURL("observability.investigation.url", i.URL); err != nil {
+		return err
+	}
+	u, _ := url.Parse(i.URL)
+	if u.Scheme == "http" && !loopback(u.Hostname()) {
+		return errors.New("observability.investigation.url is plain http to a remote host, which would send the key in the clear; use https")
+	}
+	if u.RawQuery != "" || u.Fragment != "" {
+		return errors.New("observability.investigation.url must not have a query or a fragment")
+	}
+	if i.KeyEnv != "" && (!envName.MatchString(i.KeyEnv) || strings.HasPrefix(i.KeyEnv, keyPrefix)) {
+		return errors.New("observability.investigation.key_env must be the name of an environment variable, not the key")
+	}
+	return nil
+}
+
+// InvestigationAccount is the keystore entry that holds the key for an
+// Investigation server. The prefix keeps it apart from provider keys and from
+// the sign-in entries, so neither can read or replace the other.
+func InvestigationAccount(serverURL string) string {
+	return "observability:" + strings.TrimRight(serverURL, "/")
 }
 
 func validateCollectorURL(field, raw string) error {

@@ -39,13 +39,20 @@ type otlpTracer struct {
 // an operator who asked for traces and gets none should be told at startup,
 // not discover it in an empty dashboard.
 func Build(cfg config.Observability, log *slog.Logger) (Tracer, error) {
+	return BuildKeyed(cfg, "", log)
+}
+
+// BuildKeyed is Build for the investigation exporter, whose key the caller
+// resolved from env, file or keystore. The key is sent as a bearer token and
+// appears in no error. Other exporters ignore it.
+func BuildKeyed(cfg config.Observability, key string, log *slog.Logger) (Tracer, error) {
 	if !cfg.Enabled {
 		return Noop(), nil
 	}
 	if log == nil {
 		log = slog.Default()
 	}
-	opts, err := exporterOptions(cfg)
+	opts, err := exporterOptions(cfg, key)
 	if err != nil {
 		return nil, err
 	}
@@ -83,7 +90,7 @@ func newTracer(cfg config.Observability, processor sdktrace.TracerProviderOption
 	}
 }
 
-func exporterOptions(cfg config.Observability) ([]otlptracehttp.Option, error) {
+func exporterOptions(cfg config.Observability, key string) ([]otlptracehttp.Option, error) {
 	var (
 		base    string
 		headers = map[string]string{}
@@ -112,6 +119,12 @@ func exporterOptions(cfg config.Observability) ([]otlptracehttp.Option, error) {
 				headers[k] = v
 			}
 		}
+	case config.ExporterInvestigation:
+		if key == "" {
+			return nil, errors.New("observability: the investigation exporter was built without a key")
+		}
+		base = strings.TrimRight(cfg.Investigation.URL, "/")
+		headers["Authorization"] = "Bearer " + key
 	default:
 		return nil, fmt.Errorf("observability: unknown exporter %q", cfg.Exporter)
 	}

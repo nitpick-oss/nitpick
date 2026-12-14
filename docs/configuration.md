@@ -1100,8 +1100,9 @@ reports to its insights with no flags. It is written by `nitpick login` and remo
 
 ## Exporting traces
 
-`observability` sends a trace of each review run to an OpenTelemetry collector or
-to Langfuse. It is off by default and, like `review.jev`, ignored when it comes
+`observability` sends a trace of each review run to an OpenTelemetry collector,
+to Langfuse, or to an Investigation server (`exporter: investigation`, set up with
+`nitpick observability enable`). It is off by default and, like `review.jev`, ignored when it comes
 from a repository's own `.nitpick.yaml`: with `capture_content` on, the reviewed
 source goes wherever the section points. Set it in the user-level file. The keys
 and what a trace contains are in [Observability](observability.md).

@@ -28,6 +28,7 @@ from "could not run" (2). Use `-dry-run` with
 | Move to a newer release, or check whether there is one | [`upgrade`](#upgrade) |
 | Configure a provider, editor integration, or a new repository | [`auth`](#auth), [`mcp`](#mcp), or [`init`](#init) |
 | Use your team's notary and insights server from this machine, or from CI | [`login`](#login) |
+| Send traces of your reviews to an Investigation server | [`observability`](#observability) |
 | Inspect configuration or generated reference material | [`explain-config`](#explain-config) or [`config-reference`](#config-reference) |
 
 ## `learn`
@@ -589,6 +590,40 @@ repository secret: make CI tokens on the server's Tokens page, or use
 | `-oidc-audience` | authenticate the notary with the job's identity token for this audience, not a stored token |
 | `-force` | replace an existing `nitpick.yml` |
 | `-stdout` | print the workflow and write nothing |
+
+## `observability`
+
+```sh
+nitpick observability enable -url https://investigation.example.com -key-stdin
+nitpick observability status
+nitpick observability disable
+```
+
+Sends a trace of each review to an Investigation server. `enable` writes the
+`observability` block of your user-level configuration and changes nothing else
+in the file. The key is never read from an argument. With `-key-stdin` it is
+read from standard input and kept in the system keystore (or, where there is
+none, in a file only you can read). With `-key-env` or `-key-file` the key stays
+where it is and the configuration holds only the name or path.
+
+The key is looked for in this order: the variable `key_env` names, the file
+`key_file` names, then the keystore entry for the URL. If none is found, a
+review logs one warning and runs without tracing.
+
+| flag | meaning |
+| --- | --- |
+| `-url` | the Investigation server. https, or http for a loopback address |
+| `-key-stdin` | read the key from standard input and keep it in the keystore |
+| `-key-env` | name of the variable that holds the key |
+| `-key-file` | path of a file that holds the key. Only you may read it |
+| `-service-name` | the `service.name` the traces carry (default `nitpick`) |
+| `-no-content` | send metadata only, not prompts and model outputs |
+
+`status` prints whether tracing is on, the URL, the service name, the capture
+setting and which source supplies the key (`env`, `file`, `keystore` or `none`).
+It never prints the key, and it exits non-zero when tracing is on and no key is
+found. `disable` turns tracing off and deletes the stored key. See
+[Observability](../observability.md#investigation).
 
 ## `gateway`
 

@@ -1,7 +1,7 @@
 # Observability
 
-nitpick can export a trace of each review run to an OpenTelemetry collector or to
-Langfuse. A trace shows the run, the stages it went through, and every model
+nitpick can export a trace of each review run to an OpenTelemetry collector, to
+Langfuse, or to an [Investigation](#investigation) server. A trace shows the run, the stages it went through, and every model
 request each stage made, with the model, the role, the tokens, the cost the
 provider reported, and how long it took.
 
@@ -45,6 +45,48 @@ an empty dashboard.
 Langfuse accepts OTLP at `<host>/api/public/otel`, so the `langfuse` exporter is
 the `otlp` one with that path, Basic authentication from the two keys, and the
 attribute names Langfuse reads for input and output.
+
+## Investigation
+
+To send traces to an Investigation server, run three commands:
+
+```sh
+nitpick observability enable -url https://investigation.example.com -key-stdin
+nitpick observability status
+nitpick observability disable
+```
+
+`enable` reads the key from standard input, keeps it in the system keystore,
+and writes the `observability` block of your user-level config file. It does
+not touch the rest of the file. The key is never taken from an argument.
+`status` shows whether tracing is on, the URL, the service name, the capture
+setting, and which source supplies the key. It never prints the key. It exits
+non-zero when tracing is on and no key is found. `disable` turns tracing off and
+deletes the stored key.
+
+```yaml
+observability:
+  enabled: true
+  exporter: investigation
+  investigation:
+    url: https://investigation.example.com   # spans go to <url>/v1/traces
+    key_env: NITPICK_INVESTIGATION_KEY       # optional: tried first
+    key_file: ~/.config/nitpick/inv.key      # optional: tried second
+```
+
+nitpick sends the key as `Authorization: Bearer <key>` and builds the path
+itself. It looks for the key in this order: the variable named by `key_env`,
+the file named by `key_file` (a regular file that only you can read), then the
+keystore entry for the URL. Use `-key-env NAME` or `-key-file PATH` on `enable`
+to name a variable or file instead of storing the key. Add `-no-content` to send
+metadata only and `-service-name NAME` to change the `service.name`.
+
+The URL must be https. Plain http is accepted only for a loopback address. A
+repository's `.nitpick.yaml` cannot set this section.
+
+If no key is found, the review still runs. nitpick logs one warning that names
+the sources it tried and sends no traces. This differs from the `otlp` exporter,
+where a named but unset `headers_env` stops the run at startup.
 
 ## In CI
 

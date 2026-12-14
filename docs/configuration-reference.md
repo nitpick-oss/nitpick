@@ -1409,12 +1409,27 @@ Endpoint is the collector's base URL for the otlp exporter, for example http://l
 ### `observability.exporter`
 
 string, default `otlp`.
-Exporter selects otlp (any OTLP/HTTP collector) or langfuse, which fills in Langfuse's OTLP path and Basic auth from the langfuse block.
+Exporter selects otlp (any OTLP/HTTP collector), langfuse, which fills in Langfuse's OTLP path and Basic auth from the langfuse block, or investigation, which adds the bearer key from the investigation block.
 
 ### `observability.headers_env`
 
 string, default `none`.
 HeadersEnv names an environment variable holding comma-separated key=value headers for the otlp exporter.
+
+### `observability.investigation.key_env`
+
+string, default `none`.
+KeyEnv names the environment variable holding the key.
+
+### `observability.investigation.key_file`
+
+string, default `none`.
+KeyFile is a file holding the key, tried after KeyEnv.
+
+### `observability.investigation.url`
+
+string, default `none`.
+URL is the Investigation server's base URL.
 
 ### `observability.langfuse.host`
 
