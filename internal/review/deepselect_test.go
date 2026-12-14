@@ -8,10 +8,13 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	llms "github.com/nocturnium/llm-go-sdk/v6"
 
+	"github.com/nitpick-oss/nitpick/internal/config"
 	"github.com/nitpick-oss/nitpick/internal/diff"
+	"github.com/nitpick-oss/nitpick/internal/llm"
 	"github.com/nitpick-oss/nitpick/internal/prompt"
 	"github.com/nitpick-oss/nitpick/internal/vcs"
 )
@@ -352,6 +355,55 @@ func TestACritiqueWhoseGradesDoNotParseIsAskedAgain(t *testing.T) {
 	kept, _, failed := e.deepCritique(context.Background(), fs, nil)
 	if failed != nil || len(kept) != 1 || reviewer.critiqued != 2 {
 		t.Errorf("failed %+v, kept %d, critique calls %d; want a second call and its grade applied", failed, len(kept), reviewer.critiqued)
+	}
+}
+
+func TestACritiqueThatTimesOutIsAskedAgainWithoutReasoning(t *testing.T) {
+	fs := []Finding{finding("real", "error", 0.9), finding("wrong", "error", 0.9)}
+	// generateBounded retries a timed-out call once before returning the timeout
+	// to deepCritique, so two timeouts exhaust the first call and trigger the
+	// reasoning-off retry on the third attempt.
+	reviewer := &deepLLM{
+		critiqueErrs:    []error{context.DeadlineExceeded, context.DeadlineExceeded, nil},
+		critiqueReplies: []llms.Response{{}, {}, *gradeAll(t, "proven", "unsupported")},
+	}
+	e := critiqueEngine(t, reviewer)
+	kept, withheld, failed := e.deepCritique(context.Background(), apart(fs), nil)
+	if failed != nil {
+		t.Fatalf("stage failed: %+v", failed)
+	}
+	if len(reviewer.critiqueOff) != 3 || reviewer.critiqueOff[0] || reviewer.critiqueOff[1] || !reviewer.critiqueOff[2] {
+		t.Errorf("reasoning off per critique call = %v, want on, on, then off", reviewer.critiqueOff)
+	}
+	if got := keptTitles(kept); len(got) != 1 || got[0] != "real" || len(withheld) != 1 {
+		t.Errorf("kept %v, withheld %d; want the retry's grades applied", got, len(withheld))
+	}
+}
+
+type countingDeadlineLLM struct {
+	calls int
+}
+
+func (c *countingDeadlineLLM) GenerateContent(context.Context, []llms.Message, ...llms.CallOption) (*llms.Response, error) {
+	c.calls++
+	return nil, context.DeadlineExceeded
+}
+func (c *countingDeadlineLLM) Stream(context.Context, []llms.Message, ...llms.CallOption) (<-chan llms.StreamChunk, error) {
+	return nil, context.DeadlineExceeded
+}
+func (c *countingDeadlineLLM) Provider() llms.Provider { return "test" }
+func (c *countingDeadlineLLM) Model() string           { return "test" }
+
+func TestACritiqueDoesNotRetryWhenCallerContextIsExpired(t *testing.T) {
+	fs := []Finding{finding("real", "error", 0.9)}
+	inner := &countingDeadlineLLM{}
+	e := critiqueEngine(t, &deepLLM{})
+	e.Roles.Review = llm.NewClientForTest(inner, config.ModelSpec{Provider: "openrouter", Model: "m"})
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	_, _, failed := e.deepCritique(ctx, fs, nil)
+	if failed == nil || inner.calls != 1 {
+		t.Errorf("failed=%+v calls=%d, want stage failure after 1 call without retry on expired caller context", failed, inner.calls)
 	}
 }
 

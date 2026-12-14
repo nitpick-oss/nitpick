@@ -45,6 +45,7 @@ type deepLLM struct {
 	forcedReplies   []llms.Response
 	grades          *llms.Response
 	critiqueReplies []llms.Response
+	critiqueErrs    []error
 	critiqueErr     error
 	ordinary        string
 
@@ -95,6 +96,9 @@ func (d *deepLLM) GenerateContent(ctx context.Context, msgs []llms.Message, opts
 		d.critiqueRequest = msgs[len(msgs)-1].Content
 		r := applied.Reasoning
 		d.critiqueOff = append(d.critiqueOff, r != nil && r.Enabled != nil && !*r.Enabled)
+		if i := d.critiqued - 1; i < len(d.critiqueErrs) && d.critiqueErrs[i] != nil {
+			return nil, d.critiqueErrs[i]
+		}
 		if d.critiqueErr != nil {
 			return nil, d.critiqueErr
 		}

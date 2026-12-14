@@ -647,14 +647,16 @@ func callOptions(spec config.ModelSpec, omitTemperature bool) []llms.CallOption 
 	switch {
 	case spec.MaxTokens > 0:
 		opts = append(opts, llms.WithMaxTokens(spec.MaxTokens))
-	case strings.EqualFold(strings.TrimSpace(spec.Provider), "openrouter") && spec.Reasoning != config.ReasoningOff:
+	case (strings.EqualFold(strings.TrimSpace(spec.Provider), "openrouter") || strings.EqualFold(strings.TrimSpace(spec.Provider), ProviderNitpick)) && spec.Reasoning != config.ReasoningOff:
 		// A reasoning model with no cap can think for the whole call timeout.
 		// DeepSeek V4 Flash on a 330 KB prompt gave no answer in 300s at the
 		// default and at effort minimal, and took 157s and 182s at effort low
 		// (tens of thousands of reasoning tokens), because upstreams accept
-		// the effort and ignore it. max_tokens counts reasoning tokens, so a
-		// cap ends the runaway in tens of seconds, and the empty answer at the
-		// cap is already retried once with reasoning off. See issue #214.
+		// the effort and ignore it. Gateway aliases can back the same models,
+		// so they share this first-attempt cap. max_tokens counts reasoning
+		// tokens, so a cap ends the runaway in tens of seconds, and the empty
+		// answer at the cap is already retried once with reasoning off. See
+		// issue #214.
 		opts = append(opts, llms.WithMaxTokens(firstAttemptMaxTokens))
 	case strings.EqualFold(strings.TrimSpace(spec.Provider), "anthropic"):
 		// Anthropic's API requires max_tokens, and the SDK fills an unset

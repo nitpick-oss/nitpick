@@ -3,8 +3,8 @@ package review
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"github.com/nitpick-oss/nitpick/internal/llm"
 	"regexp"
 	"slices"
 	"sort"
@@ -15,6 +15,7 @@ import (
 	"github.com/nitpick-oss/nitpick/internal/bundle"
 	"github.com/nitpick-oss/nitpick/internal/config"
 	"github.com/nitpick-oss/nitpick/internal/diff"
+	"github.com/nitpick-oss/nitpick/internal/llm"
 	"github.com/nitpick-oss/nitpick/internal/prompt"
 )
 
@@ -269,14 +270,17 @@ func (e *Engine) deepCritique(ctx context.Context, findings []Finding, plan *bun
 		grades, ok = parseGrades(resp)
 		grades = normalizeGradeNumbers(grades, len(findings))
 	}
-	if err == nil && (!ok || !hasUsableGrades(grades, len(findings))) {
-		// A critique that gave no usable grades is asked once more without
-		// reasoning. It can be cut at the output cap, empty or part way through
-		// its grades, or it can spend its whole output thinking and end without
-		// calling the tool it was told to call, as one did on discourse-4 with
-		// 4,167 reasoning tokens and no call. None of those graded anything.
-		e.log().Warn("the critique gave no usable grades; asking again without reasoning",
-			"finish", resp.FinishReason, "tool_calls", len(resp.ToolCalls), "reasoning_tokens", resp.Usage.ReasoningTokens)
+	timedOut := errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil && e.Config.Review.Deep.Reasoning != config.ReasoningOff
+	if timedOut || (err == nil && (!ok || !hasUsableGrades(grades, len(findings)))) {
+		// A critique that timed out or gave no usable grades is asked once more
+		// without reasoning: a reasoning model can spend the call timeout or
+		// the whole output cap thinking without calling submit_grades.
+		if timedOut {
+			e.log().Warn("the critique timed out; asking again without reasoning", "timeout", deepCallTimeout)
+		} else {
+			e.log().Warn("the critique gave no usable grades; asking again without reasoning",
+				"finish", resp.FinishReason, "tool_calls", len(resp.ToolCalls), "reasoning_tokens", resp.Usage.ReasoningTokens)
+		}
 		opts = append(client.CallOptionsWith(&zero, config.ReasoningOff), tool, choice)
 		resp, err = e.generateDeep(ctx, client, msgs, opts, deepCallTimeout)
 		if err == nil {

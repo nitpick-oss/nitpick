@@ -84,6 +84,39 @@ func TestOpenRouterReasoningCallsCarryAFirstAttemptCeiling(t *testing.T) {
 	}
 }
 
+func TestGatewayReasoningCallsCarryAFirstAttemptCeiling(t *testing.T) {
+	has := func(spec config.ModelSpec) (int, bool) {
+		var co llms.CallOptions
+		for _, o := range (&Client{Spec: spec}).CallOptions() {
+			o(&co)
+		}
+		if co.MaxTokens == nil {
+			return 0, false
+		}
+		return *co.MaxTokens, true
+	}
+	base := config.ModelSpec{Provider: ProviderNitpick, Model: "deepseek/deepseek-flash-latest"}
+
+	if n, ok := has(base); !ok || n != firstAttemptMaxTokens {
+		t.Errorf("gateway reasoning unset sent %d/%v, want the first-attempt ceiling %d", n, ok, firstAttemptMaxTokens)
+	}
+	low := base
+	low.Reasoning = config.ReasoningLow
+	if n, ok := has(low); !ok || n != firstAttemptMaxTokens {
+		t.Errorf("gateway reasoning low sent %d/%v, want the ceiling %d", n, ok, firstAttemptMaxTokens)
+	}
+	off := base
+	off.Reasoning = config.ReasoningOff
+	if n, ok := has(off); ok {
+		t.Errorf("gateway reasoning off sent max_tokens %d; nothing needs a ceiling", n)
+	}
+	chosen := base
+	chosen.MaxTokens = 4096
+	if n, _ := has(chosen); n != 4096 {
+		t.Errorf("gateway configured max_tokens = %d, want 4096", n)
+	}
+}
+
 // creditLLM answers 402 until a call carries a max_tokens cap, the way
 // OpenRouter refuses to reserve a model's full output cap against a key that
 // cannot afford it.
