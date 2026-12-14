@@ -1,5 +1,13 @@
 # Changelog
 
+## [3.12.1](https://github.com/nitpick-oss/nitpick/compare/v3.12.0...v3.12.1) (2026-12-14)
+
+
+### Fixes
+
+* **insights:** local repo registration and keyring-first auth fallback ([#532](https://github.com/nitpick-oss/nitpick/issues/532)) ([7068522](https://github.com/nitpick-oss/nitpick/commit/70685222ead481dcd0cef62c85cd5b3ed794992d))
+* **review:** recover from truncated output and split oversized single-hunk files ([#534](https://github.com/nitpick-oss/nitpick/issues/534)) ([942d922](https://github.com/nitpick-oss/nitpick/commit/942d9221af0f1bd0880bfe29394ebef54b5465ad))
+
 ## [3.12.0](https://github.com/nitpick-oss/nitpick/compare/v3.11.0...v3.12.0) (2026-12-14)
 
 
