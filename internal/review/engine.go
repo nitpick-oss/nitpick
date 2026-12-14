@@ -894,28 +894,11 @@ func (e *Engine) Review(ctx context.Context, ref vcs.Ref) (*Report, error) {
 	ctx, span := e.tracer().Start(ctx, "review", telemetry.KindRun, runAttrs(ref)...)
 	report, err := e.runReview(ctx, ref)
 	if report != nil {
-		span.Set(append([]telemetry.Attr{telemetry.Int("nitpick.findings", len(report.Findings)),
-			telemetry.Int("nitpick.stages_failed", len(report.Stages))}, scoreAttrs(report)...)...)
+		span.Set(telemetry.Int("nitpick.findings", len(report.Findings)),
+			telemetry.Int("nitpick.stages_failed", len(report.Stages)))
 	}
 	span.End(err)
 	return report, err
-}
-
-// scoreAttrs are the run's verdicts as span attributes in the investigation.score.* convention: an
-// Investigation server with a feedback-scoped key turns each into a score on the run span. They are
-// facts the engine owns (counts), not a pass or fail: that needs the caller's fail-on threshold.
-func scoreAttrs(r *Report) []telemetry.Attr {
-	errs := 0
-	for _, f := range r.Findings {
-		if f.Sev() == config.SeverityError {
-			errs++
-		}
-	}
-	return []telemetry.Attr{
-		telemetry.Int("investigation.score.findings", len(r.Findings)),
-		telemetry.Int("investigation.score.errors", errs),
-		telemetry.Int("investigation.score.stages_failed", len(r.Stages)),
-	}
 }
 
 // runReview is Review's body. It is separate so the run span closes on every
