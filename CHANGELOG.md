@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.11.0](https://github.com/nitpick-oss/nitpick/compare/v3.10.3...v3.11.0) (2026-12-14)
+
+
+### Features
+
+* **gateway:** price pass-through models from the provider listing ([#526](https://github.com/nitpick-oss/nitpick/issues/526)) ([027d7ef](https://github.com/nitpick-oss/nitpick/commit/027d7ef20aaeeb0da9714a6ed5aff2e8961c874e))
+
 ## [3.10.3](https://github.com/nitpick-oss/nitpick/compare/v3.10.2...v3.10.3) (2026-12-13)
 
 
