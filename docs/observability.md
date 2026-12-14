@@ -100,6 +100,20 @@ Spans follow the OpenTelemetry GenAI attribute names where one exists
 `langfuse.observation.cost_details` for reported USD cost, plus `nitpick.*` for
 what nitpick adds (`nitpick.role`, `nitpick.stage`, `nitpick.cost_usd`).
 
+## Scores
+
+The `review` run span also carries three numbers in the `investigation.score.*`
+convention: `investigation.score.findings` (findings kept), `investigation.score.errors`
+(those at `error` severity) and `investigation.score.stages_failed` (stages that did not
+complete). An [Investigation](https://github.com/nitpick-oss/investigation) server turns
+each into a score on the run, so the review's outcome can be charted and alerted on
+without reading the trace. The server does this only for a key with the `feedback`
+scope; with a key that has only `ingest` it stores the trace and answers with a warning
+that the scores were left out. Other collectors keep the attributes as ordinary span
+attributes. A count of zero is exported as zero: a clean review is a result, not an
+absence. There is no pass or fail score, because that depends on the `fail-on` threshold
+of the command that ran the review.
+
 ## What leaves your machine
 
 With `capture_content: true`, which is the default once the exporter is on, each
