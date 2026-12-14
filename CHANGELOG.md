@@ -1,5 +1,13 @@
 # Changelog
 
+## [3.12.0](https://github.com/nitpick-oss/nitpick/compare/v3.11.0...v3.12.0) (2026-12-14)
+
+
+### Features
+
+* **gateway:** price unlisted models from the SDK's best-effort cards ([#529](https://github.com/nitpick-oss/nitpick/issues/529)) ([57172f0](https://github.com/nitpick-oss/nitpick/commit/57172f04838ba317750ac3193c0a0b435310d913))
+* **gateway:** provider fallback prices UI and review timeout fixes ([#530](https://github.com/nitpick-oss/nitpick/issues/530)) ([7aad1e5](https://github.com/nitpick-oss/nitpick/commit/7aad1e5a9c607a54a72b023291546ab5de613a9d))
+
 ## [3.11.0](https://github.com/nitpick-oss/nitpick/compare/v3.10.3...v3.11.0) (2026-12-14)
 
 
