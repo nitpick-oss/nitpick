@@ -38,11 +38,11 @@ func TestAPassThroughNameIsRoutedByItsProviderPrefixAndPricedByTheFirstRuleThatH
 	}{
 		{name: "the catalog wins over both fallbacks", kind: KindOpenAI, model: "gpt-4o", def: defaultCard, ceiling: ceilingCard,
 			wantSource: SourceCatalog, wantCard: &Card{Input: 2.50, Output: 10, CacheRead: 1.25}},
-		{name: "the default price wins over the ceiling", kind: KindOpenRouter, model: "qwen/qwen3.8-27b", def: defaultCard, ceiling: ceilingCard,
+		{name: "the default price wins over the ceiling", kind: KindOpenRouter, model: "acme/unpriced-model-1", def: defaultCard, ceiling: ceilingCard,
 			wantSource: SourceProviderDefault, wantCard: defaultCard},
-		{name: "the ceiling prices what nothing else does", kind: KindOpenRouter, model: "qwen/qwen3.8-27b", ceiling: ceilingCard,
+		{name: "the ceiling prices what nothing else does", kind: KindOpenRouter, model: "acme/unpriced-model-1", ceiling: ceilingCard,
 			wantSource: SourceCeiling, wantCard: ceilingCard},
-		{name: "no price at all refuses the call", kind: KindOpenRouter, model: "qwen/qwen3.8-27b", wantErr: ErrUnpriced},
+		{name: "no price at all refuses the call", kind: KindOpenRouter, model: "acme/unpriced-model-1", wantErr: ErrUnpriced},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -244,7 +244,7 @@ func TestAPassThroughCallIsForwardedUnderTheUpstreamNameAndLedgeredWithTheRuleTh
 func TestAPassThroughCallWithNoPriceIsRefusedAs403AndNeverReachesTheProvider(t *testing.T) {
 	eachGateway(t, answers(10, 10, ""), cheap, func(t *databasetest.Sub, g *gwSite) {
 		openProvider(t, g.rig, "gw", KindOpenRouter, nil, nil)
-		code, body, _ := g.post("/v1/gateway/chat/completions", g.secret, chatBody("x", map[string]any{"model": "gw/qwen/qwen3.8-27b"}))
+		code, body, _ := g.post("/v1/gateway/chat/completions", g.secret, chatBody("x", map[string]any{"model": "gw/acme/unpriced-model-1"}))
 		if code != 403 || !strings.Contains(body, `"model_unpriced"`) {
 			t.Errorf("an unpriced pass-through call = %d %s", code, body)
 		}

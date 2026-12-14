@@ -440,11 +440,11 @@ func TestAModelGetsTheCatalogsPriceAnAdminsPriceOrNoneAndOnlyAPricedOneIsCallabl
 			t.Errorf("a catalog model = %+v", cat)
 		}
 
-		none, err := r.store.CreateModel(bg, NewModel{ProviderID: router.ID, UpstreamModel: "Z-AI/GLM-5.3-Flash", Enabled: true}, "x")
+		none, err := r.store.CreateModel(bg, NewModel{ProviderID: router.ID, UpstreamModel: "Acme/Unpriced-Model-1", Enabled: true}, "x")
 		if err != nil {
 			t.Fatal(err)
 		}
-		if none.Alias != "openrouter:z-ai/glm-5.3-flash" || none.UpstreamModel != "Z-AI/GLM-5.3-Flash" {
+		if none.Alias != "openrouter:acme/unpriced-model-1" || none.UpstreamModel != "Acme/Unpriced-Model-1" {
 			t.Errorf("the alias is lower-case and the upstream name keeps its case: %+v", none)
 		}
 		if none.Effective.Source != SourceNone || none.Effective.Card != nil || none.Callable {

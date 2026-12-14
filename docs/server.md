@@ -688,15 +688,20 @@ A pass-through call is priced by the first of these that exists, and the ledger 
    listing is logged once per provider;
 3. the provider's `default_price` (`provider_default`);
 4. the provider's `ceiling_price`, a deliberately high fixed rate so that a cap over-counts and holds
-   (`ceiling`).
+   (`ceiling`);
+5. the SDK's best-effort price (`sdk_estimate`), used only when you set neither a default nor a ceiling. It
+   matches more loosely than the catalog: case, a vendor prefix, a date or `-latest` suffix, or the same model
+   sold by another provider, at the highest of their rates. It does not apply a long-context tier, so a request
+   above a tier threshold can be under-counted. Set a `default_price` or `ceiling_price` to hold a cap to a
+   rate you choose.
 
-With none of the four the call is refused as unpriced, so a cap is never skipped. Set the prices with
+With none of the five the call is refused as unpriced, so a cap is never skipped. Set the prices with
 `default_price` and `ceiling_price` on `POST` and `PUT /v1/gateway/admin/providers`, in the shape of a model's
 price, and remove one with `clear_default_price` or `clear_ceiling_price`. `GET /v1/gateway/models` does
 not list pass-through names, which are not known; it lists the providers that take them under
 `allow_all_models`, each with the prefix to write.
 
-OpenRouter models have no catalog entry and are priced from the provider's listing; `ollama` and
+OpenRouter models are priced from the provider's listing, or from the SDK's OpenRouter cards when the listing has none; `ollama` and
 `custom` models have neither and need a price. An explicit price of zero is a price: a model on your own hardware does cost nothing a token.
 
 #### Choosing a model

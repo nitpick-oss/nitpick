@@ -35,6 +35,9 @@ const (
 	SourceCeiling         = "ceiling"
 	// SourceProviderListing is the price the provider states for the model in its own list of models.
 	SourceProviderListing = "provider_listing"
+	// SourceSDKEstimate is the SDK's best-effort price for a model it has no exact card for. It is
+	// the last resort, used only when the administrator set neither a default nor a ceiling.
+	SourceSDKEstimate = "sdk_estimate"
 )
 
 // Effective is the price a request is held to, and where it came from.
@@ -61,7 +64,7 @@ func Catalog(kind Kind, upstream string) (Card, bool) {
 }
 
 // ResolvePrice picks the price for a model: the administrator's card when they set one, else
-// the SDK's catalog, else none. A model with no price is not callable, because a dollar cap
+// the SDK's catalog, else the SDK's best-effort estimate, else none. A model with no price is not callable, because a dollar cap
 // has nothing to count it with. The administrator's card wins over the catalog so that a
 // negotiated rate, or a catalog entry that has moved, can be corrected without a release.
 func ResolvePrice(kind Kind, upstream string, admin *Card) Effective {
@@ -72,14 +75,19 @@ func ResolvePrice(kind Kind, upstream string, admin *Card) Effective {
 	if c, ok := Catalog(kind, upstream); ok {
 		return Effective{Source: SourceCatalog, Card: &c}
 	}
+	if c, ok := EstimateFromSDK(kind, upstream); ok {
+		return Effective{Source: SourceSDKEstimate, Card: &c}
+	}
 	return Effective{Source: SourceNone}
 }
 
 // ResolvePassThroughPrice prices a model nobody defined, so the administrator has not seen it. The
 // first rule that has a price wins: the catalog for that kind and model, the price the provider lists
 // for that model, the provider's default price, then its ceiling, a deliberately high fixed rate that
-// over-counts so that a cap holds. With none of them there is no price, and the caller refuses the
-// call and does not skip the cap. listed is nil when the provider states no usable price for the model.
+// over-counts so that a cap holds. Last, when the administrator set neither, the SDK's best-effort
+// price (a normalized name, or the same model under another provider at the highest rate). With none
+// of them there is no price, and the caller refuses the call and does not skip the cap. listed is nil
+// when the provider states no usable price for the model.
 func ResolvePassThroughPrice(kind Kind, upstream string, listed, def, ceiling *Card) Effective {
 	if c, ok := Catalog(kind, upstream); ok {
 		return Effective{Source: SourceCatalog, Card: &c}
@@ -93,7 +101,23 @@ func ResolvePassThroughPrice(kind Kind, upstream string, listed, def, ceiling *C
 			return Effective{Source: rule.source, Card: &c}
 		}
 	}
+	if c, ok := EstimateFromSDK(kind, upstream); ok {
+		return Effective{Source: SourceSDKEstimate, Card: &c}
+	}
 	return Effective{Source: SourceNone}
+}
+
+// EstimateFromSDK is the SDK's best-effort price for a model, and false when it has no credible one.
+// It matches more loosely than Catalog: case, a vendor prefix, a date or "-latest" suffix, and the same
+// model sold by another provider (the highest of their rates, so an estimate over-counts). It does not
+// apply a long-context tier, so a request above a tier threshold can be under-counted. It is an
+// estimate and never a price the administrator chose, which is why it ranks below every other rule.
+func EstimateFromSDK(kind Kind, upstream string) (Card, bool) {
+	p, _, ok := llms.LookupPricing(llms.Provider(kind), upstream)
+	if !ok || !(p.Input > 0 && p.Output > 0) {
+		return Card{}, false
+	}
+	return cardOf(p), true
 }
 
 // CatalogCovers reports whether the SDK prices any model of this kind, so the hub can say

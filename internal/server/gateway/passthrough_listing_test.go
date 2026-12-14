@@ -20,7 +20,7 @@ import (
 
 // listedModel is the model the stand-in provider prices, and the price it states, which is
 // $0.40 in and $1.60 out per million tokens, written as OpenRouter writes it: dollars per token, as strings.
-const listedModel = "qwen/qwen3.8-27b"
+const listedModel = "acme/listed-model-1"
 
 var listedCard = Card{Input: 0.4, Output: 1.6}
 

@@ -236,7 +236,7 @@ func TestAnAdministratorManagesAProviderAndItsModelsAndNoAnswerCarriesTheKey(t *
 			t.Fatalf("options = %d %s", code, body)
 		}
 		for _, k := range opts.Kinds {
-			if k.Kind == "openai" && (!k.Catalog || k.SuggestedBaseURL == "") || k.Kind == "openrouter" && k.Catalog {
+			if k.Kind == "openai" && (!k.Catalog || k.SuggestedBaseURL == "") || k.Kind == "ollama" && k.Catalog {
 				t.Errorf("kind %s: %+v", k.Kind, k)
 			}
 		}

@@ -42,7 +42,7 @@ func TestAnAdministratorsCardBeatsTheCatalogAndTheCatalogBeatsNothing(t *testing
 	if got := ResolvePrice(KindOpenAI, "gpt-4o", nil); got.Source != SourceCatalog || got.Card == nil || got.Card.Input != 2.50 {
 		t.Errorf("with no admin card: %+v, want the catalog's", got)
 	}
-	got = ResolvePrice(KindOpenRouter, "z-ai/glm-5.3-flash", nil)
+	got = ResolvePrice(KindOpenRouter, "acme/unpriced-model-1", nil)
 	if got.Source != SourceNone || got.Card != nil {
 		t.Errorf("a model nobody priced: %+v, want none", got)
 	}
@@ -106,17 +106,58 @@ func TestAPriceOnTheWireNeedsBothRatesOrNone(t *testing.T) {
 }
 
 func TestTheCatalogSaysWhichKindsItCoversAndWhichSDKItCameFrom(t *testing.T) {
-	for _, k := range []Kind{KindOpenAI, KindDeepSeek, KindGroq, KindMistral} {
+	for _, k := range []Kind{KindOpenAI, KindDeepSeek, KindGroq, KindMistral, KindOpenRouter} {
 		if !CatalogCovers(k) {
 			t.Errorf("the catalog was said not to cover %s", k)
 		}
 	}
-	for _, k := range []Kind{KindOpenRouter, KindOllama, KindCustom} {
+	for _, k := range []Kind{KindOllama, KindCustom} {
 		if CatalogCovers(k) {
 			t.Errorf("the catalog was said to cover %s, so its models would be callable unpriced", k)
 		}
 	}
 	if v := CatalogVersion(); !strings.HasPrefix(v, "v") {
 		t.Errorf("CatalogVersion = %q, want an SDK release such as v6.16.1: it is all the hub can say about how old a price is", v)
+	}
+}
+
+func TestAModelTheCatalogLacksGetsTheSDKEstimateUnlessTheAdministratorSetAPrice(t *testing.T) {
+	const dated = "openai/gpt-4o-mini-2024-07-18" // not an exact key; the SDK normalizes it
+	if _, ok := Catalog(KindOpenRouter, dated); ok {
+		t.Fatalf("%q is an exact catalog key now; pick another name for this test", dated)
+	}
+	def := &Card{Input: 7, Output: 8}
+	ceil := &Card{Input: 70, Output: 80}
+
+	got := ResolvePassThroughPrice(KindOpenRouter, dated, nil, nil, nil)
+	if got.Source != SourceSDKEstimate || got.Card == nil || got.Card.Input <= 0 || got.Card.Output <= 0 {
+		t.Fatalf("with nothing set: %+v, want a positive sdk_estimate", got)
+	}
+	if got := ResolvePassThroughPrice(KindOpenRouter, dated, nil, def, ceil); got.Source != SourceProviderDefault {
+		t.Errorf("a default price must win over the estimate: %+v", got)
+	}
+	if got := ResolvePassThroughPrice(KindOpenRouter, dated, nil, nil, ceil); got.Source != SourceCeiling {
+		t.Errorf("a ceiling must win over the estimate, so a cap holds: %+v", got)
+	}
+	listed := &Card{Input: 1, Output: 2}
+	if got := ResolvePassThroughPrice(KindOpenRouter, dated, listed, nil, nil); got.Source != SourceProviderListing {
+		t.Errorf("the provider's own listing must win over the estimate: %+v", got)
+	}
+	if got := ResolvePassThroughPrice(KindOpenRouter, "acme/unpriced-model-1", nil, nil, nil); got.Source != SourceNone || got.Card != nil {
+		t.Errorf("a model with no credible match must stay unpriced: %+v", got)
+	}
+	if got := ResolvePrice(KindOpenRouter, dated, nil); got.Source != SourceSDKEstimate {
+		t.Errorf("an alias with no card gets the estimate: %+v", got)
+	}
+	if got := ResolvePrice(KindOllama, "llama3", nil); got.Source != SourceNone {
+		t.Errorf("a local model has no estimate: %+v", got)
+	}
+}
+
+func TestAFreeSDKEntryIsNotAnEstimateSoACapIsNeverHeldToZero(t *testing.T) {
+	// The SDK lists zai:glm-4.7-Flash as {} (free). Through the loose lookup that is a zero card,
+	// and a zero card would let every call through a dollar cap, so it is not a price here.
+	if c, ok := EstimateFromSDK(KindOpenRouter, "z-ai/glm-4.7-flash"); ok {
+		t.Fatalf("a free SDK entry gave the estimate %+v, want none", c)
 	}
 }
