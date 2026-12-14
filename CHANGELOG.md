@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.12.2](https://github.com/nitpick-oss/nitpick/compare/v3.12.1...v3.12.2) (2026-12-14)
+
+
+### Fixes
+
+* **ci:** semver tag filter for release workflows and security dep updates ([#536](https://github.com/nitpick-oss/nitpick/issues/536)) ([9b4faca](https://github.com/nitpick-oss/nitpick/commit/9b4facaa0555ae15028b3e8e691b73f5048f97a4))
+
 ## [3.12.1](https://github.com/nitpick-oss/nitpick/compare/v3.12.0...v3.12.1) (2026-12-14)
 
 
