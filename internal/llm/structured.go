@@ -621,9 +621,35 @@ func extractJSON[T any](ctx context.Context, c *Client, msgs []llms.Message, opt
 		return zero, fmt.Errorf("%s: structured output is not valid JSON: the model hit the output cap with no content: %w", c, parseErr)
 	}
 
-	// Repair: show the model its own output and the parse error.
+	// A non-empty answer cut at the output cap is truncated JSON or a repetition
+	// loop, not a syntax typo. Echoing that output into a repair prompt poisons
+	// the context and repeats the cap hit; re-ask cleanly without reasoning and
+	// at a small non-zero temperature so greedy loops break out.
+	if resp.FinishReason == llms.FinishReasonLength {
+		c.logger().Warn("model hit the output cap with truncated content; re-asking cleanly without reasoning",
+			"model", c.String(),
+			"content_bytes", len(resp.Content),
+			"completion_tokens", resp.Usage.CompletionTokens,
+			"reasoning_tokens", resp.Usage.ReasoningTokens)
+		retryCall := c.truncatedCleanRetryOptions(call, resp)
+		retry, err := generateContent(ctx, c, prompted, retryCall)
+		if err != nil {
+			return zero, fmt.Errorf("%s: truncated retry failed: %w (original parse error: %w)", c, err, parseErr)
+		}
+		if retry == nil {
+			return zero, fmt.Errorf("%s: truncated retry returned an empty response (original parse error: %w)", c, parseErr)
+		}
+		value, err = decodeLenient[T](retry.Content)
+		if err != nil {
+			return zero, fmt.Errorf("%s: response was not valid JSON after one repair attempt: %w", c, err)
+		}
+		return value, nil
+	}
+
+	// Repair: show the model its own output (bounded so a runaway response
+	// cannot blow out the repair context) and the parse error.
 	prompted = append(prompted,
-		llms.Message{Role: llms.RoleAssistant, Content: resp.Content},
+		llms.Message{Role: llms.RoleAssistant, Content: clipRepairEcho(resp.Content)},
 		llms.Message{Role: llms.RoleUser, Content: fmt.Sprintf(
 			"That response could not be parsed: %v\n\n"+
 				"Reply again with the corrected JSON object only. No prose, no markdown fences.",
@@ -643,6 +669,54 @@ func extractJSON[T any](ctx context.Context, c *Client, msgs []llms.Message, opt
 		return zero, fmt.Errorf("%s: response was not valid JSON after one repair attempt: %w", c, err)
 	}
 	return value, nil
+}
+
+// maxRepairEchoChars bounds how much of a failed assistant reply is echoed
+// back into a JSON repair turn so a runaway response cannot exhaust the
+// repair prompt's context window.
+const maxRepairEchoChars = 16384
+
+func clipRepairEcho(s string) string {
+	if len(s) <= maxRepairEchoChars {
+		return s
+	}
+	const marker = "\n... [truncated] ...\n"
+	keep := (maxRepairEchoChars - len(marker)) / 2
+	head := s[:keep]
+	for len(head) > 0 && (head[len(head)-1]&0xc0) == 0x80 {
+		head = head[:len(head)-1]
+	}
+	if len(head) > 0 && (head[len(head)-1]&0x80) != 0 {
+		head = head[:len(head)-1]
+	}
+	tailStart := len(s) - keep
+	for tailStart < len(s) && (s[tailStart]&0xc0) == 0x80 {
+		tailStart++
+	}
+	return head + marker + s[tailStart:]
+}
+
+func (c *Client) truncatedCleanRetryOptions(call []llms.CallOption, resp *llms.Response) []llms.CallOption {
+	var next []llms.CallOption
+	switch {
+	case c.reasoningMandatory.Load():
+		next = c.mandatoryRetryOptions(call)
+	case askedReasoningOff(call):
+		if resp != nil && resp.Usage.ReasoningTokens > 0 {
+			next = c.mandatoryRetryOptions(call)
+		} else {
+			next = c.raisedCapOptions(call)
+		}
+	default:
+		next = emptyAnswerRetryOptions(call)
+		if strings.EqualFold(strings.TrimSpace(c.Spec.Provider), "openrouter") {
+			next = append(next, llms.WithExtraBodyParam("reasoning", map[string]any{"enabled": false}))
+		}
+	}
+	if !hasTemperatureAbove(next, 0) && !c.OmitsTemperature() {
+		next = append(next, llms.WithTemperature(runawayRetryTemperature))
+	}
+	return next
 }
 
 // suppliedSchema returns the JSON Schema a caller attached to the options, or
@@ -682,66 +756,111 @@ func withSchemaInstruction(msgs []llms.Message, schema json.RawMessage) []llms.M
 func decodeLenient[T any](content string) (T, error) {
 	var zero T
 
-	trimmed := stripReasoning(strings.TrimSpace(content))
-	if trimmed == "" {
+	raw := strings.TrimSpace(content)
+	if raw == "" {
 		return zero, errors.New("model returned empty content")
 	}
 
-	// Strict first: well-behaved output costs nothing extra.
-	trimmed = unwrapSingleElement[T](trimmed)
-
-	var value T
-	if err := json.Unmarshal([]byte(trimmed), &value); err == nil {
-		if err := requirePopulated(trimmed, value); err != nil {
-			return zero, err
-		}
-		return value, nil
-	}
-	// A model writing a rationale with a real tab or newline inside the
-	// string, rather than the escape, produces JSON that no parser accepts
-	// and every reader understands. Escape those and try once more before
-	// hunting for candidates: gemma-4-31b did this on most replies when no
-	// response_format was constraining it.
-	if escaped := escapeControlChars(trimmed); escaped != trimmed {
-		if err := json.Unmarshal([]byte(escaped), &value); err == nil {
-			if err := requirePopulated(escaped, value); err != nil {
-				return zero, err
-			}
+	// Try strict JSON decoding (raw, fenced, and after stripping only leading
+	// reasoning blocks) before running stripReasoning across the whole text.
+	// Findings that quote code mentioning <think> or </think> otherwise have
+	// their own valid JSON sliced in half by stripReasoning.
+	for _, candidate := range []string{raw, stripCodeFence(raw), stripLeadingReasoning(raw)} {
+		if value, ok := decodeDirect[T](candidate); ok {
 			return value, nil
 		}
-		trimmed = escaped
+	}
+
+	trimmed := stripReasoning(raw)
+	if trimmed == "" {
+		return zero, errors.New("model returned empty content")
+	}
+	if value, ok := decodeDirect[T](trimmed); ok {
+		return value, nil
 	}
 
 	// Otherwise consider every candidate object in the text, preferring the
 	// last one that carries the fields we asked for. Taking the first
 	// balanced object is what let prose like "uses a map[string]struct{}" or a
-	// leading "Analysis: {}" swallow the real answer.
-	candidates := extractJSONCandidates(trimmed)
-	if len(candidates) == 0 {
+	// leading "Analysis: {}" swallow the real answer. Try leading-stripped
+	// text first so a reasoning tag quoted inside a JSON string survives.
+	for _, text := range []string{stripLeadingReasoning(raw), trimmed} {
+		candidates := extractJSONCandidates(text)
+		if len(candidates) == 0 {
+			continue
+		}
+		var lastErr error
+		for i := len(candidates) - 1; i >= 0; i-- {
+			cand := unwrapSingleElement[T](candidates[i])
+
+			var candidateValue T
+			if err := json.Unmarshal([]byte(cand), &candidateValue); err != nil {
+				lastErr = err
+				continue
+			}
+			if err := requirePopulated(cand, candidateValue); err != nil {
+				lastErr = err
+				continue
+			}
+			return candidateValue, nil
+		}
+		if text == trimmed && lastErr != nil {
+			return zero, fmt.Errorf("no JSON object in the response matched the expected shape: %w (%s)",
+				lastErr, snippet(trimmed))
+		}
+	}
+
+	if len(extractJSONCandidates(trimmed)) == 0 {
 		return zero, fmt.Errorf("no JSON object found in response (%s)", snippet(trimmed))
 	}
-
-	var lastErr error
-	for i := len(candidates) - 1; i >= 0; i-- {
-		text := unwrapSingleElement[T](candidates[i])
-
-		var candidateValue T
-		if err := json.Unmarshal([]byte(text), &candidateValue); err != nil {
-			lastErr = err
-			continue
-		}
-		if err := requirePopulated(text, candidateValue); err != nil {
-			lastErr = err
-			continue
-		}
-		return candidateValue, nil
-	}
-
-	if lastErr != nil {
-		return zero, fmt.Errorf("no JSON object in the response matched the expected shape: %w (%s)",
-			lastErr, snippet(trimmed))
-	}
 	return zero, fmt.Errorf("no JSON object in the response matched the expected shape (%s)", snippet(trimmed))
+}
+
+func decodeDirect[T any](s string) (T, bool) {
+	var zero T
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return zero, false
+	}
+	s = unwrapSingleElement[T](s)
+	var value T
+	if err := json.Unmarshal([]byte(s), &value); err == nil {
+		if err := requirePopulated(s, value); err == nil {
+			return value, true
+		}
+	}
+	if escaped := escapeControlChars(s); escaped != s {
+		if err := json.Unmarshal([]byte(escaped), &value); err == nil {
+			if err := requirePopulated(escaped, value); err == nil {
+				return value, true
+			}
+		}
+	}
+	return zero, false
+}
+
+// stripLeadingReasoning removes reasoning blocks only at the start of s so
+// tags quoted inside a trailing JSON string literal are left intact.
+func stripLeadingReasoning(s string) string {
+	s = strings.TrimSpace(s)
+	for {
+		stripped := false
+		for _, pair := range reasoningTagPairs {
+			if !strings.HasPrefix(s, pair[0]) {
+				continue
+			}
+			end := strings.Index(s[len(pair[0]):], pair[1])
+			if end < 0 {
+				return ""
+			}
+			s = strings.TrimSpace(s[len(pair[0])+end+len(pair[1]):])
+			stripped = true
+			break
+		}
+		if !stripped {
+			return s
+		}
+	}
 }
 
 // requirePopulated rejects a document that decoded successfully but carries
@@ -815,16 +934,18 @@ func knownFields(value any) map[string]bool {
 	return out
 }
 
+var reasoningTagPairs = [][2]string{
+	{"<think>", "</think>"},
+	{"<thinking>", "</thinking>"},
+	{"<reasoning>", "</reasoning>"},
+	{"<|channel|>analysis", "<|channel|>final"},
+}
+
 // stripReasoning removes the thinking preamble reasoning models emit before
 // their answer. Without this, an unbalanced brace inside the reasoning text
 // defeats extraction entirely and the batch fails outright.
 func stripReasoning(s string) string {
-	for _, pair := range [][2]string{
-		{"<think>", "</think>"},
-		{"<thinking>", "</thinking>"},
-		{"<reasoning>", "</reasoning>"},
-		{"<|channel|>analysis", "<|channel|>final"},
-	} {
+	for _, pair := range reasoningTagPairs {
 		for {
 			start := strings.Index(s, pair[0])
 			if start < 0 {

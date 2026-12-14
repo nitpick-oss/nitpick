@@ -2,6 +2,7 @@ package review
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -292,3 +293,111 @@ const oneHunkDiff = `diff --git a/one.go b/one.go
 +var A = 1
  var X = 0
 `
+
+func TestALargeSingleHunkFileSplitsIntoValidLinePreservingHalves(t *testing.T) {
+	const totalLines = 120
+	lines := make([]diff.Line, totalLines)
+	for i := range totalLines {
+		content := fmt.Sprintf("x_%d = %d", i+1, i+1)
+		if i+1 == 60 {
+			content = ""
+		}
+		lines[i] = diff.Line{Kind: diff.LineAdded, NewLine: i + 1, Content: content}
+	}
+	f := &diff.File{
+		Path: "scripts/large_new_file.py",
+		Kind: diff.ChangeAdded,
+		Hunks: []diff.Hunk{{
+			OldStart: 0, OldLines: 0,
+			NewStart: 1, NewLines: totalLines,
+			Lines: lines,
+		}},
+	}
+	b := bundle.Batch{Entries: []bundle.Entry{{File: f, Tokens: 5000}}, Tokens: 5000}
+	if !splittable(b) {
+		t.Fatal("a 120-line single-hunk added file must be splittable")
+	}
+
+	left, right := halves(b)
+	lh, rh := left.Entries[0].File.Hunks[0], right.Entries[0].File.Hunks[0]
+	if lh.OldStart != 0 || lh.OldLines != 0 || rh.OldStart != 0 || rh.OldLines != 0 {
+		t.Errorf("added-file old header corrupted: left=(%d,%d) right=(%d,%d)",
+			lh.OldStart, lh.OldLines, rh.OldStart, rh.OldLines)
+	}
+	if lh.NewStart != 1 || lh.NewLines != 60 || rh.NewStart != 61 || rh.NewLines != 60 {
+		t.Errorf("new headers = left(%d,%d) right(%d,%d), want (1,60) and (61,60)",
+			lh.NewStart, lh.NewLines, rh.NewStart, rh.NewLines)
+	}
+	var gotNums []int
+	for _, h := range []diff.Hunk{lh, rh} {
+		for _, l := range h.Lines {
+			gotNums = append(gotNums, l.NewLine)
+		}
+	}
+	if len(gotNums) != totalLines {
+		t.Fatalf("combined lines = %d, want %d", len(gotNums), totalLines)
+	}
+	for i, n := range gotNums {
+		if n != i+1 {
+			t.Fatalf("line %d has NewLine=%d, want %d", i, n, i+1)
+		}
+	}
+	if len(b.Entries[0].File.Hunks[0].Lines) != totalLines {
+		t.Error("halving mutated the original hunk")
+	}
+
+	// End-to-end: a model that hits the output cap on the whole 120-line added
+	// file answers both halves cleanly and leaves nothing unreviewed.
+	var diffBuf strings.Builder
+	diffBuf.WriteString("diff --git a/scripts/large_new_file.py b/scripts/large_new_file.py\n")
+	diffBuf.WriteString("new file mode 100644\n--- /dev/null\n+++ b/scripts/large_new_file.py\n")
+	fmt.Fprintf(&diffBuf, "@@ -0,0 +1,%d @@\n", totalLines)
+	for i := range totalLines {
+		fmt.Fprintf(&diffBuf, "+x_%d = %d\n", i+1, i+1)
+	}
+	model := &refusesLargeSingleHunk{}
+	e := newEngine(t, &scriptedLLM{}, &stubProvider{diff: diffBuf.String()}, func(c *config.Config) {
+		c.Review.TokenBudgetPerRequest = 1_000_000
+	})
+	e.Roles.Review = llm.NewClientForTest(model, e.Config.Models.Default)
+
+	report, err := e.Review(context.Background(), vcs.Ref{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if model.whole == 0 || model.halves < 2 || len(report.Incomplete) != 0 {
+		t.Fatalf("whole=%d halves=%d incomplete=%v, want whole>0, halves>=2, incomplete=0",
+			model.whole, model.halves, report.Incomplete)
+	}
+}
+
+type refusesLargeSingleHunk struct {
+	mu     sync.Mutex
+	whole  int
+	halves int
+}
+
+func (m *refusesLargeSingleHunk) GenerateContent(_ context.Context, msgs []llms.Message, _ ...llms.CallOption) (*llms.Response, error) {
+	var b strings.Builder
+	for _, msg := range msgs {
+		b.WriteString(msg.Content)
+	}
+	text := b.String()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if strings.Contains(text, "triaging findings") {
+		return &llms.Response{Content: `{"summary":"","verdicts":[],"dropped":[]}`}, nil
+	}
+	if strings.Contains(text, "x_1 = 1") && strings.Contains(text, "x_120 = 120") {
+		m.whole++
+		return &llms.Response{Content: "", FinishReason: llms.FinishReasonLength}, nil
+	}
+	m.halves++
+	return &llms.Response{Content: `{"findings":[]}`}, nil
+}
+
+func (m *refusesLargeSingleHunk) Stream(context.Context, []llms.Message, ...llms.CallOption) (<-chan llms.StreamChunk, error) {
+	return nil, nil
+}
+func (m *refusesLargeSingleHunk) Provider() llms.Provider { return "scripted" }
+func (m *refusesLargeSingleHunk) Model() string           { return "scripted" }

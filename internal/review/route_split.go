@@ -2,6 +2,7 @@ package review
 
 import (
 	"context"
+	"strings"
 
 	"github.com/nitpick-oss/nitpick/internal/bundle"
 	"github.com/nitpick-oss/nitpick/internal/diff"
@@ -9,10 +10,13 @@ import (
 	llms "github.com/nocturnium/llm-go-sdk/v6"
 )
 
+// minSplitHunkLines is the smallest half a single oversized hunk (such as a
+// large newly-added file) may be split into when halving a batch.
+const minSplitHunkLines = 40
+
 // splittable reports whether a batch can be reviewed as two smaller ones.
-// A design batch is one indivisible assessment. A lone file is divisible only
-// along its hunks: with a single hunk the change itself is the smallest
-// request there is.
+// A design batch is one indivisible assessment. A lone file is divisible along
+// its hunks, or inside a single large hunk once it exceeds 2*minSplitHunkLines.
 func splittable(b bundle.Batch) bool {
 	if b.DesignTask != "" {
 		return false
@@ -26,10 +30,17 @@ func splittable(b bundle.Batch) bool {
 	return true
 }
 
-// hunkSplittable reports whether an entry's diff has two hunks to divide.
+// hunkSplittable reports whether an entry's diff can be divided into two
+// smaller diff pieces: either between multiple hunks or within one large hunk.
 // Supporting source carries no diff of its own, so there is nothing to cut.
 func hunkSplittable(e bundle.Entry) bool {
-	return !e.SourceOnly && len(e.SourceSpans) == 0 && e.File != nil && len(e.File.Hunks) > 1
+	if e.SourceOnly || len(e.SourceSpans) > 0 || e.File == nil {
+		return false
+	}
+	if len(e.File.Hunks) > 1 {
+		return true
+	}
+	return len(e.File.Hunks) == 1 && len(e.File.Hunks[0].Lines) >= 2*minSplitHunkLines
 }
 
 // halves cuts a batch where its estimated tokens cross the midpoint, keeping
@@ -69,6 +80,20 @@ func halveHunks(b bundle.Batch) (bundle.Batch, bundle.Batch) {
 	e := b.Entries[0]
 	hunks := e.File.Hunks
 
+	estimator := llms.DefaultTokenEstimator()
+	side := func(part []diff.Hunk) bundle.Batch {
+		file := *e.File
+		file.Hunks = part
+		entry := e
+		entry.File = &file
+		entry.Tokens = estimator.EstimateTokens(bundle.Render(entry))
+		return bundle.Batch{Assessment: b.Assessment, Entries: []bundle.Entry{entry}, Tokens: entry.Tokens}
+	}
+	if len(hunks) == 1 {
+		l, r := splitSingleHunk(hunks[0])
+		return side([]diff.Hunk{l}), side([]diff.Hunk{r})
+	}
+
 	total := 0
 	for _, h := range hunks {
 		total += max(1, len(h.Lines))
@@ -86,16 +111,64 @@ func halveHunks(b bundle.Batch) (bundle.Batch, bundle.Batch) {
 		cut = len(hunks) - 1
 	}
 
-	estimator := llms.DefaultTokenEstimator()
-	side := func(part []diff.Hunk) bundle.Batch {
-		file := *e.File
-		file.Hunks = part
-		entry := e
-		entry.File = &file
-		entry.Tokens = estimator.EstimateTokens(bundle.Render(entry))
-		return bundle.Batch{Assessment: b.Assessment, Entries: []bundle.Entry{entry}, Tokens: entry.Tokens}
-	}
 	return side(hunks[:cut:cut]), side(hunks[cut:])
+}
+
+// splitSingleHunk divides one large hunk near its midpoint, preferring a blank
+// or context line boundary so statements stay intact, while keeping every
+// line's original line numbers and valid @@ hunk headers.
+func splitSingleHunk(h diff.Hunk) (diff.Hunk, diff.Hunk) {
+	mid := len(h.Lines) / 2
+	cut := mid
+	lo := max(minSplitHunkLines, mid-10)
+	hi := min(len(h.Lines)-minSplitHunkLines, mid+10)
+	for delta := 0; delta <= 10; delta++ {
+		for _, idx := range []int{mid - delta, mid + delta} {
+			if idx < lo || idx > hi {
+				continue
+			}
+			prev := h.Lines[idx-1]
+			if strings.TrimSpace(prev.Content) == "" || prev.Kind == diff.LineContext {
+				cut = idx
+				goto picked
+			}
+		}
+	}
+picked:
+	left := subHunk(h, h.OldStart, h.NewStart, h.Lines[:cut:cut])
+	rightOldStart := h.OldStart
+	if h.OldLines > 0 {
+		rightOldStart = h.OldStart + left.OldLines
+	}
+	rightNewStart := h.NewStart
+	if h.NewLines > 0 {
+		rightNewStart = h.NewStart + left.NewLines
+	}
+	right := subHunk(h, rightOldStart, rightNewStart, h.Lines[cut:])
+	return left, right
+}
+
+func subHunk(base diff.Hunk, oldStart, newStart int, lines []diff.Line) diff.Hunk {
+	var oldLines, newLines int
+	for _, l := range lines {
+		switch l.Kind {
+		case diff.LineContext:
+			oldLines++
+			newLines++
+		case diff.LineAdded:
+			newLines++
+		case diff.LineRemoved:
+			oldLines++
+		}
+	}
+	return diff.Hunk{
+		OldStart: oldStart,
+		OldLines: oldLines,
+		NewStart: newStart,
+		NewLines: newLines,
+		Header:   base.Header,
+		Lines:    lines,
+	}
 }
 
 // reviewHalves reviews a batch the model could not answer as two smaller

@@ -10,6 +10,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	llms "github.com/nocturnium/llm-go-sdk/v6"
 
@@ -820,5 +821,103 @@ func TestAGenerateContentRequestAnsweredAfterARetryLogsHowLongItTookInAll(t *tes
 	line := outcomeLine(out.String(), "request answered after retries")
 	if !strings.Contains(line, "attempts=2") || !strings.Contains(line, "elapsed=1m30s") {
 		t.Errorf("outcome line = %q, want 2 attempts and the request's 1m30s", line)
+	}
+}
+
+func TestExtractJSONReasksCleanlyWithoutReasoningWhenTruncatedAtLengthCap(t *testing.T) {
+	truncatedLoop := turn{
+		content: `{"findings":[{"path":"a.go","title":"cut off mid-stream`,
+		finish:  llms.FinishReasonLength,
+	}
+	fake := newFakeLLM(truncatedLoop, turn{content: validJSON})
+	client := newTestClient(fake, config.StructuredJSON)
+
+	got, err := Extract[result](context.Background(), client,
+		[]llms.Message{{Role: llms.RoleUser, Content: "review this"}},
+		llms.WithMaxTokens(8192), llms.WithTemperature(0))
+	if err != nil {
+		t.Fatalf("Extract: %v", err)
+	}
+	assertOneFinding(t, got)
+	if fake.callCount() != 2 {
+		t.Fatalf("calls = %d, want 2", fake.callCount())
+	}
+
+	retry := fake.call(1)
+	if len(retry.messages) != len(fake.call(0).messages) {
+		t.Errorf("truncated retry echoed bad output into context: got %d messages, want %d",
+			len(retry.messages), len(fake.call(0).messages))
+	}
+	for _, m := range retry.messages {
+		if m.Role == llms.RoleAssistant {
+			t.Errorf("truncated retry must not replay truncated assistant content: %q", m.Content)
+		}
+	}
+	if retry.opts.Reasoning == nil || retry.opts.Reasoning.Enabled == nil || *retry.opts.Reasoning.Enabled {
+		t.Errorf("truncated retry must disable reasoning, got %+v", retry.opts.Reasoning)
+	}
+	if retry.opts.MaxTokens == nil || *retry.opts.MaxTokens != creditCappedMaxTokens {
+		t.Errorf("truncated retry max_tokens = %v, want %d", retry.opts.MaxTokens, creditCappedMaxTokens)
+	}
+	if retry.opts.Temperature == nil || *retry.opts.Temperature != runawayRetryTemperature {
+		t.Errorf("truncated retry temperature = %v, want %v", retry.opts.Temperature, runawayRetryTemperature)
+	}
+
+	// If the clean re-ask still fails to produce valid JSON, the error must
+	// remain escalatable so fallback/halving can take over.
+	fakeFail := newFakeLLM(truncatedLoop, turn{content: "still not json"})
+	_, err = Extract[result](context.Background(), newTestClient(fakeFail, config.StructuredJSON), nil)
+	if err == nil {
+		t.Fatal("expected error when truncated clean re-ask also fails")
+	}
+	if !ShouldEscalate(err) {
+		t.Errorf("ShouldEscalate(%v) = false, want true", err)
+	}
+}
+
+func TestExtractJSONNormalRepairClipsOversizedAssistantEcho(t *testing.T) {
+	huge := strings.Repeat("é", maxRepairEchoChars) // multi-byte UTF-8 exceeding byte cap
+	fake := newFakeLLM(
+		turn{content: huge, finish: llms.FinishReasonStop},
+		turn{content: validJSON},
+	)
+	client := newTestClient(fake, config.StructuredJSON)
+
+	got, err := Extract[result](context.Background(), client, nil)
+	if err != nil {
+		t.Fatalf("Extract: %v", err)
+	}
+	assertOneFinding(t, got)
+	repairMsgs := fake.call(1).messages
+	echo := repairMsgs[len(repairMsgs)-2].Content
+	if len(echo) > maxRepairEchoChars {
+		t.Errorf("repair echoed %d bytes, want at most %d", len(echo), maxRepairEchoChars)
+	}
+	if !strings.Contains(echo, "[truncated]") {
+		t.Error("oversized repair echo did not mark truncation")
+	}
+	if !utf8.ValidString(echo) {
+		t.Error("clipRepairEcho split a UTF-8 rune")
+	}
+}
+
+func TestDecodeLenientPreservesReasoningTagsInsideJSONStrings(t *testing.T) {
+	payload := `{"findings":[{"path":"stage3_onpolicy_rlvr.py","line":625,"severity":"warning","title":"unclosed <think> tag in response.find(\"<think>\")"}]}`
+	cases := map[string]string{
+		"raw json with think tag":          payload,
+		"fenced json with think tag":       "```json\n" + payload + "\n```",
+		"preamble plus json with think":    "<think>unbalanced { here</think>\n" + payload,
+		"preamble plus prose plus payload": "<think>checking {</think>\nHere is the review:\n" + payload,
+	}
+	for name, in := range cases {
+		t.Run(name, func(t *testing.T) {
+			got, err := decodeLenient[result](in)
+			if err != nil {
+				t.Fatalf("decodeLenient(%s): %v", name, err)
+			}
+			if len(got.Findings) != 1 || !strings.Contains(got.Findings[0].Title, "<think>") {
+				t.Fatalf("got = %+v, want finding preserving <think> in title", got)
+			}
+		})
 	}
 }
