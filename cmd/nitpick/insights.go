@@ -11,8 +11,11 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/nitpick-oss/nitpick/internal/vcs"
 )
@@ -26,6 +29,7 @@ const EnvInsightsToken = "NITPICK_INSIGHTS_TOKEN"
 type insightsFlags struct {
 	url     string
 	repo    string
+	repoDir string
 	token   string
 	timeout time.Duration
 	// stored is the token nitpick login kept, used only when useServer chose the server.
@@ -34,7 +38,7 @@ type insightsFlags struct {
 
 func (i *insightsFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&i.url, "insights", "", "nitpick-server URL: report this review's findings so the server can track hotspots over time (token in "+EnvInsightsToken+")")
-	fs.StringVar(&i.repo, "insights-repo", "", "repository name to report under (default: the pull request's, then GITHUB_REPOSITORY)")
+	fs.StringVar(&i.repo, "insights-repo", "", "repository name to report under (default: the pull request's, GITHUB_REPOSITORY, git remote, or directory name)")
 }
 
 // check refuses a combination that would do nothing and say nothing, and takes
@@ -66,7 +70,91 @@ func (i *insightsFlags) repoName(ref vcs.Ref) string {
 	case ref.Owner != "" && ref.Repo != "":
 		return ref.Owner + "/" + ref.Repo
 	}
-	return os.Getenv("GITHUB_REPOSITORY")
+	if env := strings.TrimSpace(os.Getenv("GITHUB_REPOSITORY")); env != "" {
+		return env
+	}
+	if i.repoDir != "" {
+		if remote := gitRemoteRepo(i.repoDir); remote != "" {
+			return remote
+		}
+		if name := localRepoFallback(i.repoDir); name != "" {
+			return name
+		}
+	}
+	return ""
+}
+
+// gitRemoteRepo derives owner/repo (or a nested group/repo path) from the local
+// repository's origin remote, falling back to upstream or the first remote.
+func gitRemoteRepo(dir string) string {
+	for _, name := range []string{"origin", "upstream"} {
+		if raw := gitOutput(dir, "config", "--get", "remote."+name+".url"); raw != "" {
+			if parsed := parseGitRemoteRepo(raw); parsed != "" {
+				return parsed
+			}
+		}
+	}
+	if list := gitOutput(dir, "remote"); list != "" {
+		first := strings.TrimSpace(strings.Split(list, "\n")[0])
+		if first != "" && first != "origin" && first != "upstream" {
+			if raw := gitOutput(dir, "config", "--get", "remote."+first+".url"); raw != "" {
+				return parseGitRemoteRepo(raw)
+			}
+		}
+	}
+	return ""
+}
+
+// parseGitRemoteRepo extracts the repository path from an SSH, HTTPS, HTTP, or
+// git remote URL without credentials or local filesystem paths.
+func parseGitRemoteRepo(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	var p string
+	switch {
+	case strings.Contains(raw, "://"):
+		u, err := url.Parse(raw)
+		if err != nil || u.Scheme == "file" || u.Host == "" {
+			return ""
+		}
+		p = u.Path
+	default:
+		host, rest, ok := strings.Cut(raw, ":")
+		if !ok || len(host) <= 1 || strings.ContainsAny(host, "/\\") {
+			return ""
+		}
+		p = rest
+	}
+	p = strings.Trim(p, "/")
+	p = strings.TrimSuffix(p, ".git")
+	p = strings.Trim(p, "/")
+	if p == "" || strings.Contains(p, "..") || strings.ContainsFunc(p, unicode.IsControl) {
+		return ""
+	}
+	return p
+}
+
+func localRepoFallback(dir string) string {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return ""
+	}
+	base := strings.TrimSpace(filepath.Base(abs))
+	if base == "" || base == "." || base == "/" || base == string(filepath.Separator) || strings.ContainsFunc(base, unicode.IsControl) {
+		return ""
+	}
+	return base
+}
+
+func gitOutput(dir string, args ...string) string {
+	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	out, err := cmd.Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
 }
 
 // post sends the JSON report to the server. The review is already done and
@@ -83,15 +171,21 @@ func (i *insightsFlags) post(ctx context.Context, report []byte, ref vcs.Ref, at
 	if repo == "" {
 		return errors.New("no repository name: pass -insights-repo")
 	}
+	commit := ref.Head
+	if commit == "" && i.repoDir != "" {
+		commit = gitOutput(i.repoDir, "rev-parse", "HEAD")
+	}
 	submission := struct {
 		Repo   string          `json:"repo"`
 		Ref    string          `json:"ref,omitempty"`
 		Commit string          `json:"commit,omitempty"`
 		At     time.Time       `json:"at"`
 		Report json.RawMessage `json:"report"`
-	}{Repo: repo, Commit: ref.Head, At: at.UTC(), Report: report}
+	}{Repo: repo, Commit: commit, At: at.UTC(), Report: report}
 	if ref.Number > 0 {
 		submission.Ref = fmt.Sprintf("pull/%d", ref.Number)
+	} else if i.repoDir != "" {
+		submission.Ref = gitOutput(i.repoDir, "symbolic-ref", "--short", "HEAD")
 	}
 	body, err := json.Marshal(submission)
 	if err != nil {

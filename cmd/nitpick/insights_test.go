@@ -7,6 +7,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -117,5 +120,148 @@ func TestInsightsPostGivesUpOnASlowServerInsteadOfHoldingTheReview(t *testing.T)
 	}
 	if time.Since(start) > 2*time.Second {
 		t.Fatalf("waited %v", time.Since(start))
+	}
+}
+
+func runGitForInsightsTest(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	cmd.Env = append(os.Environ(),
+		"GIT_AUTHOR_NAME=Test",
+		"GIT_AUTHOR_EMAIL=test@example.com",
+		"GIT_COMMITTER_NAME=Test",
+		"GIT_COMMITTER_EMAIL=test@example.com",
+	)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+}
+
+func TestParseGitRemoteRepoHandlesSSHHTTPSAndRejectsLocalPaths(t *testing.T) {
+	for raw, want := range map[string]string{
+		"git@github.com:nocturnium/salamander.git":                   "nocturnium/salamander",
+		"git@github.com:nocturnium/salamander":                       "nocturnium/salamander",
+		"ssh://git@github.com/nocturnium/salamander.git":             "nocturnium/salamander",
+		"ssh://git@gitlab.example.com:2222/team/sub/salamander.git":  "team/sub/salamander",
+		"https://github.com/nocturnium/salamander.git":               "nocturnium/salamander",
+		"https://user:secret-token@github.com/nocturnium/salamander": "nocturnium/salamander",
+		"git://github.com/nocturnium/salamander.git/":                "nocturnium/salamander",
+		"file:///srv/git/salamander.git":                             "",
+		"/srv/git/salamander.git":                                    "",
+		"../salamander.git":                                          "",
+		"C:\\repos\\salamander":                                      "",
+		"https://github.com/nocturnium/../escape.git":                "",
+	} {
+		if got := parseGitRemoteRepo(raw); got != want {
+			t.Errorf("parseGitRemoteRepo(%q) = %q, want %q", raw, got, want)
+		}
+	}
+}
+
+func TestInsightsRepoResolvesFromGitOriginUpstreamAndDirectoryName(t *testing.T) {
+	t.Setenv("GITHUB_REPOSITORY", "")
+
+	originDir := filepath.Join(t.TempDir(), "salamander")
+	if err := os.MkdirAll(originDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGitForInsightsTest(t, originDir, "init")
+	runGitForInsightsTest(t, originDir, "remote", "add", "origin", "git@github.com:nocturnium/salamander.git")
+
+	f := insightsFlags{repoDir: originDir}
+	if got := f.repoName(vcs.Ref{}); got != "nocturnium/salamander" {
+		t.Fatalf("from git origin = %q, want nocturnium/salamander", got)
+	}
+	f.repo = "override/repo"
+	if got := f.repoName(vcs.Ref{}); got != "override/repo" {
+		t.Fatalf("explicit flag = %q, want override/repo", got)
+	}
+
+	upstreamDir := filepath.Join(t.TempDir(), "fork")
+	if err := os.MkdirAll(upstreamDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGitForInsightsTest(t, upstreamDir, "init")
+	runGitForInsightsTest(t, upstreamDir, "remote", "add", "upstream", "https://github.com/acme/widget.git")
+	if got := (&insightsFlags{repoDir: upstreamDir}).repoName(vcs.Ref{}); got != "acme/widget" {
+		t.Fatalf("from git upstream = %q, want acme/widget", got)
+	}
+
+	localOnlyDir := filepath.Join(t.TempDir(), "brand-new-repo")
+	if err := os.MkdirAll(localOnlyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGitForInsightsTest(t, localOnlyDir, "init")
+	if got := (&insightsFlags{repoDir: localOnlyDir}).repoName(vcs.Ref{}); got != "brand-new-repo" {
+		t.Fatalf("from local-only directory = %q, want brand-new-repo", got)
+	}
+}
+
+func TestInsightsPostFillsLocalBranchAndCommitWhenRefHasNone(t *testing.T) {
+	t.Setenv("GITHUB_REPOSITORY", "")
+	dir := filepath.Join(t.TempDir(), "salamander")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGitForInsightsTest(t, dir, "init", "-b", "feat/local-review")
+	runGitForInsightsTest(t, dir, "remote", "add", "origin", "git@github.com:nocturnium/salamander.git")
+	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte("package main\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGitForInsightsTest(t, dir, "add", "main.go")
+	runGitForInsightsTest(t, dir, "commit", "-m", "initial")
+
+	var got struct {
+		Repo, Ref, Commit string
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(b, &got)
+		w.WriteHeader(http.StatusCreated)
+	}))
+	defer srv.Close()
+
+	f := insightsFlags{url: srv.URL, repoDir: dir, token: "tok"}
+	if err := f.post(context.Background(), []byte(`{"result":"clean","complete":true}`), vcs.Ref{}, time.Now()); err != nil {
+		t.Fatalf("post: %v", err)
+	}
+	if got.Repo != "nocturnium/salamander" || got.Ref != "feat/local-review" || len(got.Commit) != 40 {
+		t.Fatalf("sent %+v, want repo=nocturnium/salamander ref=feat/local-review and 40-char commit", got)
+	}
+}
+
+func TestReviewCommandPostsLocalRepoFromGitOriginWithoutInsightsRepoFlag(t *testing.T) {
+	t.Setenv("GITHUB_REPOSITORY", "")
+	model := newFakeModel(t)
+	repo := gitRepo(t, model)
+	runGitForInsightsTest(t, repo, "remote", "add", "origin", "git@github.com:nocturnium/salamander.git")
+
+	var got struct {
+		Repo, Ref, Commit string
+		Report            struct {
+			Result   string
+			Complete bool
+			Findings []struct{ Path string }
+		}
+	}
+	var hits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/reviews" {
+			http.NotFound(w, r)
+			return
+		}
+		hits++
+		b, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(b, &got)
+		w.WriteHeader(http.StatusCreated)
+	}))
+	defer srv.Close()
+
+	t.Setenv(EnvInsightsToken, "ci-secret")
+	if _, err := reviewJSON(t, repo, "-insights", srv.URL); err != nil {
+		t.Fatalf("review: %v", err)
+	}
+	if hits != 1 || got.Repo != "nocturnium/salamander" || len(got.Commit) != 40 || len(got.Report.Findings) == 0 {
+		t.Fatalf("hits=%d sent=%+v, want 1 post for nocturnium/salamander with commit and findings", hits, got)
 	}
 }

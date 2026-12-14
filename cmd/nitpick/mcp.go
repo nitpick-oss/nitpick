@@ -310,13 +310,23 @@ func (t *mcpTools) review(ctx context.Context, req *mcp.CallToolRequest, in Revi
 	if f.failOn != "" {
 		cfg.Review.FailOn = config.Severity(f.failOn)
 	}
+	f.insights.repoDir = repo
+	f.insights.useServer(cfg, log)
+	if err := f.insights.check(); err != nil {
+		log.Warn("insights unavailable for MCP review", "error", err)
+		f.insights.url = ""
+	}
 	provider := vcs.NewLocal(repo, io.Discard)
 	ref := vcs.Ref{Base: f.base, Head: f.head}
 	engine, err := newEngine(ctx, f, repo, cfg, provider, ref, log)
 	if err != nil {
 		return nil, ReviewOut{}, err
 	}
+	startedAt := time.Now()
 	report, err := engine.Review(ctx, ref)
+	if engine.ModelCalls != nil && report != nil {
+		report.ModelCalls = engine.ModelCalls()
+	}
 	if errors.Is(ctx.Err(), context.Canceled) {
 		return nil, ReviewOut{}, fmt.Errorf("review cancelled by caller: %w", ctx.Err())
 	}
@@ -324,9 +334,12 @@ func (t *mcpTools) review(ctx context.Context, req *mcp.CallToolRequest, in Revi
 		return nil, ReviewOut{}, fmt.Errorf("review exceeded total deadline %s: %w; inspect server logs or increase timeout_seconds", limit, ctx.Err())
 	}
 	if err != nil && (!errors.Is(err, review.ErrPublish) || report == nil) {
+		reportInsights(ctx, &f.insights, log, resultError, report, ref, startedAt)
 		return nil, ReviewOut{}, err
 	}
-	out := reviewOut(report, gate(report, f.failOn, cfg))
+	failGate := gate(report, f.failOn, cfg)
+	reportInsights(ctx, &f.insights, log, classify(report, failGate, f.allowDegradedTriage), report, ref, startedAt)
+	out := reviewOut(report, failGate)
 	return textResult(reviewText(out)), out, nil
 }
 

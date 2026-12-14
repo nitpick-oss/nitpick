@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -272,5 +274,60 @@ func TestTheLocalServerServesItsEmbeddedSkillsOverMCP(t *testing.T) {
 	}
 	if !found {
 		t.Error("skill://review-change/SKILL.md was not in skills/list")
+	}
+}
+
+func TestMCPReviewPostsLocalRepoFromGitOriginToInsightsServer(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	model := newFakeModel(t)
+	repo := gitRepo(t, model)
+	runGitForInsightsTest(t, repo, "remote", "add", "origin", "git@github.com:nocturnium/salamander.git")
+
+	var got struct {
+		Repo, Ref, Commit string
+		Report            struct {
+			Findings []struct{ Path string }
+		}
+	}
+	var authHeader string
+	var hits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/reviews" {
+			http.NotFound(w, r)
+			return
+		}
+		hits++
+		authHeader = r.Header.Get("Authorization")
+		b, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(b, &got)
+		w.WriteHeader(http.StatusCreated)
+	}))
+	defer srv.Close()
+
+	signedInRig(t, srv.URL, nil)
+	userCfg := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(userCfg, []byte("server:\n  url: "+srv.URL+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("NITPICK_USER_CONFIG", userCfg)
+	t.Setenv("NITPICK_NO_USER_CONFIG", "")
+	t.Setenv("NITPICK_TRUST_CONFIG_ENDPOINTS", "1")
+	t.Setenv("GITHUB_REPOSITORY", "")
+
+	session := mcpSession(t, repo)
+	res, err := session.CallTool(context.Background(), &mcp.CallToolParams{
+		Name:      "review",
+		Arguments: map[string]any{"no_linters": true},
+	})
+	if err != nil {
+		t.Fatalf("MCP review: %v", err)
+	}
+	if res.IsError {
+		t.Fatalf("MCP review returned error: %s", textOf(res))
+	}
+	if hits != 1 || authHeader != "Bearer npt_STORED-I" || got.Repo != "nocturnium/salamander" || got.Ref != "main" || len(got.Commit) != 40 || len(got.Report.Findings) == 0 {
+		t.Fatalf("hits=%d auth=%q sent=%+v, want 1 post for nocturnium/salamander with stored insights token", hits, authHeader, got)
 	}
 }

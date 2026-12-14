@@ -3,6 +3,7 @@ package main
 import (
 	"log/slog"
 	"net/http/httptest"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -52,6 +53,50 @@ func TestReviewReportsItsFindingsToTheInsightsServer(t *testing.T) {
 	}
 	if rv.Result != out["result"] || rv.Source != "ci" || time.Since(rv.At) > time.Minute {
 		t.Fatalf("result/source/time wrong: %+v vs %v", rv, out["result"])
+	}
+}
+
+func TestLocalReviewWithoutInsightsRepoFlagRegistersNewRepoFromGitOrigin(t *testing.T) {
+	t.Setenv("GITHUB_REPOSITORY", "")
+	model := newFakeModel(t)
+	repo := gitRepo(t, model)
+	runGitForInsightsTest(t, repo, "remote", "add", "origin", "git@github.com:nocturnium/salamander.git")
+	url, store := insightsServer(t)
+	t.Setenv(EnvInsightsToken, "ci-secret")
+
+	if _, err := reviewJSON(t, repo, "-insights", url); err != nil {
+		t.Fatalf("review: %v", err)
+	}
+	view, err := store.View(t.Context(), insights.Query{Now: time.Now().UTC(), Days: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := view.Reviews(insights.Filter{})
+	if len(got) != 1 {
+		t.Fatalf("server holds %d reviews, want 1", len(got))
+	}
+	if got[0].Repo != "nocturnium/salamander" || len(got[0].Commit) != 40 {
+		t.Fatalf("registered review = %+v, want repo=nocturnium/salamander and 40-char commit", got[0])
+	}
+}
+
+func TestLocalReviewInRepoWithNoRemoteRegistersUnderDirectoryName(t *testing.T) {
+	t.Setenv("GITHUB_REPOSITORY", "")
+	model := newFakeModel(t)
+	repo := gitRepo(t, model)
+	url, store := insightsServer(t)
+	t.Setenv(EnvInsightsToken, "ci-secret")
+
+	if _, err := reviewJSON(t, repo, "-insights", url); err != nil {
+		t.Fatalf("review: %v", err)
+	}
+	view, err := store.View(t.Context(), insights.Query{Now: time.Now().UTC(), Days: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := view.Reviews(insights.Filter{})
+	if len(got) != 1 || got[0].Repo != filepath.Base(repo) {
+		t.Fatalf("registered reviews = %+v, want 1 review under %q", got, filepath.Base(repo))
 	}
 }
 

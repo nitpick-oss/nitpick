@@ -328,6 +328,7 @@ func reviewWithScope(ctx context.Context, name string, args []string, scope func
 		}
 	}
 
+	f.insights.repoDir = repo
 	f.insights.useServer(cfg, log)
 	if err := f.insights.check(); err != nil {
 		return err
@@ -478,7 +479,7 @@ func reportInsights(ctx context.Context, f *insightsFlags, log *slog.Logger, res
 		log.Warn("could not report to the insights server", "error", err)
 		return
 	}
-	log.Info("reported to the insights server", "url", f.url)
+	log.Info("reported to the insights server", "url", f.url, "repo", f.repoName(ref))
 }
 
 // exitFor turns a classification into the error the process exits on.
