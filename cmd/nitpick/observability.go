@@ -44,6 +44,9 @@ func (e *obsEnv) run(ctx context.Context, args []string) error {
 		return errors.New("usage: nitpick observability enable|status|disable")
 	}
 	switch args[0] {
+	case "-h", "-help", "--help", "help":
+		e.usage()
+		return flag.ErrHelp
 	case "enable":
 		return e.enable(ctx, args[1:])
 	case "status":
@@ -52,6 +55,14 @@ func (e *obsEnv) run(ctx context.Context, args []string) error {
 		return e.disable(args[1:])
 	}
 	return fmt.Errorf("unknown observability command %q; use enable, status or disable", args[0])
+}
+
+func (e *obsEnv) usage() {
+	_, _ = fmt.Fprintln(e.errOut, "Usage: nitpick observability enable|status|disable\n\n"+
+		"  enable   -url URL [-key-stdin | -key-env NAME | -key-file PATH] [-service-name NAME] [-no-content]\n"+
+		"  status   show whether tracing is on and which source supplies the key\n"+
+		"  disable  turn tracing off and delete the stored key\n\n"+
+		"Run \"nitpick observability <command> -h\" for a command's flags.")
 }
 
 func (e *obsEnv) flags(name string) *flag.FlagSet {

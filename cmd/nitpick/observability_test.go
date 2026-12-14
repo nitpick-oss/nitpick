@@ -246,3 +246,18 @@ func TestAReviewSendsSpansToInvestigationWithTheKeyFileAsABearerToken(t *testing
 		}
 	}
 }
+
+func TestObservabilityHelpExitsZeroForTheGroupAndEachCommand(t *testing.T) {
+	for _, args := range [][]string{{"-h"}, {"--help"}, {"help"}, {"enable", "-h"}, {"status", "-h"}, {"disable", "-h"}} {
+		e, _, _ := newObsEnv(t, "")
+		var usage bytes.Buffer
+		e.errOut = &usage
+		err := e.run(context.Background(), args)
+		if exitStatus(err) != exitOK {
+			t.Errorf("%v: exit %d (%v), want 0", args, exitStatus(err), err)
+		}
+		if !strings.Contains(usage.String(), "Usage") {
+			t.Errorf("%v printed no usage: %q", args, usage.String())
+		}
+	}
+}

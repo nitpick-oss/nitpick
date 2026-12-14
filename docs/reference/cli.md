@@ -601,14 +601,16 @@ nitpick observability disable
 
 Sends a trace of each review to an Investigation server. `enable` writes the
 `observability` block of your user-level configuration and changes nothing else
-in the file. The key is never read from an argument. With `-key-stdin` it is
+in the file. The key is never read from an argument. With the `key-stdin` flag it is
 read from standard input and kept in the system keystore (or, where there is
-none, in a file only you can read). With `-key-env` or `-key-file` the key stays
+none, in a file only you can read). With the `key-env` or `key-file` flag the key stays
 where it is and the configuration holds only the name or path.
 
 The key is looked for in this order: the variable `key_env` names, the file
 `key_file` names, then the keystore entry for the URL. If none is found, a
 review logs one warning and runs without tracing.
+
+### `observability enable`
 
 | flag | meaning |
 | --- | --- |
@@ -619,10 +621,16 @@ review logs one warning and runs without tracing.
 | `-service-name` | the `service.name` the traces carry (default `nitpick`) |
 | `-no-content` | send metadata only, not prompts and model outputs |
 
+### `observability status`
+
 `status` prints whether tracing is on, the URL, the service name, the capture
 setting and which source supplies the key (`env`, `file`, `keystore` or `none`).
 It never prints the key, and it exits non-zero when tracing is on and no key is
-found. `disable` turns tracing off and deletes the stored key. See
+found. It takes no flags.
+
+### `observability disable`
+
+`disable` turns tracing off and deletes the stored key. It takes no flags. See
 [Observability](../observability.md#investigation).
 
 ## `gateway`
