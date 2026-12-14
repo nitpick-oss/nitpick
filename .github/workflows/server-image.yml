@@ -8,7 +8,7 @@ name: Server image
 # yamllint disable-line rule:truthy
 on:
   push:
-    tags: ["v*"]
+    tags: ["v[0-9]*.[0-9]*.[0-9]*"]
   # A manual run re-publishes a tag that already exists: choose the tag as the
   # ref when dispatching. It takes no version input, because a version typed in
   # beside a branch would publish that branch's code under a release number.
@@ -18,9 +18,10 @@ permissions: {}
 
 jobs:
   image:
-    # Only a release tag publishes. A dispatch on a branch is skipped, since the
-    # image is tagged latest and the chart is tagged with the release version.
-    if: startsWith(github.ref, 'refs/tags/v')
+    # Only a semver release tag publishes. A dispatch on a branch or floating
+    # major tag (such as v3) is skipped, since the image is tagged latest and
+    # the chart is tagged with the release version.
+    if: startsWith(github.ref, 'refs/tags/v') && contains(github.ref_name, '.')
     runs-on: ubuntu-latest
     permissions:
       contents: read
