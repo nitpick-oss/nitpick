@@ -67,9 +67,9 @@ func TestCredentialsGoToTheKeystoreAndNotToADiskFileWhenTheKeystoreWorks(t *test
 	if _, err := os.Stat(filepath.Join(dir, "credentials.json")); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("a credential file was written although the keystore took them: %v", err)
 	}
-	got, ok, err := s.Load(bg, "https://np.example.com")
-	if err != nil || !ok || got.Notary != "npt_n" || got.Insights != "npt_i" || got.ApprovedBy != "password:ana" {
-		t.Fatalf("Load = %+v %v %v", got, ok, err)
+	got, where, ok, err := s.LoadWhere(bg, "https://np.example.com")
+	if err != nil || !ok || !where.Keyring || where.File != "" || got.Notary != "npt_n" || got.Insights != "npt_i" || got.ApprovedBy != "password:ana" {
+		t.Fatalf("LoadWhere = %+v %+v %v %v", got, where, ok, err)
 	}
 	if _, ok, _ := s.Load(bg, "https://other.example.com"); ok {
 		t.Error("credentials for one server were returned for another")
@@ -89,9 +89,9 @@ func TestWithNoKeystoreTheyGoToAFileOnlyTheOwnerCanRead(t *testing.T) {
 			t.Errorf("mode = %v, want 0600", info.Mode().Perm())
 		}
 	}
-	got, ok, err := s.Load(bg, "https://np.example.com")
-	if err != nil || !ok || got.Insights != "npt_i" {
-		t.Fatalf("Load = %+v %v %v", got, ok, err)
+	got, where, ok, err := s.LoadWhere(bg, "https://np.example.com")
+	if err != nil || !ok || where.Keyring || where.File != w.File || got.Insights != "npt_i" {
+		t.Fatalf("LoadWhere = %+v %+v %v %v", got, where, ok, err)
 	}
 }
 

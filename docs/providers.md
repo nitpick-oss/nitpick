@@ -202,15 +202,19 @@ nitpick auth delete synthetic
 That writes to the operating system's keystore (Keychain on macOS, Credential
 Manager on Windows, Secret Service on Linux) under the service `open-nitpick`
 and the provider's name, which is where a review looks with nothing configured.
-The credential is read from standard input rather than an argument so it
-reaches neither the shell's history nor the process table.
+When no system keystore is reachable, it falls back to an owner-only (`0600`)
+`provider-credentials.json` file in the user configuration directory
+(`~/.config/nitpick/provider-credentials.json`). The credential is read from
+standard input rather than an argument so it reaches neither the shell's
+history nor the process table.
 
 Resolution order, explicit sources before implicit ones:
 
 1. `credential_command`, a program whose standard output is the key
 2. `api_key_keyring`, a named keystore secret as `service/account`
 3. `api_key_env`, a named environment variable
-4. the keystore under the default name above
+4. the keystore under the default name above, or the fallback file in the user
+   configuration directory
 5. nothing, leaving the provider to read its own variable from the table
 
 A source you named failing is an error, because writing down where your key

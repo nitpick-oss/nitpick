@@ -60,10 +60,11 @@ the provider names.
 		if err != nil {
 			return err
 		}
-		if err := llm.StoreCredential(provider, key); err != nil {
+		where, err := llm.StoreCredentialWhere(provider, key)
+		if err != nil {
 			return err
 		}
-		_, _ = fmt.Fprintf(out, "stored the %s credential in the keystore\n", provider)
+		_, _ = fmt.Fprintf(out, "stored the %s credential in %s\n", provider, where)
 		return nil
 
 	case "delete":
@@ -71,26 +72,31 @@ the provider names.
 		if err != nil {
 			return err
 		}
-		if err := llm.DeleteCredential(provider); err != nil {
+		where, err := llm.DeleteCredentialWhere(provider)
+		if err != nil {
 			return err
 		}
-		_, _ = fmt.Fprintf(out, "removed the %s credential from the keystore\n", provider)
+		_, _ = fmt.Fprintf(out, "removed the %s credential from %s\n", provider, where)
 		return nil
 
 	case "list":
-		var stored []string
+		type entry struct {
+			provider string
+			where    string
+		}
+		var stored []entry
 		for _, p := range llms.RegisteredProviders() {
-			if llm.HasCredential(p) {
-				stored = append(stored, p)
+			if where, ok := llm.CredentialWhere(p); ok {
+				stored = append(stored, entry{provider: p, where: where})
 			}
 		}
 		if len(stored) == 0 {
-			_, _ = fmt.Fprintln(out, "no credentials are stored in the keystore")
+			_, _ = fmt.Fprintln(out, "no credentials are stored")
 			return nil
 		}
-		_, _ = fmt.Fprintln(out, "Providers with a credential in the keystore:")
-		for _, p := range stored {
-			_, _ = fmt.Fprintf(out, "  %s\n", p)
+		_, _ = fmt.Fprintln(out, "Providers with a stored credential:")
+		for _, e := range stored {
+			_, _ = fmt.Fprintf(out, "  %s (%s)\n", e.provider, e.where)
 		}
 		return nil
 

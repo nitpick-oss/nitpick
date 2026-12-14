@@ -2,10 +2,13 @@ package llm
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -29,7 +32,8 @@ import (
 //  2. api_key_keyring, a named secret in the operating system's keystore
 //  3. api_key_env, a named environment variable
 //  4. the keystore under the default name, service "open-nitpick", account
-//     equal to the provider
+//     equal to the provider, falling back to the owner-only credential file
+//     in the user configuration directory when no keystore is reachable
 //  5. nothing, leaving the SDK to read its own conventional variable
 //
 // The first three are what the operator wrote down for this model, so they
@@ -110,14 +114,14 @@ func resolveCredential(ctx context.Context, spec config.ModelSpec, getenv func(s
 	return "", false, nil
 }
 
-// keystoreTimeout bounds the lookup nobody asked for.
+// keystoreTimeout bounds keystore operations.
 //
 // go-keyring's Secret Service call has no timeout of its own, so a locked
-// keyring can sit on a D-Bus unlock prompt indefinitely. This lookup runs on
+// keyring can sit on a D-Bus unlock prompt indefinitely. A lookup runs on
 // every build, including for an operator who configured an environment
-// variable and never wanted the keystore consulted, so it must not be able to
-// stall a review before its first request.
-const keystoreTimeout = 5 * time.Second
+// variable and never wanted the keystore consulted, and a write must fail
+// promptly so callers can fall back to the owner-only file instead of hanging.
+var keystoreTimeout = 5 * time.Second
 
 // keystoreLookup reads one entry, giving up when the keystore does not answer.
 //
@@ -130,7 +134,8 @@ func keystoreLookup(ctx context.Context, service, account string) (string, error
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	ctx, cancel := context.WithTimeout(ctx, keystoreTimeout)
+	timeout := keystoreTimeout
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	type answer struct {
@@ -152,20 +157,70 @@ func keystoreLookup(ctx context.Context, service, account string) (string, error
 		}
 		return strings.TrimSpace(got.key), nil
 	case <-ctx.Done():
-		return "", fmt.Errorf("the keystore did not answer within %s", keystoreTimeout)
+		return "", fmt.Errorf("the keystore did not answer within %s", timeout)
 	}
 }
 
-// defaultKeystoreLookup reads the default entry.
+// keystoreSet writes one entry, giving up when the keystore does not answer.
+func keystoreSet(ctx context.Context, service, account, value string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	timeout := keystoreTimeout
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	done := make(chan error, 1)
+	go func() {
+		done <- keyringSet(service, account, value)
+	}()
+
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		return fmt.Errorf("the keystore did not answer within %s", timeout)
+	}
+}
+
+// keystoreDelete removes one entry, giving up when the keystore does not answer.
+func keystoreDelete(ctx context.Context, service, account string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	timeout := keystoreTimeout
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	done := make(chan error, 1)
+	go func() {
+		done <- keyringDelete(service, account)
+	}()
+
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		return fmt.Errorf("the keystore did not answer within %s", timeout)
+	}
+}
+
+// defaultKeystoreLookup reads the default entry from the OS keystore, falling
+// back to the owner-only credential file when the keystore has no entry or
+// cannot be reached.
 //
-// Every failure is a miss: no keystore, no session bus, a locked keyring, or
-// one that did not answer in time. The environment is still to be tried, and
-// this lookup was not asked for.
+// Every failure is a miss: no keystore, no session bus, a locked keyring, an
+// unreadable or world-readable file, or one that did not answer in time. The
+// environment is still to be tried, and this lookup was not asked for.
 func defaultKeystoreLookup(ctx context.Context, provider string) (string, bool) {
-	key, err := keystoreLookup(ctx, KeyringService, provider)
+	if key, err := keystoreLookup(ctx, KeyringService, provider); err == nil && key != "" {
+		return key, true
+	}
+	all, err := readProviderCredFile()
 	if err != nil {
 		return "", false
 	}
+	key := strings.TrimSpace(all[provider])
 	return key, key != ""
 }
 
@@ -238,57 +293,238 @@ func (l *limitedWriter) Write(p []byte) (int, error) {
 // oneLine flattens a message for a single-line error.
 func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 
-// keyringSet and keyringDelete are the keystore writes, replaced in tests.
+// keyringSet, keyringDelete and providerCredFile are replaced in tests.
 var (
-	keyringSet    = keyring.Set
-	keyringDelete = keyring.Delete
+	keyringSet       = keyring.Set
+	keyringDelete    = keyring.Delete
+	providerCredFile = defaultProviderCredFile
 )
 
-// StoreCredential puts a provider's key in the operating system's keystore
-// under the default name, where resolveCredential looks with nothing
-// configured.
-//
-// It exists so that using the keystore needs no second tool. Telling someone
-// their key belongs in a keystore and then handing them a `security
-// find-generic-password` incantation for one platform is the manual wiring
-// this was meant to remove.
-func StoreCredential(provider, key string) error {
-	provider, key = strings.TrimSpace(provider), strings.TrimSpace(key)
-	if provider == "" {
-		return errors.New("a provider is required")
+const systemKeystoreLabel = "the system keystore"
+
+func defaultProviderCredFile() string {
+	dir := config.UserConfigDir(nil)
+	if dir == "" {
+		return ""
 	}
-	if key == "" {
-		return errors.New("the credential is empty")
-	}
-	if err := keyringSet(KeyringService, provider, key); err != nil {
-		return fmt.Errorf("store the %s credential: %w", provider, err)
-	}
-	return nil
+	return filepath.Join(dir, "provider-credentials.json")
 }
 
-// DeleteCredential removes a provider's stored key. Removing one that is not
-// there is reported rather than swallowed, since the reason to run this is to
-// be sure a key is gone.
-func DeleteCredential(provider string) error {
-	if err := keyringDelete(KeyringService, strings.TrimSpace(provider)); err != nil {
-		return fmt.Errorf("remove the %s credential: %w", provider, err)
+// StoreCredential puts a provider's key in the operating system's keystore
+// under the default name, falling back to an owner-only file in the user
+// configuration directory when no keystore is reachable.
+//
+// It exists so that storing a key needs no second tool and still works on
+// headless machines without a running keyring daemon.
+func StoreCredential(provider, key string) error {
+	_, err := StoreCredentialWhere(provider, key)
+	return err
+}
+
+// StoreCredentialWhere stores a provider's key like StoreCredential and says
+// where it was written ("the system keystore" or the fallback file path). It
+// never keeps the same provider in both places: a successful keystore write
+// removes any stale copy from the fallback file.
+func StoreCredentialWhere(provider, key string) (string, error) {
+	provider, key = strings.TrimSpace(provider), strings.TrimSpace(key)
+	if provider == "" {
+		return "", errors.New("a provider is required")
 	}
-	return nil
+	if key == "" {
+		return "", errors.New("the credential is empty")
+	}
+	kerr := keystoreSet(context.Background(), KeyringService, provider, key)
+	if kerr == nil {
+		if _, _, err := dropProviderCredFile(provider); err != nil {
+			return systemKeystoreLabel, err
+		}
+		return systemKeystoreLabel, nil
+	}
+	path, ferr := writeProviderCredFile(provider, key)
+	if ferr != nil {
+		return "", fmt.Errorf("store the %s credential: %w (fallback file: %w)", provider, kerr, ferr)
+	}
+	return path, nil
+}
+
+// DeleteCredential removes a provider's stored key from the keystore and any
+// fallback file. Removing one that is not stored in either place is reported
+// rather than swallowed, since the reason to run this is to be sure a key is gone.
+func DeleteCredential(provider string) error {
+	_, err := DeleteCredentialWhere(provider)
+	return err
+}
+
+// DeleteCredentialWhere removes a provider's stored key like DeleteCredential
+// and says where it was removed from.
+func DeleteCredentialWhere(provider string) (string, error) {
+	provider = strings.TrimSpace(provider)
+	if provider == "" {
+		return "", errors.New("a provider is required")
+	}
+	var removedKeyring bool
+	var keyringErr error
+	switch err := keystoreDelete(context.Background(), KeyringService, provider); {
+	case err == nil:
+		removedKeyring = true
+	case errors.Is(err, keyring.ErrNotFound):
+	default:
+		keyringErr = err
+	}
+
+	removedFile, path, fileErr := dropProviderCredFile(provider)
+	if fileErr != nil {
+		return "", fileErr
+	}
+
+	switch {
+	case removedKeyring && removedFile:
+		return systemKeystoreLabel + " and " + path, nil
+	case removedKeyring:
+		return systemKeystoreLabel, nil
+	case removedFile:
+		return path, nil
+	case keyringErr != nil:
+		return "", fmt.Errorf("remove the %s credential: %w", provider, keyringErr)
+	default:
+		return "", fmt.Errorf("remove the %s credential: %w", provider, keyring.ErrNotFound)
+	}
 }
 
 // HasCredential reports whether a provider has a key stored under the default
-// name. It never returns the key: the question a person asks of a list is
-// which providers are configured, and answering it with the secret puts that
-// secret on a terminal and in a scrollback buffer.
+// name in the keystore or fallback file. It never returns the key: the question
+// a person asks of a list is which providers are configured, and answering it
+// with the secret puts that secret on a terminal and in a scrollback buffer.
 func HasCredential(provider string) bool {
 	key, ok := defaultKeystoreLookup(context.Background(), strings.TrimSpace(provider))
 	return ok && strings.TrimSpace(key) != ""
 }
 
+// CredentialWhere reports where a provider's stored credential lives without
+// returning the secret itself.
+func CredentialWhere(provider string) (string, bool) {
+	provider = strings.TrimSpace(provider)
+	if provider == "" {
+		return "", false
+	}
+	if key, err := keystoreLookup(context.Background(), KeyringService, provider); err == nil && key != "" {
+		return systemKeystoreLabel, true
+	}
+	all, err := readProviderCredFile()
+	if err != nil {
+		return "", false
+	}
+	if strings.TrimSpace(all[provider]) != "" {
+		return providerCredFile(), true
+	}
+	return "", false
+}
+
+func readProviderCredFile() (map[string]string, error) {
+	out := map[string]string{}
+	path := providerCredFile()
+	if path == "" {
+		return out, nil
+	}
+	info, err := os.Stat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return out, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
+		return nil, fmt.Errorf("%s can be read by other users (mode %v); run chmod 600 on it", path, info.Mode().Perm())
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("%s is not a credential file: %w", path, err)
+	}
+	return out, nil
+}
+
+func writeProviderCredFile(provider, key string) (string, error) {
+	path := providerCredFile()
+	if path == "" {
+		return "", errors.New("no directory is available for a credential file")
+	}
+	all, err := readProviderCredFile()
+	if err != nil {
+		return "", err
+	}
+	all[provider] = key
+	if err := replaceProviderCredFile(path, all); err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
+func dropProviderCredFile(provider string) (bool, string, error) {
+	path := providerCredFile()
+	if path == "" {
+		return false, "", nil
+	}
+	all, err := readProviderCredFile()
+	if err != nil {
+		return false, path, err
+	}
+	if _, ok := all[provider]; !ok {
+		return false, path, nil
+	}
+	delete(all, provider)
+	if len(all) == 0 {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return false, path, fmt.Errorf("remove %s: %w", path, err)
+		}
+		return true, path, nil
+	}
+	if err := replaceProviderCredFile(path, all); err != nil {
+		return false, path, err
+	}
+	return true, path, nil
+}
+
+func replaceProviderCredFile(path string, all map[string]string) error {
+	data, err := json.MarshalIndent(all, "", "  ")
+	if err != nil {
+		return err
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("make %s: %w", dir, err)
+	}
+	tmp, err := os.CreateTemp(dir, ".provider-credentials-*")
+	if err != nil {
+		return fmt.Errorf("write %s: %w", path, err)
+	}
+	name := tmp.Name()
+	defer func() { _ = os.Remove(name) }()
+	// Mode is set before the secret is written so no token sits in a
+	// group- or world-readable file.
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("write %s: %w", path, err)
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("write %s: %w", path, err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("write %s: %w", path, err)
+	}
+	if err := os.Rename(name, path); err != nil {
+		return fmt.Errorf("write %s: %w", path, err)
+	}
+	return nil
+}
+
 // Keystore keeps arbitrary secrets in the same operating-system keystore as the provider
 // keys, under accounts that are not provider names (a provider name has no colon, so the
-// two cannot collide). Reads are bounded like every other keystore read here: a locked
-// keyring that waits on an unlock prompt must not stall the command that asked.
+// two cannot collide). Every operation is bounded: a locked keyring that waits on an
+// unlock prompt must not stall the command that asked.
 type Keystore struct{}
 
 // Get reads a secret. A secret that is not there is found=false and no error.
@@ -308,7 +544,7 @@ func (Keystore) Set(account, value string) error {
 	if strings.TrimSpace(account) == "" || value == "" {
 		return errors.New("an account and a value are required")
 	}
-	if err := keyringSet(KeyringService, account, value); err != nil {
+	if err := keystoreSet(context.Background(), KeyringService, account, value); err != nil {
 		return fmt.Errorf("store %s in the keystore: %w", account, err)
 	}
 	return nil
@@ -316,7 +552,7 @@ func (Keystore) Set(account, value string) error {
 
 // Delete removes a secret and says whether there was one.
 func (Keystore) Delete(account string) (existed bool, err error) {
-	switch err := keyringDelete(KeyringService, account); {
+	switch err := keystoreDelete(context.Background(), KeyringService, account); {
 	case errors.Is(err, keyring.ErrNotFound):
 		return false, nil
 	case err != nil:

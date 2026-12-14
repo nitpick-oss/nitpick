@@ -12,20 +12,28 @@ import (
 	"time"
 
 	"github.com/nitpick-oss/nitpick/internal/config"
+	"github.com/zalando/go-keyring"
 )
 
-// stubKeyring replaces the keystore for the duration of a test.
+// stubKeyring replaces the keystore for the duration of a test and points the
+// fallback file at an isolated temp path so host credentials cannot leak in.
 func stubKeyring(t *testing.T, entries map[string]string, err error) {
 	t.Helper()
 	prev := keyringGet
-	t.Cleanup(func() { keyringGet = prev })
+	prevFile := providerCredFile
+	fallback := filepath.Join(t.TempDir(), "provider-credentials.json")
+	providerCredFile = func() string { return fallback }
+	t.Cleanup(func() {
+		keyringGet = prev
+		providerCredFile = prevFile
+	})
 	keyringGet = func(service, account string) (string, error) {
 		if err != nil {
 			return "", err
 		}
 		v, ok := entries[service+"/"+account]
 		if !ok {
-			return "", errors.New("secret not found in keyring")
+			return "", keyring.ErrNotFound
 		}
 		return v, nil
 	}
@@ -325,5 +333,190 @@ func TestANamedKeystoreEntryIsBoundedToo(t *testing.T) {
 		}
 	case <-time.After(30 * time.Second):
 		t.Fatal("a named keystore lookup was waited on rather than bounded")
+	}
+}
+
+func stubFullKeyring(t *testing.T, failSet, failGet, failDelete error) (map[string]string, string) {
+	t.Helper()
+	entries := map[string]string{}
+	fallback := filepath.Join(t.TempDir(), "provider-credentials.json")
+
+	prevGet, prevSet, prevDel, prevFile := keyringGet, keyringSet, keyringDelete, providerCredFile
+	t.Cleanup(func() {
+		keyringGet = prevGet
+		keyringSet = prevSet
+		keyringDelete = prevDel
+		providerCredFile = prevFile
+	})
+	providerCredFile = func() string { return fallback }
+	keyringGet = func(service, account string) (string, error) {
+		if failGet != nil {
+			return "", failGet
+		}
+		v, ok := entries[service+"/"+account]
+		if !ok {
+			return "", keyring.ErrNotFound
+		}
+		return v, nil
+	}
+	keyringSet = func(service, account, value string) error {
+		if failSet != nil {
+			return failSet
+		}
+		entries[service+"/"+account] = value
+		return nil
+	}
+	keyringDelete = func(service, account string) error {
+		if failDelete != nil {
+			return failDelete
+		}
+		if _, ok := entries[service+"/"+account]; !ok {
+			return keyring.ErrNotFound
+		}
+		delete(entries, service+"/"+account)
+		return nil
+	}
+	return entries, fallback
+}
+
+func TestStoreCredentialFallsBackToOwnerOnlyConfigFileWhenKeystoreFails(t *testing.T) {
+	noDBus := errors.New("The name org.freedesktop.secrets was not provided by any .service files")
+	_, fallback := stubFullKeyring(t, noDBus, noDBus, noDBus)
+
+	where, err := StoreCredentialWhere("openrouter", "sk-or-fallback")
+	if err != nil {
+		t.Fatalf("StoreCredentialWhere with unavailable keystore: %v", err)
+	}
+	if where != fallback {
+		t.Fatalf("where = %q, want %q", where, fallback)
+	}
+	if runtime.GOOS != "windows" {
+		info, statErr := os.Stat(fallback)
+		if statErr != nil {
+			t.Fatalf("stat fallback: %v", statErr)
+		}
+		if info.Mode().Perm() != 0o600 {
+			t.Fatalf("fallback mode = %v, want 0600", info.Mode().Perm())
+		}
+	}
+
+	key, ok, err := resolve(t, config.ModelSpec{Provider: "openrouter"}, nil)
+	if err != nil || !ok || key != "sk-or-fallback" {
+		t.Fatalf("resolve = %q, %v, %v; want fallback key", key, ok, err)
+	}
+	if !HasCredential("openrouter") {
+		t.Error("HasCredential returned false for a fallback-stored key")
+	}
+	if gotWhere, ok := CredentialWhere("openrouter"); !ok || gotWhere != fallback {
+		t.Errorf("CredentialWhere = %q, %v; want %q, true", gotWhere, ok, fallback)
+	}
+
+	removedFrom, err := DeleteCredentialWhere("openrouter")
+	if err != nil || removedFrom != fallback {
+		t.Fatalf("DeleteCredentialWhere = %q, %v; want %q, nil", removedFrom, err, fallback)
+	}
+	if HasCredential("openrouter") {
+		t.Error("credential survived deletion from fallback file")
+	}
+	if _, err := os.Stat(fallback); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("empty fallback file was left behind: %v", err)
+	}
+}
+
+func TestStoreCredentialPrefersKeystoreAndDropsStaleFallbackFile(t *testing.T) {
+	noDBus := errors.New("no keystore")
+	entries, fallback := stubFullKeyring(t, noDBus, noDBus, noDBus)
+
+	if _, err := StoreCredentialWhere("openai", "sk-old-file"); err != nil {
+		t.Fatalf("fallback store: %v", err)
+	}
+
+	// Restore a working keystore and store a fresh key: it must land in the
+	// keystore and delete the stale fallback file.
+	keyringSet = func(service, account, value string) error {
+		entries[service+"/"+account] = value
+		return nil
+	}
+	keyringGet = func(service, account string) (string, error) {
+		v, ok := entries[service+"/"+account]
+		if !ok {
+			return "", keyring.ErrNotFound
+		}
+		return v, nil
+	}
+
+	where, err := StoreCredentialWhere("openai", "sk-new-keyring")
+	if err != nil || where != systemKeystoreLabel {
+		t.Fatalf("StoreCredentialWhere = %q, %v; want %q, nil", where, err, systemKeystoreLabel)
+	}
+	if _, err := os.Stat(fallback); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("stale fallback file was left beside the keystore entry: %v", err)
+	}
+	if key, ok, err := resolve(t, config.ModelSpec{Provider: "openai"}, nil); err != nil || !ok || key != "sk-new-keyring" {
+		t.Fatalf("resolve = %q, %v, %v; want sk-new-keyring", key, ok, err)
+	}
+}
+
+func TestFallbackProviderCredentialFileRefusesWorldReadableMode(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("file modes are not the permission model on Windows")
+	}
+	noDBus := errors.New("no keystore")
+	_, fallback := stubFullKeyring(t, noDBus, noDBus, noDBus)
+
+	if _, err := StoreCredentialWhere("anthropic", "sk-ant-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(fallback, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if key, ok, err := resolve(t, config.ModelSpec{Provider: "anthropic"}, nil); err != nil || ok || key != "" {
+		t.Fatalf("a world-readable fallback file was trusted: key=%q ok=%v err=%v", key, ok, err)
+	}
+	if _, err := StoreCredentialWhere("openai", "sk-2"); err == nil || !strings.Contains(err.Error(), "chmod 600") {
+		t.Fatalf("StoreCredentialWhere through a 0644 file = %v, want chmod 600 error", err)
+	}
+}
+
+func TestKeystoreWriteAndDeleteTimeOutInsteadOfHanging(t *testing.T) {
+	prevSet, prevDel, prevTimeout, prevFile := keyringSet, keyringDelete, keystoreTimeout, providerCredFile
+	fallback := filepath.Join(t.TempDir(), "provider-credentials.json")
+	providerCredFile = func() string { return fallback }
+	keystoreTimeout = 50 * time.Millisecond
+
+	releaseSet, exitedSet := make(chan struct{}), make(chan struct{})
+	releaseDel, exitedDel := make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() {
+		close(releaseSet)
+		close(releaseDel)
+		<-exitedSet
+		<-exitedDel
+		keyringSet = prevSet
+		keyringDelete = prevDel
+		keystoreTimeout = prevTimeout
+		providerCredFile = prevFile
+	})
+
+	keyringSet = func(string, string, string) error {
+		defer close(exitedSet)
+		<-releaseSet
+		return nil
+	}
+	keyringDelete = func(string, string) error {
+		defer close(exitedDel)
+		<-releaseDel
+		return nil
+	}
+
+	where, err := StoreCredentialWhere("synthetic", "syn_timeout_fallback")
+	if err != nil {
+		t.Fatalf("a hung keystore did not fall back to the config file: %v", err)
+	}
+	if where != fallback {
+		t.Fatalf("where = %q, want %q", where, fallback)
+	}
+	if _, err := (Keystore{}).Delete("server:https://np.example.com"); err == nil || !strings.Contains(err.Error(), "did not answer") {
+		t.Fatalf("Keystore.Delete on a hung keyring = %v, want timeout error", err)
 	}
 }

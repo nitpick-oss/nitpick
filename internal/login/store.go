@@ -89,10 +89,14 @@ type Where struct {
 
 // String says where, in words a person can read in a message.
 func (w Where) String() string {
-	if w.Keyring {
+	switch {
+	case w.Keyring && w.File != "":
+		return "the system keystore and " + w.File
+	case w.Keyring:
 		return "the system keystore"
+	default:
+		return w.File
 	}
-	return w.File
 }
 
 func account(server string) string { return "server:" + server }
@@ -127,19 +131,29 @@ func (s *Store) Save(c Credentials) (Where, error) {
 // and not an error, since the file may hold them; a file that other users can read is an
 // error, since a token anyone can read is not worth using.
 func (s *Store) Load(ctx context.Context, server string) (Credentials, bool, error) {
+	c, _, ok, err := s.LoadWhere(ctx, server)
+	return c, ok, err
+}
+
+// LoadWhere reads the credentials for a server like Load and reports whether
+// they came from the system keystore or the fallback file.
+func (s *Store) LoadWhere(ctx context.Context, server string) (Credentials, Where, bool, error) {
 	if v, found, err := s.keyring.Get(ctx, account(server)); err == nil && found {
 		var c Credentials
 		if err := json.Unmarshal([]byte(v), &c); err != nil {
-			return Credentials{}, false, fmt.Errorf("the keystore entry for %s is not a sign-in; run nitpick logout and sign in again", server)
+			return Credentials{}, Where{}, false, fmt.Errorf("the keystore entry for %s is not a sign-in; run nitpick logout and sign in again", server)
 		}
-		return c, true, nil
+		return c, Where{Keyring: true}, true, nil
 	}
 	all, err := s.readFile()
 	if err != nil {
-		return Credentials{}, false, err
+		return Credentials{}, Where{}, false, err
 	}
 	c, ok := all[server]
-	return c, ok, nil
+	if !ok {
+		return Credentials{}, Where{}, false, nil
+	}
+	return c, Where{File: s.file}, true, nil
 }
 
 // Delete forgets the credentials for a server wherever they are, and says what it removed.

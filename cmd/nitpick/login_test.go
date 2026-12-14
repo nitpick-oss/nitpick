@@ -270,7 +270,7 @@ func TestStatusShowsWhoApprovedAndWhenItEndsAndNeverATokenValue(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := r.out.String()
-	for _, want := range []string{d.URL, "password:ana", "notary", "insights", "token held", "Expires:"} {
+	for _, want := range []string{d.URL, "password:ana", "Stored in:   the system keystore", "notary", "insights", "token held", "Expires:"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("status lacks %q:\n%s", want, out)
 		}

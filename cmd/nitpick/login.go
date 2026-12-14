@@ -193,7 +193,7 @@ func (e *loginEnv) status(args []string) error {
 	if err != nil {
 		return err
 	}
-	creds, ok, err := e.store.Load(context.Background(), server)
+	creds, where, ok, err := e.store.LoadWhere(context.Background(), server)
 	if err != nil {
 		return err
 	}
@@ -201,7 +201,7 @@ func (e *loginEnv) status(args []string) error {
 		e.printf("Not signed in to %s. Run: nitpick login -url %s\n", server, server)
 		return nil
 	}
-	e.printf("Server:     %s\nApproved by: %s\n", server, creds.ApprovedBy)
+	e.printf("Server:     %s\nApproved by: %s\nStored in:   %s\n", server, creds.ApprovedBy, where)
 	for _, t := range []struct{ what, have string }{{"notary", creds.Notary}, {"insights", creds.Insights}, {"gateway", creds.Gateway}} {
 		state := "no token"
 		if t.have != "" {
