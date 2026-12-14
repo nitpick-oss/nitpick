@@ -85,6 +85,10 @@ type siteOptions struct {
 	minter func(*access.Store) Minter
 	grants []Grant
 	days   int
+
+	investigation Investigation
+	log           *slog.Logger
+	audit         server.Auditor
 }
 
 func newSite(t *testing.T, db *database.DB, o siteOptions) *site {
@@ -102,7 +106,15 @@ func newSite(t *testing.T, db *database.DB, o siteOptions) *site {
 	if o.minter != nil {
 		mint = o.minter(store)
 	}
-	comp, err := NewComponent(st, mint, store, Options{Approver: approverRole, Grants: o.grants, TokenDays: o.days}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	var audit server.Auditor = store
+	if o.audit != nil {
+		audit = o.audit
+	}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	if o.log != nil {
+		log = o.log
+	}
+	comp, err := NewComponent(st, mint, audit, Options{Approver: approverRole, Grants: o.grants, TokenDays: o.days, Investigation: o.investigation}, log)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -530,7 +530,7 @@ func buildDevice(cfg *fileConfig, enabled map[string]bool, providers []server.Pr
 	if enabled["gateway"] {
 		grants = append(grants, device.Grant{Component: "gateway", Role: string(gateway.RoleUse)})
 	}
-	return device.NewComponent(state.New(db), acc, acc, device.Options{Approver: approver, Grants: grants, TokenDays: cfg.Device.TokenDays}, log)
+	return device.NewComponent(state.New(db), acc, acc, device.Options{Approver: approver, Grants: grants, TokenDays: cfg.Device.TokenDays, Investigation: device.Investigation{URL: cfg.Device.Investigation.URL, IssuerKeyFile: cfg.Device.Investigation.IssuerKeyFile}}, log)
 }
 
 // buildIDP builds the identity provider. A client whose role no rule grants is refused:

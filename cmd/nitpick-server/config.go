@@ -23,6 +23,7 @@ import (
 	"github.com/nitpick-oss/nitpick/internal/server"
 	"github.com/nitpick-oss/nitpick/internal/server/access"
 	"github.com/nitpick-oss/nitpick/internal/server/auth"
+	"github.com/nitpick-oss/nitpick/internal/server/device"
 	"github.com/nitpick-oss/nitpick/internal/server/settings"
 )
 
@@ -106,6 +107,12 @@ type fileConfig struct {
 	Device struct {
 		// TokenDays is how long the tokens a sign-in makes last. Unset is 90.
 		TokenDays int `yaml:"token_days"`
+		// Investigation adds an ingest key from Investigation to each sign-in. URL is its
+		// address and IssuerKeyFile holds the key allowed to issue child keys.
+		Investigation struct {
+			URL           string `yaml:"url"`
+			IssuerKeyFile string `yaml:"issuer_key_file"`
+		} `yaml:"investigation"`
 	} `yaml:"device"`
 
 	// IDP is the settings of the idp component, which makes this server an OpenID Connect
@@ -232,6 +239,14 @@ func (c *fileConfig) check() error {
 	} else if d != 0 && !seen["device"] {
 		// A setting for a component that is off is a setting the person thinks is in force.
 		return errors.New("device: token_days is set but the device component is not in components")
+	}
+	if i := c.Device.Investigation; i.URL != "" || i.IssuerKeyFile != "" {
+		if !seen["device"] {
+			return errors.New("device: investigation is set but the device component is not in components")
+		}
+		if _, err := device.CheckInvestigation(device.Investigation{URL: i.URL, IssuerKeyFile: i.IssuerKeyFile}); err != nil {
+			return err
+		}
 	}
 	if err := c.checkIDP(seen["idp"]); err != nil {
 		return err

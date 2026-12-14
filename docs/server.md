@@ -508,6 +508,47 @@ approver's name, in the form `device <host> <approver> <id>`, and revoking one t
 stops it on its next request. Making them is audited (`device.request`, `device.approve`,
 `device.deny`, `device.redeem`) without the secrets.
 
+### Turning on Investigation tracing
+
+A sign-in can also make an ingest key on an Investigation server, so that signing in
+turns tracing on for that machine:
+
+```yaml
+device:
+  investigation:
+    url: https://investigation.example.com
+    issuer_key_file: /run/secrets/investigation-issuer-key   # mode 0600
+```
+
+`url` must be https. Plain http is allowed only for `localhost` and loopback addresses,
+because the issuer key travels in the request. `issuer_key_file` holds the key that
+Investigation lets issue child keys. The server reads it when it starts and again on
+every sign-in, so replacing the file rotates the key with no restart. The server
+refuses to start if the address is not acceptable, or if the file is missing, empty,
+unreadable, or readable by every account on the machine.
+
+After approval, when the client redeems the grant, the server asks Investigation
+(`POST /v1/keys`) for a key named `nitpick login: <approver> on <client name>`, with
+the `ingest` scope and the same lifetime as the other tokens. The redeem response then
+holds one more entry:
+
+```json
+{"component": "investigation", "secret": "inv_...", "expires_at": "...", "url": "https://investigation.example.com"}
+```
+
+Clients that do not know the `investigation` component ignore the entry. If
+Investigation cannot be reached or refuses, the other tokens are still made and
+returned, and the response has no `investigation` entry. The server logs the status
+code once and records `device.investigation` in the audit trail with the same status.
+It never logs, stores, or puts in an error either key, or the body of a reply. The
+grant is still spent, so the person signs in again to try once more. The server does
+not connect to a private address unless the host in `url` is itself a loopback
+address.
+
+This key is not a nitpick token. It does not appear on the Tokens page. Revoke it on
+Investigation, on its Ingest keys screen, where it shows as issued by the nitpick
+issuer.
+
 How it is kept safe:
 
 - A grant lives ten minutes in the shared state and is redeemed once, in the step that

@@ -27,6 +27,7 @@ import (
 	"log/slog"
 	"math/big"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 	"unicode"
@@ -91,6 +92,9 @@ type Options struct {
 	Grants []Grant
 	// TokenDays is how long they last. Zero is DefaultTokenDays.
 	TokenDays int
+	// Investigation, when its URL is set, adds an ingest key made by Investigation to
+	// each sign-in. It is not a token of this server and is not revoked here.
+	Investigation Investigation
 }
 
 // Component implements server.Component.
@@ -103,6 +107,9 @@ type Component struct {
 	grants   []Grant
 	days     int
 	guesses  *auth.Limiter
+
+	inv       Investigation
+	invClient *http.Client
 }
 
 // NewComponent returns the component. A component that could approve no one or make
@@ -129,7 +136,17 @@ func NewComponent(st *state.Store, mint Minter, audit server.Auditor, o Options,
 	}
 	g := auth.DefaultLimiter("device")
 	g.Use(st, func(op string, err error) { log.Error("device: "+op, "error", err) })
-	return &Component{st: st, mint: mint, audit: audit, log: log, approver: o.Approver, grants: o.Grants, days: o.TokenDays, guesses: g}, nil
+	c := &Component{st: st, mint: mint, audit: audit, log: log, approver: o.Approver, grants: o.Grants, days: o.TokenDays, guesses: g}
+	if o.Investigation.URL != "" || o.Investigation.IssuerKeyFile != "" {
+		u, err := CheckInvestigation(o.Investigation)
+		if err != nil {
+			return nil, err
+		}
+		c.inv = Investigation{URL: u, IssuerKeyFile: o.Investigation.IssuerKeyFile}
+		pu, _ := url.Parse(u)
+		c.invClient = newInvestigationClient(pu.Hostname(), investigationTimeout)
+	}
+	return c, nil
 }
 
 type discard struct{}
@@ -356,6 +373,9 @@ type MintedToken struct {
 	Name      string     `json:"name"`
 	Secret    string     `json:"secret"`
 	ExpiresAt *time.Time `json:"expires_at"`
+	// URL is where the secret is used, for a key made by another service. A token of
+	// this server leaves it out, and a client that does not know it ignores it.
+	URL string `json:"url,omitempty"`
 }
 
 // poll answers the client. Every answer but the last is an RFC 8628 error code; the
@@ -436,9 +456,32 @@ func (c *Component) redeem(ctx context.Context, w http.ResponseWriter, codeKey s
 		oauthError(w, http.StatusInternalServerError, "server_error")
 		return
 	}
+	if c.inv.URL != "" {
+		made = c.withInvestigation(ctx, g, made)
+	}
 	// The secrets are not in the event, and nor are their hashes.
 	c.audit.Record(ctx, server.AuditEvent{Actor: g.ApprovedBy, Action: "device.redeem", Target: describe(g), Outcome: "ok", Detail: fmt.Sprintf("%d tokens", len(made))})
 	writeJSON(w, http.StatusOK, map[string]any{"tokens": made, "approved_by": g.ApprovedBy})
+}
+
+// withInvestigation adds the ingest key. It cannot fail the sign-in: the tokens of this
+// server are made and the grant is spent, so a refusal only leaves the entry out. The
+// log and the audit event carry the status code and nothing of either key.
+func (c *Component) withInvestigation(ctx context.Context, g grant, made []MintedToken) []MintedToken {
+	name := label(fmt.Sprintf("nitpick login: %s on %s", g.ApprovedBy, g.ClientName), 100)
+	got, err := c.issueInvestigationKey(ctx, name)
+	if err != nil {
+		var ie errInvestigation
+		status := 0
+		if errors.As(err, &ie) {
+			status = ie.status
+		}
+		c.log.Error("device: investigation key not made", "status", status)
+		c.audit.Record(ctx, server.AuditEvent{Actor: g.ApprovedBy, Action: "device.investigation", Target: describe(g), Outcome: "error", Detail: fmt.Sprintf("status %d", status)})
+		return made
+	}
+	c.audit.Record(ctx, server.AuditEvent{Actor: g.ApprovedBy, Action: "device.investigation", Target: describe(g), Outcome: "ok"})
+	return append(made, MintedToken{Component: InvestigationComponent, Secret: got.Key, ExpiresAt: got.ExpiresAt, URL: c.inv.URL})
 }
 
 func (c *Component) mintAll(ctx context.Context, codeKey string, g grant) ([]MintedToken, error) {
