@@ -175,6 +175,85 @@ describe('the providers page', () => {
     await user.click(await screen.findByRole('switch', { name: 'Turn off the provider openai' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('there is no such provider')
   })
+
+  it('adds a pass-through provider with default and ceiling prices and validates half-filled rates', async () => {
+    const net = stubFetch({
+      'GET /v1/gateway/admin/providers': () => json({ providers: [] }),
+      'GET /v1/gateway/admin/options': () => json(options),
+      'POST /v1/gateway/admin/providers': () => json(provider({ allow_all_models: true }), 201),
+    })
+    const user = userEvent.setup()
+    render(<Providers />)
+    await screen.findByText('No providers yet')
+    await user.click(screen.getByRole('button', { name: /Add a provider/ }))
+    await user.click(screen.getByRole('combobox', { name: 'Kind' }))
+    await user.click(await screen.findByRole('option', { name: 'openai' }))
+    await user.type(screen.getByLabelText('API key'), 'fake-key-for-the-test')
+    await user.click(screen.getByRole('switch', { name: 'Allow all models' }))
+
+    const defGroup = screen.getByRole('group', { name: 'Default price' })
+    await user.type(within(defGroup).getByLabelText('Input'), '0.3')
+    expect(await screen.findByRole('alert')).toHaveTextContent('both an input and an output rate')
+    expect(screen.getByRole('button', { name: 'Add the provider' })).toBeDisabled()
+    await user.type(within(defGroup).getByLabelText('Output'), '1.2')
+
+    const ceilGroup = screen.getByRole('group', { name: 'Ceiling price' })
+    await user.type(within(ceilGroup).getByLabelText('Input'), '10')
+    await user.type(within(ceilGroup).getByLabelText('Output'), '30')
+
+    await user.click(screen.getByRole('button', { name: 'Add the provider' }))
+    await waitFor(() => expect(net.of('POST', '/v1/gateway/admin/providers')).toHaveLength(1))
+    expect(net.of('POST', '/v1/gateway/admin/providers')[0].body).toEqual({
+      name: 'openai',
+      kind: 'openai',
+      base_url: 'https://api.openai.com/v1',
+      api_key: 'fake-key-for-the-test',
+      allow_private: false,
+      allow_all_models: true,
+      default_price: { input: 0.3, output: 1.2, cache_read: 0, cache_write: 0 },
+      ceiling_price: { input: 10, output: 30, cache_read: 0, cache_write: 0 },
+    })
+  })
+
+  it('shows fallback prices on a provider and lets an admin set and clear them', async () => {
+    const withPrices = provider({
+      id: 4,
+      name: 'openrouter',
+      kind: 'openrouter',
+      allow_all_models: true,
+      default_price: { input: 0.3, output: 1.2, cache_read: 0, cache_write: 0 },
+      ceiling_price: null,
+    })
+    const net = stubFetch({
+      'GET /v1/gateway/admin/providers': () => json({ providers: [withPrices] }),
+      'GET /v1/gateway/admin/options': () => json(options),
+      'PUT /v1/gateway/admin/providers/4': () => json(withPrices),
+    })
+    const user = userEvent.setup()
+    render(<Providers />)
+    const table = await screen.findByRole('table', { name: 'Providers' })
+    expect(within(table).getByText('Default $0.3 in, $1.2 out')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Edit openrouter' }))
+    const defGroup = screen.getByRole('group', { name: 'Default price' })
+    expect(within(defGroup).getByLabelText('Input')).toHaveValue('0.3')
+    expect(within(defGroup).getByLabelText('Output')).toHaveValue('1.2')
+
+    await user.click(within(defGroup).getByRole('button', { name: 'Clear default price' }))
+    const ceilGroup = screen.getByRole('group', { name: 'Ceiling price' })
+    await user.type(within(ceilGroup).getByLabelText('Input'), '5')
+    await user.type(within(ceilGroup).getByLabelText('Output'), '15')
+
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(net.of('PUT', '/v1/gateway/admin/providers/4')).toHaveLength(1))
+    expect(net.of('PUT', '/v1/gateway/admin/providers/4')[0].body).toEqual({
+      base_url: 'https://api.openai.com/v1',
+      allow_private: false,
+      allow_all_models: true,
+      clear_default_price: true,
+      ceiling_price: { input: 5, output: 15, cache_read: 0, cache_write: 0 },
+    })
+  })
 })
 
 describe('the models page', () => {
