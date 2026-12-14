@@ -472,12 +472,11 @@ func (c *Component) withInvestigation(ctx context.Context, g grant, made []Minte
 	got, err := c.issueInvestigationKey(ctx, name)
 	if err != nil {
 		var ie errInvestigation
-		status := 0
-		if errors.As(err, &ie) {
-			status = ie.status
+		if !errors.As(err, &ie) {
+			ie = errInvestigation{reason: "unknown"}
 		}
-		c.log.Error("device: investigation key not made", "status", status)
-		c.audit.Record(ctx, server.AuditEvent{Actor: g.ApprovedBy, Action: "device.investigation", Target: describe(g), Outcome: "error", Detail: fmt.Sprintf("status %d", status)})
+		c.log.Error("device: investigation key not made", "reason", ie.reason, "status", ie.status)
+		c.audit.Record(ctx, server.AuditEvent{Actor: g.ApprovedBy, Action: "device.investigation", Target: describe(g), Outcome: "error", Detail: fmt.Sprintf("%s, status %d", ie.reason, ie.status)})
 		return made
 	}
 	c.audit.Record(ctx, server.AuditEvent{Actor: g.ApprovedBy, Action: "device.investigation", Target: describe(g), Outcome: "ok"})

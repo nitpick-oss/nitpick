@@ -244,8 +244,13 @@ func (c *fileConfig) check() error {
 		if !seen["device"] {
 			return errors.New("device: investigation is set but the device component is not in components")
 		}
-		if _, err := device.CheckInvestigation(device.Investigation{URL: i.URL, IssuerKeyFile: i.IssuerKeyFile}); err != nil {
+		// Only the address is checked here. The key file is read where the component is
+		// built, so a command that loads the configuration without serving needs no file.
+		if _, err := device.ValidateInvestigationURL(i.URL); err != nil {
 			return err
+		}
+		if i.IssuerKeyFile == "" {
+			return errors.New("device: investigation.issuer_key_file is required")
 		}
 	}
 	if err := c.checkIDP(seen["idp"]); err != nil {

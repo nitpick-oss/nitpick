@@ -525,7 +525,7 @@ because the issuer key travels in the request. `issuer_key_file` holds the key t
 Investigation lets issue child keys. The server reads it when it starts and again on
 every sign-in, so replacing the file rotates the key with no restart. The server
 refuses to start if the address is not acceptable, or if the file is missing, empty,
-unreadable, or readable by every account on the machine.
+unreadable, or readable by every account on the machine (the permission check does not apply on Windows).
 
 After approval, when the client redeems the grant, the server asks Investigation
 (`POST /v1/keys`) for a key named `nitpick login: <approver> on <client name>`, with

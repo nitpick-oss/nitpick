@@ -74,7 +74,8 @@ func loopbackHost(host string) bool {
 }
 
 // readIssuerKey reads the issuer key, trimmed. The error names the path and never the
-// contents. A file other accounts can read is refused, since the key can mint keys.
+// contents. A file other accounts can read is refused, since the key can mint keys. The
+// permission check does not apply on Windows, which has no such mode bits.
 func readIssuerKey(path string) (string, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -160,15 +161,16 @@ type investigationReply struct {
 	ExpiresAt *time.Time `json:"expires_at"`
 }
 
-// errInvestigation carries a status code and no more. The body of a reply is never
-// read into an error, because a refusal may echo what was sent.
-type errInvestigation struct{ status int }
+// errInvestigation carries a fixed reason tag and a status code, and no more. Neither
+// the body of a reply nor the error that caused the failure is kept, because a refusal
+// may echo what was sent and a path error names the key file.
+type errInvestigation struct {
+	reason string
+	status int
+}
 
 func (e errInvestigation) Error() string {
-	if e.status == 0 {
-		return "investigation did not answer"
-	}
-	return fmt.Sprintf("investigation answered %d", e.status)
+	return fmt.Sprintf("investigation: %s (status %d)", e.reason, e.status)
 }
 
 // issueInvestigationKey asks Investigation for one ingest key.
@@ -176,31 +178,31 @@ func (c *Component) issueInvestigationKey(ctx context.Context, name string) (inv
 	var none investigationReply
 	issuer, err := readIssuerKey(c.inv.IssuerKeyFile)
 	if err != nil {
-		return none, errInvestigation{}
+		return none, errInvestigation{reason: "key file"}
 	}
 	body, _ := json.Marshal(investigationRequest{Name: name, ExpiresInDays: c.days, Scopes: []string{"ingest"}})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.inv.URL+"/v1/keys", bytes.NewReader(body))
 	if err != nil {
-		return none, errInvestigation{}
+		return none, errInvestigation{reason: "request"}
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Authorization", "Bearer "+issuer)
 	resp, err := c.invClient.Do(req)
 	if err != nil {
-		return none, errInvestigation{}
+		return none, errInvestigation{reason: "transport"}
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusCreated {
-		return none, errInvestigation{status: resp.StatusCode}
+		return none, errInvestigation{reason: "status", status: resp.StatusCode}
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, investigationMaxReply+1))
 	if err != nil || len(raw) > investigationMaxReply {
-		return none, errInvestigation{status: resp.StatusCode}
+		return none, errInvestigation{reason: "reply size", status: resp.StatusCode}
 	}
 	var out investigationReply
 	if err := json.Unmarshal(raw, &out); err != nil || out.Key == "" {
-		return none, errInvestigation{status: resp.StatusCode}
+		return none, errInvestigation{reason: "reply shape", status: resp.StatusCode}
 	}
 	return out, nil
 }

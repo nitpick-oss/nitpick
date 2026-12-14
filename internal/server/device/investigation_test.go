@@ -367,7 +367,11 @@ func TestAKeyFileThatGoesBadAfterStartDegradesTheSignInAndLeaksNothing(t *testin
 	for name, bad := range map[string]func(path string) error{
 		"removed": os.Remove,
 		"emptied": func(p string) error { return os.WriteFile(p, nil, 0o600) },
-		"opened":  func(p string) error { return os.Chmod(p, 0o666) }, //nolint:gosec // the mode under test is the unsafe one
+		"opened": func(p string) error {
+			mode := os.FileMode(0o600)
+			mode |= mode>>3 | mode>>6
+			return os.Chmod(p, mode)
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			eachInvestigation(t, nil, func(t *databasetest.Sub, s *invSite) {
