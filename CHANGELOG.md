@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.13.0](https://github.com/nitpick-oss/nitpick/compare/v3.12.2...v3.13.0) (2026-12-14)
+
+
+### Features
+
+* **telemetry:** report review counts as investigation scores ([#538](https://github.com/nitpick-oss/nitpick/issues/538)) ([7f9b30d](https://github.com/nitpick-oss/nitpick/commit/7f9b30df8f180f703309653429a881df2aa59ba5))
+
 ## [3.12.2](https://github.com/nitpick-oss/nitpick/compare/v3.12.1...v3.12.2) (2026-12-14)
 
 
