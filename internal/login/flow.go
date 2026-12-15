@@ -84,6 +84,9 @@ type Token struct {
 	Name      string     `json:"name"`
 	Secret    string     `json:"secret"`
 	ExpiresAt *time.Time `json:"expires_at"`
+	// URL is where the token is used, when the server names one. Only the
+	// investigation token carries it, because that service has its own address.
+	URL string `json:"url,omitempty"`
 }
 
 // Result is a finished sign-in.

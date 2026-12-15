@@ -19,6 +19,7 @@ import (
 
 	"github.com/nitpick-oss/nitpick/internal/config"
 	"github.com/nitpick-oss/nitpick/internal/login"
+	"github.com/nitpick-oss/nitpick/internal/observability"
 	"github.com/nitpick-oss/nitpick/internal/review"
 )
 
@@ -40,6 +41,7 @@ const (
 	secretNotary   = "npt_NOTARY-SECRET-VALUE"
 	secretInsights = "npt_INSIGHTS-SECRET-VALUE"
 	secretGateway  = "npt_GATEWAY-SECRET-VALUE"
+	secretInvest   = "npt_INVESTIGATION-SECRET-VALUE"
 )
 
 // deviceServer answers the protocol. outcome picks what the poll says.
@@ -50,6 +52,8 @@ type deviceServer struct {
 	outcome string // approved, denied, expired, none (404 on start)
 	// gateway makes the approved sign-in include a gateway token, as a server with the gateway on does.
 	gateway bool
+	// investigation, when set, is the address the sign-in names for an Investigation key.
+	investigation string
 }
 
 func newDevice(t *testing.T, outcome string) *deviceServer {
@@ -83,6 +87,9 @@ func newDevice(t *testing.T, outcome string) *deviceServer {
 				if d.gateway {
 					tokens = append(tokens, login.Token{Component: "gateway", Role: "use", Secret: secretGateway, ExpiresAt: &exp})
 				}
+				if d.investigation != "" {
+					tokens = append(tokens, login.Token{Component: "investigation", Secret: secretInvest, ExpiresAt: &exp, URL: d.investigation})
+				}
 				_ = json.NewEncoder(w).Encode(login.Result{ApprovedBy: "password:ana", Tokens: tokens})
 			}
 		}
@@ -113,6 +120,8 @@ func newRig(t *testing.T) *loginRig {
 		configPath: func() (string, bool) { return r.config, true },
 		hostname:   func() string { return "laptop-01" },
 		now:        time.Now,
+		obsKeys:    observability.NewKeys(nil, r.credsDir),
+		getenv:     func(string) string { return "" },
 	}
 	return r
 }
@@ -631,5 +640,97 @@ func TestTheNotaryItBuildsSendsTheStoredTokenToTheServerAndNothingElse(t *testin
 	_, _, _ = engine2.Notary.Get(context.Background(), strings.Repeat("a", 64))
 	if v, _ := got.Load().(string); v != "Bearer npt_MINE" {
 		t.Fatalf("with a token in the environment the notary was sent %q", v)
+	}
+}
+
+func TestSigningInWithAnInvestigationKeyTurnsTracingOnAndPrintsNoSecret(t *testing.T) {
+	d, r := newDevice(t, "approved"), newRig(t)
+	d.investigation = "https://investigation.example.com"
+	if err := r.env.signIn(context.Background(), []string{"-url", d.URL}); err != nil {
+		t.Fatal(err)
+	}
+	out := r.out.String()
+	if !strings.Contains(out, "Investigation tracing on for https://investigation.example.com") {
+		t.Errorf("output does not say tracing is on:\n%s", out)
+	}
+	if strings.Contains(out, secretInvest) {
+		t.Errorf("the Investigation key reached the terminal:\n%s", out)
+	}
+	cfg, err := config.ReadObservability(r.config)
+	if err != nil || !cfg.Enabled || cfg.Exporter != config.ExporterInvestigation || cfg.Investigation.URL != "https://investigation.example.com" {
+		t.Fatalf("observability = %+v, %v", cfg, err)
+	}
+	key, _, found, err := r.env.obsKeys.Load(context.Background(), "https://investigation.example.com")
+	if err != nil || !found || key != secretInvest {
+		t.Errorf("the key was not kept: found=%v err=%v", found, err)
+	}
+	if strings.Contains(r.configText(t), secretInvest) {
+		t.Errorf("the key was written to the configuration file")
+	}
+}
+
+func TestNoObservabilityLeavesTracingAloneEvenWhenAKeyIsOffered(t *testing.T) {
+	d, r := newDevice(t, "approved"), newRig(t)
+	d.investigation = "https://investigation.example.com"
+	if err := r.env.signIn(context.Background(), []string{"-url", d.URL, "-no-observability"}); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, _ := config.ReadObservability(r.config); cfg.Enabled {
+		t.Errorf("tracing was turned on: %+v", cfg)
+	}
+	if strings.Contains(r.out.String(), "Investigation") {
+		t.Errorf("output mentions Investigation:\n%s", r.out.String())
+	}
+}
+
+func TestASignInWithNoInvestigationKeyDoesNotTouchObservability(t *testing.T) {
+	d, r := newDevice(t, "approved"), newRig(t)
+	if err := r.env.signIn(context.Background(), []string{"-url", d.URL}); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, _ := config.ReadObservability(r.config); cfg.Enabled {
+		t.Errorf("tracing was turned on: %+v", cfg)
+	}
+}
+
+func TestAnotherExporterAlreadyOnIsKeptAndSaid(t *testing.T) {
+	d, r := newDevice(t, "approved"), newRig(t)
+	d.investigation = "https://investigation.example.com"
+	if err := os.MkdirAll(filepath.Dir(r.config), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(r.config, []byte("observability:\n  enabled: true\n  exporter: langfuse\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.env.signIn(context.Background(), []string{"-url", d.URL}); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _ := config.ReadObservability(r.config)
+	if cfg.Exporter != "langfuse" {
+		t.Errorf("exporter = %q, want langfuse kept", cfg.Exporter)
+	}
+	if !strings.Contains(r.out.String(), "already goes to the langfuse exporter") {
+		t.Errorf("the choice was not said:\n%s", r.out.String())
+	}
+	if _, _, found, _ := r.env.obsKeys.Load(context.Background(), "https://investigation.example.com"); found {
+		t.Errorf("a key was kept although tracing was left alone")
+	}
+}
+
+func TestAnInvestigationAddressThatIsNotHTTPSOnlyWarnsAndStaysSignedIn(t *testing.T) {
+	d, r := newDevice(t, "approved"), newRig(t)
+	d.investigation = "http://investigation.example.com"
+	if err := r.env.signIn(context.Background(), []string{"-url", d.URL}); err != nil {
+		t.Fatalf("a bad Investigation address failed the sign-in: %v", err)
+	}
+	out := r.out.String()
+	if !strings.Contains(out, "Investigation tracing was not turned on") || !strings.Contains(out, "nitpick observability enable") {
+		t.Errorf("the problem and the fix were not said:\n%s", out)
+	}
+	if creds, ok, _ := r.env.store.Load(context.Background(), d.URL); !ok || creds.Notary != secretNotary {
+		t.Errorf("the sign-in was not kept")
+	}
+	if strings.Contains(out, secretInvest) {
+		t.Errorf("the key reached the terminal")
 	}
 }

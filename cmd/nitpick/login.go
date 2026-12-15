@@ -14,6 +14,7 @@ import (
 	"github.com/nitpick-oss/nitpick/internal/config"
 	"github.com/nitpick-oss/nitpick/internal/llm"
 	"github.com/nitpick-oss/nitpick/internal/login"
+	"github.com/nitpick-oss/nitpick/internal/observability"
 )
 
 // loginEnv is what the login commands touch outside the process, so a test can sign in
@@ -27,6 +28,9 @@ type loginEnv struct {
 	configPath func() (string, bool)
 	hostname   func() string
 	now        func() time.Time
+	// obsKeys keeps the Investigation key a sign-in returns; getenv is how a key source is resolved.
+	obsKeys *observability.Keys
+	getenv  func(string) string
 }
 
 func defaultLoginEnv(out io.Writer) *loginEnv {
@@ -40,7 +44,9 @@ func defaultLoginEnv(out io.Writer) *loginEnv {
 			h, _ := os.Hostname()
 			return h
 		},
-		now: time.Now,
+		now:     time.Now,
+		obsKeys: observability.NewKeys(llm.Keystore{}, config.UserConfigDir(nil)),
+		getenv:  os.Getenv,
 	}
 }
 
@@ -90,6 +96,7 @@ func (e *loginEnv) signIn(ctx context.Context, args []string) error {
 		name      = fs.String("name", "nitpick login", "the name shown to whoever approves the request")
 		noBrowser = fs.Bool("no-browser", false, "print the address and do not try to open it")
 		noConfig  = fs.Bool("no-config", false, "keep the credential but do not write server.url to the user-level configuration")
+		noObs     = fs.Bool("no-observability", false, "do not turn on Investigation tracing when the server offers a key for it")
 	)
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -167,12 +174,40 @@ func (e *loginEnv) signIn(ctx context.Context, args []string) error {
 				e.printf("  server.gateway is already set in %s, so it was left as it is\n", configFile)
 			}
 		}
+		if !*noObs {
+			e.enableInvestigation(ctx, result, configFile)
+		}
 		e.printf("\n'nitpick review' now replays and records on the notary and reports to insights here.\n")
 	} else {
 		e.printf("\nserver.url was not written, so pass -notary %s and -insights %s to use them.\n", server, server)
 	}
 	e.printf("To use the same server from CI, run: nitpick login workflow\n")
 	return nil
+}
+
+// enableInvestigation turns tracing on with the key a sign-in returned. It never
+// fails the sign-in: the machine is already signed in, so a problem here is
+// said in a line and the fix is the command that does the same by hand. A
+// person who already sends traces somewhere else keeps that choice.
+func (e *loginEnv) enableInvestigation(ctx context.Context, result login.Result, configFile string) {
+	tok, ok := result.Token("investigation")
+	if !ok || tok.Secret == "" || tok.URL == "" {
+		return
+	}
+	if cur, err := config.ReadObservability(configFile); err == nil && cur.Enabled && cur.Exporter != config.ExporterInvestigation {
+		e.printf("  Investigation offered a tracing key, but tracing already goes to the %s exporter, so it was left as it is\n", cur.Exporter)
+		e.printf("  (to switch: nitpick observability enable -url %s -key-stdin)\n", tok.URL)
+		return
+	}
+	res, err := observability.Enable(ctx, e.obsKeys, e.getenv, observability.EnableOptions{
+		URL: tok.URL, Key: tok.Secret, ConfigPath: configFile,
+	})
+	if err != nil {
+		e.printf("  warning: Investigation tracing was not turned on: %v\n", err)
+		e.printf("  (to try again: nitpick observability enable -url %s -key-stdin)\n", tok.URL)
+		return
+	}
+	e.printf("  Investigation tracing on for %s, key kept in %s\n", res.URL, res.Stored)
 }
 
 func (e *loginEnv) status(args []string) error {

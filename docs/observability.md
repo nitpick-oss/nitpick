@@ -64,6 +64,15 @@ setting, and which source supplies the key. It never prints the key. It exits
 non-zero when tracing is on and no key is found. `disable` turns tracing off and
 deletes the stored key.
 
+If your nitpick server is set up to give out Investigation keys, you do not need
+`enable`: `nitpick login` turns tracing on for you. The key the server returns is
+kept in the system keystore, and the `observability` block is written to your
+user-level config file. If you already send traces to another exporter, `login`
+leaves that choice as it is and says so. If tracing cannot be turned on, you are
+still signed in, and `login` prints the `enable` command to run by hand. Pass
+`-no-observability` to `login` to skip this. See [server.md](server.md#turning-on-investigation-tracing)
+for how an operator sets this up.
+
 ```yaml
 observability:
   enabled: true

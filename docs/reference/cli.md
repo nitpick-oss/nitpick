@@ -562,6 +562,7 @@ The server address must be https, except for a loopback address such as
 | `-name` | the name shown to whoever approves (default `nitpick login`) |
 | `-no-browser` | print the address and do not try to open it |
 | `-no-config` | keep the credential but do not write `server.url` to the user-level configuration |
+| `-no-observability` | do not turn on Investigation tracing when the server offers a key for it |
 
 ### `login status`
 
