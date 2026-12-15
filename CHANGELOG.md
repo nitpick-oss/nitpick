@@ -1,5 +1,20 @@
 # Changelog
 
+## [3.13.0](https://github.com/nitpick-oss/nitpick/compare/v3.12.2...v3.13.0) (2026-12-15)
+
+
+### Features
+
+* **login:** turn on Investigation tracing at sign-in ([#557](https://github.com/nitpick-oss/nitpick/issues/557)) ([d5ba865](https://github.com/nitpick-oss/nitpick/commit/d5ba865e83082c4fe75bf0023546544a65285e2e))
+* **observability:** add investigation exporter and enable command ([#542](https://github.com/nitpick-oss/nitpick/issues/542)) ([921394b](https://github.com/nitpick-oss/nitpick/commit/921394bf7b7fba2b4dff9bfdffb0c4cef5afe582))
+* **server:** add Investigation ingest key to device sign-in ([#543](https://github.com/nitpick-oss/nitpick/issues/543)) ([660ccb2](https://github.com/nitpick-oss/nitpick/commit/660ccb22d0be22fd98cf62e0b03571182b364f55))
+* **telemetry:** report review counts as investigation scores ([#538](https://github.com/nitpick-oss/nitpick/issues/538)) ([7f9b30d](https://github.com/nitpick-oss/nitpick/commit/7f9b30df8f180f703309653429a881df2aa59ba5))
+
+
+### Fixes
+
+* **telemetry:** stop exporting review counts as investigation scores ([#540](https://github.com/nitpick-oss/nitpick/issues/540)) ([5916742](https://github.com/nitpick-oss/nitpick/commit/5916742bae524feb35faa93b2d5ec6a778ca9b5e))
+
 ## [3.12.2](https://github.com/nitpick-oss/nitpick/compare/v3.12.1...v3.12.2) (2026-12-14)
 
 
