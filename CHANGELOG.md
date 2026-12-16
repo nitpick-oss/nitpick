@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.13.1](https://github.com/nitpick-oss/nitpick/compare/v3.13.0...v3.13.1) (2026-12-16)
+
+
+### Fixes
+
+* **deps:** update Go, UI, Docker, and GitHub Actions dependencies ([#558](https://github.com/nitpick-oss/nitpick/issues/558)) ([ce28fc8](https://github.com/nitpick-oss/nitpick/commit/ce28fc8e13ee865615986ee4165996b9b09bcea5))
+
 ## [3.13.0](https://github.com/nitpick-oss/nitpick/compare/v3.12.2...v3.13.0) (2026-12-15)
 
 
