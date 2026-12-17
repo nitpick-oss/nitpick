@@ -33,7 +33,7 @@ func TestActionsOutputsAndSummaryAreWrittenByTheCLI(t *testing.T) {
 	a.writeSummary(resultFindings, report, &rendered, vcs.Ref{Owner: "o", Repo: "r", Number: 7}, "")
 
 	out, _ := os.ReadFile(a.outputs)
-	for _, want := range []string{"result=findings\n", "findings=2\n", "error=1\n", "nit=1\n", "critical=0\n", "files=3\n", "withheld=1\n"} {
+	for _, want := range []string{"result=findings\n", "findings=2\n", "error=1\n", "nit=1\n", "critical=0\n", "files=3\n", "withheld=1\n", "merge_risk_score=27\n", "merge_risk_level=moderate\n"} {
 		if !strings.Contains(string(out), want) {
 			t.Errorf("outputs lack %q:\n%s", want, out)
 		}
@@ -42,6 +42,8 @@ func TestActionsOutputsAndSummaryAreWrittenByTheCLI(t *testing.T) {
 	summary, _ := os.ReadFile(a.summary)
 	s := string(summary)
 	for _, want := range []string{"## nitpick", "Result: **findings**", "3 file(s) reviewed", "Adds a retry path.",
+		"risk-moderate.svg", "**Merge Risk Score:** `27 / 100`", "<summary><strong>Risk Details</strong>",
+		"| Error findings | `+26` |",
 		"| error | [`a.go:4`](https://github.com/o/r/pull/7/files) | Ignored error \\| from Get |", "golangci-lint — ran", "already posted"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("summary lacks %q:\n%s", want, s)
@@ -299,14 +301,9 @@ func TestAHostilePathCannotSplitARowOfTheStepSummary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rows := 0
-	for _, line := range strings.Split(string(out), "\n") {
-		if strings.HasPrefix(line, "|") {
-			rows++
-		}
-	}
+	rows := findingsTableRows(string(out))
 	if rows != 3 {
-		t.Errorf("the summary table has %d rows, want header, rule and one finding:\n%s", rows, out)
+		t.Errorf("the summary findings table has %d rows, want header, rule and one finding:\n%s", rows, out)
 	}
 	// The path is shown, in a code span, where a tag is text. Outside the span there is none.
 	row := ""
@@ -335,13 +332,29 @@ func TestAHostilePathCannotSplitAnUnlinkedRowOfTheStepSummary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rows := 0
-	for _, line := range strings.Split(string(out), "\n") {
-		if strings.HasPrefix(line, "|") {
-			rows++
-		}
-	}
+	rows := findingsTableRows(string(out))
 	if rows != 3 || !strings.Contains(string(out), "`a\\|b.go") {
 		t.Errorf("the unlinked row split or lost its path (%d rows):\n%s", rows, out)
 	}
+}
+
+// findingsTableRows counts consecutive markdown table lines starting from the
+// findings table header so a hostile path splitting a finding row still fails.
+func findingsTableRows(summary string) int {
+	inTable := false
+	rows := 0
+	for _, line := range strings.Split(summary, "\n") {
+		if !inTable {
+			if strings.HasPrefix(line, "| severity |") {
+				inTable = true
+				rows++
+			}
+			continue
+		}
+		if !strings.HasPrefix(line, "|") {
+			break
+		}
+		rows++
+	}
+	return rows
 }

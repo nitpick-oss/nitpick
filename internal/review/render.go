@@ -567,6 +567,10 @@ func summaryParts(report *Report, cfg *config.Config) []summaryPart {
 			must(part)
 		}
 	}
+	if cfg != nil && cfg.Review.MergeRisk && hasRiskEvidence(report) {
+		risk := AssessMergeRisk(report)
+		must("\n" + RenderMergeRiskMarkdown(risk, cfg.Review.EffectiveImagesURL(), vcs.Ref{}, false) + "\n")
+	}
 
 	// From here on each part is a list that grows with the change and that the review does
 	// not depend on to be read correctly, so each can be left out whole, and counted, to keep

@@ -28,4 +28,9 @@ var Specs = []Spec{
 		"precise lettering beside a small magnifying-glass mark."},
 	{"clean", "A small status mark, 48 by 48: a check inside a circle, for a review that found nothing."},
 	{"incomplete", "A small status mark, 48 by 48: a circle with a dash, for a review that could not read every file."},
+	{"risk-low", "A merge risk card, 560 by 112: dark slate surface with a green gauge and segmented four-tier meter showing Low Risk."},
+	{"risk-moderate", "A merge risk card, 560 by 112: dark slate surface with an amber gauge and segmented four-tier meter showing Moderate Risk."},
+	{"risk-high", "A merge risk card, 560 by 112: dark slate surface with an orange gauge and segmented four-tier meter showing High Risk."},
+	{"risk-critical", "A merge risk card, 560 by 112: dark slate surface with a red gauge and segmented four-tier meter showing Critical Risk."},
+	{"risk-incomplete", "A merge risk card, 560 by 112: dark slate surface with a dashed slate gauge indicating Incomplete Coverage."},
 }

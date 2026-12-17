@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 112" width="560" height="112" role="img" aria-label="Nitpick Merge Risk: High Risk" font-family="system-ui, -apple-system, Segoe UI, sans-serif">
+  <title>Nitpick Merge Risk: High Risk</title>
+  <desc>Merge risk card indicating high merge risk with an orange semicircular gauge and segmented four-tier risk meter.</desc>
+  <defs>
+    <linearGradient id="cardBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#172033"/>
+    </linearGradient>
+    <linearGradient id="accentGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#ea580c"/>
+      <stop offset="100%" stop-color="#fb923c"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#f97316" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#f97316" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect x="1" y="1" width="558" height="110" rx="14" fill="url(#cardBg)" stroke="#243247" stroke-width="1.5"/>
+  <rect x="1" y="1" width="6" height="110" rx="3" fill="url(#accentGrad)"/>
+  <circle cx="72" cy="56" r="44" fill="url(#glow)"/>
+  <g transform="translate(72, 62)">
+    <path d="M -32 8 A 32 32 0 1 1 32 8" fill="none" stroke="#1e293b" stroke-width="7" stroke-linecap="round"/>
+    <path d="M -32 8 A 32 32 0 1 1 24 -20" fill="none" stroke="url(#accentGrad)" stroke-width="7" stroke-linecap="round"/>
+    <polygon points="0,-16 14,9 -14,9" fill="#7c2d12" fill-opacity="0.6" stroke="#fb923c" stroke-width="1.6" stroke-linejoin="round"/>
+    <line x1="0" y1="-7" x2="0" y2="0" stroke="#fdba74" stroke-width="2.4" stroke-linecap="round"/>
+    <circle cx="0" cy="4.5" r="1.5" fill="#fdba74"/>
+  </g>
+  <text x="136" y="31" fill="#94a3b8" font-size="11" font-weight="600">NITPICK MERGE RISK</text>
+  <text x="136" y="60" fill="#f8fafc" font-size="24" font-weight="700">High Risk</text>
+  <rect x="434" y="20" width="104" height="24" rx="12" fill="#7c2d12" fill-opacity="0.7" stroke="#f97316" stroke-opacity="0.6" stroke-width="1"/>
+  <circle cx="448" cy="32" r="4" fill="#fb923c"/>
+  <text x="459" y="36" fill="#fed7aa" font-size="11" font-weight="600">HOLD &amp; FIX</text>
+  <g transform="translate(136, 76)">
+    <rect x="0" y="0" width="96" height="8" rx="4" fill="#22c55e" fill-opacity="0.45"/>
+    <rect x="102" y="0" width="96" height="8" rx="4" fill="#f59e0b" fill-opacity="0.5"/>
+    <rect x="204" y="0" width="96" height="8" rx="4" fill="url(#accentGrad)"/>
+    <rect x="306" y="0" width="96" height="8" rx="4" fill="#1e293b"/>
+    <text x="0" y="21" fill="#64748b" font-size="10" font-weight="500">LOW</text>
+    <text x="102" y="21" fill="#64748b" font-size="10" font-weight="500">MODERATE</text>
+    <text x="204" y="21" fill="#fb923c" font-size="10" font-weight="600">HIGH</text>
+    <text x="306" y="21" fill="#64748b" font-size="10" font-weight="500">CRITICAL</text>
+  </g>
+</svg>

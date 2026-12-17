@@ -182,6 +182,7 @@ review and deep-review](../usage.md#choosing-between-fast-review-review-and-deep
 | `-dry-run` | Print the review instead of publishing it. |
 | `-skip-draft` | Exit without work for a draft pull request. |
 | `-allow-degraded-triage` | When only triage or the critique failed, publish the findings and apply the gate to them; `result` is `degraded` and the exit status is 0 or 1. Any other failed stage still exits 2. A model that cannot call tools fails the critique on every run: set `review.critique: false`, or use this flag. |
+| `-merge-risk` | Include a deterministic 0–100 merge risk score, risk gauge graphic, and expandable **Risk Details** breakdown in the review summary. Enabled by default in the GitHub Action. |
 | `-no-linters` | Skip configured linters. |
 | `-full` | Review the whole change, even when a prior run would narrow it incrementally. |
 | `-notary` | URL of a [notary](../notary.md). The same inputs replay the recorded model answers with no model call, an interrupted review asks only for what is missing, and a finished one is recorded. The credential is read from `NITPICK_NOTARY_TOKEN`. The JSON report's `notary` object says what happened: `mode` is `live`, `resumed`, `replayed` or `unreachable`, and empty only when no notary was configured. |

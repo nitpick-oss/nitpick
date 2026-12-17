@@ -186,6 +186,7 @@ incremental reuse.
 | `dry-run` | `false` | Print to logs and job summary without publishing PR comments. |
 | `skip-drafts` | `false` | Skip draft pull requests. |
 | `allow-degraded-triage` | `false` | Publish findings with `result: degraded` when only triage or critique failed. |
+| `merge-risk` | `true` | Include a 0–100 merge risk score, visual risk gauge graphic, and **Risk Details** breakdown in the PR review summary and job summary. |
 | `version` | `latest` | Release tag to install (falls back to building from Action checkout if unavailable). |
 | `analyzers` | empty | Comma-separated analyzer names or `auto` to install tools for changed languages. |
 | `command` | `review` | `review`, `fast-review`, `deep-review`, `respond`, or `autofix`. |
@@ -261,6 +262,8 @@ summary and sets step outputs.
 | `withheld` | Findings suppressed because an earlier review already posted them. |
 | `complete` | `true` when all required stages finished. |
 | `failed_stages` | Comma-separated failed model stages (empty on complete runs). |
+| `merge_risk_score` | Deterministic 0–100 merge risk score (empty when skipped). |
+| `merge_risk_level` | Merge risk tier: `low`, `moderate`, `high`, `critical`, `incomplete`, or `unknown`. |
 
 Exit codes are `0` for clean or settled, `1` for findings at or above `fail-on`, `2` for
 reviewer or strict analyzer failure, and `3` when the round limit is reached.

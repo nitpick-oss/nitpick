@@ -42,6 +42,7 @@ type jsonReport struct {
 	// mistaken for either.
 	Notary     review.NotaryStatus `json:"notary"`
 	Unofficial bool                `json:"unofficial,omitempty"`
+	MergeRisk  *review.MergeRisk   `json:"merge_risk,omitempty"`
 }
 
 // jsonFinding is one published finding.
@@ -136,6 +137,10 @@ func writeJSONReport(w io.Writer, result actionResult, report *review.Report) er
 		out.ReusedAnalyzerStages = report.ReusedAnalyzerStages
 		out.Notary = report.Notary
 		out.Unofficial = report.Unofficial
+		if result != resultSkipped {
+			risk := review.AssessMergeRisk(report)
+			out.MergeRisk = &risk
+		}
 		out.Complete = report.PipelineComplete() && result != resultLimit && result != resultError
 		out.FailedStages = append(out.FailedStages, report.FailedStages()...)
 		for _, f := range report.Findings {

@@ -153,6 +153,12 @@ func (a actionsEnv) setOutputs(result actionResult, report *review.Report) {
 	if report != nil && report.Rounds != nil {
 		fmt.Fprintf(&b, "round=%d\n", report.Rounds.Round)
 	}
+	if report != nil && result != resultSkipped {
+		risk := review.AssessMergeRisk(report)
+		fmt.Fprintf(&b, "merge_risk_score=%d\nmerge_risk_level=%s\n", risk.Score, risk.Level)
+	} else {
+		b.WriteString("merge_risk_score=\nmerge_risk_level=unknown\n")
+	}
 	fmt.Fprintf(&b, "complete=%t\n", complete)
 	fmt.Fprintf(&b, "failed_stages=%s\n", stages)
 	appendFile(a.outputs, b.String())
@@ -187,6 +193,12 @@ func (a actionsEnv) writeSummary(result actionResult, report *review.Report, ren
 		files = report.Plan.Files()
 	}
 	fmt.Fprintf(&b, "Result: **%s** — %d file(s) reviewed, %s.\n\n", result, files, countsOr(report.Counts, "no inline review findings"))
+
+	if result != resultSkipped && (rendered == nil || !strings.Contains(rendered.Summary, "**Merge Risk Score:**")) {
+		risk := review.AssessMergeRisk(report)
+		b.WriteString(review.RenderMergeRiskMarkdown(risk, config.Defaults().Review.EffectiveImagesURL(), ref, true))
+		b.WriteString("\n")
+	}
 
 	if report.Practices != nil && (rendered == nil || !strings.Contains(rendered.Summary, report.Practices.Text())) {
 		b.WriteString(report.Practices.Text())

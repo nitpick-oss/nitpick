@@ -1749,17 +1749,22 @@ Agents names the reviewers that read each batch in parallel: general reviews wit
 
 ### `review.deep.confidence_floor`
 
-number, default `0.7`.
+number, default `0.55`.
 ConfidenceFloor is the confidence a finding needs to be posted.
+
+### `review.deep.coverage_sweep`
+
+boolean, default `true`.
+CoverageSweep runs focused per-file audit shards in parallel with the whole-PR agents so small or late files receive dedicated line-by-line scrutiny alongside cross-file analysis.
 
 ### `review.deep.critique`
 
 boolean, default `true`.
-Critique grades each finding that passed the floor against the code it cites, and withholds the ones the code does not support.
+Critique grades each finding that passed the floor against the code it cites, using repository tools when needed to check cross-file claims, and withholds the ones the code does not support.
 
 ### `review.deep.low_priority_cap`
 
-integer, default `5`.
+integer, default `8`.
 LowPriorityCap keeps at most this many info and nit findings a review.
 
 ### `review.deep.max_files_per_request`
@@ -1961,6 +1966,11 @@ MaxRounds ends a series of reviews of one pull request.
 
 string, default `@nitpick-review`.
 Mention is the handle a comment uses to talk to the reviewer: "@nitpick-review review" resumes, "@nitpick-review restart-review" starts fresh, "@nitpick-review resolve" closes the thread; anything else is a question.
+
+### `review.merge_risk`
+
+boolean, default `false`.
+MergeRisk adds a merge risk score (0-100), risk gauge graphic, and expandable Risk Details breakdown to the review summary.
 
 ### `review.min_severity`
 

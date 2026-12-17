@@ -106,6 +106,14 @@ inputs:
     required: false
     default: "false"
 
+  merge-risk:
+    description: >-
+      Include a merge risk score (0-100), risk gauge graphic, and expandable
+      Risk Details breakdown in the pull request review summary and job summary.
+      Set to "false" to omit the risk card from pull request comments.
+    required: false
+    default: "true"
+
   version:
     description: >-
       Version of nitpick to install: a release tag such as v1.0.0, or
@@ -317,6 +325,19 @@ outputs:
       none did. Under the engineering profile these can be optional; use
       complete and the practice report to determine policy satisfaction.
     value: ${{ steps.review.outputs.failed_stages }}
+
+  merge_risk_score:
+    description: >-
+      Deterministic 0-100 merge risk score derived from finding severity,
+      high-impact classes (security, concurrency, resource), blocking policy
+      violations, change surface, and review coverage. Empty when skipped.
+    value: ${{ steps.review.outputs.merge_risk_score }}
+
+  merge_risk_level:
+    description: >-
+      Merge risk tier corresponding to merge_risk_score: low, moderate, high,
+      critical, incomplete (when review coverage did not finish), or unknown.
+    value: ${{ steps.review.outputs.merge_risk_level }}
 
 runs:
   using: composite
@@ -535,6 +556,7 @@ runs:
         NITPICK_DRY_RUN: ${{ inputs.dry-run }}
         NITPICK_SKIP_DRAFTS: ${{ inputs.skip-drafts }}
         NITPICK_ALLOW_DEGRADED_TRIAGE: ${{ inputs.allow-degraded-triage }}
+        NITPICK_MERGE_RISK: ${{ inputs.merge-risk }}
         NITPICK_ARGS: ${{ inputs.args }}
         # Read by scripts/action-server.sh, which turns them into flags and into
         # the variables internal/config reads. A separate prefix, so an empty
@@ -594,6 +616,9 @@ runs:
         fi
         if [ "$NITPICK_ALLOW_DEGRADED_TRIAGE" = "true" ]; then
           flags+=(-allow-degraded-triage)
+        fi
+        if [ "${NITPICK_MERGE_RISK:-}" = "true" ]; then
+          flags+=(-merge-risk)
         fi
 
         # Sourced, not run, so the variables it exports reach the command below.
