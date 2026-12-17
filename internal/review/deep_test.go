@@ -1164,3 +1164,70 @@ func TestShardBatchSplitsLargeBatchesIntoBalancedShards(t *testing.T) {
 		t.Fatalf("25 files gave %d shards totaling %d entries, want 3 totaling 25", len(shards25), total)
 	}
 }
+
+func TestDeepCritiqueExecutesLookupTurnsBeforeGrading(t *testing.T) {
+	fs := confident(twoFindings(), 0.9)
+	reviewer := &deepLLM{
+		general:  []llms.Response{submit(t, fs)},
+		security: []llms.Response{submit(t, nil)},
+		critiqueReplies: []llms.Response{
+			{ToolCalls: []llms.ToolCall{
+				{ID: "c1", Function: &llms.FunctionCall{Name: "read_file", Arguments: `{"path":"app.go","start_line":1,"end_line":20}`}},
+				{ID: "c2", Function: &llms.FunctionCall{Name: "list_files", Arguments: `{"path":"."}`}},
+			}},
+			*gradeAll(t, "proven", "unsupported"),
+		},
+	}
+	e, _ := deepEngine(t, reviewer, appRepo(t))
+	e.Config.Review.Deep.CoverageSweep = false
+
+	report, err := e.Review(context.Background(), vcs.Ref{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reviewer.critiqued != 2 {
+		t.Fatalf("critique turns = %d, want 2 (one lookup turn plus one grading turn)", reviewer.critiqued)
+	}
+	if !strings.Contains(reviewer.critiqueRequest, "app.go") {
+		t.Errorf("second critique turn did not receive lookup output: %q", reviewer.critiqueRequest)
+	}
+	if got := titles(report); !slices.Equal(got, []string{fs[0].Title}) {
+		t.Errorf("findings = %v, want only the proven finding %q", got, fs[0].Title)
+	}
+}
+
+func TestParseSubmissionRejectsNullWithoutNilWrap(t *testing.T) {
+	_, err := parseSubmission("null")
+	if err == nil {
+		t.Fatal("parseSubmission(\"null\") succeeded, want error")
+	}
+	if strings.Contains(err.Error(), "%!w") {
+		t.Errorf("parseSubmission(\"null\") error = %q, must not wrap a nil error", err.Error())
+	}
+}
+
+func TestUnsetMaxTokensStillGrantsRoomOnEveryForcedSubmissionRung(t *testing.T) {
+	fs := confident(twoFindings(), 0.9)
+	reviewer := &deepLLM{
+		general:  []llms.Response{lookup("app.go")},
+		security: []llms.Response{submit(t, nil)},
+		forcedReplies: []llms.Response{
+			{FinishReason: llms.FinishReasonLength},
+			{FinishReason: llms.FinishReasonLength},
+			submit(t, fs[:1]),
+		},
+		grades: gradeAll(t, "proven"),
+	}
+	e, _ := deepEngine(t, reviewer, appRepo(t))
+	e.Config.Review.Deep.MaxTokens = 0
+	e.Config.Review.Deep.MaxTurns = 1
+	e.Config.Review.Deep.CoverageSweep = false
+
+	if _, err := e.Review(context.Background(), vcs.Ref{}); err != nil {
+		t.Fatal(err)
+	}
+	want := []int{deepForcedMaxTokens, deepForcedMaxTokens, deepForcedMaxTokens}
+	if !slices.Equal(reviewer.forcedMaxTokens, want) {
+		t.Errorf("forced max tokens per rung = %v, want %v", reviewer.forcedMaxTokens, want)
+	}
+}

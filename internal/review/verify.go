@@ -149,14 +149,17 @@ func runLookup(ctx context.Context, tools *repoTools, name string, args map[stri
 	return "", false
 }
 
+func isLookupTool(name string) bool {
+	return name == "read_file" || name == "grep_repo" || name == "list_files"
+}
+
 // lookupTurn joins reads from the leading lookup group before the caller
 // appends their answers. A submission remains a boundary: later calls cannot
 // run before its verdict or budget decision.
 func lookupTurn(ctx context.Context, tools *repoTools, calls []llms.ToolCall, limit int) []string {
 	n := 0
 	for _, call := range calls {
-		if n >= limit || call.Function == nil ||
-			(call.Function.Name != "read_file" && call.Function.Name != "grep_repo") {
+		if n >= limit || call.Function == nil || !isLookupTool(call.Function.Name) {
 			break
 		}
 		n++
@@ -443,7 +446,7 @@ func (e *Engine) verifyOne(ctx context.Context, system string, tools *repoTools,
 					v = verdictUncertain
 				}
 				return found(verifyOutcome{verdict: v, reason: oneLine(reason), submitted: submitted})
-			case "read_file", "grep_repo":
+			case "read_file", "grep_repo", "list_files":
 				lookups++
 				if lookups > verifyMaxLookups {
 					result = "the lookup budget is spent: call submit_verdict now"

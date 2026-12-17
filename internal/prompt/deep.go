@@ -23,8 +23,9 @@ func DeepMiraSecurity() (string, error) { return raw("deep_mira_security") }
 // grades findings and does not write them.
 func DeepCritique() (string, error) { return raw("deep_critique") }
 
-// DeepSweep returns the base prompt of the second-pass coverage sweep agent,
-// which audits changed files for genuine defects missed by the first pass.
+// DeepSweep returns the base prompt of the coverage sweep agent. Like
+// DeepMiraGeneral it replaces the review prompt's base text rather than
+// extending it, so the voice, persona and run instructions still apply.
 func DeepSweep() (string, error) { return raw("deep_sweep") }
 
 // raw reads a template that is used as written, without Build's layers.

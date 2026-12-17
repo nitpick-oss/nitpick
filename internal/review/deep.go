@@ -645,10 +645,7 @@ func (e *Engine) runDeepAgent(ctx context.Context, client *llm.Client, name stri
 		forcedCap = deep.MaxTokens
 	}
 	room := llms.WithMaxTokens(forcedCap)
-	noThinking := append(client.CallOptionsWith(&temperature, config.ReasoningOff), offered, submit)
-	if deep.MaxTokens > 0 {
-		noThinking = append(noThinking, room)
-	}
+	noThinking := append(client.CallOptionsWith(&temperature, config.ReasoningOff), offered, submit, room)
 	ladder := []forcedRung{
 		{opts: append(slices.Clone(opts), submit, room)},
 		{opts: append(client.CallOptionsWith(&temperature, config.ReasoningLow), offered, submit, room), low: true},
@@ -858,8 +855,11 @@ func (e *Engine) forceSubmission(ctx context.Context, client *llm.Client, msgs [
 // empty or wrong-key JSON objects so malformed tool calls trigger repair.
 func parseSubmission(raw string) (Result, error) {
 	var envelope map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(raw), &envelope); err != nil || envelope == nil {
+	if err := json.Unmarshal([]byte(raw), &envelope); err != nil {
 		return Result{}, fmt.Errorf("the submitted findings did not parse: %w", err)
+	}
+	if envelope == nil {
+		return Result{}, errors.New("the submitted findings must be a JSON object")
 	}
 	if _, ok := envelope["findings"]; !ok {
 		return Result{}, errors.New("the submitted findings object is missing the required \"findings\" field")
