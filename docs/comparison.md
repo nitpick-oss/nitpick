@@ -348,7 +348,7 @@ was not the models.
 
 **The corpus shipped two defects it did not plant.** Three unrelated models
 flagged the same two lines: `info-go-close-error-on-write` rewrote a file
-that had been created with mode 0600 through `os.Create`, which is 0666, and
+created with mode 0600 through `os.Create`, which is 0666, and
 `go-cache-get-unchecked` wrote the render error's text into the HTTP
 response. Both were real, both were unplanted, and both were scored as
 noise against every model that saw them. The fixtures now keep the mode and
@@ -569,9 +569,8 @@ What that says:
 - **The ensemble is the cheap configuration, not the routed one.** Measured
   against qwen alone in the same run: ensemble-cheap costs 0.31 to 0.48 of
   it per review across the three corpora, routed 0.41 to 0.91, and routed
-  sits within a tenth of qwen's price on tuning and multi-file. The section
-  previously claimed routed was qwen at a third of the price; that fraction
-  belongs to the ensemble.
+  sits within a tenth of qwen's price on tuning and multi-file. The third-of-qwen
+  cost ratio belongs to the ensemble, not the routed setup.
 - **What routed buys is quiet on the tuning corpus.** Noise 0.09 against
   the ensemble's 0.22 there, with recall 0.88 against 0.84. On multi-file
   the ordering reverses: ensemble 1.00 recall at 0.00 noise against routed's

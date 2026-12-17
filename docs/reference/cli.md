@@ -801,7 +801,7 @@ running `nitpick.exe` cannot be replaced, so it is renamed to `nitpick.exe.old`
 and removed the next time nitpick starts.
 
 When the directory is not writable, `upgrade` stops before downloading and names
-the directory. It never asks for elevated rights: use the package manager that
+the directory. It never asks for root or sudo access: use the package manager that
 installed nitpick, or `go install` again if that is how you installed it.
 
 A development build (version `dev`) has nothing to compare, so it is replaced

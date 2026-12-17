@@ -1,39 +1,95 @@
 #!/usr/bin/env python3
-"""Fail when a built page's View source button targets a repository path that does not exist.
+"""Verify the built documentation site in public/.
 
-The theme builds that button from edit_uri and the staged page path, so a page
-staged under a name it does not carry in the repository (SECURITY.md as
-docs/security.md) points at a file GitHub cannot find. The website hook
-rewrites those; this scans the button on every built page, so a rewrite the
-hook missed or a page staged without one fails the build.
-
-Only the theme's button is checked. Repository links in prose also point at
-blob/main/ paths, and a 404 there is a content bug, not a staging bug.
+Checks:
+1. Every built page carries an Edit page link pointing to an existing repository file.
+2. Required published static assets (install.sh, install.ps1, review SVG badges,
+   favicon, OpenGraph social image) exist in public/.
+3. Every internal /nitpick/ link and #fragment across built HTML resolves to a
+   real page and heading id.
 """
 import re
 import sys
 from pathlib import Path
+from urllib.parse import unquote
 
 root = Path(__file__).resolve().parent.parent
 site = root / 'public'
-# The button the theme renders next to the page title, e.g.
-# <a href="https://github.com/o/r/raw/main/docs/guide.md" title="View source of this page" ...>
-button = re.compile(r'<a\s+href="(https://github\.com/nitpick-oss/nitpick/(?:raw|blob)/main/([^"#?]*))"[^>]*title="View source of this page"')
+
+# Starlight's Edit page footer link, e.g.
+# <a href="https://github.com/nitpick-oss/nitpick/blob/main/docs/ci.md" ...>...Edit page</a>
+edit_link = re.compile(
+    r'<a\s+href="(https://github\.com/nitpick-oss/nitpick/blob/main/([^"#?]*))"[^>]*>.*?Edit page</a>',
+    re.S,
+)
+href_re = re.compile(r'href="(/nitpick/[^"]*)"')
+id_re = re.compile(r'\bid="([^"]+)"')
+
+required_assets = [
+    'install.sh',
+    'install.ps1',
+    'assets/favicon.svg',
+    'assets/social.png',
+    'assets/review/v1/banner.svg',
+]
+
+errors = []
+for rel in required_assets:
+    if not (site / rel).is_file():
+        errors.append(f'missing required published asset: public/{rel}')
+
+pages = sorted(site.rglob('index.html'))
+if not pages:
+    sys.exit('no built pages found under public/')
+
+page_ids = {}
+page_html = {}
+for page in pages:
+    html = page.read_text(encoding='utf-8')
+    rel_dir = page.parent.relative_to(site).as_posix()
+    route = '/nitpick/' if rel_dir == '.' else f'/nitpick/{rel_dir}/'
+    page_html[route] = (page, html)
+    page_ids[route] = set(id_re.findall(html))
 
 checked = 0
-missing = []
-pages = sorted(site.rglob('index.html'))
-for page in pages:
-    for match in button.finditer(page.read_text()):
+for route, (page, html) in page_html.items():
+    matches = list(edit_link.finditer(html))
+    for match in matches:
         checked += 1
         target = match.group(2)
-        if not (root / target).exists():
-            missing.append(f'{page.relative_to(root)}: View source -> {target} (not in the repository)')
+        if not (root / target).is_file():
+            errors.append(
+                f'{page.relative_to(root)}: Edit page -> {target} (not in the repository)'
+            )
 
-if missing:
-    sys.exit('\n'.join(missing))
+    for href in href_re.findall(html):
+        path_part, _, frag = href.partition('#')
+        path_part = unquote(path_part)
+        # Skip static assets (scripts, CSS, images, pagefind)
+        if not path_part.endswith('/'):
+            asset_rel = path_part.removeprefix('/nitpick/')
+            if not (site / asset_rel).exists():
+                errors.append(f'{page.relative_to(root)}: broken asset link {href}')
+            continue
+        if path_part not in page_ids:
+            errors.append(f'{page.relative_to(root)}: broken internal page link {href}')
+            continue
+        if frag and unquote(frag) not in page_ids[path_part]:
+            errors.append(
+                f'{page.relative_to(root)}: broken anchor {href} (id "{frag}" not found)'
+            )
+
 if not checked:
-    sys.exit('no View source buttons found; the site build or edit_uri changed')
-if checked < len(pages):
-    sys.exit(f'{checked} View source buttons over {len(pages)} pages; every built page should carry one')
-print(f'View source: {checked} buttons resolve across {len(pages)} pages')
+    errors.append('no Edit page links found; Starlight editLink configuration changed')
+elif checked < len(pages):
+    errors.append(
+        f'{checked} Edit page links over {len(pages)} pages; every built page should carry one'
+    )
+
+if errors:
+    sys.exit('\n'.join(errors))
+
+print(
+    f'Site verified: {checked} Edit page links, {len(required_assets)} static assets, '
+    f'and all internal links/anchors resolve across {len(pages)} pages'
+)

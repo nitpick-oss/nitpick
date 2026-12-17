@@ -392,13 +392,19 @@ jobs:
           go test ./internal/linters -run '^TestLanguageConvention' -count=1
           -v
 
-  # The documentation site builds in strict mode, so a broken link in the
-  # README or docs/ fails the pull request rather than the deploy.
+  # The documentation site builds and validates every Edit page link, static
+  # asset, and internal anchor, so broken links fail the pull request.
   docs:
     runs-on: ubuntu-latest
     steps:
       # yamllint disable-line rule:line-length
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      # yamllint disable-line rule:line-length
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: website/package-lock.json
       # yamllint disable-line rule:line-length
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
@@ -407,7 +413,6 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
           go-version-file: go.mod
-      - run: pip install mkdocs-material==9.7.6
       - run: make docs
       # The configuration reference is generated, so a key added without a
       # sentence about it fails the build that added it rather than sitting

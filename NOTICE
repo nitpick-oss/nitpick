@@ -58,22 +58,18 @@ Adapted text
       were not included.
 
 --------------------------------------------------------------------------------
-Documentation site assets
+Documentation site and hub UI typefaces
 --------------------------------------------------------------------------------
 
-The documentation site, and only the site, bundles two typefaces. They are not
-part of any release binary.
+The documentation site and the embedded hub UI bundle two variable typefaces
+from Vercel via Fontsource. They are not part of the CLI release binary.
 
-  Inter (website/assets/fonts/Inter-var.woff2)
+  Geist (@fontsource-variable/geist)
       SIL Open Font License 1.1
-      Copyright (c) 2016 The Inter Project Authors
-      https://github.com/rsms/inter
+      Copyright (c) 2023 Vercel, Inc.
+      https://github.com/vercel/geist-font
 
-  JetBrains Mono (website/assets/fonts/JetBrainsMono-var.woff2)
+  Geist Mono (@fontsource-variable/geist-mono)
       SIL Open Font License 1.1
-      Copyright (c) 2020 The JetBrains Mono Project Authors
-      https://github.com/JetBrains/JetBrainsMono
-
-  Each license text ships beside the font it covers, as
-  website/assets/fonts/Inter-OFL.txt and
-  website/assets/fonts/JetBrainsMono-OFL.txt.
+      Copyright (c) 2023 Vercel, Inc.
+      https://github.com/vercel/geist-font

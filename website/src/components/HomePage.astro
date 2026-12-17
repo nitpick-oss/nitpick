@@ -1,0 +1,307 @@
+---
+import InstallTabs from './InstallTabs.astro';
+---
+
+<div class="np-home not-content">
+  <section class="np-hero" aria-labelledby="np-hero-heading">
+    <div>
+      <div class="np-eyebrow">Apache-2.0 &middot; Single Go binary &middot; Any LLM provider</div>
+      <h1 id="np-hero-heading" class="np-hero-title">Pull request review you actually control.</h1>
+      <p class="np-hero-lead">
+        nitpick runs inside your terminal, GitHub Actions runner, or self-hosted server against the model
+        and key you choose. Static analyzers run first, an agent inspects callers and surrounding code, and
+        a critique pass drops speculative noise before a line is commented.
+      </p>
+
+      <div class="np-actions">
+        <a class="np-btn np-btn-primary" href="/nitpick/docs/getting-started/">Run your first review</a>
+        <a class="np-btn np-btn-secondary" href="/nitpick/docs/ci/">Add to GitHub Actions</a>
+        <a class="np-btn np-btn-secondary" href="/nitpick/docs/findings/">Read the benchmarks</a>
+      </div>
+
+      <InstallTabs />
+    </div>
+
+    <aside class="np-preview" aria-label="Example nitpick review output">
+      <div class="np-preview-bar">
+        <span class="np-preview-cmd">$ nitpick review --base main</span>
+        <span class="np-preview-meta">
+          <span>6 turns</span>
+          <span>&middot;</span>
+          <span>1.2k diff lines</span>
+        </span>
+      </div>
+
+      <div class="np-preview-body">
+        <article class="np-finding">
+          <div class="np-finding-head">
+            <span class="np-sev np-sev-error">error</span>
+            <span class="np-finding-loc">internal/auth/session.go:84</span>
+            <span class="np-finding-src">deep-agent (general)</span>
+          </div>
+          <h2 class="np-finding-title">Expired session accepted when clock skew window wraps</h2>
+          <p class="np-finding-desc">
+            <code>VerifyToken</code> subtracts <code>skew</code> from <code>now</code> before comparing
+            against <code>expiresAt</code>, extending every token lifetime by the skew duration even after
+            revocation. Checked callers in <code>middleware.go:42</code> and <code>refresh.go:19</code>.
+          </p>
+        </article>
+
+        <article class="np-finding">
+          <div class="np-finding-head">
+            <span class="np-sev np-sev-warning">warning</span>
+            <span class="np-finding-loc">internal/store/queries.go:141</span>
+            <span class="np-finding-src">golangci-lint</span>
+          </div>
+          <h2 class="np-finding-title">rows.Err() unchecked after scan loop</h2>
+          <p class="np-finding-desc">
+            A mid-stream database error terminates <code>rows.Next()</code> silently and returns partial
+            results with a <code>nil</code> error.
+          </p>
+        </article>
+      </div>
+
+      <div class="np-preview-receipt">
+        <span>Analyzers: <strong>golangci-lint</strong>, <strong>gitleaks</strong></span>
+        <span>Critique dropped <strong>2</strong> speculative items</span>
+        <span><strong>$0.010</strong> &middot; <strong>75s</strong></span>
+      </div>
+    </aside>
+  </section>
+
+  <section aria-labelledby="np-tiers-heading">
+    <div class="np-section-head">
+      <p class="np-section-kicker">Three review depths</p>
+      <h2 id="np-tiers-heading" class="np-section-title">Match the depth to the moment</h2>
+      <p class="np-section-sub">
+        All three commands share one configuration file, one analyzer roster, and one publishing pipeline.
+        Benchmarked across the 10-PR Martian suite with OpenRouter pricing and multi-pass independent judges.
+      </p>
+    </div>
+
+    <div class="np-tiers">
+      <article class="np-tier">
+        <div class="np-tier-top">
+          <span class="np-tier-cmd">nitpick fast-review</span>
+        </div>
+        <p class="np-tier-desc">
+          Single-pass diff review with no tool loop. Built for tight pre-commit checks, editor save hooks,
+          and high-volume draft PRs where sub-5-second feedback matters most.
+        </p>
+        <div class="np-tier-stats">
+          <div>
+            <span class="np-stat-val">4.3s</span>
+            <span class="np-stat-lbl">median time</span>
+          </div>
+          <div>
+            <span class="np-stat-val">$0.0007</span>
+            <span class="np-stat-lbl">cost / PR</span>
+          </div>
+          <div>
+            <span class="np-stat-val">24.1</span>
+            <span class="np-stat-lbl">F1 (Terra)</span>
+          </div>
+        </div>
+      </article>
+
+      <article class="np-tier np-tier-featured">
+        <div class="np-tier-top">
+          <span class="np-tier-cmd">nitpick review</span>
+          <span class="np-badge">Default</span>
+        </div>
+        <p class="np-tier-desc">
+          Single-agent repo-aware review (up to 6 turns) with file reads, symbol search, and critique
+          filtering. Faster than Mira while landing +17 to +19 F1 above single-pass diff review.
+        </p>
+        <div class="np-tier-stats">
+          <div>
+            <span class="np-stat-val">75.1s</span>
+            <span class="np-stat-lbl">median time</span>
+          </div>
+          <div>
+            <span class="np-stat-val">$0.010</span>
+            <span class="np-stat-lbl">cost / PR</span>
+          </div>
+          <div>
+            <span class="np-stat-val">49.4</span>
+            <span class="np-stat-lbl">F1 (Terra)</span>
+          </div>
+        </div>
+      </article>
+
+      <article class="np-tier">
+        <div class="np-tier-top">
+          <span class="np-tier-cmd">nitpick deep-review</span>
+        </div>
+        <p class="np-tier-desc">
+          Two-agent investigation (general correctness plus dedicated security pass, up to 10 turns each)
+          with deeper reasoning for high-risk PRs, auth changes, and pre-release audits.
+        </p>
+        <div class="np-tier-stats">
+          <div>
+            <span class="np-stat-val">113.7s</span>
+            <span class="np-stat-lbl">median time</span>
+          </div>
+          <div>
+            <span class="np-stat-val">$0.022</span>
+            <span class="np-stat-lbl">cost / PR</span>
+          </div>
+          <div>
+            <span class="np-stat-val">52.2</span>
+            <span class="np-stat-lbl">F1 (Terra)</span>
+          </div>
+        </div>
+      </article>
+    </div>
+
+    <p class="np-footnote">
+      Full methodology, per-PR breakdowns, Sol and Terra dual-judge confidence intervals, and raw logs live
+      in <a href="/nitpick/docs/findings/">Empirical findings</a> and{' '}
+      <a href="/nitpick/docs/measurement/">Measurement rules</a>.
+    </p>
+  </section>
+
+  <section aria-labelledby="np-pipeline-heading">
+    <div class="np-section-head">
+      <p class="np-section-kicker">Architecture</p>
+      <h2 id="np-pipeline-heading" class="np-section-title">How every review executes</h2>
+      <p class="np-section-sub">
+        Every finding carries a provenance tag, every skipped analyzer is disclosed in the review summary,
+        and a clean review proves what actually ran instead of returning unexplained silence.
+      </p>
+    </div>
+
+    <div class="np-pipeline">
+      <div class="np-stage">
+        <div class="np-stage-num">01 / DIFF &amp; CONTEXT</div>
+        <h3>Scope the change</h3>
+        <p>
+          Computes the git diff, applies ignore rules, resolves changed-file callers, and enforces
+          configured size and token limits before calling any model.
+        </p>
+      </div>
+      <div class="np-stage">
+        <div class="np-stage-num">02 / ANALYZERS</div>
+        <h3>Run deterministic checks</h3>
+        <p>
+          Runs available linters (golangci-lint, ruff, eslint, gitleaks, osv-scanner, and more) in
+          parallel and folds results into the review without duplicating them in prose.
+        </p>
+      </div>
+      <div class="np-stage">
+        <div class="np-stage-num">03 / INVESTIGATE</div>
+        <h3>Read beyond the hunk</h3>
+        <p>
+          The review agent reads untouched files, greps callers, and checks interfaces with read-only
+          tools so it catches cross-file bugs instead of guessing from isolated lines.
+        </p>
+      </div>
+      <div class="np-stage">
+        <div class="np-stage-num">04 / CRITIQUE &amp; PUBLISH</div>
+        <h3>Filter noise, anchor lines</h3>
+        <p>
+          A critique pass strips unsupported claims, anchors surviving findings to exact diff lines, and
+          publishes to terminal, SARIF, GitHub PR comments, or MCP clients.
+        </p>
+      </div>
+    </div>
+  </section>
+
+  <section class="np-split" aria-labelledby="np-hub-heading">
+    <div class="np-panel">
+      <p class="np-section-kicker">Optional self-hosted hub</p>
+      <h3 id="np-hub-heading">nitpick-server for teams</h3>
+      <p>
+        The CLI works standalone with zero infrastructure. When you want shared visibility across
+        repositories, deploy <code>nitpick-server</code> on Postgres or MySQL: signed notary attestations
+        for branch protection, token and dollar spend tracking per model and repo, OIDC/SAML SSO with
+        SCIM provisioning, and OpenTelemetry trace inspection.
+      </p>
+      <ul class="np-link-list">
+        <li>
+          <a href="/nitpick/docs/server/">
+            <span class="np-link-title">Server overview</span>
+            <span class="np-link-desc">Deploy with Docker, Helm, Postgres, or MySQL</span>
+          </a>
+        </li>
+        <li>
+          <a href="/nitpick/docs/notary/">
+            <span class="np-link-title">Notary &amp; attestations</span>
+            <span class="np-link-desc">Cryptographic proof that a commit was reviewed before merge</span>
+          </a>
+        </li>
+        <li>
+          <a href="/nitpick/docs/insights/">
+            <span class="np-link-title">Insights &amp; spend</span>
+            <span class="np-link-desc">Track findings, latency, and exact model costs across orgs</span>
+          </a>
+        </li>
+        <li>
+          <a href="/nitpick/docs/trust-model/">
+            <span class="np-link-title">Trust model</span>
+            <span class="np-link-desc">What untrusted PR config can change and what is locked down</span>
+          </a>
+        </li>
+      </ul>
+    </div>
+
+    <div class="np-panel">
+      <p class="np-section-kicker">Jump straight to</p>
+      <h3>Documentation map</h3>
+      <p>
+        Guides are short and task-focused; every CLI flag and YAML key is verified against the binary on
+        every build.
+      </p>
+      <ul class="np-link-list np-link-list-2col">
+        <li>
+          <a href="/nitpick/docs/getting-started/">
+            <span class="np-link-title">First review</span>
+            <span class="np-link-desc">Install, login, and run locally in 60 seconds</span>
+          </a>
+        </li>
+        <li>
+          <a href="/nitpick/docs/ci/">
+            <span class="np-link-title">GitHub Actions &amp; CI</span>
+            <span class="np-link-desc">PR comments, incremental runs, and check gates</span>
+          </a>
+        </li>
+        <li>
+          <a href="/nitpick/docs/configuration/">
+            <span class="np-link-title">Configuration guide</span>
+            <span class="np-link-desc">Models, routing, personas, and repository policy</span>
+          </a>
+        </li>
+        <li>
+          <a href="/nitpick/docs/providers/">
+            <span class="np-link-title">Providers &amp; models</span>
+            <span class="np-link-desc">OpenRouter, Anthropic, OpenAI, Gemini, Ollama</span>
+          </a>
+        </li>
+        <li>
+          <a href="/nitpick/docs/guide/agents-and-mcp/">
+            <span class="np-link-title">Agents &amp; MCP</span>
+            <span class="np-link-desc">Wire nitpick into Claude Code, Cursor, or Codex</span>
+          </a>
+        </li>
+        <li>
+          <a href="/nitpick/docs/analyzers/">
+            <span class="np-link-title">Static analyzers</span>
+            <span class="np-link-desc">Supported linters, security scanners, and coverage</span>
+          </a>
+        </li>
+        <li>
+          <a href="/nitpick/docs/reference/cli/">
+            <span class="np-link-title">CLI reference</span>
+            <span class="np-link-desc">Every subcommand and flag checked against -h</span>
+          </a>
+        </li>
+        <li>
+          <a href="/nitpick/docs/configuration-reference/">
+            <span class="np-link-title">Config reference</span>
+            <span class="np-link-desc">Generated key-by-key YAML specification</span>
+          </a>
+        </li>
+      </ul>
+    </div>
+  </section>
+</div>

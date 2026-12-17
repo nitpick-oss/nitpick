@@ -1,0 +1,130 @@
+---
+interface Tab {
+  id: string;
+  label: string;
+  command: string;
+  note: string;
+}
+
+const tabs: Tab[] = [
+  {
+    id: 'shell',
+    label: 'macOS / Linux',
+    command: 'curl -fsSL https://nitpick-oss.github.io/nitpick/install.sh | sh',
+    note: 'Verifies SHA-256 against the release checksums before installing to ~/.local/bin.',
+  },
+  {
+    id: 'powershell',
+    label: 'Windows',
+    command: 'irm https://nitpick-oss.github.io/nitpick/install.ps1 | iex',
+    note: 'Verifies SHA-256 checksums and adds nitpick to your user PATH.',
+  },
+  {
+    id: 'go',
+    label: 'Go',
+    command: 'go install github.com/nitpick-oss/nitpick/cmd/nitpick@latest',
+    note: 'Builds from source with Go 1.24 or newer.',
+  },
+  {
+    id: 'action',
+    label: 'GitHub Action',
+    command: `- uses: nitpick-oss/nitpick@v3
+  with:
+    provider: openrouter
+    model: z-ai/glm-5.3-flash
+    api-key: \${{ secrets.OPENROUTER_API_KEY }}`,
+    note: 'Runs directly inside your workflow runner with no third-party SaaS proxy.',
+  },
+];
+---
+
+<div class="np-install" data-install-switcher>
+  <div class="np-install-tabs">
+    <div class="np-install-tab-list" role="tablist" aria-label="Install method">
+      {
+        tabs.map((tab, idx) => (
+          <button
+            type="button"
+            role="tab"
+            class="np-install-tab"
+            id={`np-tab-${tab.id}`}
+            aria-selected={idx === 0 ? 'true' : 'false'}
+            aria-controls={`np-panel-${tab.id}`}
+            tabindex={idx === 0 ? 0 : -1}
+            data-tab={tab.id}
+          >
+            {tab.label}
+          </button>
+        ))
+      }
+    </div>
+    <button type="button" class="np-copy-btn" data-copy-btn aria-live="polite">
+      Copy
+    </button>
+  </div>
+  {
+    tabs.map((tab, idx) => (
+      <div
+        id={`np-panel-${tab.id}`}
+        role="tabpanel"
+        aria-labelledby={`np-tab-${tab.id}`}
+        hidden={idx !== 0}
+        data-panel={tab.id}
+      >
+        <div class="np-install-body">
+          <pre class="np-install-code"><code data-code>{tab.command}</code></pre>
+        </div>
+        <div class="np-install-note">{tab.note}</div>
+      </div>
+    ))
+  }
+</div>
+
+<script>
+  document.querySelectorAll('[data-install-switcher]').forEach((root) => {
+    const tabButtons = Array.from(root.querySelectorAll<HTMLButtonElement>('[data-tab]'));
+    const panels = Array.from(root.querySelectorAll<HTMLElement>('[data-panel]'));
+    const copyBtn = root.querySelector<HTMLButtonElement>('[data-copy-btn]');
+
+    const activate = (id: string) => {
+      tabButtons.forEach((btn) => {
+        const selected = btn.dataset.tab === id;
+        btn.setAttribute('aria-selected', selected ? 'true' : 'false');
+        btn.tabIndex = selected ? 0 : -1;
+      });
+      panels.forEach((panel) => {
+        panel.hidden = panel.dataset.panel !== id;
+      });
+    };
+
+    tabButtons.forEach((btn, index) => {
+      btn.addEventListener('click', () => activate(btn.dataset.tab!));
+      btn.addEventListener('keydown', (e) => {
+        if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+        e.preventDefault();
+        const delta = e.key === 'ArrowRight' ? 1 : -1;
+        const next = tabButtons[(index + delta + tabButtons.length) % tabButtons.length];
+        activate(next.dataset.tab!);
+        next.focus();
+      });
+    });
+
+    copyBtn?.addEventListener('click', async () => {
+      const visiblePanel = panels.find((p) => !p.hidden);
+      const text = visiblePanel?.querySelector('[data-code]')?.textContent?.trim();
+      if (!text) return;
+      try {
+        await navigator.clipboard.writeText(text);
+        copyBtn.textContent = 'Copied';
+        setTimeout(() => {
+          copyBtn.textContent = 'Copy';
+        }, 1600);
+      } catch {
+        copyBtn.textContent = 'Failed';
+        setTimeout(() => {
+          copyBtn.textContent = 'Copy';
+        }, 1600);
+      }
+    });
+  });
+</script>

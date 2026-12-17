@@ -1,303 +1,131 @@
 # Notary
 
-The notary stores the model's answers to a review. Run the same review again and
-it reads the answers back instead of calling the model. Stop a review halfway and
-the next run asks only for the answers that are missing.
+The notary component inside [nitpick-server](server.md) stores model responses for review runs so repeated reviews replay without paying the provider again, and interrupted runs resume only missing requests. `nitpick review`, `fast-review`, and `deep-review` speak to it natively.
 
-The notary runs inside [nitpick-server](server.md). `nitpick review`,
-`fast-review` and `deep-review` reach it with a client that is built in.
+## What a record stores
 
-## Moving from nitpick-notary
+Each record is keyed by a length-prefixed SHA-256 hash of every input that shapes the review: CLI version, provider, model, system prompt, resolved policy, mode flags (`deep`, `fast`, skip-triage, instruction), and sorted diff batches. Changing any input changes the hash so unrelated reviews never collide.
 
-`nitpick-server` replaces the `nitpick-notary` command, and the notary is now a
-component of it. Nothing about records changes: the routes, the roles, the machine
-authentication and the record format and its hashing are the same. Records are
-kept in a database now and not in a directory, so a deployment gives the server a
-database (see [Where records are kept](#where-records-are-kept)) and copies the
-records it has with `nitpick-server import`.
+Inside a record, individual model responses (batch reviews, triage, critique, and vote passes) are keyed by provider, model, and message content, not by endpoint URL or API key, so a CI record replays cleanly on a workstation.
 
-| Before | Now |
-| --- | --- |
-| `nitpick-notary -addr … -data … -token …` | `nitpick-server -addr … -database-url … -token …` |
-| `NITPICK_NOTARY_TOKENS` | the same variable |
-| image `ghcr.io/nitpick-oss/nitpick-notary` | `ghcr.io/nitpick-oss/nitpick-server` |
-| chart `oci://ghcr.io/nitpick-oss/charts/nitpick-notary` | `oci://ghcr.io/nitpick-oss/charts/nitpick-server` |
-| helm values | the same values, plus `config.*` for sign-in |
-
-The old image and chart stay on the registry and get no new versions; there is no
-pointer release under the old name. What is new is `GET /v1/records`, a paginated
-listing for the `authoritative` role, and the notary pages of the hub, described in
-[the server](server.md#the-notary-pages).
-
-## What a record is
-
-A record is filed under a SHA-256 hash of everything that decides what the
-review says: the tool version, the provider and model, the system prompt, the
-resolved policy, the mode flags (`deep`, `fast`, skip-triage, instruction) and
-the packed diff of every batch. Change any of them and the hash changes, so a
-different review is never answered from the record of another. The hash is
-length-prefixed field by field, so two different splits of the same bytes do
-not collide, and batches are sorted so the hash does not depend on the order
-they were packed in.
-
-The record holds one answer per model request (the n-th identical request has
-its own answer, so `review.votes` keeps its votes apart), keyed by a hash of the request,
-across every stage: batch review, triage, critique and the rest. That one
-mechanism is both replay (every request answered, so no model is called) and
-resume (some answered, so the rest are asked live).
-
-Requests are keyed by provider, model and messages, not by endpoint or
-credential, so a record made in CI replays on a developer machine.
-
-The reasoning level is stored with the record and left out of the hash, so a
-replay answers with what the recorded level produced whatever the configuration
-says today. A partial record made at another level is not resumed, because its
-answers would sit beside live ones from a different level.
-
-With a usable notary the checkpoint that a review stores on its pull request is
-not used: the notary is the resume record, and every model request goes through
-it. Otherwise an answer served from the checkpoint would be missing from a record
-marked complete.
-
-A record is complete only when the review it belongs to finished with no
-failed batch or stage. A review that lost one leaves the record partial, which
-is what lets the next run resume instead of replaying a hole. An answer is kept
-only if it finished (not truncated, not empty) and, when JSON was requested,
-only if it is JSON: otherwise a reply that failed to parse would be replayed
-forever.
+- **Complete vs partial**: a record is marked complete only when every stage finishes cleanly. Partial runs leave partial records that resume on the next run. Truncated, empty, or malformed JSON responses are never stored.
+- **Reasoning level**: stored with the record (outside the hash). Replays return the recorded level; partial records from a different reasoning level are not mixed with live calls.
+- **Checkpoint precedence**: when a notary is active, it replaces the GitHub PR checkpoint so every request flows through one source of truth.
 
 ## Where records are kept
 
-Records are kept in a SQL database, Postgres or MySQL, named by `-database-url` or
-`NITPICK_DATABASE_URL`:
+Records live in Postgres or MySQL via `-database-url` or `NITPICK_DATABASE_URL`:
 
-```
+```text
 postgres://user:password@host:5432/nitpick?sslmode=require
 mysql://user:password@host:3306/nitpick?tls=true
 ```
 
-The server creates and updates its own tables when it starts. It takes a lock for
-this, so several servers can start at once against one database. The database
-enforces every rule below, so each rule holds whichever server a request reaches.
-A server with no database URL does not start.
+Migrations run automatically under a database lock on startup, allowing multi-replica rollouts. Row-level write locks prevent partial writes from overwriting complete records.
 
 ### Moving records from a data directory
 
-An earlier server kept records as files in a directory. Copy them once, with that
-server stopped:
+If upgrading from a legacy file-backed `nitpick-notary` directory, stop the old server and import once (idempotent; newer DB records are never overwritten):
 
-```sh
+```bash
 nitpick-server import -data-dir /var/lib/notary -database-url "$NITPICK_DATABASE_URL"
 ```
 
-It prints what it did, for the records, their history and the insights reviews
-beside them:
+## Authentication and roles
 
-```
-notary records copied: 412, history copied: 9, already in the database: 0, skipped: 1
-  skipped notes.json
-insights reviews copied: 1830, already in the database: 0, skipped: 0
-```
+Start `nitpick-server` with static tokens (`-token name:role:secret` or `-token name:role:sha256:<hex>`, or whitespace-separated in `NITPICK_NOTARY_TOKENS`):
 
-The import leaves a record the database already holds as it is. You can run it
-again, or run it after the new server has taken records, and it will not replace a
-newer record with an older one. It skips any file that is not a record and names it.
-It only reads the directory. It refuses a directory that a server still has open.
-
-## Running one
-
-```sh
+```bash
 nitpick-server -addr 127.0.0.1:8484 -database-url "$NITPICK_DATABASE_URL" \
   -token ci:authoritative:$CI_SECRET \
   -token dev:provisional:$DEV_SECRET \
   -token viewer:read:$VIEW_SECRET
 ```
 
-| Role | May |
-| --- | --- |
-| `authoritative` | Write the record CI trusts. May replace any record. |
-| `provisional` | Write only where no complete record exists. Never replaces a complete one. |
-| `read` | Read only. A read token replays; it records nothing. |
+Hash secrets for deployment manifests so raw tokens never sit in YAML or Kubernetes Secrets:
 
-`-author-clear` lets provisional tokens clear a record (`-fresh`); authoritative
-tokens always may. Secrets are hashed when the server loads them and compared
-in constant time. Only the hash is held, and no secret is written to disk or
-to the log.
+```bash
+printf %s "$SECRET" | nitpick-server -hash   # sha256:<64 hex>
+```
 
-### GitHub Actions identity instead of a stored secret
+| Role | Permissions |
+|---|---|
+| `authoritative` | Write trusted CI records, replace existing records, clear records (`-fresh`), and list `GET /v1/records`. |
+| `provisional` | Write only when no complete record exists (never overwrites a complete record). Pass `-author-clear` to permit `-fresh`. |
+| `read` | Replay existing records only. |
 
-```sh
+### GitHub Actions OIDC
+
+Authenticate GitHub Actions runners without long-lived tokens:
+
+```bash
 nitpick-server -oidc-audience nitpick-server \
   -oidc-allow 'authoritative:repo:acme/app:ref:refs/heads/main' \
   -oidc-allow 'provisional:repo:acme/app:*'
 ```
 
-A workflow token is accepted when it is signed RS256 by the issuer's published
-key, names `-oidc-issuer` (default GitHub's), carries the audience, has not
-expired, and its subject matches an `-oidc-allow` rule. The first matching rule
-decides the role. `*` matches any run of characters, `/` and `:` included. A
-subject no rule matches is refused, so an empty list admits nobody, and the
-two flags must be given together. Static tokens keep working beside it.
+Tokens must be RS256-signed by `-oidc-issuer` (default GitHub Actions), match `-oidc-audience`, and match an `-oidc-allow` pattern (first match wins). Check whether your repository uses immutable numeric subject IDs (`repo:acme@1234/app@5678:...`) via:
 
-**Check which subject your repository signs with.** GitHub can sign a
-repository's tokens with its immutable subject, in which the names carry numeric
-ids, such as `repo:acme@1234/app@5678:ref:refs/heads/main`. A rule written with
-the plain names, `repo:acme/app:...`, then matches nothing. The server refuses the
-token like any other that no rule matches, and it logs nothing, so the symptom is
-a review that runs without the notary. Read the form your repository uses, and
-put its `sub_claim_prefix` in the rule:
-
-```sh
+```bash
 gh api repos/acme/app/actions/oidc/customization/sub
 ```
 
-The immutable form is the safer one to write a rule for: a repository that is
-renamed or deleted and re-created under its old name does not inherit it.
+## Deploying
 
-## Deploying one
-
-Tokens for a deployment are given as hashes, so a configuration file or a
-Kubernetes Secret never holds a usable credential. Hash a secret with the server
-itself:
-
-```sh
-printf %s "$SECRET" | nitpick-server -hash      # sha256:<64 hex>
-```
-
-`-token name:role:sha256:<hex>` and the `NITPICK_NOTARY_TOKENS` environment
-variable (whitespace-separated entries, for a container) take that form. The
-hash is not a bearer token: presenting it is refused. A plain secret must not
-start with `sha256:`, since that prefix means the rest is a hash; one that does
-is refused at startup unless the rest is 64 hex characters. `GET /healthz` answers
-`ok` with no token, followed by a line for each component, and serves no record, and `nitpick-server -healthcheck` probes
-it, for an image with no shell.
+`GET /healthz` returns `ok` plus per-component status without authentication; use `nitpick-server -healthcheck` in distroless container probes.
 
 ### Docker
 
-```sh
+```bash
 cd deploy
-cp .env.example .env            # put token hashes in it
+cp .env.example .env    # add token hashes and Postgres password
 docker compose up -d --build
 curl -s localhost:8484/healthz
 ```
 
-The image holds the server and the hub UI and runs as an unprivileged user on a
-read-only root filesystem. The compose file starts a Postgres beside it, for which
-`.env` needs a password, and binds loopback only. The records are on the `database`
-volume.
+Runs as an unprivileged user on a read-only root filesystem beside Postgres bound to loopback.
 
 ### Kubernetes
 
-```sh
+```bash
 helm install nitpick oci://ghcr.io/nitpick-oss/charts/nitpick-server
 ```
 
-With no values, the chart starts the server and its own Postgres (the official
-`postgres` image, one pod in a StatefulSet). It generates a database password and
-keeps it in the Secret `<release>-nitpick-server-db`. It also generates a notary
-token and prints the command to read it. You can change the rest with values:
+Default values deploy `nitpick-server` with a bundled Postgres StatefulSet, auto-generated DB password (`<release>-nitpick-server-db`), and an initial notary token.
 
-| To | Set |
-| --- | --- |
-| run more servers | `replicaCount: 3` |
-| use MySQL | `database.bundled: mysql` |
-| use a database you run | `database.bundled: none` and `externalDatabase.url`, or `externalDatabase.existingSecret` holding the URL |
-| use your own tokens | `tokens`, or `existingSecret`; `oidc.*` for GitHub Actions identity tokens |
+| Goal | Helm values |
+|---|---|
+| Scale horizontally | `replicaCount: 3` (each pod opens up to 20 DB connections) |
+| Bundle MySQL | `database.bundled: mysql` |
+| External database | `database.bundled: none` + `externalDatabase.url` or `externalDatabase.existingSecret` |
+| Custom tokens / OIDC | `tokens`, `existingSecret`, or `oidc.*` |
 
-The servers keep nothing that a restart loses. A rolling update or a larger
-`replicaCount` does not move any record.
+Deleting the Helm release preserves the PVC and DB password secret so reinstalling under the same release name reattaches existing data. See [The notary pages](server.md#the-notary-pages) for hub UI browsing.
 
-The chart refuses these settings:
+## Using the notary from the CLI
 
-- a token hash that is not 64 lowercase hex characters (a secret put there by mistake)
-- an unknown role
-- an unknown `database.bundled`
-- an external database together with a bundled one
-- `database.bundled: none` with no URL
-- a `replicaCount` that the database's `maxConnections` cannot serve (each server
-  opens up to 20 connections)
-
-Deleting the release keeps the database password and the volume claim. If you
-install again under the same release name, the new install uses both and finds the
-records. The `Server image` workflow publishes the image and chart to `ghcr.io` when
-a release tag is pushed.
-
-## Limits
-
-Any number of servers may share a database. A write locks the record's row. This
-keeps a partial record from replacing a complete one, and keeps the history of a
-clear, however many servers write at once. A test runs concurrent writers against
-both engines and fails if the lock is removed. The server closes a connection that is idle for 60 seconds or that takes two minutes to send a
-request, which bounds an outage from connections held open and does not stop a
-client that reconnects: put a proxy in front of it, or limit connections per
-address.
-
-A record that cannot be decoded is copied to the history table by the next write
-or clear, and reading it is an error. A store error is logged on the
-server and the client is told only that the store could not be used.
-
-A review gives the notary up after three failed writes in a row, and is then
-unofficial. The `review.jev` decision model is recorded with the rest.
-
-The hash covers the whole resolved configuration, so `-fail-on`,
-`review.concurrency` and a model's timeout or retries change it, and a record
-made under one setting is not replayed under another. Each request is also keyed
-by its own content, so a changed prompt is always asked again.
-
-
-## Using one
-
-```sh
-export NITPICK_NOTARY_TOKEN=...            # or -notary-oidc-audience in Actions
+```bash
+export NITPICK_NOTARY_TOKEN=...
 nitpick review -base origin/main -notary https://notary.example.com
 nitpick review -base origin/main -notary https://notary.example.com -fresh
 ```
 
-`-fresh` clears the record for these inputs and reviews again. The cleared
-record is kept as history, with who cleared it (`-clear-by`) and a count.
+- **`-fresh`**: archives the existing record to history (recording `-clear-by`) and re-runs live models.
+- **`-notary-oidc-audience`**: fetches fresh GitHub OIDC tokens per request (requires `permissions: id-token: write`).
+- **`-require-notary`**: labels runs `UNOFFICIAL` and suppresses GitHub publishing unless the notary stored the record (findings still print and `fail_on` still gates). Without `-require-notary`, notary outages log a warning and fall back to live review. After three consecutive write failures in one run, the client stops writing and marks the run unofficial.
 
-For a job minting its own token, give the job `permissions: id-token: write`
-and pass `-notary-oidc-audience`. The token is fetched for each request, since a
-review can outlast it.
+## Verifying replay vs unrun reviews
 
-## Unofficial reviews
-
-`-require-notary` labels a review UNOFFICIAL, and does not post it, unless a
-notary kept its record. That covers no `-notary` at all, a notary that cannot
-be reached, a token the notary refuses, and one that refuses every write. The
-findings still print and the gate still applies: unofficial describes the
-record, not the result. A replay of a record someone else wrote is official
-whoever reads it.
-
-A review whose plan packs no batch has no model answer to record. With a notary
-configured it posts. With none at all, `-require-notary` withholds it, an
-approval included.
-
-`-fresh`, `-clear-by` and `-notary-oidc-audience` need `-notary`, and are
-refused without it rather than ignored.
-
-Without `-require-notary` a failure of the notary never stops a review. It is
-logged, the review carries on without a record, and the report says so.
-
-## Telling an empty replay from nothing having run
-
-`-format json` prints a `notary` object:
+`-format json` includes a `notary` object:
 
 | Field | Meaning |
-| --- | --- |
-| `Mode` | `live`, `resumed`, `replayed` or `unreachable`. Empty only when no notary was configured. |
-| `Replayed`, `Live`, `Recorded` | Requests answered from the record, requests that reached a model, and writes the notary accepted. |
-| `Complete` | Whether the record was complete at the end of the run. |
-| `Hash` | The record's hash. |
-| `Err` | Why the notary could not be used or written, when it could not. |
+|---|---|
+| `Mode` | `live`, `resumed`, `replayed`, or `unreachable` (empty when unconfigured). |
+| `Replayed`, `Live`, `Recorded` | Counts of replayed calls, live model calls, and accepted notary writes. |
+| `Complete` | Whether the stored record was complete at run end. |
+| `Hash` | Record SHA-256 hash. |
+| `Err` | Failure detail when unreachable or rejected. |
 
-A clean review that replayed has `Mode: replayed` and a nonzero `Replayed`. A
-review that never reached the notary has an empty `Mode`. Both report zero
-findings.
+## Trust boundaries
 
-## Trust
-
-Whoever can write an authoritative record decides what a replay says, so give
-that role to the job that runs on the protected branch and nothing else. A
-record is a cache of model answers, not a signed attestation: the notary does
-not prove a model said it, only that a holder of the role stored it.
+Anyone holding an `authoritative` token controls what replays return, so restrict `authoritative` credentials to protected-branch CI jobs. A notary record caches model answers under role-based write control; it records who stored the responses rather than cryptographically proving a model produced them.

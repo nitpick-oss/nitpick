@@ -34,10 +34,10 @@ handling, parser behaviour and configuration logic:
 | typescript-eslint/typescript-eslint | TypeScript | parser edge cases, configuration merging, AST traversal, misleading diagnostics |
 | rust-lang/cargo | Rust | filesystem behaviour, cancellation, resource lifetime, platform differences |
 
-Ten independently adjudicated bug fixes per repository, giving 40 pre-fix
-snapshots, 40 repaired snapshots and 20 clean changes. Real parent-to-commit
-diffs against a full checkout: a synthetic diff that re-adds every file is a
-different measurement wearing this one's name.
+Ten independently adjudicated bug fixes per repository give 40 pre-fix
+snapshots, 40 repaired snapshots, and 20 clean changes. Each row uses a real
+parent-to-commit diff against a full checkout. A synthetic diff that re-adds
+every file measures a different task.
 
 `rust-lang/cargo` is reserved as the holdout, named here rather than after the
 fact. The reservation is a whole repository rather than a sample of rows,
@@ -71,13 +71,11 @@ with no stated defect were excluded on that rule.
 A pre-fix row reviews the parent commit and its repaired twin reviews the fix,
 so both halves are the same pair of commits read from opposite ends.
 
-Two limits belong in the results rather than in a footnote. The fixes were
-adjudicated by one reader: independent here means chosen without reference to
-the knowledge corpus, which the rule enforces, and not that a second person
-checked them. And a clean change is a merged refactor with no bug label and no
-later revert, which is a proxy: nobody can show a change introduced no defect,
-so a finding on one of these is unsupported only in the sense that the
-repository's own history never recorded it.
+The fixes were adjudicated by one reader. Independent means selected without
+consulting the knowledge corpus, not verified by a second reviewer. Clean
+changes are merged refactors with no bug label and no later revert. That is a
+proxy because history cannot prove absence of defects, so a finding on one of
+these is unsupported only in the sense that history never recorded it.
 
 ## The thresholds
 

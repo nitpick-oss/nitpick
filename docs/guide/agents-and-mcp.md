@@ -1,80 +1,66 @@
-# Use nitpick from an agent
+# Agents and MCP
 
-`nitpick mcp` serves local review tools over MCP standard input and output. It
-uses the configuration and provider environment of the repository where it
-runs. It does not publish pull-request comments; the agent receives the result
-and decides what to do with it.
+`nitpick mcp` exposes nitpick's review, security, slop, and inspection tools over Model Context Protocol (stdio). It uses the repository's `.nitpick.yaml` and provider environment without posting to GitHub, returning structured results directly to the coding agent.
 
-## Install a client entry
+## Install into an MCP client
 
-See supported clients and where each client stores a project or user entry:
+Register nitpick automatically across every detected client on your machine:
 
 ```bash
-nitpick mcp clients
+nitpick setup -dry-run   # preview files to edit
+nitpick setup            # write client entries
 ```
 
-Preview a project-scoped entry before writing it:
+Or configure a single client:
 
 ```bash
-nitpick mcp install claude-code -print
+nitpick mcp clients                        # list supported clients and paths
+nitpick mcp install claude-code -print     # preview entry
+nitpick mcp install claude-code            # write project entry
 ```
 
-Then write it:
+### Supported client locations
 
-```bash
-nitpick mcp install claude-code
-```
+| Client | Project config | User config (`-user`) |
+|---|---|---|
+| Claude Code | `.mcp.json` | Supported |
+| Cursor | `.cursor/mcp.json` | Supported |
+| VS Code | `.vscode/mcp.json` | Supported |
+| OpenCode | `opencode.json` | Supported |
+| Gemini CLI | `.gemini/settings.json` | Supported |
+| Claude Desktop | User only | Supported |
+| Windsurf | User only | Supported |
+| Codex | User only | Supported |
 
-To register the server with every client found on this machine at once, run
-`nitpick setup` (`nitpick setup -dry-run` lists the files first).
+Run `nitpick mcp install <client> -h` for exact paths and flags. Reinstalling updates only the nitpick command and arguments while keeping other MCP servers, environment variables, timeouts, and disabled state intact.
 
-`-print` writes nothing. Project entries vary by client: Claude Code uses `.mcp.json`, Cursor uses
-`.cursor/mcp.json`, VS Code uses `.vscode/mcp.json`, OpenCode uses
-`opencode.json`, and Gemini CLI uses `.gemini/settings.json`. Claude Desktop,
-Windsurf, and Codex have user entries only. Use `-user` where a client supports
-a user-scoped entry. `nitpick mcp install <client> -h` is the current source of
-truth for each location and limitation.
+## Timeouts and progress heartbeats
 
-Reinstalling updates Nitpick's command and arguments while preserving custom
-server settings, including environment variables, timeouts, and disabled state.
-Other servers and settings are kept.
+- **Server deadline**: `review` defaults to a 30-minute total deadline. Override per call with `timeout_seconds` (`1` to `86400`; `0` keeps the default).
+- **Client timeout**: must exceed the server deadline because a review makes multiple model requests. For Codex, `nitpick mcp install` sets `tool_timeout_sec = 3600` when unset.
+- **Progress heartbeats**: clients sending an MCP progress token receive stage updates and a 30-second heartbeat showing elapsed time.
+- **Deadline errors**: cancellation and deadlines propagate to model requests and credential commands. A timeout returns an error, never a clean review.
 
-For Codex, installation adds `tool_timeout_sec = 3600` when the Nitpick entry has
-no explicit timeout. Reinstalling keeps your configured value and TOML comments
-outside the values it updates. Restart the client to load the new settings.
-The client timeout limits the whole tool call; Nitpick's model timeout limits
-each model request, and a review can make several requests. Increase the client
-timeout for longer reviews, or run `nitpick review -dry-run` in a tracked local
-process to avoid the MCP wait limit.
+For very large local runs that exceed an editor's MCP timeout, run `nitpick review -dry-run` directly in a terminal.
 
-A `review` call has a total server deadline of 30 minutes. Set
-`timeout_seconds` to 1–86400 to change it (0 uses the default), and keep the
-client timeout longer than that deadline. Clients that supply an MCP progress
-token receive stage messages and a heartbeat every 30 seconds, including elapsed
-time. A heartbeat says the request is still pending; it does not prove model
-progress. Clients without a progress token still receive the result or error.
-Cancellation and the total deadline propagate to model requests and credential
-commands. A deadline error is a failed review, not a clean result.
+## Exposed MCP tools
 
-## Tools and returned data
+| Tool | Purpose |
+|---|---|
+| `review` | Review uncommitted changes or a git range; returns findings, analyzer outcomes, gate status, and `complete` / `failed_stages`. |
+| `full_review` | Review a full repository or named paths with coverage breakdown (`covered`, `unreviewed`, `unbudgeted`, `skipped`). |
+| `repo_score` | Whole-tree review plus normalized per-kloc scorecard. |
+| `code_smell` | Maintainability, readability, and slop audit for given paths. |
+| `ai_slop` | Slop detector; pass `no_model: true` for deterministic checks only. |
+| `security_scan` | Required deterministic security scanners plus optional model pass. |
+| `explain_config` | Return resolved configuration and provenance for the repository. |
 
-The server exposes `review`, `full_review`, `repo_score`, `code_smell`,
-`ai_slop`, `security_scan`, and `explain_config`. `review` returns a summary,
-findings with path, line, severity, class, title and rationale, analyzer
-outcomes, the gate result, and `complete`/`failed_stages`. Whole-tree tools add
-covered, unreviewed, unbudgeted, and skipped files; `repo_score` also adds a
-scorecard.
+## Manual stdio invocation
 
-Use `review` for a changed working tree. Use `full_review`, `repo_score`, or
-`code_smell` with paths to bound a broader inspection. `security_scan` reports
-whether required stages completed, and `ai_slop` supports `no_model` for its
-deterministic checks. Start the transport directly only when your client needs
-a manual command:
+Start the server manually only if your client requires an explicit command:
 
 ```bash
 nitpick mcp -repo .
 ```
 
-The process reserves standard output for MCP. Use `-v` for logs on standard
-error. [All workflows](../usage.md#starting-a-repository-off) explains how the
-same configuration works outside an agent session.
+Standard output is reserved for MCP JSON-RPC framing. Pass `-v` to write diagnostic logs to standard error. See [All workflows](../usage.md#starting-a-repository-off) for standalone CLI usage.

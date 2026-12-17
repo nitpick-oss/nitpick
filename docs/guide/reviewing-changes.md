@@ -1,112 +1,77 @@
-# Review changes
+# Reviewing changes
 
-Choose a pass by the question you need answered. The exact accepted flags vary
-by command; the [CLI reference](../reference/cli.md) is the command contract.
+Pick the command that fits your feedback loop. Exact flags for every subcommand live in the [CLI reference](../reference/cli.md).
 
-## Choose a pass
+## Choosing a pass
 
-### Review the change you are about to commit
+| Command | Depth | Typical use |
+|---|---|---|
+| `nitpick fast-review` | Single pass, no tool loop (~4.3s, top 10 findings) | Pre-commit sanity check, rapid local iteration |
+| `nitpick review` | Single general agent, up to 6 turns + critique (~75s) | Default local and pull-request review |
+| `nitpick deep-review` | General + security agents, up to 10 turns + critique (~114s) | High-risk PRs, auth/security changes, pre-release audits |
+| `nitpick full-review [paths...]` | Whole-tree assessment + remediation plan | Auditing an existing repo or package |
+| `nitpick repo-score [paths...]` | Whole-tree assessment + normalized scorecard | Tracking repository health over time |
+| `@nitpick-review improve` | Non-blocking PR comment reply | Naming, docs, structure, idiom, and slop feedback |
 
-`nitpick review` examines uncommitted changes by default, or a range with
-`-base` and `-head`. It runs a general agent that can read files and search the
-repository over up to six turns, then filters and critiques its findings. It
-prints locally and can publish when supplied pull-request flags and GitHub
-credentials.
+See [Choosing between fast-review, review and deep-review](../usage.md#choosing-between-fast-review-review-and-deep-review) for measured F1, latency, and cost numbers across all three diff tiers.
 
-### Maximum recall and dedicated security pass
+## Default review
 
-`nitpick deep-review` runs both a general agent and a security agent in
-parallel over up to ten turns before applying the confidence filter and
-critique. Use it for security-sensitive or high-risk changes; see
-[Choosing between fast-review, review and deep-review](../usage.md#choosing-between-fast-review-review-and-deep-review)
-for measured F1, latency, and cost across all three tiers.
-
-### Get a quick first pass
-
-`nitpick fast-review` examines eligible changed diffs in parallel (reasoning
-off, ~4 s median) and ranks at most ten findings. It prints locally and can
-publish when supplied pull-request flags and GitHub credentials, but is not an
-approval path.
-
-### Assess a repository or focused directory
-
-`nitpick full-review [paths...]` inspects the whole tree by default, or the
-paths you name, and writes the broader assessment and remediation plan. It
-prints locally.
-
-`nitpick repo-score [paths...]` runs the same wider assessment and adds a
-scorecard for comparing the same repository over time. It prints locally.
-
-### Ask for improvement feedback on a pull request
-
-`@nitpick-review improve` reviews naming, documentation, structure, idiom, and
-slop after the normal review. It replies on GitHub and does not block a merge.
-
-## Normal review
-
-Run a normal review from a repository with uncommitted changes:
+Review uncommitted changes locally without publishing:
 
 ```bash
 nitpick review -dry-run
 ```
 
-Add `-base main -head HEAD` when you want an explicit range. `-dry-run` keeps a
-GitHub-capable review from publishing. The result includes a summary receipt,
-findings, withheld drafts with reasons, coverage, and incomplete stages when
-planned work did not finish. Do not read zero findings as an approval until
-completion is true.
+Review an explicit git range:
+
+```bash
+nitpick review -base main -head HEAD -dry-run
+```
+
+Output includes findings, withheld drafts with critique reasons, analyzer outcomes, and a completion status. Treat zero findings as clean only when completion is `true`.
 
 ## Deep review
+
+Run both general correctness and security agents in parallel:
 
 ```bash
 nitpick deep-review -base origin/main -dry-run
 ```
 
-Deep review runs both the general and security agents over up to ten turns,
-configured under `review.deep`. It accepts the same flags as `nitpick review`
-except `-profile`.
+Configured under `review.deep`. Accepts the same flags as `nitpick review` except `-profile`.
 
 ## Fast review
+
+Run a fast single-pass check over changed diffs:
 
 ```bash
 nitpick fast-review -dry-run
 ```
 
-Fast review examines eligible changed diffs and returns the ten highest-ranked
-findings. Use it for an early signal; use a normal review when the merge
-workflow needs its full configured assessment. `-full` bypasses incremental
-narrowing for this run.
+Returns at most ten highest-ranked findings with reasoning disabled. Pass `-full` to bypass incremental narrowing. Fast review is an early signal, not a merge-approval gate.
 
-## Whole-tree review and score
+## Whole-tree review and scorecard
+
+Inspect an entire repository or specific directories:
 
 ```bash
 nitpick full-review ./internal ./cmd
 nitpick repo-score
 ```
 
-The full pass reviews every eligible file in the named paths, or the repository
-when paths are omitted. It can be expensive because it includes model work over
-the selected tree. `repo-score` adds a scorecard; use it for comparing the same
-repository over time, not as a judgment of a project.
+Both commands inspect every eligible file under the selected paths, so scope paths when working in large repositories to bound model cost. Use `repo-score` to compare one repository across commits rather than comparing unrelated codebases.
 
-## Ask for improvement feedback on a pull request
+## PR improvement pass
 
-On a pull request, mention the reviewer in a conversation comment or inline
-thread:
+Mention the reviewer on a pull request conversation or inline thread:
 
 ```text
 @nitpick-review improve
 ```
 
-It reviews naming, documentation, structure, idiom, and slop. An inline request
-covers that file; a conversation request covers the change. It replies with a
-single comment and does not create findings that block a merge.
+Inline mentions focus on that file; conversation mentions cover the entire PR. The reply focuses on clarity, naming, structure, documentation, and AI slop without blocking merge.
 
 ## Incremental reviews
 
-A GitHub review can reuse completed model work when its code, context, model,
-and policy still match. New commits rerun affected work; unresolved commented
-files are rechecked so their threads can be confirmed or closed. Use
-`nitpick review -full` or `@nitpick-review restart-review` to inspect the whole
-change again. [CI incremental review](../ci.md#incremental-review) explains the
-stored progress and fallbacks.
+On GitHub PRs, nitpick reuses completed review work when code, context, model, and policy are unchanged. New commits recheck modified files and any files with open comment threads so resolved issues close cleanly. Run `nitpick review -full` or comment `@nitpick-review restart-review` to force a full re-review. See [CI incremental review](../ci.md#incremental-review).

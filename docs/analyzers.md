@@ -1,266 +1,68 @@
-# Analyzers
+# Static analyzers
 
-Thirty-three deterministic analyzers, covering the languages the hosted reviewers
-list. Two are enabled by name by default; twenty-four more run whenever they
-are installed and the change contains files they read; the remaining seven run
-only when named, and most of those also need a configuration or an explicit
-grant. `nitpick linters` prints this table from
-the binary.
+nitpick integrates 33 deterministic linters and security scanners alongside LLM review. Two (`golangci-lint`, `ruff`) are enabled by default, 24 run automatically when installed and matching files change, and 7 are opt-in. Run `nitpick linters` to inspect the exact table built into your binary.
 
-| analyzer | covers | runs | configuration |
+## Supported analyzers
+
+| Analyzer | Scope | Mode | Configuration |
 |---|---|---|---|
-| golangci-lint | Go | enabled | nitpick's own config; `golangci_config` overrides |
-| ruff | Python | enabled | `--isolated`; `ruff_config` overrides |
-| pylint | Python (errors and warnings only) | auto | shipped rcfile |
-| brakeman | Ruby on Rails (security) | auto | shipped config and an empty ignore file |
-| shellcheck | shell | auto | `--norc` |
-| hadolint | Dockerfile | auto | shipped config |
-| yamllint | YAML | auto | shipped config |
-| actionlint | GitHub Actions | auto | shipped config |
-| zizmor | GitHub Actions (security) | auto | shipped config |
-| gitleaks | secrets in any file | auto | shipped config; secrets are redacted from the finding |
-| cppcheck | C, C++ | auto | none; inline suppressions not honoured |
-| luacheck | Lua | auto | `--no-config` |
-| dotenv-linter | .env files | auto | none |
-| checkmake | Makefile | auto | shipped config |
-| sqlfluff | SQL | auto | shipped config (ANSI); set your dialect via `configs` |
-| biome | JS, TS, JSON, CSS | auto | shipped config |
-| oxlint | JS, TS | auto | shipped config |
-| htmlhint | HTML | auto | shipped config |
-| rubocop | Ruby | auto | shipped config |
-| detekt | Kotlin | auto | shipped config on the tool's defaults |
-| swiftlint | Swift | auto | shipped config |
-| pmd | Java | auto | the bundled quickstart ruleset |
-| checkov | Terraform, Kubernetes, Helm, Compose, Dockerfile, ARM, Bicep | auto | shipped config, no downloads |
-| tflint | Terraform | auto | shipped config, bundled ruleset |
-| buf | Protocol Buffers | auto | shipped config |
-| psscriptanalyzer | PowerShell | auto | none |
-| eslint | JS, TS | opt-in | `eslint_config` required |
-| semgrep | any | opt-in | `semgrep_config` required |
-| stylelint | CSS, SCSS, Less | opt-in | `configs.stylelint` required; a config may be code |
-| markdownlint | Markdown | opt-in | shipped config; noisy, so not auto |
-| osv-scanner | lockfiles | opt-in | shipped config; queries osv.dev, so not auto; `full-review` and `repo-score` name it |
-| phpstan | PHP | opt-in | `configs.phpstan` and `trusted`: loads the project's autoloader |
-| clippy | Rust | opt-in | `trusted`: cargo runs build scripts and proc macros |
+| `golangci-lint` | Go | Enabled | Shipped isolated config (`golangci_config` overrides) |
+| `ruff` | Python | Enabled | `--isolated` (`ruff_config` overrides) |
+| `pylint` | Python (errors & warnings) | Auto | Shipped rcfile |
+| `brakeman` | Ruby on Rails (security) | Auto | Shipped config, empty ignore file |
+| `shellcheck` | Shell | Auto | `--norc` |
+| `hadolint` | Dockerfile | Auto | Shipped config |
+| `yamllint` | YAML | Auto | Shipped config |
+| `actionlint` | GitHub Actions | Auto | Shipped config |
+| `zizmor` | GitHub Actions (security) | Auto | Shipped config |
+| `gitleaks` | Secrets (any file) | Auto | Shipped config; secrets redacted |
+| `cppcheck` | C, C++ | Auto | Default; inline suppressions ignored |
+| `luacheck` | Lua | Auto | `--no-config` |
+| `dotenv-linter` | `.env` files | Auto | Default |
+| `checkmake` | Makefile | Auto | Shipped config |
+| `sqlfluff` | SQL | Auto | Shipped ANSI config (override dialect via `configs`) |
+| `biome` | JS, TS, JSON, CSS | Auto | Shipped config |
+| `oxlint` | JS, TS | Auto | Shipped config |
+| `htmlhint` | HTML | Auto | Shipped config |
+| `rubocop` | Ruby | Auto | Shipped config |
+| `detekt` | Kotlin | Auto | Shipped config |
+| `swiftlint` | Swift | Auto | Shipped config |
+| `pmd` | Java | Auto | Bundled quickstart ruleset |
+| `checkov` | Terraform, K8s, Helm, Compose, Dockerfile, ARM, Bicep | Auto | Shipped config (offline) |
+| `tflint` | Terraform | Auto | Shipped config, bundled ruleset |
+| `buf` | Protocol Buffers | Auto | Shipped config |
+| `psscriptanalyzer` | PowerShell | Auto | Default |
+| `eslint` | JS, TS | Opt-in | Requires external `eslint_config` |
+| `semgrep` | Multi-language | Opt-in | Requires `semgrep_config` (external path or `p/...` / `r/...`) |
+| `stylelint` | CSS, SCSS, Less | Opt-in | Requires external `configs.stylelint` |
+| `markdownlint` | Markdown | Opt-in | Shipped config |
+| `osv-scanner` | Lockfiles | Opt-in | Queries `osv.dev`; enabled automatically in `full-review` and `repo-score` |
+| `phpstan` | PHP | Opt-in | Requires `configs.phpstan` and `trusted` (loads project autoloader) |
+| `clippy` | Rust | Opt-in | Requires `trusted` (executes build scripts and proc macros) |
 
-The rules are the ones the first four already follow. A binary is resolved
-from `PATH` and refused inside the repository. Configuration is the shipped
-file, written outside the repository, or the operator's `configs.<name>`,
-which must resolve outside it; a tool with neither useful default nor
-operator config does not run and says so. A tool that has to execute the
-tree's code to analyze it is refused until named in `trusted`, because no
-configuration outside the tree makes that safe on a stranger's pull request.
-In-source suppression (`# noqa`, `// NOLINT`, `# rubocop:disable`) is not
-closed for any of them.
+## Isolation and security rules
 
-## Auto-detected analyzers make no roster entry unless they run or fail
+Analyzer configuration is treated as review policy, never read from the branch under review:
 
-A tool that is not installed, or has nothing to read, is not listed, so the
-block on the pull request stays short enough to be read. Naming a tool in
-`enabled` is how to be told when it is missing, and how to make strict mode
-fail on it.
+- **PATH-only binaries**: executables are resolved from `PATH` and refused if located inside the checked-out repository.
+- **No in-repo linter configs**: `golangci-lint` runs with a shipped config written outside the repo (`exclusions.generated: disable`, `--max-same-issues 0`, `--max-issues-per-linter 0`, `--uniq-by-line=false`, `--path-mode abs`). `ruff` runs with `--isolated`. Your repo's `.golangci.yml` or `[tool.ruff]` is ignored unless you supply an external path via `golangci_config` or `ruff_config`.
+- **Code-executing tools**: `eslint` and `stylelint` execute JS configs, so they require an external config directory with its own `node_modules` (avoid relative imports back into the repo). `phpstan` and `clippy` execute project code and must be listed explicitly in `linters.trusted`.
+- **Inline suppressions**: source-level pragmas (`# noqa`, `// NOLINT`, `# rubocop:disable`) remain honored by their respective tools, though new Go `//nolint` directives are disclosed in the coverage notice.
 
-Not covered: Vale and LanguageTool (prose), Presidio (PII), Verilator, Fortran,
-Rego, Smarty, Shopify themes, Ember templates, Windows batch, CircleCI and
-oasdiff.
+## Roster and coverage disclosure
 
-## Analyzers do not read configuration from the branch under review
+Every review publishes three collapsed blocks beside the summary so partial coverage never masquerades as a clean pass:
 
-golangci-lint runs isolated under a config nitpick ships and ruff runs
-`--isolated`; eslint and semgrep do not run at all until you point them at a
-configuration you control, which is also why they are not in the default
-`enabled` list. Adding them there without setting their config is a mistake
-`mode: strict` should fail on. Having them enabled by default meant strict
-failed on every review instead. All of it follows the rule this project already
-applies to `.nitpick.yaml`. A change may not supply the policy it is reviewed
-under, and analyzer configuration is policy. A
-pull request adding a `.golangci.yml` with `linters: {default: none}` was
-switching off the entire deterministic half of its own review, and the run
-reported success.
+1. **Analyzer roster**: reports each enabled or triggered tool as `ran` (with config source), `did not run: <reason>` (including Go package load errors), or `skipped` (no matching files). Uninstalled auto-detected tools stay quiet unless named in `linters.enabled`.
+2. **Discarded analyzer findings**: counts findings dropped by diff scoping (untouched file, untouched line under `only_changed_lines`, or unanchorable diff line) and explicitly names any finding pointing outside the checkout.
+3. **Analyzed less than it ran over**: lists files with zero or reduced analyzer coverage (up to 20 per reason), covering build-excluded Go files, newly added `//nolint` directives, `.go` files without a `go.mod`, cgo files when cgo is disabled, ignored `.go` files, and modules whose `go` directive in `go.mod` is older than the analyzing toolchain.
 
-## Policy is not a list of filenames
+If ignore rules exclude every changed file, the review opens with **Nothing in this change was reviewed** instead of a clean pass message.
 
-Drawing the line around config files left the property open. Policy is anything
-in the tree that decides what the review reports. `--no-config` removed the
-attacker's configuration and our own ability to set defaults in the same
-stroke, which left golangci-lint's stock defaults in charge, and those read the
-tree. Measured against golangci-lint 2.8.0:
+## Strict mode and severity caps
 
-- `// Code generated by protoc-gen-go. DO NOT EDIT.` on line 1 of the file under
-  review skipped the whole file, because `linters.exclusions.generated` defaults
-  to `lax`. Zero findings, exit 0, nothing in `Report.Error`, and a roster line
-  saying the analyzer ran, byte-identical to a clean review, under `mode:
-  strict` as well as `auto`. There is no command-line flag for it; `disable` can
-  only be said in a config file.
-- `max-same-issues` defaults to 3 and `max-issues-per-linter` to 50. Eight
-  identical `errcheck` violations arrive as three, with nothing in the JSON
-  naming the five it dropped.
-- `uniq-by-line` defaults to true, so one issue survives per line. A
-  two-statement function reported four issues with it off and two with it on.
+- **`linters.mode: strict`**: turns a missing or failed enabled analyzer into a reported analyzer error in the roster and logs. Exit status still follows `review.fail_on` on published findings.
+- **Severity mapping**: `CRITICAL` maps to `critical`, `HIGH` and `ERROR` map to `error`, `MEDIUM` maps to `warning`, and unrecognized or unset values map to `warning`.
+- **`linters.max_severity`**: caps all analyzer findings (for example `warning`) so deterministic lint rules cannot trigger `fail_on: error` or `critical`, without capping model findings. Note: if a custom `golangci_config` sets `severity.default: nit`, findings drop below default `review.min_severity: info`.
 
-So nitpick ships its own golangci-lint config, embedded in the binary and
-written to a temporary directory **outside** the repository under review. It sets
-`exclusions.generated: disable`, and if it cannot be written outside the
-repository the analyzer does not run and says so; it never falls back to the
-defaults it exists to replace. The other three are passed as command-line flags
-(`--max-same-issues 0`, `--max-issues-per-linter 0`, `--uniq-by-line=false`,
-alongside `--path-mode abs`), which means **they apply to your `golangci_config`
-too**. That deliberately overrides you, because none of the
-four decides which rules run: they decide how much of the analyzer's own output
-survives to be gated, and a finding golangci-lint dropped is one this review
-cannot tell you about. Your `min_severity`, your nitpick level and your own
-exclusion rules all still narrow the result, and all of them are visible.
-
-Setting `golangci_config` replaces our file wholly: golangci-lint reads one
-config, not two, so `exclusions.generated` becomes yours again. Set it to
-`disable` unless you want a generated-file header in the diff to skip the file.
-
-The cost is real and it applies to every pull request, including those that
-edit these files: **your `.golangci.yml` and your `[tool.ruff]` settings do not
-apply.** Your enabled linter set, your exclusions, your `per-file-ignores`:
-none of it. Isolated ruff in particular reports things your configuration was
-suppressing, and so does golangci-lint with `exclusions.generated: disable`: a
-repository that commits generated Go gets linted on it. Expect both to be
-noisier rather than quieter. `golangci_config` and `ruff_config` are the way
-back, and the file has to live outside the repository: a path your CI provisions,
-a mounted config, a config repo checked out beside this one.
-
-eslint's cost is not a flag, which is why it is off rather than isolated. An
-eslint config is JavaScript that eslint loads and *executes*, so a config inside
-the tree can be rewritten by the pull request being reviewed: arbitrary code in
-CI with `GITHUB_TOKEN` and your model API key in the environment. But a config
-outside the tree cannot resolve its own plugin imports, because Node resolves
-them relative to the config file's own directory. Enabling eslint therefore means
-provisioning a config *directory* with its own `node_modules` holding every
-plugin, parser and shared config it imports, as well as the file. And an external
-config that imports back into the repository (`import "./eslint-rules/index.js"`)
-re-opens the hole completely: the config is a loader, and substituting the loader
-does not substitute what it loads.
-
-semgrep is off for a different reason: it has no default rule set, so with no
-`--config` it analyzes nothing. Point `semgrep_config` at a rule file outside the
-repository, or at a registry reference (`p/...`, `r/...`), a fetch you asked for
-by name. `--config auto` is not an alternative: semgrep refuses it whenever
-metrics are off, and that invocation produces no findings while saying nothing
-about why.
-
-## Every review says what every analyzer did
-
-`ran` under `isolated: nitpick's own analyzer config` or `operator config
-<path>`, `did not run: <reason>`, or `skipped` because the change contained no
-files it reads. It is published **on the pull request**, in the summary comment
-beside the notice about a substituted `.nitpick.yaml`, and repeated on stderr;
-the counts are in the
-collapsed heading, so a reviewer who never opens the block still sees that
-something did not run. A review that quietly ran less than you think looks like
-a clean one. `skipped` is kept separate from `did not run` so the line that
-means something is not buried among the ones that never do.
-
-`did not run` also covers more than missing binaries. golangci-lint reports a failure
-to load your packages *inside the same JSON it reports issues in*, and a pull
-request can trigger one from the tree: a `go.work` that does not list the module,
-a `//go:build ignore` on the file it wants unread. Those runs are reported as
-failures.
-
-## What `mode: strict` does, exactly
-
-It makes an analyzer that was enabled and applicable but did not run an *error
-from the analyzer set*, which is logged and published on the pull request as
-`did not run: <reason>`. It does **not** change
-the run's exit status: that is decided by `review.fail_on` against the findings
-that were published, and an analyzer which produced no findings because it never
-ran contributes nothing to it. Read "strict fails the review" as the job going
-red and you will be wrong. If you need a missing analyzer to break the build,
-gate on the roster yourself for now.
-
-## Every review says how many analyzer findings it discarded
-
-It goes in a second collapsed block beside the roster. An analyzer reports on
-whole packages while a review comments on a diff, so findings are routinely
-dropped: for a file the change does not touch, for a line it does not touch
-(`only_changed_lines`), or
-for a line the diff does not carry at all. Those three are counted, because a
-per-finding list of them is a wall of text nobody opens twice.
-
-The fourth reason is counted *and* named individually, because it is not policy:
-a finding reported **for a path that is not in this checkout**. Nothing in a
-healthy tree produces one. A bare `continue` here (no counter, no log, no
-status) is one line that absorbs two real defects. One
-was ours: with `golangci_config` set, golangci-lint's `relative-path-mode`
-defaults to the *config file's* directory, so every finding arrived as
-`../repo/app.go` and the opt-in path published nothing at all while reporting
-that it ran. `--path-mode abs` fixes that one. The other is described in the
-security section below.
-
-The count covers every analyzer finding removed by *anchoring*: the analyzer
-set's normalization and both of the engine's anchor passes. It was the first of
-those alone until the anchor pass was found dropping analyzer findings at debug
-level after the number had already been computed. It is still not "every analyzer
-finding that did not reach the pull request": triage sits between the two anchor
-passes and may merge one finding into another or drop it as noise, which is the
-job it is there to do, and nothing enumerates those.
-
-## Every review says which parts of the change the analyzers did not fully cover
-
-It goes in a third collapsed block, *Analyzed less than it ran over*.
-`golangci-lint — ran` is true and gets read as "the Go analyzer looked at this
-change", which is a different claim. Six things break it, each described in the
-security section: a changed Go file the build excludes, a `//nolint` this change
-added, a changed `.go` file with no `go.mod` above it, a file importing `"C"`
-while cgo is off, a changed `.go` file this review's own ignore list withheld
-from every analyzer, and a module whose `go` directive is below the toolchain
-analyzing it, which switches off every check gated on a later version, most
-visibly the standard library's deprecations. Files are named individually, with
-a line where one decided the gap, because a count would leave nobody able to go
-and look; individually up to twenty per reason, after which the rest are counted,
-because `go mod vendor` is hundreds of files and a body the forge rejects is
-worse than a shorter list. The last of the six is the only one that means
-*reduced* coverage rather than none, which is why the block says "did not fully
-cover" rather than "reported nothing about".
-
-The ignore list is also how a change can be reviewed by *nothing*, and that case
-does not reach the block above at all: with every changed file set aside there
-are no batches to send, so the run ends before a model or an analyzer is asked
-anything. One file under `vendor/` is enough, and vendored code is compiled into
-your binary. Such a review opens with **Nothing in this change was reviewed**,
-counting what was set aside and why, instead of the forge's default "found
-nothing to comment on".
-
-Analyzer severities are translated onto the five levels above, and the analyzer's
-own word is kept beside the result: `HIGH` and `ERROR` both become error (they are
-the same level in semgrep's scale), `MEDIUM` becomes warning, `CRITICAL` becomes
-critical, and a word we cannot read (like an unrecognized string in your
-`.golangci.yml`) becomes warning, the same as no severity at all.
-
-Whether a deterministic tool should be able to fail your build at
-`fail_on: critical` is your decision, not this tool's. `linters.max_severity` is
-where you make it: `warning` means nothing reported by an analyzer is published or
-gated above warning, however the analyzer rated it and however the reviewing model
-re-rates it afterwards. It does not touch the model's own findings.
-
-It has one hole, and you should know it rather than discover it. The ceiling
-recognises an analyzer's finding by its attribution. If triage rewrites a finding
-far enough that it can no longer be matched back, which happens when an analyzer
-message spans several lines, as a semgrep rule with a multi-line `message:` does,
-the result is treated as the model's own and the ceiling does not apply to it. Titles
-are flattened before triage sees them so this is rare, but "rare" is not "cannot",
-and a reworded finding can be published and gated above your ceiling.
-
-Two consequences worth knowing before you set them. Both describe
-`golangci_config` only: with no config golangci-lint publishes no severity at
-all, so under the default every Go analyzer finding arrives as `warning` and the
-ceiling has nothing to reduce.
-
-- golangci-lint's `Severity` is whatever text your `golangci_config` puts there,
-  and `severity.default` applies it to every issue. `severity.default: critical`
-  therefore lets `misspell` fail a `fail_on: critical` build unless
-  `max_severity` says otherwise.
-- `nit` is below the default `review.min_severity` of `info`, so
-  `severity.default: nit` publishes no Go analyzer findings at all.
-
-`max_severity` was never a defence against silencing, it only reduces, so the
-two are complementary and neither substitutes for the other.
-
-Unknown keys are rejected at load time, so a typo fails immediately instead of
-being silently ignored. A key from a newer nitpick is refused the same way; see
-the configuration page for the opt-in that ignores one.
+Unknown YAML keys under `linters` fail at load time. See [Configuration](configuration.md#keys-this-version-does-not-recognise) to opt out on pinned older binaries.

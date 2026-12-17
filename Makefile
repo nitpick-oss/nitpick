@@ -79,25 +79,11 @@ docs-reference:
 
 docs: docs-reference
 	./scripts/check-cli-reference.sh
-	rm -rf .website && mkdir -p .website/docs
-	cp website/index.md .website/index.md
-	cp -r docs/. .website/docs/
-	sed -E 's#\]\(docs/#](#g' SECURITY.md > .website/docs/security.md
-	# Rejected logo concepts are not documentation and were reachable in
-	# production until this line. logo.jpg joined them: 94 KB of the published
-	# site that no page, template or stylesheet names.
-	cp -r website/assets .website/assets && rm -rf .website/assets/logo-candidates .website/assets/logo.jpg
-	# The install scripts are served as they are, at /install.sh and /install.ps1.
-	cp website/install.sh website/install.ps1 .website/
-	for f in $$(find .website/docs -name '*.md'); do sed -E -e 's#\]\(\.\./(internal|cmd|action|notes|\.github)/#](https://github.com/nitpick-oss/nitpick/blob/main/\1/#g' "$$f" > "$$f.tmp" && mv "$$f.tmp" "$$f"; done
-	mkdocs build
-	# edit_uri is resolved against the staged path, so a page staged under a
-	# name the repository does not have ships a dead View source link. This
-	# scans every built page's link and fails on a target that is not a file.
+	cd website && npm ci --ignore-scripts --no-audit --no-fund && npm run build
 	./scripts/check-view-source.py
 
-docs-serve: docs
-	mkdocs serve -a 127.0.0.1:8321 -w README.md -w docs -w website -w mkdocs.yml
+docs-serve: docs-reference
+	cd website && npm run dev
 
 .PHONY: lint
 lint:
