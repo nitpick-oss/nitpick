@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.14.0](https://github.com/nitpick-oss/nitpick/compare/v3.13.1...v3.14.0) (2026-12-17)
+
+
+### Features
+
+* **review:** default review to single-agent 6-turn deep engine ([#560](https://github.com/nitpick-oss/nitpick/issues/560)) ([039092b](https://github.com/nitpick-oss/nitpick/commit/039092b3ff8f1027544b718ff67ace952bff0bf7))
+
 ## [3.13.1](https://github.com/nitpick-oss/nitpick/compare/v3.13.0...v3.13.1) (2026-12-16)
 
 
