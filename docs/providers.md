@@ -107,7 +107,7 @@ Security note: `base_url`, `api_key_env`, `extra`, `credential_command`, `api_ke
 
 ## Credentials
 
-Store provider keys once in your OS keystore (macOS Keychain, Windows Credential Manager, Linux Secret Service) with automatic fallback to `0600` `~/.config/nitpick/provider-credentials.json` on headless machines:
+Store provider keys once in your OS keystore (macOS Keychain, Windows Credential Manager, Linux Secret Service) under the service `open-nitpick` with automatic fallback to `0600` `~/.config/nitpick/provider-credentials.json` on headless machines:
 
 ```bash
 nitpick auth set openrouter      # reads secret from stdin

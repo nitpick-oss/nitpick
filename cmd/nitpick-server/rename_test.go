@@ -16,20 +16,21 @@ func TestNoFileStillNamesTheCommandThisOneReplaced(t *testing.T) {
 	const old = "nitpick-notary"
 	allowed := map[string]bool{"CHANGELOG.md": true, filepath.Join("docs", "notary.md"): true}
 	root := filepath.Join("..", "..")
-	skipDir := map[string]bool{".git": true, "public": true, ".website": true, "node_modules": true, "testdata": true, "bin": true}
+	skipDir := map[string]bool{".git": true, "public": true, ".website": true, ".astro": true, "node_modules": true, "testdata": true, "bin": true}
+	stagedDocsDir := filepath.Join("website", "src", "content", "docs", "docs")
 
 	scanned, found := 0, 0
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
+		rel, _ := filepath.Rel(root, path)
 		if d.IsDir() {
-			if skipDir[d.Name()] {
+			if skipDir[d.Name()] || rel == stagedDocsDir {
 				return filepath.SkipDir
 			}
 			return nil
 		}
-		rel, _ := filepath.Rel(root, path)
 		info, err := d.Info()
 		if err != nil || info.Size() > 2<<20 || allowed[rel] || rel == filepath.Join("cmd", "nitpick-server", "rename_test.go") {
 			return nil

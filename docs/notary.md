@@ -31,6 +31,18 @@ If upgrading from a legacy file-backed `nitpick-notary` directory, stop the old 
 nitpick-server import -data-dir /var/lib/notary -database-url "$NITPICK_DATABASE_URL"
 ```
 
+## Moving from nitpick-notary
+
+`nitpick-server` replaces `nitpick-notary` with the same routes, roles, and record hashing backed by Postgres or MySQL:
+
+| Before | Now |
+|---|---|
+| `nitpick-notary -addr ... -data ... -token ...` | `nitpick-server -addr ... -database-url ... -token ...` |
+| `ghcr.io/nitpick-oss/nitpick-notary` | `ghcr.io/nitpick-oss/nitpick-server` |
+| `oci://ghcr.io/nitpick-oss/charts/nitpick-notary` | `oci://ghcr.io/nitpick-oss/charts/nitpick-server` |
+
+The old image and chart receive no new versions, and there is no pointer release under the old name.
+
 ## Authentication and roles
 
 Start `nitpick-server` with static tokens (`-token name:role:secret` or `-token name:role:sha256:<hex>`, or whitespace-separated in `NITPICK_NOTARY_TOKENS`):

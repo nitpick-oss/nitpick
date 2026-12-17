@@ -86,9 +86,9 @@ Credential lookup follows a strict order.
 | Order | Source | On failure |
 |---|---|---|
 | 1 | `credential_command` (argv array, no shell expansion) | Error |
-| 2 | `api_key_keyring` (`service/account`) | Error |
+| 2 | `api_key_keyring` (`service/account`, for example `api_key_keyring: open-nitpick/openrouter`) | Error |
 | 3 | `api_key_env` (never a forge token like `GITHUB_TOKEN`) | Error |
-| 4 | Default keystore entry (`open-nitpick/<provider>`) | Falls through |
+| 4 | Default keystore under `open-nitpick/<provider>` | Falls through |
 | 5 | Provider environment variable / `LLM_API_KEY` | Provider error |
 
 !!! warning "These three keys are dropped from a repository's config"
