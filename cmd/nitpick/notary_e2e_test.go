@@ -70,29 +70,67 @@ func newFakeModel(t *testing.T) *fakeModel {
 		m.mu.Lock()
 		m.seen = append(m.seen, text)
 		m.mu.Unlock()
-		var content string
+		var message map[string]any
+		finishReason := "stop"
 		switch {
 		case strings.Contains(text, "triaging findings"):
 			if m.failTriage.Load() {
 				http.Error(w, "upstream reset", http.StatusBadRequest)
 				return
 			}
-			content = `{"summary":"Adds a greeting.","verdicts":[]}`
+			message = map[string]any{"role": "assistant", "content": `{"summary":"Adds a greeting.","verdicts":[]}`}
+		case strings.Contains(text, `"submit_grades"`):
+			if m.failTriage.Load() {
+				http.Error(w, "upstream reset", http.StatusBadRequest)
+				return
+			}
+			finishReason = "tool_calls"
+			message = map[string]any{
+				"role": "assistant",
+				"tool_calls": []map[string]any{{
+					"id":   "call_grades",
+					"type": "function",
+					"function": map[string]any{
+						"name":      "submit_grades",
+						"arguments": `{"grades":[{"number":1,"evidence":"proven","reason":"resp.Body.Close panics when err is ignored."}]}`,
+					},
+				}},
+			}
 		case strings.Contains(text, "You decide whether a pull request review"):
-			content = `{"approve":true,"reason":"advisory only"}`
+			message = map[string]any{"role": "assistant", "content": `{"approve":true,"reason":"advisory only"}`}
+		case strings.Contains(text, `"submit_findings"`):
+			severity := "error"
+			if v := m.severity.Load(); v != nil {
+				severity = *v
+			}
+			finishReason = "tool_calls"
+			message = map[string]any{
+				"role": "assistant",
+				"tool_calls": []map[string]any{{
+					"id":   "call_findings",
+					"type": "function",
+					"function": map[string]any{
+						"name":      "submit_findings",
+						"arguments": `{"findings":[{"path":"hello.go","line":4,"severity":"` + severity + `","category":"correctness","title":"Ignored error from http.Get","rationale":"resp may be nil, so the deferred Close panics.","confidence":0.9}]}`,
+					},
+				}},
+			}
 		default:
 			severity := "error"
 			if v := m.severity.Load(); v != nil {
 				severity = *v
 			}
-			content = `{"findings":[{"path":"hello.go","line":4,"severity":"` + severity + `","category":"correctness","title":"Ignored error from http.Get","rationale":"resp may be nil, so the deferred Close panics.","confidence":0.9}]}`
+			message = map[string]any{
+				"role":    "assistant",
+				"content": `{"findings":[{"path":"hello.go","line":4,"severity":"` + severity + `","category":"correctness","title":"Ignored error from http.Get","rationale":"resp may be nil, so the deferred Close panics.","confidence":0.9}]}`,
+			}
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"id": "x", "object": "chat.completion", "model": "fake",
 			"choices": []map[string]any{{
-				"index": 0, "finish_reason": "stop",
-				"message": map[string]any{"role": "assistant", "content": content},
+				"index": 0, "finish_reason": finishReason,
+				"message": message,
 			}},
 			"usage": map[string]int{"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
 		})
@@ -127,7 +165,6 @@ func gitRepo(t *testing.T, model *fakeModel) string {
     base_url: %s
 review:
   incremental: false
-  critique: false
 `, model.srv.URL))
 	write("hello.go", "package hello\n\nfunc Hi() {}\n")
 	run("add", ".")
@@ -288,10 +325,23 @@ func TestNotaryEndToEndAnInterruptedReviewResumes(t *testing.T) {
 	t.Setenv(EnvNotaryToken, "ci-secret")
 
 	model.failTriage.Store(true)
-	// The triage stage fails; the review stage's answer is already recorded.
+	// The critique stage fails; the review agent's answer is already recorded.
 	broken, _ := reviewJSON(t, repo, "-notary", url, "-allow-degraded-triage")
-	if broken != nil && notaryField(t, broken, "Complete") == true {
+	if broken == nil {
+		t.Fatal("degraded review produced no JSON report")
+	}
+	if notaryField(t, broken, "Complete") == true {
 		t.Fatalf("an interrupted review left a complete record: %v", broken["notary"])
+	}
+	failedStages, _ := broken["failed_stages"].([]any)
+	foundCritique := false
+	for _, s := range failedStages {
+		if s == "critique" {
+			foundCritique = true
+		}
+	}
+	if !foundCritique {
+		t.Fatalf("failed_stages = %v, want critique named", failedStages)
 	}
 
 	model.failTriage.Store(false)
@@ -320,7 +370,8 @@ func countingReview(next http.Handler, n *atomic.Int64) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		r.Body = io.NopCloser(bytes.NewReader(body))
-		if !strings.Contains(string(body), "triaging findings") {
+		bodyStr := string(body)
+		if !strings.Contains(bodyStr, "triaging findings") && !strings.Contains(bodyStr, `"submit_grades"`) {
 			n.Add(1)
 		}
 		next.ServeHTTP(w, r)

@@ -55,11 +55,11 @@ line reporting `model: none`, and the file it wrote is not yet runnable.
 ## Locally
 
 ```bash
-nitpick review                          # uncommitted changes
+nitpick review                          # uncommitted changes (general agent, up to 6 turns)
 nitpick review -base main               # working tree against main
 nitpick review -base main -head feature # a committed branch
-nitpick fast-review                     # changed diffs, top ten findings
-nitpick deep-review                     # agents that read the repository: 2.5 times the cost, 1.6 times the time in the benchmark
+nitpick fast-review                     # parallel changed diffs, top ten findings (~4 s)
+nitpick deep-review                     # general and security agents (up to 10 turns)
 nitpick explain-config -path src/db.go  # what would be sent, and why
 nitpick providers                       # available model providers
 ```
@@ -78,14 +78,14 @@ reviewer. Each agent reads files and searches the repository over up to ten turn
 files anything, so a claim about a caller, an implementer or a consumer is checked before
 it is posted. What the agents file then passes a confidence floor, a rule that merges one
 defect filed twice, a cap on info-level findings, and a critique that grades each finding
-against the code it cites. The review lists what was withheld and why. It needs a git
-checkout to search, and it says so when it has none. On DeepSeek V4.1 Flash a review took
-about 19 agent turns and 35 lookups, plus a final submission for each agent and one
-critique, and cost about 6 cents and 314 seconds on average over 75 benchmark reviews. Its settings are under `review.deep`. When an agent fails, or a batch is reviewed in one call without tools, the
-review names the stage that did not complete. The model's context has to hold more than the
-pull request: `review.deep.token_budget_per_request`, 120,000 tokens by default, sizes an
-agent's first request, and the agent may then read up to 80,000 bytes and ask for an answer
-of up to 65,536 tokens when it is made to submit.
+against the code it cites. The review lists what was withheld and why. With a local git
+checkout at the reviewed commit it uses both `read_file` and `grep_repo`; on a remote pull
+request without that commit checked out locally, it still reads files through the forge API
+without `grep_repo`. Its settings are under `review.deep`. When an agent fails, or a batch
+is reviewed in one call without tools, the review names the stage that did not complete. The
+model's context has to hold more than the pull request: `review.deep.token_budget_per_request`,
+120,000 tokens by default, sizes an agent's first request, and the agent may then read up to
+80,000 bytes and ask for an answer of up to 65,536 tokens when it is made to submit.
 
 With no model configured it selects `deepseek/deepseek-v4.1-flash` over
 OpenRouter, needing `OPENROUTER_API_KEY`. It aims for feedback in under a minute
@@ -101,65 +101,54 @@ use `nitpick review` for a complete review.
 
 | | `fast-review` | `review` | `deep-review` |
 |---|---|---|---|
-| Use it for | A quick first look while you work | Every push and pull request | A change where a missed defect is expensive |
-| What it reads | Each changed-file diff, up to four per request | The whole pull request in one request of up to 60 files or 120,000 tokens, with related context | The whole pull request, plus two agents that read the repository over up to ten turns |
-| Checks a finding before posting it | A second model call re-checks it against the diff alone | A critique grades it against the code it cites | The same critique, after agents looked up the callers |
+| Use it for | A quick first look while you work | Every push and pull request | A change where maximum recall and a dedicated security pass matter |
+| What it reads | Each changed-file diff, up to four per request | The whole pull request, plus a general agent that reads the repository over up to six turns | The whole pull request, plus general and security agents that read the repository over up to ten turns |
+| Checks a finding before posting it | A second model call re-checks candidates against the diff alone (reasoning off) | Confidence floor, low-priority cap, and critique against the cited code | The same filter and critique, across both agents |
 | Findings posted | The top ten by severity | All that pass the checks | All that pass the checks |
-| F1 against `review` | Not measured | Baseline, 0.43 | +26% (0.54) |
-| Precision against `review` | Not measured | Baseline, 0.46 | +24% (0.57) |
-| Recall against `review` | Not measured | Baseline, 0.40 | +28% (0.51) |
-| Cost a review against `review` | Not measured | Baseline, 2.4 cents | About +150% (6.2 cents) |
-| Time a review against `review` | Not measured | Baseline, 194 s | About +60% (314 s) |
+| F1 on 9-PR Martian benchmark (Terra / Sol) | 0.24 / 0.25 | 0.49 / 0.48 | 0.52 / 0.52 |
+| Precision (Terra / Sol) | 0.29 / 0.30 | 0.57 / 0.52 | 0.50 / 0.50 |
+| Recall (Terra / Sol) | 0.20 / 0.21 | 0.43 / 0.46 | 0.55 / 0.55 |
+| Median cost a review (10 PRs) | 0.07 cents | 1.0 cents | 2.2 cents |
+| Median time a review (9 shared PRs) | 4.3 s | 75 s | 114 s |
 
-`review` is the default, and it is what the GitHub Action runs. `fast-review` skips related
-context, linters, validation and triage, and it never approves a pull request or closes
-an earlier thread, so do not use it to decide whether to merge.
+`review` is the default, and it is what the GitHub Action and MCP `review` tool run.
+`fast-review` skips related context, linters, validation and triage, and it never approves a
+pull request or closes an earlier thread, so do not use it to decide whether to merge.
 `deep-review` is opt in: run `nitpick deep-review`, or set `command: deep-review` on the
-Action. A reasonable split is `review` on every push and `deep-review` on changes where a
-missed defect is expensive.
+Action. A reasonable split is `fast-review` while editing, `review` on every push and pull
+request, and `deep-review` on security-sensitive or high-risk changes.
 
-The percentages come from the table below, rounded to the figures shown there. Nobody
-has run `fast-review` through the benchmark, so no quality or cost figure for it is
-published here. What is known is what it leaves out: the critique against the cited code, triage, the
-related context, linters and validation, and it uses a 16,384-token answer cap and disabled reasoning. Expect it to
-be the fastest and the cheapest of the three and to miss more. That expectation is a
-reading of what it skips and has no number behind it.
+### How fast-review, review and deep-review were measured
 
-### How review and deep-review were measured
+`nitpick review` reads each pull request whole (up to 60 files or 120,000 tokens) with the
+general agent reading the repository over up to six turns at medium reasoning, then filters
+and critiques the draft findings. `nitpick deep-review` runs both the general and security
+agents over up to ten turns. Both commands honor explicit overrides under `review.deep`
+(`agents`, `max_turns`, `reasoning`, and batch limits), and keep explicit
+`review.max_files_per_request` or `review.token_budget_per_request` limits; set
+`review.whole_pull_request: false` to keep the built-in batch limits.
 
-`nitpick review` reads
-each pull request whole, in one request of up to 60 files or 120,000 tokens, and
-a critique then grades each finding against the code it cites. `nitpick
-deep-review` adds two agents that read the repository over several turns before
-they file anything. It is opt in: run `nitpick deep-review`, or set `command:
-deep-review` on the Action.
+Measured in December 2026 on Martian's 10-PR offline benchmark (`e616e84`, 9 shared PRs and
+33 golden comments where Mira finished) with `deepseek/deepseek-flash-latest` through one
+gateway, judged over three passes each with `openai/gpt-6.1-terra` and `openai/gpt-6.2-sol`:
 
-`review` keeps a request limit you set in `review.max_files_per_request` or
-`review.token_budget_per_request`. A limit set to exactly the built-in value, 6
-files or 60,000 tokens, cannot be told from no setting and is replaced. Set
-`review.whole_pull_request: false` to keep it.
+| | Terra F1 (P / R) | Sol F1 (P / R) | Median cost (10 PRs) | Median time (9 PRs) | Calls / PR |
+|---|---:|---:|---:|---:|---:|
+| `fast-review` | 0.24 (0.29 / 0.20) | 0.25 (0.30 / 0.21) | 0.07 cents | 4.3 s | 3.5 |
+| old single-pass `review` | 0.32 (0.33 / 0.31) | 0.30 (0.30 / 0.29) | 1.2 cents | 131 s | 4.0 |
+| `review` (`general`, 6 turns) | 0.49 (0.57 / 0.43) | 0.48 (0.52 / 0.46) | 1.0 cents | 75 s | 8.0 |
+| `deep-review` (`general`+`security`, 10 turns) | 0.52 (0.50 / 0.55) | 0.52 (0.50 / 0.55) | 2.2 cents | 114 s | 23.0 |
 
-Measured on 25 pull requests from the Martian offline benchmark, with
-`deepseek/deepseek-v4.1-flash` and one judge, over six passes of `review` and
-three of `deep-review`:
+Replacing the old single-pass `review` with the single-agent, six-turn loop raised F1 by
+about 17 to 19 points while cutting median latency from 131 s to 75 s and median cost from
+1.2 cents to 1.0 cents (the old single-pass path spent its 16,384-token reasoning budget on
+every pull request and retried). `deep-review` adds another 9 to 11 recall points for about
+twice the cost.
 
-| | F1 | precision | recall | cost a review | time a review | cost a defect found |
-|---|---:|---:|---:|---:|---:|---:|
-| `review` | 0.43 | 0.46 | 0.40 | 2.4 cents | 194 s | 1.9 cents |
-| `deep-review` | 0.54 | 0.57 | 0.51 | 6.2 cents | 314 s | 3.7 cents |
-
-`deep-review` finds more of the benchmark's known defects and posts fewer wrong
-findings, at 2.5 times the cost and 1.6 times the time. A reasonable split is
-`review` on every push and `deep-review` on changes where a missed defect is
-expensive.
-
-Read the numbers as indicative. They come from one model, one judge and one
-benchmark, and the defaults were chosen on those same 25 pull requests, with no
-held-out set. Run-to-run spread is wide: one setting scored between 0.35 and 0.48
-F1 over five passes. The cost counts one attempt with no reported usage as zero.
-One of 75 `deep-review` runs needed a rerun because an agent's final submission
-came back as prose; the review names a failed agent when that happens.
-[Findings](findings.md) has the method and the variants that did not help.
+Read the numbers as indicative. They come from one model snapshot, 9 shared pull requests,
+and one run per configuration; 95% bootstrap intervals against Mira still cross zero on
+this sample size. [Findings](findings.md) has the full Pareto sweep (including 4-turn
+`reasoning: off` and `reasoning: low` variants) and earlier 25-PR measurements.
 
 ## Evaluate repository standards
 

@@ -122,6 +122,30 @@ type Config struct {
 	// should surface it: a maintainer whose newly added ignore rule did nothing
 	// has no other way to learn that their rule was not the one in force.
 	Policy Policy `yaml:"-"`
+
+	// ExplicitKeys records dotted YAML key paths supplied by a user or
+	// repository configuration file, so command scopes can tell an untouched
+	// default from an operator who explicitly wrote the default value.
+	ExplicitKeys map[string]bool `yaml:"-"`
+}
+
+// HasExplicit reports whether a user or repository configuration file
+// explicitly set the dotted YAML key path, even when its value matches the
+// built-in default.
+func (c *Config) HasExplicit(path string) bool {
+	return c != nil && c.ExplicitKeys[path]
+}
+
+func (c *Config) recordExplicit(paths []string) {
+	if len(paths) == 0 {
+		return
+	}
+	if c.ExplicitKeys == nil {
+		c.ExplicitKeys = make(map[string]bool, len(paths))
+	}
+	for _, p := range paths {
+		c.ExplicitKeys[p] = true
+	}
 }
 
 // ModelSpec describes one configured model. Provider names are matched against
@@ -594,14 +618,13 @@ type Review struct {
 	// WholePullRequest sends each pull request to the model in one request
 	// instead of batches of review.max_files_per_request files, so a defect
 	// whose cause and effect sit in different files is read together. Unset,
-	// nitpick review reads whole and the other commands keep their batches;
-	// false keeps the batches this config sets. A limit set to anything but its
-	// built-in value (review.max_files_per_request, review.token_budget_per_request)
-	// is kept. On 25 benchmark pull requests a whole read cost less than batches
-	// (2.4 cents a review against 4.4) and took longer (194 seconds against 145),
-	// and its F1 was not separated from theirs. A pull request too large for one
-	// request is still split. The engineering profile is left alone: it packs
-	// its design tasks by these limits. See docs/findings.md.
+	// nitpick review and nitpick deep-review read whole and the other commands
+	// keep their batches; false keeps the batches this config sets. A limit set
+	// to anything but its built-in value (review.max_files_per_request,
+	// review.token_budget_per_request) is kept unless review.deep sets its own
+	// limit explicitly. A pull request too large for one request is still split.
+	// The engineering profile is left alone: it packs its design tasks by these
+	// limits. See docs/findings.md.
 	WholePullRequest *bool `yaml:"whole_pull_request"`
 
 	// Votes reviews each batch of files this many times at once and keeps the
@@ -619,10 +642,11 @@ type Review struct {
 
 	// Critique grades each model finding against the diff around the line it
 	// cites, in one call for the whole review, and withholds the ones the code
-	// does not support. It is the stage that makes deep review precise, without
-	// deep review's agents. Withheld findings are listed with the grade.
-	// Analyzer findings are never graded. Unset, nitpick review turns it on and
-	// the other commands leave it off; false turns it off everywhere.
+	// does not support. Withheld findings are listed with the grade. Analyzer
+	// findings are never graded. Under nitpick review and nitpick deep-review,
+	// critique runs through review.deep.critique (on by default); setting
+	// review.critique: false disables critique under nitpick review too unless
+	// review.deep.critique is set explicitly.
 	Critique *bool `yaml:"critique"`
 
 	// Jev adds an optional second opinion on each model finding, from TypeSafe's
@@ -635,10 +659,10 @@ type Review struct {
 	// source code to a third party and spends the operator's OpenRouter key.
 	Jev JevFilter `yaml:"jev"`
 
-	// Deep configures nitpick deep-review: several agents read each pull
-	// request with the repository open, over many turns, and what they file
-	// passes a confidence floor and a critique before it is posted.
-	// nitpick review ignores it.
+	// Deep configures the multi-agent review loop used by nitpick review
+	// (defaulting to the general agent and 6 turns) and nitpick deep-review
+	// (both general and security agents and 10 turns). Explicit settings here
+	// apply to both commands.
 	Deep DeepReview `yaml:"deep"`
 
 	// MinSeverity drops findings below this severity before publishing.
@@ -1313,6 +1337,7 @@ func defaultConfig() (*Config, error) {
 		cfg.Unknown = append(cfg.Unknown, render(ignored, userPath, false)...)
 		node, _ := documentNode(userData)
 		cfg.User, cfg.UserKeys = userPath, keyPaths(node)
+		cfg.recordExplicit(cfg.UserKeys)
 	}
 
 	cfg.applyEnv(nil)
@@ -1638,16 +1663,19 @@ func ReasoningLevels() []string {
 // ReasoningValues reports the same, for the generated reference.
 func (s ModelSpec) ReasoningValues() []string { return ReasoningLevels() }
 
-// DeepReview configures nitpick deep-review. Its defaults are the settings
-// Mira reviews with.
+// DeepReview configures the multi-agent review loop used by nitpick review
+// and nitpick deep-review. Its built-in defaults are the full deep-review
+// settings (general + security agents, 10 turns); nitpick review narrows
+// untouched defaults to the general agent and 6 turns.
 type DeepReview struct {
 	// Agents names the reviewers that read each batch in parallel: general
 	// reviews with the ordinary prompt, and security looks only for
-	// vulnerabilities. Default both.
+	// vulnerabilities. Default [general] under review, [general, security]
+	// under deep-review.
 	Agents []string `yaml:"agents"`
 
 	// MaxTurns bounds how many times each agent is asked before it must
-	// submit what it has found. Default 10.
+	// submit what it has found. Default 6 under review, 10 under deep-review.
 	MaxTurns int `yaml:"max_turns"`
 
 	// Temperature is the agents' sampling temperature, whatever the review

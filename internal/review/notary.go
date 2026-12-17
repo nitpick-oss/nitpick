@@ -361,6 +361,9 @@ func (e *Engine) notaryInputs(prContext string, plan *bundle.Plan) (wire.Inputs,
 	}
 	spec := e.Roles.Review.Spec
 	effort := string(spec.Reasoning)
+	if e.Deep {
+		effort = string(e.Config.Review.Deep.Reasoning)
+	}
 	settings := []string{
 		"policy=" + hex.EncodeToString(policy[:]),
 		fmt.Sprintf("deep=%t", e.Deep),

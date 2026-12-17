@@ -2,7 +2,13 @@ package main
 
 import (
 	"context"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 
 	"github.com/nitpick-oss/nitpick/internal/config"
 	"github.com/nitpick-oss/nitpick/internal/review"
@@ -19,34 +25,83 @@ func critiqueOf(cfg *config.Config) string {
 	return "off"
 }
 
-// review grades its findings unless the operator chose, and an operator's own
-// choice, including false, is never overwritten.
-func TestReviewScopeCritiquesFindingsUnlessTheOperatorChose(t *testing.T) {
-	yes, no := true, false
-	cases := []struct {
-		name string
-		set  *bool
-		want string
-	}{
-		{"unset takes the measured default", nil, "on"},
-		{"true is kept", &yes, "on"},
-		{"false stays false", &no, "off"},
+// review runs the measured middle-ground multi-turn scope: one general agent,
+// six turns, medium reasoning, receipt summary, and whole-PR limits.
+func TestReviewScopeSelectsGeneralAgentAndSixTurnsByDefault(t *testing.T) {
+	cfg := config.Defaults()
+	applyReviewScope(cfg)
+	if !slices.Equal(cfg.Review.Deep.Agents, []string{config.DeepAgentGeneral}) {
+		t.Errorf("review.deep.agents = %v, want [%s]", cfg.Review.Deep.Agents, config.DeepAgentGeneral)
 	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			cfg := config.Defaults()
-			cfg.Review.Critique = c.set
-			applyReviewScope(cfg)
-			if got := critiqueOf(cfg); got != c.want {
-				t.Errorf("review.critique = %s, want %s", got, c.want)
-			}
-		})
+	if cfg.Review.Deep.MaxTurns != 6 {
+		t.Errorf("review.deep.max_turns = %d, want 6", cfg.Review.Deep.MaxTurns)
+	}
+	if cfg.Review.Deep.Reasoning != config.ReasoningMedium {
+		t.Errorf("review.deep.reasoning = %q, want medium", cfg.Review.Deep.Reasoning)
+	}
+	if !cfg.Review.Deep.Critique {
+		t.Error("review.deep.critique = false, want true")
+	}
+	if got := cfg.Review.EffectiveSummaryStyle(); got != config.SummaryReceipt {
+		t.Errorf("summary style = %q, want %q", got, config.SummaryReceipt)
+	}
+	if cfg.Review.MaxFilesPerRequest != 60 || cfg.Review.TokenBudgetPerRequest != 120000 {
+		t.Errorf("limits = %d files, %d tokens; want 60 and 120000",
+			cfg.Review.MaxFilesPerRequest, cfg.Review.TokenBudgetPerRequest)
 	}
 }
 
-// review does not vote unless the operator asks: voting tripled the cost of
-// generation and was not separated from one run. An operator's own count is
-// kept, and the critique is on either way.
+// An operator who explicitly writes review.deep settings in .nitpick.yaml,
+// including explicitly choosing the full deep-review defaults [general, security]
+// or max_turns 10, keeps what they configured under nitpick review.
+func TestReviewScopeKeepsExplicitOperatorDeepOverrides(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, ".nitpick.yaml")
+	body := `models:
+  default:
+    provider: openai
+    model: gpt-4o
+review:
+  deep:
+    agents: [general, security]
+    max_turns: 10
+    reasoning: low
+`
+	if err := os.WriteFile(cfgPath, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("NITPICK_NO_USER_CONFIG", "1")
+	cfg, err := config.LoadFile(cfgPath)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	applyReviewScope(cfg)
+	if !slices.Equal(cfg.Review.Deep.Agents, []string{config.DeepAgentGeneral, config.DeepAgentSecurity}) {
+		t.Errorf("explicit review.deep.agents overwritten to %v", cfg.Review.Deep.Agents)
+	}
+	if cfg.Review.Deep.MaxTurns != 10 {
+		t.Errorf("explicit review.deep.max_turns overwritten to %d", cfg.Review.Deep.MaxTurns)
+	}
+	if cfg.Review.Deep.Reasoning != config.ReasoningLow {
+		t.Errorf("explicit review.deep.reasoning overwritten to %q", cfg.Review.Deep.Reasoning)
+	}
+}
+
+// Custom non-default review.deep values set in memory are also preserved.
+func TestReviewScopeKeepsProgrammaticDeepOverrides(t *testing.T) {
+	cfg := config.Defaults()
+	cfg.Review.Deep.Agents = []string{config.DeepAgentSecurity}
+	cfg.Review.Deep.MaxTurns = 4
+	applyReviewScope(cfg)
+	if !slices.Equal(cfg.Review.Deep.Agents, []string{config.DeepAgentSecurity}) {
+		t.Errorf("review.deep.agents = %v, want [security]", cfg.Review.Deep.Agents)
+	}
+	if cfg.Review.Deep.MaxTurns != 4 {
+		t.Errorf("review.deep.max_turns = %d, want 4", cfg.Review.Deep.MaxTurns)
+	}
+}
+
+// review does not vote unless the operator asks.
 func TestReviewScopeDoesNotVoteUnlessTheOperatorAsks(t *testing.T) {
 	cases := []struct {
 		name string
@@ -65,17 +120,15 @@ func TestReviewScopeDoesNotVoteUnlessTheOperatorAsks(t *testing.T) {
 			if cfg.Review.Votes != c.want {
 				t.Errorf("review.votes = %d, want %d", cfg.Review.Votes, c.want)
 			}
-			if got := critiqueOf(cfg); got != "on" {
-				t.Errorf("review.critique = %s, want on", got)
-			}
 		})
 	}
 }
 
-// The default is review's alone. deep-review has its own critique, and
-// fast-review and improve were not measured with this one.
-func TestTheOtherReviewCommandsDoNotInheritTheCritiqueDefault(t *testing.T) {
+// None of the scopes set review.critique, review.votes, or whole_pull_request
+// behind the operator's back.
+func TestTheReviewCommandsLeaveSinglePassCritiqueAndVotesUntouched(t *testing.T) {
 	scopes := map[string]func(*config.Config){
+		"review":      applyReviewScope,
 		"deep-review": applyDeepReviewScope,
 		"fast-review": applyFastReviewScope,
 		"improve":     applyImproveScope,
@@ -95,19 +148,19 @@ func TestTheOtherReviewCommandsDoNotInheritTheCritiqueDefault(t *testing.T) {
 	}
 }
 
-// review reads a pull request whole unless the operator turned it off, and the
-// limits it reads under are the measured ones.
+// review reads a pull request whole unless the operator turned it off.
 func TestReviewScopeReadsWholeUnlessTheOperatorTurnedItOff(t *testing.T) {
 	yes, no := true, false
+	builtin := config.Defaults().Review
 	cases := []struct {
 		name      string
 		set       *bool
 		wantFiles int
 		wantToks  int
 	}{
-		{"unset reads whole", nil, wholeReviewFiles, wholeReviewTokens},
-		{"true reads whole", &yes, wholeReviewFiles, wholeReviewTokens},
-		{"false keeps the configured batches", &no, config.Defaults().Review.MaxFilesPerRequest, config.Defaults().Review.TokenBudgetPerRequest},
+		{"unset reads whole", nil, builtin.Deep.MaxFilesPerRequest, builtin.Deep.TokenBudgetPerRequest},
+		{"true reads whole", &yes, builtin.Deep.MaxFilesPerRequest, builtin.Deep.TokenBudgetPerRequest},
+		{"false keeps the configured batches", &no, builtin.MaxFilesPerRequest, builtin.TokenBudgetPerRequest},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -133,11 +186,11 @@ func TestReviewScopeSurvivesAPolicyResolvedForOnePullRequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Review.MaxFilesPerRequest != 60 || critiqueOf(got) != "on" {
-		t.Errorf("resolved policy lost the review scope: %d files, critique %s",
-			got.Review.MaxFilesPerRequest, critiqueOf(got))
+	if got.Review.MaxFilesPerRequest != 60 || !slices.Equal(got.Review.Deep.Agents, []string{config.DeepAgentGeneral}) || got.Review.Deep.MaxTurns != 6 {
+		t.Errorf("resolved policy lost the review scope: %d files, agents=%v, turns=%d",
+			got.Review.MaxFilesPerRequest, got.Review.Deep.Agents, got.Review.Deep.MaxTurns)
 	}
-	if base.Review.MaxFilesPerRequest != config.Defaults().Review.MaxFilesPerRequest || base.Review.Critique != nil {
+	if base.Review.MaxFilesPerRequest != config.Defaults().Review.MaxFilesPerRequest || len(base.Review.Deep.Agents) != 2 || base.Review.Deep.MaxTurns != 10 {
 		t.Error("scoping changed the policy it was resolved from")
 	}
 	if none, _, err := (reviewScoped{}).ResolvePolicy(context.Background(), vcs.Ref{}, nil, nil); none != nil || err != nil {
@@ -145,64 +198,71 @@ func TestReviewScopeSurvivesAPolicyResolvedForOnePullRequest(t *testing.T) {
 	}
 }
 
-// The measured limits are written out here, not read from the constants the
-// code uses: a test that compares the constant with itself passes whatever it
-// is changed to.
-func TestReviewReadsWholeAtTheLimitsItWasMeasuredAt(t *testing.T) {
-	cfg := config.Defaults()
-	applyReviewScope(cfg)
-	if cfg.Review.MaxFilesPerRequest != 60 || cfg.Review.TokenBudgetPerRequest != 120000 {
-		t.Errorf("review reads under %d files and %d tokens, want the 60 and 120000 that were measured",
-			cfg.Review.MaxFilesPerRequest, cfg.Review.TokenBudgetPerRequest)
-	}
-}
-
-// The command, not only its scope function, keeps the scope on a resolved
-// policy: configureReview is what runReview hands the engine.
-func TestTheReviewCommandWrapsItsPolicyResolver(t *testing.T) {
+// The command enables deep mode and wraps its policy resolver.
+func TestTheReviewCommandEnablesDeepModeAndWrapsItsPolicyResolver(t *testing.T) {
 	base := config.Defaults()
 	base.Models.Default = config.ModelSpec{Provider: "ollama", Model: "local"}
-	engine := &review.Engine{Policy: fixedPolicy{cfg: base}}
+	engine := &review.Engine{Config: config.Defaults(), Policy: fixedPolicy{cfg: base}}
 	configureReview(engine)
+	if !engine.Deep {
+		t.Fatal("configureReview did not enable engine.Deep for ordinary review")
+	}
 	got, _, err := engine.Policy.ResolvePolicy(context.Background(), vcs.Ref{}, nil, []string{config.FileName})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Review.MaxFilesPerRequest != 60 || critiqueOf(got) != "on" {
-		t.Errorf("the engine's resolver returned %d files and critique %s, want the review scope", got.Review.MaxFilesPerRequest, critiqueOf(got))
+	if got.Review.MaxFilesPerRequest != 60 || got.Review.Deep.MaxTurns != 6 || !slices.Equal(got.Review.Deep.Agents, []string{config.DeepAgentGeneral}) {
+		t.Errorf("resolved policy = %d files, agents=%v, turns=%d; want review scope",
+			got.Review.MaxFilesPerRequest, got.Review.Deep.Agents, got.Review.Deep.MaxTurns)
 	}
 }
 
-// runReview is what the command line calls. Its scope and engine setup are the
-// review ones, which no test of those functions alone can show.
-func TestRunReviewPassesTheReviewScopeAndEngineSetup(t *testing.T) {
-	var name string
-	var scope func(*config.Config)
-	var configure func(*review.Engine)
-	saved := scopedReview
-	t.Cleanup(func() { scopedReview = saved })
-	scopedReview = func(_ context.Context, n string, _ []string, s func(*config.Config), c func(*review.Engine)) error {
-		name, scope, configure = n, s, c
-		return nil
+// runReview and runDeepReview select distinct tiers on the same engine, so
+// their serialized policies (used by notary and incremental cache keys) never
+// collide.
+func TestRunReviewAndRunDeepReviewSelectDistinctTiers(t *testing.T) {
+	capture := func(fn func(context.Context, []string) error) (string, *config.Config, bool) {
+		t.Helper()
+		var name string
+		var scope func(*config.Config)
+		var configure func(*review.Engine)
+		saved := scopedReview
+		t.Cleanup(func() { scopedReview = saved })
+		scopedReview = func(_ context.Context, n string, _ []string, s func(*config.Config), c func(*review.Engine)) error {
+			name, scope, configure = n, s, c
+			return nil
+		}
+		if err := fn(context.Background(), nil); err != nil {
+			t.Fatal(err)
+		}
+		cfg := config.Defaults()
+		scope(cfg)
+		engine := &review.Engine{Config: cfg, Policy: fixedPolicy{cfg: config.Defaults()}}
+		configure(engine)
+		return name, cfg, engine.Deep
 	}
-	if err := runReview(context.Background(), nil); err != nil {
+
+	revName, revCfg, revDeep := capture(runReview)
+	deepName, deepCfg, deepDeep := capture(runDeepReview)
+	if revName != "review" || !revDeep || deepName != "deep-review" || !deepDeep {
+		t.Fatalf("tiers: review=(%q, deep=%v) deep-review=(%q, deep=%v)", revName, revDeep, deepName, deepDeep)
+	}
+	if !slices.Equal(revCfg.Review.Deep.Agents, []string{config.DeepAgentGeneral}) || revCfg.Review.Deep.MaxTurns != 6 {
+		t.Errorf("review tier = agents=%v turns=%d; want [general] 6", revCfg.Review.Deep.Agents, revCfg.Review.Deep.MaxTurns)
+	}
+	if !slices.Equal(deepCfg.Review.Deep.Agents, []string{config.DeepAgentGeneral, config.DeepAgentSecurity}) || deepCfg.Review.Deep.MaxTurns != 10 {
+		t.Errorf("deep-review tier = agents=%v turns=%d; want [general security] 10", deepCfg.Review.Deep.Agents, deepCfg.Review.Deep.MaxTurns)
+	}
+	revBytes, err := yaml.Marshal(revCfg)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if name != "review" || scope == nil || configure == nil {
-		t.Fatalf("runReview passed %q, scope nil=%v, configure nil=%v; want review with both", name, scope == nil, configure == nil)
+	deepBytes, err := yaml.Marshal(deepCfg)
+	if err != nil {
+		t.Fatal(err)
 	}
-	cfg := config.Defaults()
-	scope(cfg)
-	if cfg.Review.MaxFilesPerRequest != 60 || critiqueOf(cfg) != "on" {
-		t.Errorf("runReview's scope gave %d files, critique %s", cfg.Review.MaxFilesPerRequest, critiqueOf(cfg))
-	}
-	base := config.Defaults()
-	base.Models.Default = config.ModelSpec{Provider: "ollama", Model: "local"}
-	engine := &review.Engine{Policy: fixedPolicy{cfg: base}}
-	configure(engine)
-	got, _, err := engine.Policy.ResolvePolicy(context.Background(), vcs.Ref{}, nil, []string{config.FileName})
-	if err != nil || got.Review.MaxFilesPerRequest != 60 {
-		t.Errorf("runReview's engine setup left a resolved policy with %v files (err %v)", got, err)
+	if string(revBytes) == string(deepBytes) {
+		t.Fatal("review and deep-review serialized to identical policies; notary and progress keys would collide")
 	}
 }
 
@@ -239,8 +299,8 @@ func TestReviewScopeKeepsALimitTheOperatorChanged(t *testing.T) {
 }
 
 // The engineering profile packs its design tasks by the request limits and
-// validates them under the token budget, so reading a pull request whole must
-// leave a profile run alone: the limits, the critique and whole_pull_request.
+// validates them under the token budget, so review must leave a profile run on
+// the single-pass engine with its own limits and critique.
 func TestReviewScopeLeavesTheEngineeringProfileAlone(t *testing.T) {
 	cfg := config.Defaults()
 	cfg.Practices.Profile = "engineering"
@@ -252,6 +312,11 @@ func TestReviewScopeLeavesTheEngineeringProfileAlone(t *testing.T) {
 	}
 	if got := critiqueOf(cfg); got != "unset" {
 		t.Errorf("the critique is %s under the engineering profile, want it left unset", got)
+	}
+	engine := &review.Engine{Config: cfg}
+	configureReview(engine)
+	if engine.Deep {
+		t.Error("engineering profile enabled engine.Deep, want single-pass engine")
 	}
 }
 
@@ -283,32 +348,194 @@ func TestTheProfileFlagIsSeenByTheScope(t *testing.T) {
 	}
 }
 
+// deep-review refuses -profile engineering explicitly instead of silently
+// running deep mode over an engineering assessment request.
+func TestDeepReviewRejectsEngineeringProfile(t *testing.T) {
+	err := runDeepReview(t.Context(), []string{"-profile", "engineering"})
+	if err == nil || !strings.Contains(err.Error(), "deep-review does not support -profile engineering") {
+		t.Fatalf("deep-review -profile engineering err = %v, want explicit refusal", err)
+	}
+}
+
 // A policy resolved from the base revision may not carry the profile that the
-// flag or the working tree selected. The wrapper remembers it, so such a run is
-// not scoped, and a run that never selected it still is.
-func TestAResolvedPolicyIsNotScopedWhenTheRunIsAnEngineeringRun(t *testing.T) {
-	base := config.Defaults()
-	base.Models.Default = config.ModelSpec{Provider: "ollama", Model: "local"}
+// trusted CLI flag selected. Conversely, an untrusted checkout setting
+// practices.profile: engineering must never suppress scoping or deep mode on a
+// resolved base policy that did not select the engineering profile.
+func TestResolvedPolicyEnforcesEngineeringIntegrityInAllDirections(t *testing.T) {
+	basePlain := config.Defaults()
+	basePlain.Models.Default = config.ModelSpec{Provider: "ollama", Model: "local"}
 
-	profiled := config.Defaults()
-	profiled.Practices.Profile = "engineering"
-	engine := &review.Engine{Config: profiled, Policy: fixedPolicy{cfg: base}}
-	configureReview(engine)
-	got, _, err := engine.Policy.ResolvePolicy(context.Background(), vcs.Ref{}, nil, []string{config.FileName})
+	baseEng := config.Defaults()
+	baseEng.Models.Default = config.ModelSpec{Provider: "ollama", Model: "local"}
+	baseEng.Practices.Profile = "engineering"
+
+	t.Run("CLI -profile engineering preserves engineering even when base has none", func(t *testing.T) {
+		checkout := config.Defaults()
+		checkout.Practices.Profile = "engineering"
+		engine := &review.Engine{
+			Config: checkout,
+			Policy: &engineeringReviewPolicy{source: fixedPolicy{cfg: basePlain}, loaded: checkout, explicit: true},
+		}
+		configureReview(engine)
+		if engine.Deep {
+			t.Fatal("CLI -profile engineering enabled engine.Deep")
+		}
+		got, _, err := engine.Policy.ResolvePolicy(context.Background(), vcs.Ref{}, nil, []string{config.FileName})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Review.MaxFilesPerRequest != basePlain.Review.MaxFilesPerRequest {
+			t.Errorf("CLI engineering run had its base policy scoped to %d files", got.Review.MaxFilesPerRequest)
+		}
+		if err := engine.OnPolicy(engine, got); err != nil {
+			t.Fatal(err)
+		}
+		if engine.Deep {
+			t.Fatal("OnPolicy re-enabled Deep under CLI -profile engineering")
+		}
+	})
+
+	t.Run("untrusted checkout adding practices.profile engineering cannot downgrade base review", func(t *testing.T) {
+		checkout := config.Defaults()
+		checkout.Practices.Profile = "engineering"
+		engine := &review.Engine{
+			Config: checkout,
+			Policy: &engineeringReviewPolicy{source: fixedPolicy{cfg: basePlain}, loaded: checkout, explicit: false},
+		}
+		configureReview(engine)
+		got, _, err := engine.Policy.ResolvePolicy(context.Background(), vcs.Ref{}, nil, []string{config.FileName})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Review.MaxFilesPerRequest != 60 || got.Review.Deep.MaxTurns != 6 || !slices.Equal(got.Review.Deep.Agents, []string{config.DeepAgentGeneral}) {
+			t.Errorf("untrusted checkout prevented scoping of plain base policy: files=%d agents=%v turns=%d",
+				got.Review.MaxFilesPerRequest, got.Review.Deep.Agents, got.Review.Deep.MaxTurns)
+		}
+		if err := engine.OnPolicy(engine, got); err != nil {
+			t.Fatal(err)
+		}
+		if !engine.Deep {
+			t.Fatal("untrusted checkout kept engine.Deep=false after restoring plain base policy")
+		}
+	})
+
+	t.Run("untrusted checkout removing practices.profile engineering cannot force deep mode on engineering base", func(t *testing.T) {
+		checkout := config.Defaults()
+		engine := &review.Engine{
+			Config: checkout,
+			Policy: &engineeringReviewPolicy{source: fixedPolicy{cfg: baseEng}, loaded: checkout, explicit: false},
+		}
+		configureReview(engine)
+		got, _, err := engine.Policy.ResolvePolicy(context.Background(), vcs.Ref{}, nil, []string{config.FileName})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Review.MaxFilesPerRequest != baseEng.Review.MaxFilesPerRequest {
+			t.Errorf("engineering base policy was scoped to %d files", got.Review.MaxFilesPerRequest)
+		}
+		if err := engine.OnPolicy(engine, got); err != nil {
+			t.Fatal(err)
+		}
+		if engine.Deep {
+			t.Fatal("OnPolicy left engine.Deep=true on an engineering base policy")
+		}
+	})
+
+	t.Run("deep-review detaches practices.profile engineering so explicit deep-review works on engineering repos", func(t *testing.T) {
+		selected := false
+		engine := &review.Engine{
+			Config: config.Defaults(),
+			Policy: &engineeringReviewPolicy{
+				source:   fixedPolicy{cfg: baseEng},
+				loaded:   baseEng,
+				selected: func() { selected = true },
+			},
+		}
+		configureDeepReview(engine)
+		got, _, err := engine.Policy.ResolvePolicy(context.Background(), vcs.Ref{}, nil, []string{config.FileName})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Practices.Profile != "" || selected {
+			t.Fatalf("deep-review kept engineering profile=%q selected=%v", got.Practices.Profile, selected)
+		}
+		if err := engine.OnPolicy(engine, got); err != nil {
+			t.Fatalf("deep-review OnPolicy: %v", err)
+		}
+		if !engine.Deep || engine.AssessPractices != nil {
+			t.Fatalf("deep-review Deep=%v AssessPractices!=nil=%v", engine.Deep, engine.AssessPractices != nil)
+		}
+	})
+}
+
+// Existing configs that disabled review.critique: false still disable critique
+// under nitpick review unless review.deep.critique was explicitly set.
+func TestReviewScopeHonorsReviewCritiqueFalseUnlessDeepCritiqueIsExplicit(t *testing.T) {
+	t.Setenv("NITPICK_NO_USER_CONFIG", "1")
+	dir := t.TempDir()
+	p1 := filepath.Join(dir, "off.yaml")
+	if err := os.WriteFile(p1, []byte("models:\n  default:\n    provider: openai\n    model: gpt-4o\nreview:\n  critique: false\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.LoadFile(p1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Review.MaxFilesPerRequest != base.Review.MaxFilesPerRequest || critiqueOf(got) != "unset" {
-		t.Errorf("an engineering run's resolved policy was scoped: %d files, critique %s", got.Review.MaxFilesPerRequest, critiqueOf(got))
+	applyReviewScope(cfg)
+	if cfg.Review.Deep.Critique {
+		t.Error("review.critique: false was silently ignored by applyReviewScope")
 	}
 
-	plain := &review.Engine{Config: config.Defaults(), Policy: fixedPolicy{cfg: base}}
-	configureReview(plain)
-	got, _, err = plain.Policy.ResolvePolicy(context.Background(), vcs.Ref{}, nil, []string{config.FileName})
+	p2 := filepath.Join(dir, "override.yaml")
+	if err := os.WriteFile(p2, []byte("models:\n  default:\n    provider: openai\n    model: gpt-4o\nreview:\n  critique: false\n  deep:\n    critique: true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg2, err := config.LoadFile(p2)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Review.MaxFilesPerRequest != 60 || critiqueOf(got) != "on" {
-		t.Errorf("a plain run's resolved policy was not scoped: %d files, critique %s", got.Review.MaxFilesPerRequest, critiqueOf(got))
+	applyReviewScope(cfg2)
+	if !cfg2.Review.Deep.Critique {
+		t.Error("explicit review.deep.critique: true was overwritten by review.critique: false")
+	}
+}
+
+// Explicit review.deep batch limits override customized review batch limits,
+// and explicit model reasoning/temperature carry into review.deep when not set
+// there directly.
+func TestReviewScopeHonorsExplicitDeepBatchLimitsAndModelTuning(t *testing.T) {
+	t.Setenv("NITPICK_NO_USER_CONFIG", "1")
+	dir := t.TempDir()
+	p := filepath.Join(dir, "custom.yaml")
+	body := `models:
+  default:
+    provider: openai
+    model: gpt-4o
+    reasoning: off
+    temperature: 0.0
+review:
+  max_files_per_request: 10
+  token_budget_per_request: 30000
+  deep:
+    max_files_per_request: 40
+    token_budget_per_request: 90000
+`
+	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.LoadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	applyReviewScope(cfg)
+	if cfg.Review.MaxFilesPerRequest != 40 || cfg.Review.TokenBudgetPerRequest != 90000 {
+		t.Errorf("limits = %d files, %d tokens; want explicit review.deep 40 and 90000",
+			cfg.Review.MaxFilesPerRequest, cfg.Review.TokenBudgetPerRequest)
+	}
+	if cfg.Review.Deep.Reasoning != config.ReasoningOff {
+		t.Errorf("review.deep.reasoning = %q, want inherited off", cfg.Review.Deep.Reasoning)
+	}
+	if cfg.Review.Deep.Temperature != 0 {
+		t.Errorf("review.deep.temperature = %v, want inherited 0", cfg.Review.Deep.Temperature)
 	}
 }

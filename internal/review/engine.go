@@ -143,6 +143,12 @@ type Engine struct {
 	// a pull request must wire it.
 	Policy PolicyResolver
 
+	// OnPolicy adjusts engine mode fields (such as Deep) from the accepted
+	// policy once policy resolution finishes, or refuses an incompatible
+	// combination. Keeping mode selection here prevents an untrusted checkout
+	// configuration from deciding whether the engine runs in deep mode.
+	OnPolicy func(engine *Engine, policy *config.Config) error
+
 	// Instruction is an extra instruction for this run only.
 	Instruction string
 
@@ -2315,9 +2321,16 @@ func (e *Engine) analyzeBatchWith(ctx context.Context, client *llm.Client, base,
 			boundedGenerationOperations, boundedGenerationBytes, boundedGenerationTimeout)
 	}
 	if e.Deep && !style {
-		// The engine's mode is not configuration, so the key has to carry it:
-		// a resumed run must never serve one mode's answer to the other.
+		// The engine's mode is not configuration, and deep agents read the
+		// repository at the reviewed commit, so the key carries both the mode
+		// and the reviewed revision: a resumed run must never serve one mode's
+		// answer to another, nor serve stale lookup findings across commits.
 		keyBase += "\x00deep-review"
+		if e.lookups != nil {
+			if ref, encodeErr := json.Marshal(e.lookups.ref); encodeErr == nil {
+				keyBase += "\x00" + string(ref)
+			}
+		}
 	}
 	key := e.progress.key(client, keyBase, body.String())
 	if bounded {
@@ -3301,8 +3314,25 @@ func (e *Engine) withPolicy(policy Policy) (*Engine, error) {
 			return nil, errors.New("review: the change modifies the configuration, and this engine " +
 				"cannot rebuild its models from the policy that replaced it (wire Models)")
 		}
+		if e.OnPolicy != nil {
+			swapped := *e
+			swapped.Config = policy.Config
+			if err := swapped.OnPolicy(&swapped, policy.Config); err != nil {
+				return nil, err
+			}
+			swapped.Roles.WithLogger(swapped.log())
+			return &swapped, nil
+		}
 		e.Roles.WithLogger(e.log())
 		return e, nil
+	}
+
+	swapped := *e
+	swapped.Config = policy.Config
+	if swapped.OnPolicy != nil {
+		if err := swapped.OnPolicy(&swapped, policy.Config); err != nil {
+			return nil, err
+		}
 	}
 
 	roles, err := e.Models(policy.Config)
@@ -3315,8 +3345,6 @@ func (e *Engine) withPolicy(policy Policy) (*Engine, error) {
 		return nil, errors.New("review: the model factory returned no usable models")
 	}
 
-	swapped := *e
-	swapped.Config = policy.Config
 	swapped.Roles = roles.WithLogger(swapped.log())
 
 	swapped.log().Info("models ready",

@@ -58,21 +58,25 @@ type deepAgent struct {
 // deepToolNote is appended to every agent's system prompt. It adds the means
 // and the one instruction about using them, and leaves what counts as a finding
 // to the prompt it extends.
-func deepToolNote(maxTurns int) string {
+func deepToolNote(maxTurns int, canSearch bool) string {
+	tools, pronoun := "read_file(path, start_line, end_line) and grep_repo(pattern, path_glob)", "them"
+	if !canSearch {
+		tools, pronoun = "read_file(path, start_line, end_line)", "it"
+	}
 	return fmt.Sprintf(`
 
 ## Looking things up
 
-You can read files and search the repository before you file anything:
-read_file(path, start_line, end_line) and grep_repo(pattern, path_glob). Use them
+You can inspect the repository before you file anything:
+%s. Use %s
 to check a claim that depends on code outside the diff before you file it: whether
 the function it calls behaves that way, whether every caller and implementer
 followed the change, whether the code that receives a new value handles it. Fetch
-what you need rather than browsing, and skip them when the diff settles the
+what you need rather than browsing, and skip %s when the diff settles the
 question. You have at most %d turns; when they run out you will be asked to file
 what you have. Finish by calling submit_findings once with every finding you can
 defend, or with an empty list when there is none. A finding written in prose is
-lost.`, maxTurns)
+lost.`, tools, pronoun, pronoun, maxTurns)
 }
 
 // deepAgents builds the configured agents over the review's system prompt.
@@ -80,7 +84,7 @@ lost.`, maxTurns)
 // replacing it, so both agents file findings in the same shape. Under
 // review.deep.prompts: mira each agent has its own prompt, built over the same
 // layers.
-func (e *Engine) deepAgents(client *llm.Client, system string) ([]deepAgent, error) {
+func (e *Engine) deepAgents(client *llm.Client, system string, canSearch bool) ([]deepAgent, error) {
 	deep := e.Config.Review.Deep
 	agents := make([]deepAgent, 0, len(deep.Agents))
 	for _, name := range deep.Agents {
@@ -88,7 +92,7 @@ func (e *Engine) deepAgents(client *llm.Client, system string) ([]deepAgent, err
 		if err != nil {
 			return nil, err
 		}
-		agents = append(agents, deepAgent{name: name, system: text + deepToolNote(deep.MaxTurns)})
+		agents = append(agents, deepAgent{name: name, system: text + deepToolNote(deep.MaxTurns, canSearch)})
 	}
 	return agents, nil
 }
@@ -286,10 +290,13 @@ func (n *deepNotes) stages() []StageStatus {
 // failed, is left to the ordinary single call. Either way the report says so.
 func (e *Engine) deepReviewBatch(ctx context.Context, client *llm.Client, msgs []llms.Message, secBody string, hasSec bool, classes []string) (Result, deepOutcome) {
 	tools := e.repositoryTools(vcs.Ref{})
-	if !tools.canSearch() {
+	if !tools.canRead() {
 		e.log().Warn("deep-review needs a git checkout to search; reviewing from the diff alone")
 		e.deepNotes.ranWithoutTools("no git checkout to search")
 		return Result{}, deepOutcome{degraded: true}
+	}
+	if !tools.canSearch() {
+		e.log().Info("no local git checkout for reviewed commit; agent reading files via provider without grep_repo")
 	}
 	at := slices.IndexFunc(msgs, func(m llms.Message) bool { return m.Role == llms.RoleSystem })
 	if at < 0 {
@@ -297,7 +304,7 @@ func (e *Engine) deepReviewBatch(ctx context.Context, client *llm.Client, msgs [
 		e.deepNotes.ranWithoutTools("no system prompt")
 		return Result{}, deepOutcome{degraded: true}
 	}
-	agents, err := e.deepAgents(client, msgs[at].Content)
+	agents, err := e.deepAgents(client, msgs[at].Content, tools.canSearch())
 	if err != nil {
 		e.log().Warn("deep-review agents could not be built; reviewing from the diff alone", "error", err)
 		e.deepNotes.ranWithoutTools("agents could not be built")

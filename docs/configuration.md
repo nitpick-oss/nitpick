@@ -749,8 +749,9 @@ output tokens are not spent on an answer nothing prints.
 `review.summary: false` still suppresses the walkthrough entirely, whichever
 style is set.
 
-[`nitpick deep-review`](reference/cli.md#deep-review) prints the receipt under
-either style. It has no triage pass, and triage is what writes the prose.
+[`nitpick review`](reference/cli.md#review) and [`nitpick deep-review`](reference/cli.md#deep-review)
+print the receipt under either style (except under `-profile engineering`). They
+replace triage with a confidence filter and critique, and triage is what writes the prose.
 
 ### Where the summary lives: `review.thread`
 

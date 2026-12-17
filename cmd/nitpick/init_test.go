@@ -67,7 +67,7 @@ func TestInitWritesAConfigThatResolvesToTheShippedDefaults(t *testing.T) {
 
 	// Where the config came from is the one thing that must differ.
 	for _, c := range []*config.Config{written, defaults} {
-		c.Source, c.Missing, c.Policy, c.Dropped = "", "", config.Policy{}, nil
+		c.Source, c.Missing, c.Policy, c.Dropped, c.ExplicitKeys = "", "", config.Policy{}, nil, nil
 	}
 
 	if !reflect.DeepEqual(written, defaults) {

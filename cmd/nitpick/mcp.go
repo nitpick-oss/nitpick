@@ -121,8 +121,8 @@ func newMCPServer(root string, log *slog.Logger) (*mcp.Server, *skillsmcp.Catalo
 		Title:       "Review a change",
 		Annotations: callsModel("Review a change"),
 		Description: "Review a change in a local repository with the configured model: the uncommitted working tree by default, or base..head. " +
-			"Returns the walkthrough, every finding with path, line, severity, class and rationale, the analyzer roster, and whether the configured gate failed. " +
-			"Costs one model review of the change. Nothing is published; the caller decides what to do with the findings.",
+			"Returns the review summary, every finding with path, line, severity, class and rationale, the analyzer roster, and whether the configured gate failed. " +
+			"Runs the default multi-turn review agent with repository lookups and critique. Nothing is published; the caller decides what to do with the findings.",
 	}, t.review)
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "full_review",
@@ -212,7 +212,7 @@ type Withheld struct {
 // ReviewOut is what review returns.
 type ReviewOut struct {
 	Practices *practices.Report `json:"practices,omitempty" jsonschema:"engineering check coverage and policy findings when selected"`
-	Summary   string            `json:"summary" jsonschema:"the walkthrough the triage model wrote"`
+	Summary   string            `json:"summary" jsonschema:"the review walkthrough or summary receipt"`
 	Findings  []Finding         `json:"findings"`
 	Counts    map[string]int    `json:"counts" jsonschema:"findings by severity"`
 	Files     int               `json:"files" jsonschema:"files reviewed"`
@@ -310,6 +310,7 @@ func (t *mcpTools) review(ctx context.Context, req *mcp.CallToolRequest, in Revi
 	if f.failOn != "" {
 		cfg.Review.FailOn = config.Severity(f.failOn)
 	}
+	applyReviewScope(cfg)
 	f.insights.repoDir = repo
 	f.insights.useServer(cfg, log)
 	if err := f.insights.check(); err != nil {
@@ -322,6 +323,7 @@ func (t *mcpTools) review(ctx context.Context, req *mcp.CallToolRequest, in Revi
 	if err != nil {
 		return nil, ReviewOut{}, err
 	}
+	configureReview(engine)
 	startedAt := time.Now()
 	report, err := engine.Review(ctx, ref)
 	if engine.ModelCalls != nil && report != nil {
@@ -516,6 +518,9 @@ func reviewOut(report *review.Report, failOn config.Severity) ReviewOut {
 		Failed:       report.Failed(failOn),
 		Complete:     report.PipelineComplete(),
 		FailedStages: report.FailedStages(),
+	}
+	if out.Summary == "" && report.Plan != nil {
+		out.Summary = fmt.Sprintf("Reviewed %d file(s): %d finding(s).", report.Plan.Files(), len(report.Findings))
 	}
 	if report.Practices != nil {
 		out.FailOn = "engineering"

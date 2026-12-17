@@ -3,6 +3,7 @@ package review
 import (
 	"context"
 	"errors"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -11,6 +12,7 @@ import (
 
 	llms "github.com/nocturnium/llm-go-sdk/v6"
 
+	"github.com/nitpick-oss/nitpick/internal/bundle"
 	"github.com/nitpick-oss/nitpick/internal/config"
 	"github.com/nitpick-oss/nitpick/internal/llm"
 	"github.com/nitpick-oss/nitpick/internal/vcs"
@@ -938,4 +940,104 @@ func TestSecurityAgentFiltersOutNonSecurityFilesAndSkipsTestOnlyBatches(t *testi
 			t.Errorf("general agent turns = %d, want 1", reviewer.turns[config.DeepAgentGeneral])
 		}
 	})
+}
+
+type remoteReadProvider struct {
+	stubProvider
+	headSHA string
+	files   map[string]string
+}
+
+func (p *remoteReadProvider) Name() string { return "github" }
+func (p *remoteReadProvider) PullRequest(context.Context, vcs.Ref) (*vcs.PullRequest, error) {
+	return &vcs.PullRequest{Number: 1, Title: "Add retry", HeadSHA: p.headSHA}, nil
+}
+func (p *remoteReadProvider) FileContent(_ context.Context, _ vcs.Ref, path string) ([]byte, error) {
+	if s, ok := p.files[path]; ok {
+		return []byte(s), nil
+	}
+	return nil, os.ErrNotExist
+}
+
+// On a remote pull request with no local git checkout of the PR head (such as
+// a shallow CI checkout or fork PR respond run), the deep agent runs with
+// read_file via the remote provider instead of failing the run as incomplete.
+func TestDeepReviewOnRemotePRWithoutLocalCheckoutUsesProviderReadFile(t *testing.T) {
+	fs := confident(twoFindings(), 0.9)
+	reviewer := &deepLLM{
+		general: []llms.Response{lookup("app.go"), submit(t, fs)},
+		grades:  gradeAll(t, "proven", "proven"),
+	}
+	e, _ := deepEngine(t, reviewer, "")
+	e.Config.Review.Deep.Agents = []string{config.DeepAgentGeneral}
+	e.Provider = &remoteReadProvider{
+		stubProvider: stubProvider{
+			diff: "diff --git a/app.go b/app.go\n--- a/app.go\n+++ b/app.go\n@@ -1 +1,4 @@\n package app\n+func a() {}\n+func b() {}\n+func c() {}\n",
+		},
+		headSHA: "deadbeef",
+		files:   map[string]string{"app.go": "package app\nfunc a() {}\n"},
+	}
+	report, err := e.Review(context.Background(), vcs.Ref{Base: "base", Head: "deadbeef"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !report.PipelineComplete() || len(report.FailedStages()) != 0 {
+		t.Fatalf("remote PR without local checkout degraded/failed: stages=%v", report.FailedStages())
+	}
+	if reviewer.turns[config.DeepAgentGeneral] != 2 || reviewer.reviewed != 0 {
+		t.Errorf("turns=%d ordinary=%d; want 2 agent turns via provider read_file and 0 ordinary fallback",
+			reviewer.turns[config.DeepAgentGeneral], reviewer.reviewed)
+	}
+}
+
+// Deep mode budget estimation scales with the configured agent and turn counts
+// instead of estimating a single-pass call.
+func TestDeepModeBudgetEstimateScalesWithAgentsAndTurns(t *testing.T) {
+	cfg := config.Defaults()
+	cfg.Review.Deep.Agents = []string{config.DeepAgentGeneral}
+	cfg.Review.Deep.MaxTurns = 6
+	cfg.Review.Budget = config.Budget{MaxSpend: 1.0, Prices: config.BudgetPrices{Input: 1.0, Output: 2.0}}
+	plan := &bundle.Plan{Batches: []bundle.Batch{{Tokens: 10000}}}
+	plain := estimatePlanWith(cfg, plan, false)
+	deep := estimatePlanWith(cfg, plan, true)
+	if deep.Reviewers != plain.Reviewers*6 || deep.PromptTokens != plain.PromptTokens*6 {
+		t.Errorf("deep estimate = %+v, plain = %+v; want 6x scaling", deep, plain)
+	}
+}
+
+// withPolicy invokes Engine.OnPolicy on the accepted policy in both the
+// wired-Models and nil-Models paths, so mode swaps (like Deep) and policy
+// refusals are enforced by the engine rather than trusted from checkout config.
+func TestWithPolicyInvokesOnPolicyHookForModeSwapAndRefusal(t *testing.T) {
+	baseCfg := config.Defaults()
+	e := newEngine(t, &scriptedLLM{}, &stubProvider{}, nil)
+	e.Deep = false
+	called := 0
+	e.OnPolicy = func(eng *Engine, _ *config.Config) error {
+		called++
+		eng.Deep = true
+		return nil
+	}
+	swapped, err := e.withPolicy(Policy{Config: baseCfg})
+	if err != nil {
+		t.Fatalf("withPolicy (nil Models): %v", err)
+	}
+	if called != 1 || !swapped.Deep || e.Deep {
+		t.Fatalf("nil-Models hook: called=%d swapped.Deep=%v orig.Deep=%v", called, swapped.Deep, e.Deep)
+	}
+
+	e.Models = func(*config.Config) (*llm.Roles, error) { return e.Roles, nil }
+	swapped2, err := e.withPolicy(Policy{Config: baseCfg})
+	if err != nil {
+		t.Fatalf("withPolicy (wired Models): %v", err)
+	}
+	if called != 2 || !swapped2.Deep {
+		t.Fatalf("wired-Models hook: called=%d swapped.Deep=%v", called, swapped2.Deep)
+	}
+
+	wantErr := errors.New("profile refused")
+	e.OnPolicy = func(*Engine, *config.Config) error { return wantErr }
+	if _, err := e.withPolicy(Policy{Config: baseCfg}); !errors.Is(err, wantErr) {
+		t.Fatalf("refusal err = %v, want %v", err, wantErr)
+	}
 }

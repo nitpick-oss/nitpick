@@ -331,3 +331,46 @@ func TestMCPReviewPostsLocalRepoFromGitOriginToInsightsServer(t *testing.T) {
 		t.Fatalf("hits=%d auth=%q sent=%+v, want 1 post for nocturnium/salamander with stored insights token", hits, authHeader, got)
 	}
 }
+
+// MCP review uses the same default multi-turn single-agent review engine as
+// the CLI: it invokes submit_findings (once, general agent) and submit_grades
+// (critique) without calling triage, and populates a non-empty summary receipt.
+func TestMCPReviewUsesDefaultSingleAgentDeepEngineAndPopulatesSummary(t *testing.T) {
+	model := newFakeModel(t)
+	repo := gitRepo(t, model)
+	t.Setenv("NITPICK_NO_USER_CONFIG", "1")
+	t.Setenv("NITPICK_TRUST_CONFIG_ENDPOINTS", "1")
+	t.Setenv("GITHUB_REPOSITORY", "")
+
+	session := mcpSession(t, repo)
+	res, err := session.CallTool(context.Background(), &mcp.CallToolParams{
+		Name:      "review",
+		Arguments: map[string]any{"no_linters": true},
+	})
+	if err != nil {
+		t.Fatalf("MCP review: %v", err)
+	}
+	if res.IsError {
+		t.Fatalf("MCP review returned error: %s", textOf(res))
+	}
+	if got := model.callsMatching(`"submit_findings"`); got != 1 {
+		t.Errorf("submit_findings calls = %d, want 1 (general agent only)", got)
+	}
+	if got := model.callsMatching(`"submit_grades"`); got != 1 {
+		t.Errorf("submit_grades calls = %d, want 1 (deep critique)", got)
+	}
+	if got := model.callsMatching("triaging findings"); got != 0 {
+		t.Errorf("triage calls = %d, want 0 under deep review", got)
+	}
+	raw, err := json.Marshal(res.StructuredContent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out ReviewOut
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatalf("unmarshal ReviewOut: %v", err)
+	}
+	if !out.Complete || len(out.Findings) != 1 || out.Summary == "" {
+		t.Fatalf("ReviewOut = %+v, want complete with 1 finding and non-empty summary", out)
+	}
+}

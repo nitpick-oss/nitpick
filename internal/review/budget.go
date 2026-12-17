@@ -40,9 +40,18 @@ func (e Estimate) String() string {
 
 // EstimatePlan projects what reviewing every batch would cost.
 func EstimatePlan(cfg *config.Config, plan *bundle.Plan) Estimate {
+	return estimatePlanWith(cfg, plan, false)
+}
+
+func estimatePlanWith(cfg *config.Config, plan *bundle.Plan, deep bool) Estimate {
 	b := cfg.Review.Budget
 
 	reviewers := maxReviewers(cfg)
+	if deep {
+		agents := max(1, len(cfg.Review.Deep.Agents))
+		turns := max(1, cfg.Review.Deep.MaxTurns)
+		reviewers *= agents * turns
+	}
 	est := Estimate{Reviewers: reviewers}
 	for _, batch := range plan.Batches {
 		tokens := batch.Tokens
@@ -116,12 +125,16 @@ type Fit struct {
 // Trimmed reports whether anything was dropped.
 func (f Fit) Trimmed() bool { return len(f.Dropped) > 0 }
 
-// FitToBudget selects the files a plan can afford.
-//
-// It returns the paths to keep, in ranked order, and the fit that produced
-// them. The caller re-assembles the plan from the kept files: this function
-// does not rebuild the plan itself, because packing depends on fetching file
-// content and this has to stay testable without a forge.
+// FitToBudget selects the files a single-pass plan can afford, returning the
+// paths to keep in ranked order and the fit that produced them.
+func FitToBudget(cfg *config.Config, plan *bundle.Plan, ranked []Complexity, remaining float64) (keep []string, fit Fit) {
+	return fitToBudgetWith(cfg, plan, ranked, remaining, false)
+}
+
+// fitToBudgetWith returns the paths to keep, in ranked order, and the fit that
+// produced them. The caller re-assembles the plan from the kept files: this
+// function does not rebuild the plan itself, because packing depends on
+// fetching file content and this has to stay testable without a forge.
 //
 // The estimate is linear in prompt tokens, so a subset's cost is taken as its
 // share of the whole plan's tokens. That holds while every batch is priced at
@@ -129,10 +142,10 @@ func (f Fit) Trimmed() bool { return len(f.Dropped) > 0 }
 // models, and pricing each route separately is the next thing this should
 // learn. Until it does, a routed configuration is estimated at the configured
 // rate for every batch, which the report states.
-func FitToBudget(cfg *config.Config, plan *bundle.Plan, ranked []Complexity, remaining float64) (keep []string, fit Fit) {
+func fitToBudgetWith(cfg *config.Config, plan *bundle.Plan, ranked []Complexity, remaining float64, deep bool) (keep []string, fit Fit) {
 	b := cfg.Review.Budget
 	fit.Ceiling = remaining
-	fit.Before = EstimatePlan(cfg, plan)
+	fit.Before = estimatePlanWith(cfg, plan, deep)
 	fit.After = fit.Before
 
 	all := planPaths(plan)

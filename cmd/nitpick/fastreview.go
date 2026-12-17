@@ -30,7 +30,12 @@ func runFastReview(ctx context.Context, args []string) error {
 		engine.FastLimit = fastReviewFindings
 		engine.SkipTriage = true
 		engine.Resume = false
-		engine.Policy = fastReviewScoped{inner: engine.Policy}
+		engine.AssessPractices = nil
+		engine.Policy = fastReviewScoped{inner: unwrapEngineeringPolicy(engine.Policy)}
+		engine.OnPolicy = func(e *review.Engine, _ *config.Config) error {
+			e.Deep = false
+			return nil
+		}
 	})
 }
 

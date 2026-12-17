@@ -113,6 +113,12 @@ func (e *Engine) repositoryTools(ref vcs.Ref) *repoTools {
 // canSearch reports whether grep_repo works against the reviewed tree.
 func (t *repoTools) canSearch() bool { return t.root != "" && (!t.pinned() || t.headPresent) }
 
+// canRead reports whether read_file can fetch files at the reviewed revision,
+// either from a local git checkout or from a remote forge provider.
+func (t *repoTools) canRead() bool {
+	return t.canSearch() || (t.provider != nil && t.provider.Name() != "local" && t.pinned())
+}
+
 // read returns a numbered window of one file. Missing, escaping and oversized
 // paths come back as text the checker can read, never as errors, because a
 // wrong guess at a path is the ordinary way to look something up.

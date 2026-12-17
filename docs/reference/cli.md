@@ -20,9 +20,9 @@ from "could not run" (2). Use `-dry-run` with
 
 | You want to… | Start with |
 | --- | --- |
-| Review the change you are about to commit | [`review`](#review) |
-| Review a change where a missed defect is expensive: +26% F1 for about +150% cost and +60% time over `review`, in the benchmark | [`deep-review`](#deep-review) |
-| Get a quick first pass on a pull request. No benchmark figure for it exists, and it is not an approval path | [`fast-review`](#fast-review) |
+| Review the change you are about to commit (general agent, up to 6 repository-reading turns) | [`review`](#review) |
+| Review a change where maximum recall and a dedicated security agent matter (general and security agents, up to 10 turns) | [`deep-review`](#deep-review) |
+| Get a quick first pass on changed diffs (~4 s median, top ten findings). Not an approval path | [`fast-review`](#fast-review) |
 | Assess a whole repository or a focused directory | [`full-review`](#full-review) or [`repo-score`](#repo-score) |
 | Enforce conventions, commits, security, or prose in CI | [`repo-standards`](#repo-standards), [`commits`](#commits), [`security`](#security), or [`slop`](#slop) |
 | Move to a newer release, or check whether there is one | [`upgrade`](#upgrade) |
@@ -144,21 +144,28 @@ nitpick review -pr 42 -owner acme -repo-name service
 The normal change review. With no `-base`, it reviews uncommitted changes; with
 `-pr`, it fetches the pull request and can publish its findings to GitHub.
 
-It reads each pull request whole, in one request of up to 60 files or 120,000
-tokens (`review.whole_pull_request`), and grades each finding with a critique
-(`review.critique`). A request limit you set is kept; one set to exactly the
-built-in 6 files or 60,000 tokens is replaced, unless `review.whole_pull_request`
-is `false`. None of this applies under the engineering profile, chosen with
-`-profile engineering` or `practices.profile`: it keeps its own limits and no
-critique, because it packs its design tasks by those limits. Under it the run exits 1 when a
+It reads each pull request whole, up to 60 files or 120,000 tokens
+(`review.whole_pull_request`), with a general agent that can read files and
+search the repository over up to six turns before filing findings. What it files
+passes a confidence floor, a low-priority cap, and a critique that grades each
+finding against the code it cites. Explicit settings under `review.deep` (such
+as `agents`, `max_turns`, or `reasoning`) and explicit batch limits in
+`review.max_files_per_request` or `review.token_budget_per_request` are kept;
+set `review.whole_pull_request: false` to keep the built-in batch limits.
+Without a local git checkout at the reviewed commit, remote pull request reviews
+still read files through the forge API (without `grep_repo`); when neither a git
+checkout nor a remote provider can read files, the review falls back to a single
+diff-only call and reports the degraded stage. Its walkthrough is the receipt. None of this applies under the engineering profile,
+chosen with `-profile engineering` or `practices.profile`: it stays on the
+single-pass engine and keeps its own limits and critique setting, because it
+packs its design tasks by those limits. Under it the run exits 1 when a
 blocking finding stands (a linter finding on a changed line, a commit subject the policy
 refuses, a convention break), whatever `fail_on` says, and 2 when its report cannot be
 trusted. The log has one `ERROR` line for each blocking finding, or each problem, with its check,
 rule, path, line and title, and nothing when the gate passes. The values are quoted, so
 repository text such as a commit subject cannot start a line of its own. `review.votes` reviews each batch several times and keeps
-what a majority reports; it is off, because three runs cost 2.5 times as much and
-no measured difference separated them from one. See [Choosing between review and
-deep-review](../usage.md#choosing-between-fast-review-review-and-deep-review).
+what a majority reports; it is off by default. See [Choosing between fast-review,
+review and deep-review](../usage.md#choosing-between-fast-review-review-and-deep-review).
 
 | Flag | Meaning |
 | --- | --- |
@@ -209,13 +216,18 @@ Reviews each pull request whole with two agents in parallel, a general reviewer
 and a security reviewer, that read files and search the repository over up to
 ten turns before they file anything. What they file then passes a confidence
 floor, a cap on low-priority findings, and a critique that grades each finding
-against the code it cites; the review lists what was withheld and why. In the
-benchmark it cost 6.2 cents and 314 seconds a pull request, 2.5 times and 1.6
-times [`review`](#review). Its settings are under `review.deep`, and the agents
-review under Mira's prompts, adapted, unless `review.deep.prompts` is `nitpick`. Without a git checkout to search, it
-reviews from the diff. Its walkthrough is always the receipt, because the prose
-style is written by triage, which it does not run. It accepts the same flags as
-[`review`](#review).
+against the code it cites; the review lists what was withheld and why. On the
+10-PR Martian benchmark with `deepseek/deepseek-flash-latest`, it reached 52.2
+F1 (54.5% recall) at a median of 114 s and 2.2 cents a pull request, about
+twice the cost and 1.5 times the time of [`review`](#review). Its settings are
+under `review.deep`, and the agents review under Mira's prompts, adapted,
+unless `review.deep.prompts` is `nitpick`. Without a local git checkout at the reviewed commit, remote pull request reviews
+still read files through the forge API (without `grep_repo`); when neither a git
+checkout nor a remote provider can read files, the review falls back to a single
+diff-only call and reports the degraded stage. Its walkthrough is always the
+receipt, because the prose style is written by triage, which it does not run. It accepts the same flags as
+[`review`](#review) except `-profile`: deep review rejects `-profile engineering`,
+which belongs to [`review`](#review).
 
 ## `full-review`
 

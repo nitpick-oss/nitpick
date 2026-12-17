@@ -128,10 +128,10 @@ inputs:
 
   command:
     description: >-
-      What to run: "review" (the default), "fast-review" for a quick
-      changed-diff pass, "deep-review" for agents that read the repository
-      over many turns (it needs the repository checked out, and costs about 2.5
-      times as much as "review" on the benchmark model), or "respond"
+      What to run: "review" (the default: general agent, up to 6 repository-reading
+      turns, plus critique; needs the repository checked out), "fast-review" for a
+      quick changed-diff pass, "deep-review" for both general and security agents
+      over up to 10 turns (about twice the cost of "review"), or "respond"
       answers a comment that mentioned the reviewer, for a workflow on
       issue_comment and pull_request_review_comment events, or "autofix"
       fixes the findings a review published, without being asked, when
@@ -393,7 +393,7 @@ runs:
     # own release or package index at a pinned version, and put on PATH.
     - name: Decide which analyzers to install
       id: analyzers
-      if: inputs.command == 'review' && inputs.analyzers != ''
+      if: (inputs.command == 'review' || inputs.command == 'deep-review') && inputs.analyzers != ''
       shell: bash
       env:
         WANT: ${{ inputs.analyzers }}
@@ -438,7 +438,7 @@ runs:
 
     - name: Set up Go for analyzers
       if: >-
-        inputs.command == 'review' && inputs.analyzers != '' &&
+        (inputs.command == 'review' || inputs.command == 'deep-review') && inputs.analyzers != '' &&
         contains(steps.analyzers.outputs.want, 'golangci-lint')
       uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
@@ -446,14 +446,14 @@ runs:
         cache: false
 
     - name: Cache analyzer binaries
-      if: inputs.command == 'review' && inputs.analyzers != ''
+      if: (inputs.command == 'review' || inputs.command == 'deep-review') && inputs.analyzers != ''
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/.nitpick-analyzers
         key: nitpick-analyzers-${{ runner.os }}-${{ runner.arch }}-v1-${{ steps.analyzers.outputs.key }}
 
     - name: Install analyzers
-      if: inputs.command == 'review' && inputs.analyzers != ''
+      if: (inputs.command == 'review' || inputs.command == 'deep-review') && inputs.analyzers != ''
       shell: bash
       env:
         WANT: ${{ steps.analyzers.outputs.want }}

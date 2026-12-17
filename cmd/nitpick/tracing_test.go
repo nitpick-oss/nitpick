@@ -127,7 +127,7 @@ func TestAReviewRunByTheCommandReachesTheCollectorWithItsModelCalls(t *testing.T
 	for _, n := range got.seen() {
 		count[n]++
 	}
-	if count["review"] != 1 || count["model.call"] == 0 || count["stage.generation"] == 0 || count["stage.triage"] == 0 {
+	if count["review"] != 1 || count["model.call"] == 0 || count["stage.generation"] == 0 || count["stage.deep-select"] == 0 {
 		t.Fatalf("collector received %v, want one review run with its stages and model calls", count)
 	}
 	if want := int(model.calls.Load()); count["model.call"] != want {

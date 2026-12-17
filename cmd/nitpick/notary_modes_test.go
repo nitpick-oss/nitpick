@@ -58,25 +58,22 @@ func TestEveryReviewModeReplaysWithNoModelRequest(t *testing.T) {
 		name   string
 		run    func(context.Context, []string) error
 		config func(string) string
+		args   []string
 		// severity is what the fixture rates its finding, "error" when empty.
 		severity string
-		// skipReason, when set, says the fixture cannot drive this mode.
-		skipReason string
 	}{
 		{name: "review", run: runReview},
+		{name: "review -profile engineering", run: runReview, args: []string{"-profile", "engineering"}},
 		{name: "review.votes 3", run: runReview, config: func(s string) string { return s + "  votes: 3\n" }},
 		{name: "pedantic persona (a second, style pass)", run: runReview, config: func(s string) string { return s + "persona:\n  nitpick: pedantic\n" }},
 		{name: "residual approve judge", run: runReview, severity: "info", config: func(s string) string {
 			return s + "  min_severity: info\n  approve:\n    enabled: true\n    residual:\n      enabled: true\n"
 		}},
 		{name: "fast-review", run: runFastReview},
-		{name: "deep-review", run: runDeepReview, skipReason: "its agents read the repository through tool calls, which the fixture model cannot make"},
+		{name: "deep-review", run: runDeepReview},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.skipReason != "" {
-				t.Skip(tc.skipReason)
-			}
 			model := newFakeModel(t)
 			if tc.severity != "" {
 				model.severity.Store(&tc.severity)
@@ -84,7 +81,7 @@ func TestEveryReviewModeReplaysWithNoModelRequest(t *testing.T) {
 			repo := gitRepo(t, model)
 			url, _ := notaryServer(t)
 			t.Setenv(EnvNotaryToken, "ci-secret")
-			args := []string{"-notary", url}
+			args := append([]string{"-notary", url}, tc.args...)
 			if tc.config != nil {
 				args = append(args, "-config", writeConfig(t, repo, tc.config))
 			}

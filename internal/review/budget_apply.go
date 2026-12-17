@@ -44,7 +44,7 @@ func (e *Engine) applyBudget(
 	}
 
 	ranked := Rank(files)
-	keep, fit := FitToBudget(e.Config, plan, ranked, remaining)
+	keep, fit := fitToBudgetWith(e.Config, plan, ranked, remaining, e.Deep)
 	fit.Prior = priorSpent
 
 	if !fit.Trimmed() {
@@ -108,7 +108,7 @@ func (e *Engine) applyBudget(
 
 	// The trimmed plan is what gets sent, so the reported estimate is
 	// recomputed from it rather than left as the projection that chose it.
-	fit.After = EstimatePlan(e.Config, trimmed)
+	fit.After = estimatePlanWith(e.Config, trimmed, e.Deep)
 	fit.Forced = fit.After.Dollars > remaining
 
 	return &fit, trimmed, nil

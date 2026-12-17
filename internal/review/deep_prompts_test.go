@@ -19,7 +19,7 @@ func agentPrompts(t *testing.T, prompts string) map[string]string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	agents, err := e.deepAgents(e.Roles.Review, system)
+	agents, err := e.deepAgents(e.Roles.Review, system, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +46,7 @@ func TestDeepAgentsReviewUnderMirasPromptsByDefault(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	agents, err := e.deepAgents(e.Roles.Review, system)
+	agents, err := e.deepAgents(e.Roles.Review, system, true)
 	if err != nil {
 		t.Fatal(err)
 	}

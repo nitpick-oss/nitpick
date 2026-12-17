@@ -242,8 +242,13 @@ func (c *Config) overlay(user, repo []byte, trusted bool, userPath, repoPath str
 	}
 	unknown = append(unknown, render(ignored, repoPath, rendered)...)
 
-	if len(userKeys) > 0 && repoNode != nil {
-		overridden = intersect(userKeys, keyPaths(repoNode))
+	c.recordExplicit(userKeys)
+	if repoNode != nil {
+		repoKeys := keyPaths(repoNode)
+		c.recordExplicit(repoKeys)
+		if len(userKeys) > 0 {
+			overridden = intersect(userKeys, repoKeys)
+		}
 	}
 	return dropped, userKeys, overridden, unknown, nil
 }
@@ -276,15 +281,33 @@ func documentNode(data []byte) (*yaml.Node, error) {
 // element, so "review.ignore" is the thing the file supplied.
 func keyPaths(root *yaml.Node) []string {
 	var out []string
+	seen := map[*yaml.Node]bool{}
 
 	var walk func(n *yaml.Node, prefix string)
 	walk = func(n *yaml.Node, prefix string) {
 		n = resolveNode(n)
-		if n == nil || n.Kind != yaml.MappingNode {
+		if n == nil || n.Kind != yaml.MappingNode || seen[n] {
 			return
 		}
+		seen[n] = true
+		defer delete(seen, n)
 		for i := 0; i+1 < len(n.Content); i += 2 {
-			key, value := n.Content[i].Value, resolveNode(n.Content[i+1])
+			keyNode, value := n.Content[i], resolveNode(n.Content[i+1])
+			if keyNode.Tag == "!!merge" || keyNode.Value == "<<" {
+				if value == nil {
+					continue
+				}
+				switch value.Kind {
+				case yaml.MappingNode:
+					walk(value, prefix)
+				case yaml.SequenceNode:
+					for _, item := range value.Content {
+						walk(item, prefix)
+					}
+				}
+				continue
+			}
+			key := keyNode.Value
 			path := key
 			if prefix != "" {
 				path = prefix + "." + key

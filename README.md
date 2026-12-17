@@ -28,9 +28,9 @@ export LLM_PROVIDER=openrouter LLM_MODEL=z-ai/glm-5.3-flash
 export OPENROUTER_API_KEY=sk-or-...
 
 nitpick init            # writes .nitpick.yaml for this repository
-nitpick review          # reviews your uncommitted changes
-nitpick fast-review     # changed diffs, top ten findings; not benchmarked, not for approval
-nitpick deep-review     # agents read the repository: +26% F1 over review for about +150% cost and +60% time, in the benchmark
+nitpick review          # general agent with repo lookups (up to 6 turns) plus critique
+nitpick fast-review     # parallel changed diffs, top ten findings (~4 s); not for approval
+nitpick deep-review     # general and security agents (up to 10 turns) for maximum recall
 ```
 
 The script puts `nitpick` in `~/.local/bin` (`INSTALL_DIR` changes that), never
@@ -77,8 +77,9 @@ For OpenRouter, an OpenAI-compatible endpoint or a local model, see
   of the catalogue on one key) for 18 in all, plus any OpenAI-compatible
   endpoint through `base_url`, plus local models via `ollama` and `llamacpp`.
   `nitpick providers` prints the list.
-- **Separate models per job.** A cheap model triages and
-  deduplicates while an expensive one reviews.
+- **Separate models per job.** Route files by path to different models,
+  pair an expensive reviewer with a cheaper triage or fix model, or run
+  an ensemble across providers.
 - **Prompts in your repository.** Path-scoped instructions sit next to the code
   they describe. `nitpick explain-config` prints the exact
   prompt that will be sent, before you spend a token on it.

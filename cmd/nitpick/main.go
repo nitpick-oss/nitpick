@@ -169,9 +169,9 @@ func usage() {
 	fmt.Fprint(os.Stderr, `nitpick: self-hosted, model-agnostic pull request review
 
 Usage:
-  nitpick review [flags]           Review a change
+  nitpick review [flags]           Review a change with an agent that reads the repository (general, 6 turns)
   nitpick fast-review [flags]      Review changed diffs in parallel and show the top ten findings
-  nitpick deep-review [flags]      Review a change with agents that read the repository, at several times the cost
+  nitpick deep-review [flags]      Review a change with general and security agents over up to 10 turns
   nitpick full-review [flags] [path...]
                                    Review the whole tree, or the paths given, with a remediation plan
   nitpick repo-score [flags] [path...]
