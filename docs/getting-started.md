@@ -82,11 +82,12 @@ Make a small change, then run:
 nitpick review -dry-run
 ```
 
-The command prints a walkthrough, any findings, the files reviewed, and a
-coverage result. `-dry-run` prevents GitHub publishing when credentials and a
+The command runs the default review agent (up to six repository-reading turns
+plus critique) and prints the findings, a summary receipt, files reviewed, and
+a coverage result. `-dry-run` prevents GitHub publishing when credentials and a
 pull request are present. A clean result is meaningful only when the coverage
-result says the planned work completed; the walkthrough explains skipped or
-failed stages.
+result says the planned work completed; the receipt explains skipped, withheld,
+or failed stages.
 
 | If this happens | Do this |
 |---|---|
@@ -97,8 +98,8 @@ failed stages.
 
 ## Choose the next job
 
-- [Review a change](guide/reviewing-changes.md) explains normal, fast, full,
-  and improvement passes.
+- [Review a change](guide/reviewing-changes.md) explains normal, deep, fast,
+  full, and improvement passes.
 - [Put reviews in CI](ci.md) starts with a non-publishing GitHub Action run.
 - [Use from an agent](guide/agents-and-mcp.md) installs the MCP server.
 - [All workflows](usage.md) covers repository standards, security, slop,

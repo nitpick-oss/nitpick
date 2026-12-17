@@ -8,14 +8,25 @@ by command; the [CLI reference](../reference/cli.md) is the command contract.
 ### Review the change you are about to commit
 
 `nitpick review` examines uncommitted changes by default, or a range with
-`-base` and `-head`. It prints locally and can publish when supplied
-pull-request flags and GitHub credentials.
+`-base` and `-head`. It runs a general agent that can read files and search the
+repository over up to six turns, then filters and critiques its findings. It
+prints locally and can publish when supplied pull-request flags and GitHub
+credentials.
+
+### Maximum recall and dedicated security pass
+
+`nitpick deep-review` runs both a general agent and a security agent in
+parallel over up to ten turns before applying the confidence filter and
+critique. Use it for security-sensitive or high-risk changes; see
+[Choosing between fast-review, review and deep-review](../usage.md#choosing-between-fast-review-review-and-deep-review)
+for measured F1, latency, and cost across all three tiers.
 
 ### Get a quick first pass
 
-`nitpick fast-review` examines eligible changed diffs and ranks at most ten
-findings. It prints locally and can publish when supplied pull-request flags
-and GitHub credentials.
+`nitpick fast-review` examines eligible changed diffs in parallel (reasoning
+off, ~4 s median) and ranks at most ten findings. It prints locally and can
+publish when supplied pull-request flags and GitHub credentials, but is not an
+approval path.
 
 ### Assess a repository or focused directory
 
@@ -40,9 +51,20 @@ nitpick review -dry-run
 ```
 
 Add `-base main -head HEAD` when you want an explicit range. `-dry-run` keeps a
-GitHub-capable review from publishing. The result includes a walkthrough,
-findings, coverage, and incomplete stages when planned work did not finish.
-Do not read zero findings as an approval until completion is true.
+GitHub-capable review from publishing. The result includes a summary receipt,
+findings, withheld drafts with reasons, coverage, and incomplete stages when
+planned work did not finish. Do not read zero findings as an approval until
+completion is true.
+
+## Deep review
+
+```bash
+nitpick deep-review -base origin/main -dry-run
+```
+
+Deep review runs both the general and security agents over up to ten turns,
+configured under `review.deep`. It accepts the same flags as `nitpick review`
+except `-profile`.
 
 ## Fast review
 

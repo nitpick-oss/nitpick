@@ -35,7 +35,9 @@ export LLM_PROVIDER=openrouter
 export LLM_MODEL=z-ai/glm-5.3-flash
 export OPENROUTER_API_KEY=sk-or-...
 
-nitpick review          # reviews your uncommitted changes
+nitpick review          # general agent with repo lookups (up to 6 turns) plus critique
+nitpick fast-review     # parallel changed diffs, top ten findings (~4 s)
+nitpick deep-review     # general and security agents (up to 10 turns) for maximum recall
 ```
 
 </div>
@@ -43,8 +45,13 @@ nitpick review          # reviews your uncommitted changes
 <div class="np-grid" markdown>
 
 <div class="np-card" markdown>
+<p class="np-card-title">Three review tiers</p>
+`fast-review` (~4 s) for local edits, `review` (general agent, 6 turns, 0.49 F1 on the 9-PR Martian set) for everyday PRs, and `deep-review` (general + security agents, 10 turns, 0.52 F1) for high-risk changes. [Compare tiers](docs/usage.md#choosing-between-fast-review-review-and-deep-review)
+</div>
+
+<div class="np-card" markdown>
 <p class="np-card-title">18 providers and local models</p>
-Any OpenAI-compatible endpoint, Ollama and llama.cpp. A cheap model filters findings and a strong one reviews. [Configuration](docs/configuration.md)
+Any OpenAI-compatible endpoint, Ollama and llama.cpp. Route files by path to different models, pair separate fix models, or run an ensemble across providers. [Configuration](docs/configuration.md)
 </div>
 
 <div class="np-card" markdown>
@@ -81,8 +88,8 @@ Detection is counted against defects planted in fixtures, with no model judging 
 1. The change is read from GitHub or a local checkout, and the policy it is reviewed under comes from the target branch, not the pull request branch.
 2. Analyzers that are installed run against the changed lines, isolated from the tree, and their output becomes evidence.
 3. Files are bundled into batches under a token budget, with related context attached: what a changed line calls by default, and who calls what the change redefined when the caller walk is switched on.
-4. Each batch is reviewed by the model your configuration assigns to it. A cheaper model merges and filters the findings. An optional second pass tries to refute them.
-5. The review is posted as inline comments, with a summary that lists every file not reviewed, every analyzer that did not run, and every finding that was discarded and why.
+4. Under `review` (the default), a general agent inspects the change and looks up callers or definitions over up to six turns (`deep-review` adds a dedicated security agent and up to ten turns), then a confidence filter and critique withhold unsupported drafts before anything is posted. Under `fast-review` or `-profile engineering`, the single-pass path runs instead.
+5. The review is posted as inline comments, with a summary receipt that lists every file not reviewed, every analyzer that did not run, and every finding that was withheld and why.
 
 [Read the full walkthrough](docs/how-a-review-runs.md)
 

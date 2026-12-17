@@ -6,7 +6,7 @@ quietly skipped part of a change reads exactly like one that found nothing in
 it.
 
 ```
-diff → select and batch files → review each batch → triage → anchor → render → publish
+diff -> select and batch files -> review agents -> filter and critique (or triage) -> anchor -> render -> publish
 ```
 
 ## Select
@@ -28,14 +28,24 @@ they fit and a window around the changes where they do not.
 
 ## Review
 
-Review runs batches concurrently. One failed batch is logged and skipped;
-*every* batch failing is an error rather than a "no issues found".
+Under `nitpick review` (the default), each batch is read whole by a general
+agent that calls `read_file` and `grep_repo` over up to six turns to verify
+callers and implementations before submitting findings. `nitpick deep-review`
+runs both a general and a security agent in parallel over up to ten turns. On
+remote pull requests without a local git checkout of the PR head, the agents
+still read files through the forge API without `grep_repo`. Under `fast-review`
+or `-profile engineering`, batches are reviewed in single-pass requests
+instead. One failed batch is logged and skipped; *every* batch failing is an
+error rather than a "no issues found".
 
-## Triage
+## Filter and critique (or triage)
 
-Triage merges duplicates across batches, drops unsupported findings, and writes
-the walkthrough. It may reword and merge, but it cannot invent findings for
-files nobody reported on.
+In `review` and `deep-review`, draft findings pass a confidence floor (0.7 by
+default) and a low-priority cap after duplicate merging. A critique pass then
+grades each survivor against the cited code and withholds unsupported claims
+with a recorded reason. Single-pass modes (`-profile engineering`, `improve`,
+and whole-tree reviews) run triage instead, merging duplicates across batches
+and writing a prose walkthrough without inventing findings for unread files.
 
 ## Anchor
 
