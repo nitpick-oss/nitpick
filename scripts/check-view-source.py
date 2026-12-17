@@ -58,6 +58,8 @@ for page in pages:
 checked = 0
 for route, (page, html) in page_html.items():
     matches = list(edit_link.finditer(html))
+    if not matches:
+        errors.append(f'{page.relative_to(root)}: missing Edit page link')
     for match in matches:
         checked += 1
         target = match.group(2)

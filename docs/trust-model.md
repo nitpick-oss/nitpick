@@ -35,7 +35,7 @@ Note: `nitpick repo-standards -profile engineering` reads `.nitpick.yaml` from `
 
 ## Prompt fencing and untrusted data
 
-All forge-authored and source-authored strings (PR titles, descriptions, comments, analyzer messages, findings handed to triage/critique/residual judges, router diffs) are flattened, defanged, and wrapped in centralized fence markers (`internal/fence`).
+Forge metadata, comments, analyzer messages, findings handed to triage/critique/residual judges, and router diffs are flattened, defanged, and wrapped in centralized fence markers (`internal/fence`). The main review diff ships unfenced by default (set `review.fence_diff: true` to fence and defang it).
 
 - **`fix` prompts**: use a fresh random per-request delimiter and pass file contents verbatim so defang placeholders never corrupt written code.
 - **Repository `instructions[].prompt`**: comes from accepted base-branch policy and is presented as trusted repository guidance (protected by base-branch substitution, not untrusted markers).

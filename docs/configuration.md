@@ -53,7 +53,7 @@ review:
   incremental: true                # reuse valid prior model calls
   related_context: true            # attach imported definitions used on changed lines
   related_context_callers: false   # walk callers of redefined exports (up to 150 files)
-  slop: false                      # enable the 12-rule slop class
+  slop: false                      # off by default; set true to enable the 12-rule slop class
   max_files: 60
   token_budget_per_request: 60000
   include_full_files: true

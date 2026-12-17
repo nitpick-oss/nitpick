@@ -63,6 +63,6 @@ If ignore rules exclude every changed file, the review opens with **Nothing in t
 
 - **`linters.mode: strict`**: turns a missing or failed enabled analyzer into a reported analyzer error in the roster and logs. Exit status still follows `review.fail_on` on published findings.
 - **Severity mapping**: `CRITICAL` maps to `critical`, `HIGH` and `ERROR` map to `error`, `MEDIUM` maps to `warning`, and unrecognized or unset values map to `warning`.
-- **`linters.max_severity`**: caps all analyzer findings (for example `warning`) so deterministic lint rules cannot trigger `fail_on: error` or `critical`, without capping model findings. Note: if a custom `golangci_config` sets `severity.default: nit`, findings drop below default `review.min_severity: info`.
+- **`linters.max_severity`**: caps findings attributed to an analyzer (for example `warning`) so deterministic lint rules cannot trigger `fail_on: error` or `critical`, without capping model findings. Note: if triage rewrites a multi-line analyzer message beyond attribution matching, the rewritten finding is treated as a model finding and escapes the cap; if a custom `golangci_config` sets `severity.default: nit`, findings drop below default `review.min_severity: info`.
 
 Unknown YAML keys under `linters` fail at load time. See [Configuration](configuration.md#keys-this-version-does-not-recognise) to opt out on pinned older binaries.
