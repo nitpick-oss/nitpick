@@ -1,5 +1,24 @@
 # Changelog
 
+## [3.15.0](https://github.com/nitpick-oss/nitpick/compare/v3.14.0...v3.15.0) (2026-12-17)
+
+
+### Features
+
+* **actions:** add merge risk score, risk graphics, and details ([17cbc76](https://github.com/nitpick-oss/nitpick/commit/17cbc76eee5cb791b470f143b240b62aff9ac429))
+* **review:** add parallel per-file sweep and tool-backed critique ([eb6d28a](https://github.com/nitpick-oss/nitpick/commit/eb6d28aeadf41c86a905afc0ce52a32789cdeb11))
+
+
+### Fixes
+
+* **review:** handle list_files in verify and fix high-risk gauge arc ([dee5773](https://github.com/nitpick-oss/nitpick/commit/dee57737e5ba2d0a7b27e6a2f87660768032b523))
+
+
+### Documentation
+
+* **website:** migrate docs to Astro Starlight with wide-screen UI ([e33ed13](https://github.com/nitpick-oss/nitpick/commit/e33ed13c1ae6dce7a82e223c9092f845d97201b8))
+* **website:** update homepage and guides for three-tier review defaults ([#562](https://github.com/nitpick-oss/nitpick/issues/562)) ([9ca40d5](https://github.com/nitpick-oss/nitpick/commit/9ca40d5b1fb3516c40ed30a339e443a2458ef224))
+
 ## [3.14.0](https://github.com/nitpick-oss/nitpick/compare/v3.13.1...v3.14.0) (2026-12-17)
 
 
