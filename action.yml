@@ -129,7 +129,8 @@ inputs:
   command:
     description: >-
       What to run: "review" (the default: general agent, up to 6 repository-reading
-      turns, plus critique; needs the repository checked out), "fast-review" for a
+      turns, plus critique; uses a checkout for grep_repo and analyzers, and reads
+      files via the forge API without one), "fast-review" for a
       quick changed-diff pass, "deep-review" for both general and security agents
       over up to 10 turns (about twice the cost of "review"), or "respond"
       answers a comment that mentioned the reviewer, for a workflow on

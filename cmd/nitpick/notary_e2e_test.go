@@ -98,6 +98,8 @@ func newFakeModel(t *testing.T) *fakeModel {
 			}
 		case strings.Contains(text, "You decide whether a pull request review"):
 			message = map[string]any{"role": "assistant", "content": `{"approve":true,"reason":"advisory only"}`}
+		case strings.Contains(text, `"finding_validation"`):
+			message = map[string]any{"role": "assistant", "content": `{"verdict":"confirmed","reason":"resp.Body.Close panics when err is ignored."}`}
 		case strings.Contains(text, `"submit_findings"`):
 			severity := "error"
 			if v := m.severity.Load(); v != nil {

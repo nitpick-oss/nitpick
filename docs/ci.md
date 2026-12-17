@@ -278,7 +278,7 @@ than the repository root.
 | `allow-degraded-triage` | `false` | when only triage or the critique failed, publishes the findings, applies `fail-on` and reports `result: degraded` instead of exiting 2 |
 | `version` | `latest` | release tag or `latest`; falls back to building the Action checkout when its release is unavailable |
 | `analyzers` | empty | catalog names to install, comma separated; `auto` selects ones for changed languages; empty uses runner tools |
-| `command` | `review` | `review` (general agent, up to 6 turns), `fast-review`, `deep-review` (general and security agents, up to 10 turns, about twice the cost of `review`), `respond`, or `autofix`; `review` and `deep-review` need the repository checked out |
+| `command` | `review` | `review` (general agent, up to 6 turns), `fast-review`, `deep-review` (general and security agents, up to 10 turns, about twice the cost of `review`), `respond`, or `autofix`; a checkout enables `grep_repo` and analyzers for `review` and `deep-review` (without one, remote PRs still read files via the forge API) |
 | `args` | none | flags passed to `review`, `fast-review` and `deep-review` |
 | `notary-url` | none | notary to replay recorded reviews from and record this one to. Needs `notary-token` or `notary-oidc-audience`. `review`, `fast-review` and `deep-review` only |
 | `notary-token` | none | token from the server's Tokens page; pass a secret |
