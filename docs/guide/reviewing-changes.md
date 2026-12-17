@@ -6,9 +6,9 @@ Pick the command that fits your feedback loop. Exact flags for every subcommand 
 
 | Command | Depth | Typical use |
 |---|---|---|
-| `nitpick fast-review` | Single pass, no tool loop (~4.3s, top 10 findings) | Pre-commit sanity check, rapid local iteration |
-| `nitpick review` | Single general agent, up to 6 turns + critique (~75s) | Default local and pull-request review |
-| `nitpick deep-review` | General + security agents, up to 10 turns + critique (~114s) | High-risk PRs, auth/security changes, pre-release audits |
+| `nitpick fast-review` | Single pass, no tool loop (~6 s, top 10 findings) | Pre-commit sanity check, rapid local iteration |
+| `nitpick review` | Single general agent, up to 6 turns + tool-backed critique (~110 s) | Default local and pull-request review (best balanced F1) |
+| `nitpick deep-review` | General + security (10 turns) + parallel per-file sweep (8 turns) + tool-backed critique (~245 s) | High-risk PRs, auth/security changes, pre-release high-recall audits |
 | `nitpick full-review [paths...]` | Whole-tree assessment + remediation plan | Auditing an existing repo or package |
 | `nitpick repo-score [paths...]` | Whole-tree assessment + normalized scorecard | Tracking repository health over time |
 | `@nitpick-review improve` | Non-blocking PR comment reply | Naming, docs, structure, idiom, and slop feedback |

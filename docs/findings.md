@@ -4274,3 +4274,31 @@ Running the current three-role `nitpick autofix` agent (`reviewer` -> `implement
 
 On `cases-hard`, strict scoring (which rejects added regression tests in `*_test.go`) was 3/8 (38%) because the implementer added regression tests in 5 cases; `tests-ok` (the primary scoring mode, which restores original tests before running hidden tests) was 8/8 (100%). The separate 117-case `cases-holdout2` pre-registered evaluation remains at 92% DeepSeek / 88% Haiku / 98% Sonnet with 0/30 false edits on no-bug cases.
 
+## Released v3.15.0 head-to-head against Mira 0.11.1 (2026-12-17)
+
+After tagging and releasing `v3.15.0`, the signed Linux release binary (`nitpick v3.15.0`, all three diff modes: `fast-review`, `review`, `deep-review`) was benchmarked head-to-head against a fresh same-day run of `mira 0.11.1` (`--no-walkthrough`) across all 10 PRs of the Martian offline corpus (`e616e84`, 35 golden comments: 2 PRs each from `cal.com`, `discourse-graphite`, `grafana`, `keycloak`, and `sentry`). All 40 reviews finished with zero failures (10/10 per tool, including `keycloak#32918`, which Mira had missed in the earlier December 13 run). Extraction, deduplication, and three judge passes were run fresh for both `openai/gpt-6.1-terra` and `openai/gpt-6.2-sol` (0 judge errors).
+
+Endpoint note: `nitpick` ran via `https://np.dziat.com/v1` (`deepseek/deepseek-flash-latest`), while `mira 0.11.1` ran directly via OpenRouter (`https://openrouter.ai/api/v1`, `~deepseek/deepseek-flash-latest`, which resolved to `deepseek/deepseek-v4.1-flash-1214`, the same underlying snapshot). Because `nitpick` traversed the gateway hop and `mira` called OpenRouter directly, latency includes gateway overhead on the `nitpick` side.
+
+### All 10 shared PRs (35 golden comments)
+
+Mean across 3 judge passes. Intervals are 10,000-resample paired PR bootstraps (seed 1).
+
+| Tool | Terra F1 (95% CI) | Terra P / R | Sol F1 (95% CI) | Sol P / R | TP / cand (Terra \| Sol) | Median time | Median cost / PR | Median calls |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `nitpick-fast` (v3.15.0) | 31.7 (18.7..47.8) | 37.2 / 27.6 | 32.3 (18.7..49.0) | 37.0 / 28.6 | 9.7 / 26.0 \| 10.0 / 27.0 | 6.2 s | $0.0011 | 3.5 |
+| `nitpick` (v3.15.0 default) | 51.5 (34.7..63.2) | 54.8 / 48.6 | 52.5 (35.9..65.3) | 54.6 / 50.5 | 17.0 / 31.0 \| 17.7 / 32.3 | 109.6 s | $0.0112 | 11.0 |
+| `nitpick-deep` (v3.15.0) | 48.9 (41.8..58.2) | 36.5 / 74.3 | 46.8 (40.4..54.4) | 34.2 / 74.3 | 26.0 / 71.3 \| 26.0 / 76.0 | 244.9 s | $0.0914 | 79.0 |
+| `mira` (0.11.1, fresh) | 51.6 (37.5..63.5) | 59.3 / 45.7 | 50.8 (37.5..62.3) | 57.1 / 45.7 | 16.0 / 27.0 \| 16.0 / 28.0 | 73.9 s | n/a | n/a |
+
+Paired gap intervals (`tool` minus `mira 0.11.1`, 10,000 resamples, seed 1):
+
+- **`nitpick-deep` recall**: **+28.6 pts** on both Terra and Sol (95% CI **+16.7 to +41.7**, ahead in **100.0%** of resamples; 26/35 vs 16/35 golden comments, zero 0%-recall PRs across all 10 PRs, including 3/5 on `cal.com#10600` where Mira found 0/5 and 5/5 on `sentry#93824`).
+- **`nitpick-deep` F1**: Terra `-2.7` (`-16.1` to `+8.1`, ahead 38.3%), Sol `-3.9` (`-17.4` to `+7.4`, ahead 29.1%). Neither judge puts `nitpick-deep` ahead on F1 because posting 71–76 candidates against Mira's 27–28 trades Martian precision (36.5% / 34.2% vs 59.3% / 57.1%) for recall, at higher median latency (244.9 s) and cost ($0.091 / PR).
+- **`nitpick` (default `review`)**: Terra F1 `-0.1` (`-19.7` to `+20.6`, ahead 52.6%; recall `+2.9`, `-20.5` to `+30.0`), Sol F1 `+1.7` (`-17.6` to `+20.6`, ahead 60.7%; recall `+4.8`, `-19.0` to `+32.3`). Default `review` is level with Mira 0.11.1 on F1 with slightly higher recall at $0.011 / PR and 11 calls/PR, improving from `v3.13.1`'s single-agent `deep-general` (49.4 / 48.4 F1, 43.4% / 45.5% recall) via `list_files`, tool-backed critique, and post-critique deduplication.
+- **`nitpick-fast`**: Terra F1 `-19.9` (`-36.4` to `-0.5`, ahead 2.1%), Sol F1 `-18.5` (`-33.5` to `-0.3`, ahead 2.4%).
+
+On the 9-PR subset shared with the December 16 `v3.13.1` table (33 golden comments, excluding `keycloak#32918`): `nitpick-deep` reached **75.8% recall** on both judges (25/33, +30.3 pts over Mira 0.11.1, 95% CI +18.8 to +43.6, 100.0% of resamples) with 49.3 Terra / 47.6 Sol F1; `nitpick` reached 50.8 / 51.8 F1 (48.5% / 50.5% recall); `mira 0.11.1` reached 50.8 / 50.0 F1 (45.5% recall); and `nitpick-fast` reached 33.3 / 33.9 F1.
+
+What this measurement changes: fresh `mira 0.11.1` on the December 14 DeepSeek snapshot jumped from the December 13 baseline (40.0 / 42.9 F1, 33.3% / 36.4% recall on 9 PRs) to 51.6 / 50.8 F1 (45.7% recall on 10/10 PRs), reinforcing Rule 2 (reusing stale opponent baselines exaggerates gaps). Together, the three nitpick tiers separate cleanly by job: `fast-review` for sub-10-second diff checks ($0.001 / PR), default `review` for balanced everyday PR review matching Mira's F1 ($0.011 / PR), and `deep-review` when missing a defect costs more than reading extra findings (74.3% recall, clearing a 95% interval over Mira on both judges, at $0.091 / PR). Limits: N = 10 public PRs, one run per tool, gateway hop on `nitpick` only, and `deep-review` was iterated on this 10-PR slice before the blind Holdout #2 check above (69.2% recall on both judges).
+

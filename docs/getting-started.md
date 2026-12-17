@@ -20,7 +20,7 @@ irm https://nitpick-oss.github.io/nitpick/install.ps1 | iex
 nitpick version
 ```
 
-The installer verifies the download against `checksums.txt` (plus its Sigstore signature when `cosign` is installed) and places the binary in `~/.local/bin` (`%LOCALAPPDATA%\Programs\nitpick` on Windows). It never uses `sudo`. Set `INSTALL_DIR` to change the target directory or `VERSION=v3.14.0` to pin a release.
+The installer verifies the download against `checksums.txt` (plus its Sigstore signature when `cosign` is installed) and places the binary in `~/.local/bin` (`%LOCALAPPDATA%\Programs\nitpick` on Windows). It never uses `sudo`. Set `INSTALL_DIR` to change the target directory or `VERSION=v3.15.0` to pin a release.
 
 You can inspect the scripts directly before running them:
 [install.sh](https://nitpick-oss.github.io/nitpick/install.sh) and

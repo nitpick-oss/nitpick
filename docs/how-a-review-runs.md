@@ -18,15 +18,15 @@ Groups eligible files under the configured token budget. Files that fit are sent
 
 Static analyzers run in parallel alongside the model pass:
 
-- **`nitpick review` (default)**: runs a single general agent with read-only repository tools (`read_file`, `grep_repo`) for up to 6 turns so it verifies callers and surrounding code before submitting findings.
-- **`nitpick deep-review`**: runs general and security agents in parallel for up to 10 turns each.
+- **`nitpick review` (default)**: runs a single general agent with read-only repository tools (`read_file`, `grep_repo`, `list_files`) for up to 6 turns so it verifies callers and surrounding code before submitting findings.
+- **`nitpick deep-review`**: runs general and security agents in parallel for up to 10 turns each alongside parallel per-file coverage sweep shards (up to 8 turns each).
 - **`nitpick fast-review` and `-profile engineering`**: runs single-pass diff requests with no tool loop.
 
 On remote pull requests without a local checkout of the PR head, agents read files through the forge API without `grep_repo`. If one batch fails, nitpick logs and skips it while marking coverage incomplete. If every batch fails, the command exits with an error instead of returning zero findings.
 
 ## 4. Filter and critique (or triage)
 
-- **Agent modes (`review`, `deep-review`)**: merges duplicate drafts, applies the confidence floor (`0.7` by default) and low-priority cap, then runs a critique pass against the cited code. Unsupported claims are withheld with a recorded reason.
+- **Agent modes (`review`, `deep-review`)**: applies the confidence floor (`0.55` by default), runs a tool-backed critique pass (up to 5 turns) against the cited code, then merges surviving duplicates and applies the low-priority cap (`8` by default). Unsupported claims are withheld with a recorded reason.
 - **Single-pass modes (`fast-review`, `-profile engineering`, `improve`, whole-tree)**: runs triage to merge cross-batch duplicates and write a summary walkthrough without inventing findings for unread files.
 
 ## 5. Anchor

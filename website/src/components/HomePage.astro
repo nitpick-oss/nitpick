@@ -64,7 +64,7 @@ import InstallTabs from './InstallTabs.astro';
       <div class="np-preview-receipt">
         <span>Analyzers: <strong>golangci-lint</strong>, <strong>gitleaks</strong></span>
         <span>Critique dropped <strong>2</strong> speculative items</span>
-        <span><strong>$0.010</strong> &middot; <strong>75s</strong></span>
+        <span><strong>$0.011</strong> &middot; <strong>110s</strong></span>
       </div>
     </aside>
   </section>
@@ -90,15 +90,15 @@ import InstallTabs from './InstallTabs.astro';
         </p>
         <div class="np-tier-stats">
           <div>
-            <span class="np-stat-val">4.3s</span>
+            <span class="np-stat-val">6.2s</span>
             <span class="np-stat-lbl">median time</span>
           </div>
           <div>
-            <span class="np-stat-val">$0.0007</span>
+            <span class="np-stat-val">$0.0011</span>
             <span class="np-stat-lbl">cost / PR</span>
           </div>
           <div>
-            <span class="np-stat-val">24.1</span>
+            <span class="np-stat-val">31.7</span>
             <span class="np-stat-lbl">F1 (Terra)</span>
           </div>
         </div>
@@ -110,20 +110,20 @@ import InstallTabs from './InstallTabs.astro';
           <span class="np-badge">Default</span>
         </div>
         <p class="np-tier-desc">
-          Single-agent repo-aware review (up to 6 turns) with file reads, symbol search, and critique
-          filtering. Faster than Mira while landing +17 to +19 F1 above single-pass diff review.
+          Single-agent repo-aware review (up to 6 turns) with file reads, directory listing, symbol search,
+          and tool-backed critique. Matches Mira 0.11.1 on F1 (51.5 / 52.5 vs 51.6 / 50.8) at $0.011/PR.
         </p>
         <div class="np-tier-stats">
           <div>
-            <span class="np-stat-val">75.1s</span>
+            <span class="np-stat-val">110s</span>
             <span class="np-stat-lbl">median time</span>
           </div>
           <div>
-            <span class="np-stat-val">$0.010</span>
+            <span class="np-stat-val">$0.011</span>
             <span class="np-stat-lbl">cost / PR</span>
           </div>
           <div>
-            <span class="np-stat-val">49.4</span>
+            <span class="np-stat-val">51.5</span>
             <span class="np-stat-lbl">F1 (Terra)</span>
           </div>
         </div>
@@ -134,21 +134,21 @@ import InstallTabs from './InstallTabs.astro';
           <span class="np-tier-cmd">nitpick deep-review</span>
         </div>
         <p class="np-tier-desc">
-          Two-agent investigation (general correctness plus dedicated security pass, up to 10 turns each)
-          with deeper reasoning for high-risk PRs, auth changes, and pre-release audits.
+          Parallel general and security agents (10 turns) plus per-file coverage sweep shards (8 turns) and
+          tool-backed critique. Clears +28.6 recall points over Mira 0.11.1 on both judges for high-risk audits.
         </p>
         <div class="np-tier-stats">
           <div>
-            <span class="np-stat-val">113.7s</span>
+            <span class="np-stat-val">245s</span>
             <span class="np-stat-lbl">median time</span>
           </div>
           <div>
-            <span class="np-stat-val">$0.022</span>
+            <span class="np-stat-val">$0.091</span>
             <span class="np-stat-lbl">cost / PR</span>
           </div>
           <div>
-            <span class="np-stat-val">52.2</span>
-            <span class="np-stat-lbl">F1 (Terra)</span>
+            <span class="np-stat-val">74.3%</span>
+            <span class="np-stat-lbl">recall (both)</span>
           </div>
         </div>
       </article>
@@ -262,7 +262,7 @@ import InstallTabs from './InstallTabs.astro';
         <li>
           <a href="/nitpick/docs/ci/">
             <span class="np-link-title">GitHub Actions &amp; CI</span>
-            <span class="np-link-desc">PR comments, incremental runs, and check gates</span>
+            <span class="np-link-desc">PR comments, merge risk score, incremental runs, and gates</span>
           </a>
         </li>
         <li>

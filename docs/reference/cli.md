@@ -213,14 +213,18 @@ assessment profile because that assessment needs the full review path.
 nitpick deep-review -base origin/main -dry-run
 ```
 
-Reviews each pull request whole with two agents in parallel, a general reviewer
-and a security reviewer, that read files and search the repository over up to
-ten turns before they file anything. What they file then passes a confidence
-floor, a cap on low-priority findings, and a critique that grades each finding
-against the code it cites; the review lists what was withheld and why. On the
-10-PR Martian benchmark with `deepseek/deepseek-flash-latest`, it reached 52.2
-F1 (54.5% recall) at a median of 114 s and 2.2 cents a pull request, about
-twice the cost and 1.5 times the time of [`review`](#review). Its settings are
+Reviews each pull request whole with two telescope agents in parallel (a general
+reviewer and a security reviewer, up to ten turns each) alongside parallel
+per-file coverage sweep shards (up to eight turns each) using `read_file`,
+`grep_repo`, and `list_files`. What they file passes a confidence floor, a
+tool-backed critique (up to five turns) that grades each finding against the
+repository, post-critique deduplication, and a low-priority cap; the review
+lists what was withheld and why. On the released `v3.15.0` 10-PR Martian
+benchmark with `deepseek/deepseek-flash-latest`, it reached 74.3% recall on both
+Terra and Sol (+28.6 points over Mira 0.11.1, 95% CI +16.7 to +41.7) and
+48.9 / 46.8 F1 at a median of 245 s and 9.1 cents a pull request, trading
+precision and spend for maximum defect recall compared to [`review`](#review)
+(51.5 / 52.5 F1, 110 s, 1.1 cents). Its settings are
 under `review.deep`, and the agents review under Mira's prompts, adapted,
 unless `review.deep.prompts` is `nitpick`. Without a local git checkout at the reviewed commit, remote pull request reviews
 still read files through the forge API (without `grep_repo`); when neither a git

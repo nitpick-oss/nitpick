@@ -19,8 +19,8 @@ nitpick init -force                                          # overwrite existin
 nitpick review                          # uncommitted changes (default: general agent, 6 turns)
 nitpick review -base main               # working tree against main
 nitpick review -base main -head feature # committed branch range
-nitpick fast-review                     # parallel diff-only pass (~4.3s, top 10 findings)
-nitpick deep-review                     # general + security agents (up to 10 turns)
+nitpick fast-review                     # parallel diff-only pass (~6 s, top 10 findings)
+nitpick deep-review                     # general + security + per-file sweep for maximum recall
 nitpick explain-config -path src/db.go  # inspect resolved config and prompt layers
 nitpick providers                       # list supported providers
 ```
@@ -31,20 +31,20 @@ Local output formats findings as `path:line` so terminals and editors jump strai
 
 | Dimension | `fast-review` | `review` (default) | `deep-review` |
 |---|---|---|---|
-| Best for | Rapid feedback while editing | Every push and pull request | High-risk PRs and security-sensitive changes |
-| Context & tools | Parallel changed-file diffs only (up to 4 files/req, reasoning off) | Whole PR + general agent (`read_file`, `grep_repo`, up to 6 turns) | Whole PR + general and security agents (up to 10 turns each) |
-| Filtering | Lightweight diff-only recheck; top 10 by severity | Confidence floor, dedup, low-priority cap, critique pass | Same filter and critique across both agents |
-| Martian F1 (Terra / Sol) | 0.24 / 0.25 | 0.49 / 0.48 | 0.52 / 0.52 |
-| Precision (Terra / Sol) | 0.29 / 0.30 | 0.57 / 0.52 | 0.50 / 0.50 |
-| Recall (Terra / Sol) | 0.20 / 0.21 | 0.43 / 0.46 | 0.55 / 0.55 |
-| Median cost / PR (10 PRs) | $0.0007 (0.07¢) | $0.010 (1.0¢) | $0.022 (2.2¢) |
-| Median time / PR (9 PRs) | 4.3 s | 75 s | 114 s |
+| Best for | Rapid feedback while editing | Every push and pull request | High-risk PRs, security-sensitive changes, pre-release audits |
+| Context & tools | Parallel changed-file diffs only (up to 4 files/req, reasoning off) | Whole PR + general agent (`read_file`, `grep_repo`, `list_files`, up to 6 turns) | Whole PR (`general` + `security`, 10 turns) + parallel per-file coverage sweep (8 turns) |
+| Filtering | Lightweight diff-only recheck; top 10 by severity | Confidence floor (`0.55`), tool-backed critique (5 turns), post-critique dedup, low-priority cap | Same tool-backed critique and post-critique dedup across all agents and shards |
+| Martian F1 (Terra / Sol) | 31.7 / 32.3 | 51.5 / 52.5 | 48.9 / 46.8 |
+| Precision (Terra / Sol) | 37.2% / 37.0% | 54.8% / 54.6% | 36.5% / 34.2% |
+| Recall (Terra / Sol) | 27.6% / 28.6% | 48.6% / 50.5% | 74.3% / 74.3% |
+| Median cost / PR (10 PRs) | $0.0011 (0.11¢) | $0.0112 (1.1¢) | $0.0914 (9.1¢) |
+| Median time / PR (10 PRs) | 6.2 s | 109.6 s | 244.9 s |
 
-`fast-review` skips analyzers, related context, validation, and triage, and never approves PRs or closes threads. `review` is the default for both the CLI and GitHub Action. Configure `review.deep` (`agents`, `max_turns`, `reasoning`, `token_budget_per_request`) to customize agent budgets, or set `review.whole_pull_request: false` to keep standard batch limits.
+`fast-review` skips analyzers, related context, validation, and triage, and never approves PRs or closes threads. `review` is the default for both the CLI and GitHub Action. Configure `review.deep` (`agents`, `max_turns`, `coverage_sweep`, `reasoning`, `token_budget_per_request`) to customize agent budgets, or set `review.whole_pull_request: false` to keep standard batch limits.
 
 ### Benchmark notes
 
-Numbers above come from the December 2026 Martian 10-PR offline benchmark (`e616e84`, 9 shared PRs / 33 golden comments where Mira finished) using `deepseek/deepseek-flash-latest` judged over three passes each by `openai/gpt-6.1-terra` and `openai/gpt-6.2-sol`. Replacing single-pass `review` (0.32/0.30 F1, 131s, 1.2¢) with the 6-turn general agent raised F1 by +17 to +19 points while cutting both latency and cost. See [Empirical findings](findings.md) for the full Pareto sweep and confidence intervals.
+Numbers above come from the December 17, 2026 released `nitpick v3.15.0` head-to-head run across all 10 PRs of the Martian offline benchmark (`e616e84`, 35 golden comments, 0 failures) alongside a fresh same-day run of `mira 0.11.1` (51.6 / 50.8 F1, 59.3% / 57.1% precision, 45.7% recall, median 73.9 s), using `deepseek/deepseek-flash-latest` (`deepseek/deepseek-v4.1-flash-1214`) judged over three passes each by `openai/gpt-6.1-terra` and `openai/gpt-6.2-sol`. Default `review` matches Mira 0.11.1 on F1 (51.5 / 52.5 vs 51.6 / 50.8) at $0.011/PR, while `deep-review` lifts recall by +28.6 points over Mira on both judges (74.3% vs 45.7%, 95% CI +16.7 to +41.7, ahead in 100% of 10,000 bootstrap resamples; 69.2% on blind unseen Holdout #2) at the cost of lower Martian precision and higher spend. See [Empirical findings](findings.md) for full confidence intervals, unseen holdouts, and limits.
 
 ## Repository standards and measured conventions
 

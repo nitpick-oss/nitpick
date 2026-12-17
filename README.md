@@ -28,13 +28,13 @@ export LLM_PROVIDER=openrouter LLM_MODEL=z-ai/glm-5.3-flash
 export OPENROUTER_API_KEY=sk-or-...
 
 nitpick init            # writes .nitpick.yaml for this repository
-nitpick review          # general agent with repo lookups (up to 6 turns) plus critique
-nitpick fast-review     # parallel changed diffs, top ten findings (~4 s); not for approval
-nitpick deep-review     # general and security agents (up to 10 turns) for maximum recall
+nitpick review          # general agent with repo lookups (up to 6 turns) plus tool-backed critique
+nitpick fast-review     # parallel changed diffs, top ten findings (~6 s); not for approval
+nitpick deep-review     # general + security + per-file sweep for maximum recall
 ```
 
 The script puts `nitpick` in `~/.local/bin` (`INSTALL_DIR` changes that), never
-uses `sudo`, and installs a chosen release with `VERSION=v2.10.0`. It checks the
+uses `sudo`, and installs a chosen release with `VERSION=v3.15.0`. It checks the
 download against `checksums.txt`, and its Sigstore signature too when `cosign` is
 installed. `nitpick upgrade` later replaces the binary with the latest release and
 verifies the signature itself. On Windows, `irm https://nitpick-oss.github.io/nitpick/install.ps1 | iex`
