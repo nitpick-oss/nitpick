@@ -86,7 +86,7 @@ import InstallTabs from './InstallTabs.astro';
         </div>
         <p class="np-tier-desc">
           Single-pass diff review with no tool loop. Built for tight pre-commit checks, editor save hooks,
-          and high-volume draft PRs where sub-5-second feedback matters most.
+          and high-volume draft PRs where sub-10-second feedback matters most.
         </p>
         <div class="np-tier-stats">
           <div>
@@ -135,7 +135,8 @@ import InstallTabs from './InstallTabs.astro';
         </div>
         <p class="np-tier-desc">
           Parallel general and security agents (10 turns) plus per-file coverage sweep shards (8 turns) and
-          tool-backed critique. Clears +28.6 recall points over Mira 0.11.1 on both judges for high-risk audits.
+          tool-backed critique. Reaches 74.3% recall (+28.6 pts over Mira 0.11.1 on both judges), trading
+          precision for high-recall audits.
         </p>
         <div class="np-tier-stats">
           <div>
@@ -147,8 +148,8 @@ import InstallTabs from './InstallTabs.astro';
             <span class="np-stat-lbl">cost / PR</span>
           </div>
           <div>
-            <span class="np-stat-val">74.3%</span>
-            <span class="np-stat-lbl">recall (both)</span>
+            <span class="np-stat-val">48.9</span>
+            <span class="np-stat-lbl">F1 (Terra)</span>
           </div>
         </div>
       </article>
