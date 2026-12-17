@@ -1290,9 +1290,12 @@ func (r *ruff) Run(ctx context.Context, repoRoot string, files []string) ([]Find
 	// precedence is ruff's to change and the cost of clearing it is nothing.
 	env := analyzerEnv(nil, "RUFF_OUTPUT_FILE", "RUFF_OUTPUT_FORMAT")
 
-	out, _, err := runCommand(ctx, repoRoot, repoRoot, "ruff", env, args...)
+	out, exit, err := runCommand(ctx, repoRoot, repoRoot, "ruff", env, args...)
 	if err != nil {
 		return nil, err
+	}
+	if exit != 0 && exit != 1 {
+		return nil, fmt.Errorf("ruff exited %d (got: %q)", exit, snippet(out))
 	}
 
 	var issues []ruffIssue
@@ -1383,9 +1386,12 @@ func (e *eslint) Run(ctx context.Context, repoRoot string, files []string) ([]Fi
 	args := []string{"--config", e.cfg.Ref, "--no-config-lookup", "--format", "json", "--no-color", "--"}
 	args = append(args, targets...)
 
-	out, _, err := runCommand(ctx, repoRoot, repoRoot, "eslint", nil, args...)
+	out, exit, err := runCommand(ctx, repoRoot, repoRoot, "eslint", nil, args...)
 	if err != nil {
 		return nil, err
+	}
+	if exit != 0 && exit != 1 {
+		return nil, fmt.Errorf("eslint exited %d (got: %q)", exit, snippet(out))
 	}
 
 	var results []eslintFile
@@ -1667,13 +1673,15 @@ func snippet(b []byte) string {
 }
 
 // Reads reports whether the analyzer reads a file by its extension.
-func (g *golangciLint) Reads(file string) bool { return path.Ext(file) == ".go" }
+func (g *golangciLint) Reads(file string) bool { return strings.ToLower(path.Ext(file)) == ".go" }
 
 // Reads reports whether the analyzer reads a file by its extension.
 func (r *ruff) Reads(file string) bool {
-	ext := path.Ext(file)
+	ext := strings.ToLower(path.Ext(file))
 	return ext == ".py" || ext == ".pyi"
 }
 
 // Reads reports whether the analyzer reads a file by its extension.
-func (e *eslint) Reads(file string) bool { return slices.Contains(eslintExts, path.Ext(file)) }
+func (e *eslint) Reads(file string) bool {
+	return slices.Contains(eslintExts, strings.ToLower(path.Ext(file)))
+}

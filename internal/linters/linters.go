@@ -819,17 +819,22 @@ func resolveBinary(name, repoRoot string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	// EvalSymlinks so a link on PATH cannot point back into the repository.
-	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
-		abs = resolved
+	// Check both the link path and its symlink target against the checkout so
+	// neither can reside inside the repository, then return the link path so
+	// multicall shims (such as cargo symlinked to rustup) keep their argv[0].
+	resolved := abs
+	if r, err := filepath.EvalSymlinks(abs); err == nil {
+		resolved = r
 	}
 	if resolvedRoot, err := filepath.EvalSymlinks(root); err == nil {
 		root = resolvedRoot
 	}
 
-	if rel, err := filepath.Rel(root, abs); err == nil &&
-		!strings.HasPrefix(rel, ".."+string(filepath.Separator)) && rel != ".." {
-		return "", fmt.Errorf("%s resolves to %s inside the repository under review; refusing to execute it", name, abs)
+	for _, candidate := range []string{abs, resolved} {
+		if rel, err := filepath.Rel(root, candidate); err == nil &&
+			!strings.HasPrefix(rel, ".."+string(filepath.Separator)) && rel != ".." {
+			return "", fmt.Errorf("%s resolves to %s inside the repository under review; refusing to execute it", name, candidate)
+		}
 	}
 
 	return abs, nil

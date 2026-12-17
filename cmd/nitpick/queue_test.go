@@ -178,3 +178,97 @@ func TestActionPassesNotaryAndInsightsInputsToTheBinary(t *testing.T) {
 		t.Errorf("a notary URL with no credential did not stop the step: %v: %s", err, out)
 	}
 }
+
+func TestActionAutoAnalyzersSelectsWorkflowAndHTMLTools(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the Action runs a POSIX shell script")
+	}
+	data, err := os.ReadFile("../../action.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var action struct {
+		Runs struct {
+			Steps []struct {
+				Name string
+				Run  string
+			}
+		}
+	}
+	if err := yaml.Unmarshal(data, &action); err != nil {
+		t.Fatal(err)
+	}
+	script := ""
+	for _, step := range action.Runs.Steps {
+		if step.Name == "Decide which analyzers to install" {
+			script = step.Run
+		}
+	}
+	if script == "" {
+		t.Fatal("missing analyzer selection step in action.yml")
+	}
+
+	repo := t.TempDir()
+	gitRun := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repo
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	gitRun("init")
+	gitRun("config", "user.email", "test@example.com")
+	gitRun("config", "user.name", "Test")
+	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("hi\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gitRun("add", "README.md")
+	gitRun("commit", "-m", "base")
+	base := gitRun("rev-parse", "HEAD")
+
+	if err := os.MkdirAll(filepath.Join(repo, ".github/workflows"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, ".github/workflows/ci.yml"), []byte("name: ci\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "index.html"), []byte("<html></html>\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gitRun("add", "-A")
+	gitRun("commit", "-m", "add workflow and html")
+	head := gitRun("rev-parse", "HEAD")
+
+	ghOut := filepath.Join(t.TempDir(), "output")
+	cmd := exec.Command("bash", "-c", script)
+	cmd.Env = []string{
+		"PATH=" + os.Getenv("PATH"),
+		"WANT=auto",
+		"BASE_SHA=" + base,
+		"HEAD_SHA=" + head,
+		"GITHUB_WORKSPACE=" + repo,
+		"GITHUB_OUTPUT=" + ghOut,
+	}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("analyzer selection step failed: %v: %s", err, out)
+	}
+	raw, err := os.ReadFile(ghOut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wantLine string
+	for line := range strings.SplitSeq(string(raw), "\n") {
+		if after, ok := strings.CutPrefix(line, "want="); ok {
+			wantLine = after
+		}
+	}
+	got := strings.Split(wantLine, ",")
+	for _, tool := range []string{"yamllint", "actionlint", "zizmor", "htmlhint", "gitleaks"} {
+		if !slices.Contains(got, tool) {
+			t.Errorf("auto analyzers = %v, missing %q", got, tool)
+		}
+	}
+}

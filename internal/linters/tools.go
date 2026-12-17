@@ -11,6 +11,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -341,6 +342,11 @@ func (t *catalogTool) Run(ctx context.Context, repoRoot string, files []string) 
 		}
 		findings, err := t.spec.parse(inv, report, exit)
 		if err != nil {
+			if !t.spec.reportOnStderr {
+				if msg := strings.TrimSpace(string(stderr)); msg != "" {
+					return nil, fmt.Errorf("%s: %w: %s", t.spec.name, err, truncate(msg, 300))
+				}
+			}
 			return nil, fmt.Errorf("%s: %w", t.spec.name, err)
 		}
 		for i := range findings {
@@ -580,16 +586,28 @@ func (l lineReport) parse(report []byte) ([]Finding, error) {
 	return findings, nil
 }
 
-// requireReport fails a parse that found nothing in output the tool's exit
-// status says should have carried findings. exit codes are per tool: the
-// caller passes the codes that mean "ran and found something".
+// requireReport fails a parse when a tool exits non-zero without readable
+// findings, or exits with a status outside its documented clean/finding codes.
 func requireReport(findings []Finding, report []byte, exit int, foundExits ...int) ([]Finding, error) {
-	for _, code := range foundExits {
-		if exit == code && len(findings) == 0 && len(strings.TrimSpace(string(report))) > 0 {
+	if exit == 0 {
+		return findings, nil
+	}
+	if slices.Contains(foundExits, exit) {
+		if len(findings) == 0 {
 			return nil, fmt.Errorf("exit %d says findings exist and none could be read from the report (got: %q)", exit, snippet(report))
 		}
+		return findings, nil
 	}
-	return findings, nil
+	return nil, fmt.Errorf("exited %d (got: %q)", exit, snippet(report))
+}
+
+// checkExit rejects process exit codes outside the tool's documented clean and
+// finding statuses so crashes that still print empty JSON never read as clean.
+func checkExit(name string, exit int, okExits ...int) error {
+	if exit == 0 || slices.Contains(okExits, exit) {
+		return nil
+	}
+	return fmt.Errorf("%s exited %d", name, exit)
 }
 
 // readJSONReport reads a report a tool wrote to a file in the scratch
