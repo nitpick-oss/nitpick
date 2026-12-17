@@ -73,3 +73,6 @@ from Vercel via Fontsource. They are not part of the CLI release binary.
       SIL Open Font License 1.1
       Copyright (c) 2023 Vercel, Inc.
       https://github.com/vercel/geist-font
+
+  The published documentation site ships each license text under
+  assets/fonts/Geist-OFL.txt and assets/fonts/GeistMono-OFL.txt.

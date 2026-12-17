@@ -349,6 +349,18 @@ function stage() {
   fs.copyFileSync(path.join(websiteDir, 'install.ps1'), path.join(publicDir, 'install.ps1'));
   copyFilteredAssets(path.join(websiteDir, 'assets'), path.join(publicDir, 'assets'));
 
+  // Ship SIL OFL 1.1 license texts beside the bundled Fontsource variable fonts.
+  const fontsLicenseDir = path.join(publicDir, 'assets', 'fonts');
+  fs.mkdirSync(fontsLicenseDir, { recursive: true });
+  fs.copyFileSync(
+    path.join(websiteDir, 'node_modules', '@fontsource-variable', 'geist', 'LICENSE'),
+    path.join(fontsLicenseDir, 'Geist-OFL.txt'),
+  );
+  fs.copyFileSync(
+    path.join(websiteDir, 'node_modules', '@fontsource-variable', 'geist-mono', 'LICENSE'),
+    path.join(fontsLicenseDir, 'GeistMono-OFL.txt'),
+  );
+
   console.log(`stage-docs: staged ${entries.length} docs and static assets cleanly.`);
 }
 

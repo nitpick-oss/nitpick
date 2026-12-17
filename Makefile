@@ -83,6 +83,7 @@ docs: docs-reference
 	./scripts/check-view-source.py
 
 docs-serve: docs-reference
+	./scripts/check-cli-reference.sh
 	cd website && npm run dev
 
 .PHONY: lint

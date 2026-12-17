@@ -18,8 +18,10 @@ site = root / 'public'
 
 # Starlight's Edit page footer link, e.g.
 # <a href="https://github.com/nitpick-oss/nitpick/blob/main/docs/ci.md" ...>...Edit page</a>
+# Negative lookahead forbids crossing a closing </a> so an earlier prose link
+# cannot swallow intervening markup up to the footer link.
 edit_link = re.compile(
-    r'<a\s+href="(https://github\.com/nitpick-oss/nitpick/blob/main/([^"#?]*))"[^>]*>.*?Edit page</a>',
+    r'<a\s+href="(https://github\.com/nitpick-oss/nitpick/blob/main/([^"#?]*))"[^>]*>(?:(?!</a>).)*?Edit page</a>',
     re.S,
 )
 href_re = re.compile(r'href="(/nitpick/[^"]*)"')
@@ -31,6 +33,8 @@ required_assets = [
     'assets/favicon.svg',
     'assets/social.png',
     'assets/review/v1/banner.svg',
+    'assets/fonts/Geist-OFL.txt',
+    'assets/fonts/GeistMono-OFL.txt',
 ]
 
 errors = []

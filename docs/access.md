@@ -43,7 +43,7 @@ roles:
   - { role: admin, provider: oidc, group: platform }
 ```
 
-All `/v1/admin/*` routes require an authenticated `admin` session (plus CSRF header on writes). Dynamic bindings layer on top of config rules; the server prevents creating a deny binding for `admin` or deleting your own `admin` grant.
+All `/v1/admin/*` routes require an authenticated `admin` session (plus CSRF header on writes). Dynamic bindings layer on top of config rules; the server prevents creating a deny binding for `admin` or any role that includes `admin` through `role_hierarchy`, and refuses deleting your own `admin` grant.
 
 | Route | Purpose |
 |---|---|
@@ -116,7 +116,7 @@ Every SCIM-governed provider must supply an immutable identity attribute matchin
 | `oauth2` | `directory_field` (required) | `id`, `uid`, `guid`, `node_id` |
 | `saml` | `directory_attribute` (defaults to NameID) | NameID or suffix `objectidentifier`, `objectguid`, `immutableid`, `persistentid`, `uid`, `guid`, `sub`, `oid`, `id` |
 
-Mutable attributes (`email`, `mail`, `sAMAccountName`, usernames) are rejected by default to prevent account takeover via rename. With Entra ID + OIDC, use `directory_claim: oid` and `match: externalId`.
+Mutable attributes (`email`, `mail`, `sAMAccountName`, usernames) are rejected by default for `oidc` and `oauth2` to prevent account takeover via rename. With SAML, omitting `directory_attribute` falls back to NameID without validating immutability, so configure a persistent NameID on the IdP or set `directory_attribute` to an immutable attribute. With Entra ID + OIDC, use `directory_claim: oid` and `match: externalId`.
 
 ### Group authority and deactivation
 

@@ -113,7 +113,8 @@ All list endpoints return `{ "items": [...], "total": N, "page": P, "page_size":
 - **Retention**: reviews are retained indefinitely by default (a typical review is a few KB; 500 findings is ~1-2 MB). To prune older rows manually:
 
 ```sql
-DELETE FROM insights_reviews WHERE created_at < NOW() - INTERVAL '180 days';
+-- Standard ISO-8601 UTC cutoff (works on both Postgres and MySQL)
+DELETE FROM insights_reviews WHERE created_at < '2026-01-01 00:00:00';
 DELETE FROM insights_withheld WHERE review_id NOT IN (SELECT id FROM insights_reviews);
 DELETE FROM insights_findings WHERE review_id NOT IN (SELECT id FROM insights_reviews);
 ```
