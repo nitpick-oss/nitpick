@@ -386,7 +386,11 @@ func (c Counts) String() string {
 	var parts []string
 	for _, s := range order {
 		if n := c[s]; n > 0 {
-			parts = append(parts, fmt.Sprintf("%d %s", n, s))
+			label := string(s)
+			if n != 1 && (s == config.SeverityError || s == config.SeverityWarning || s == config.SeverityNit) {
+				label += "s"
+			}
+			parts = append(parts, fmt.Sprintf("%d %s", n, label))
 		}
 	}
 

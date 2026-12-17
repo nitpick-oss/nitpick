@@ -523,13 +523,21 @@ func (g *GitHub) PublishReview(ctx context.Context, ref Ref, review Review) erro
 		index += offCount
 	}
 	if !review.OmitIndex && index != "" {
-		// Above the footer, which the summary ends with: the list is part of the
-		// review, and the footer is its signature.
-		if i := strings.LastIndex(body, SummaryFooter); i >= 0 {
+		// Place the index at SummaryIndexAnchor when present so actionable
+		// findings sit directly beneath the verdict and above collapsed details;
+		// otherwise fall back to sitting immediately above SummaryFooter.
+		trimmed := strings.Trim(index, "\n")
+		switch {
+		case strings.Contains(body, SummaryIndexAnchor):
+			body = strings.Replace(body, SummaryIndexAnchor, trimmed, 1)
+		case strings.LastIndex(body, SummaryFooter) >= 0:
+			i := strings.LastIndex(body, SummaryFooter)
 			body = body[:i] + strings.TrimLeft(index, "\n") + "\n\n" + body[i:]
-		} else {
+		default:
 			body += index
 		}
+	} else {
+		body = stripIndexAnchor(body)
 	}
 	// Last of the summary's own parts, so a sticky comment carries the index and
 	// the omitted-findings note and the review keeps only the pointer. The
@@ -868,13 +876,28 @@ func (g *GitHub) ChangedSince(ctx context.Context, ref Ref, since string) ([]str
 	return paths, true, nil
 }
 
+// stripIndexAnchor removes an unused SummaryIndexAnchor along with extra blank
+// lines it introduced so summaries without an injected index stay tidy.
+func stripIndexAnchor(body string) string {
+	if !strings.Contains(body, SummaryIndexAnchor) {
+		return body
+	}
+	body = strings.ReplaceAll(body, "\n\n"+SummaryIndexAnchor+"\n\n", "\n\n")
+	body = strings.ReplaceAll(body, "\n"+SummaryIndexAnchor+"\n", "\n")
+	return strings.ReplaceAll(body, SummaryIndexAnchor, "")
+}
+
 // defaultReviewBody is used when summaries are disabled, since GitHub requires
 // a body for COMMENT and REQUEST_CHANGES reviews.
 func defaultReviewBody(comments int, marker string) string {
 	if comments == 0 {
-		return "nitpick found nothing to comment on.\n" + marker
+		return "Review passed — no issues found.\n" + marker
 	}
-	return fmt.Sprintf("nitpick left %d inline comment(s).\n%s", comments, marker)
+	noun := "inline comments"
+	if comments == 1 {
+		noun = "inline comment"
+	}
+	return fmt.Sprintf("nitpick left %d %s.\n%s", comments, noun, marker)
 }
 
 // maxSummaryBytes keeps the fallback body inside GitHub's limit.

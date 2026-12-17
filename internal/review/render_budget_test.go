@@ -78,7 +78,7 @@ func TestASummaryThatFitsLeavesNothingOutAndKeepsThePracticesBlockLast(t *testin
 	if strings.Contains(body, "left out to keep") {
 		t.Errorf("a summary that fits reports a section left out:\n%s", body)
 	}
-	if w, p := strings.Index(body, "Reported by the reviewer, then withheld"), strings.Index(body, "Engineering practices"); w < 0 || p < 0 || w > p {
+	if w, p := strings.Index(body, "Findings withheld"), strings.Index(body, "Engineering practices"); w < 0 || p < 0 || w > p {
 		t.Errorf("the withheld section is at %d and the practices block at %d, want it first", w, p)
 	}
 }
@@ -104,7 +104,7 @@ func TestAReviewThatLostThousandsOfFilesStillSaysItIsIncompleteAndKeepsThePracti
 	if len(body) > vcs.SummaryBudget {
 		t.Errorf("the summary is %d bytes, over the %d the forge keeps", len(body), vcs.SummaryBudget)
 	}
-	for _, want := range []string{"This review is incomplete.", "3000 file(s) could not be reviewed", "Engineering practices", "2980 more"} {
+	for _, want := range []string{"This review is incomplete.", "3000 files could not be reviewed", "Engineering practices", "2980 more"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the summary does not contain %q", want)
 		}
@@ -181,7 +181,7 @@ func TestAPracticesReportWithThousandsOfFindingsIsBoundedAndKeepsTheOtherSection
 	if len(body) > vcs.SummaryBudget {
 		t.Errorf("the summary is %d bytes, over the %d the forge keeps", len(body), vcs.SummaryBudget)
 	}
-	for _, want := range []string{"Engineering practices", "yamllint(truthy)", "Reported by the reviewer, then withheld", "more line(s) of this report are not shown"} {
+	for _, want := range []string{"Engineering practices", "yamllint(truthy)", "Findings withheld", "more line(s) of this report are not shown"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the summary does not contain %q", want)
 		}

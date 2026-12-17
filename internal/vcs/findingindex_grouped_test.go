@@ -104,10 +104,10 @@ func TestTheSummaryKeepsTheSingleTableUnlessTheGroupedIndexIsAskedFor(t *testing
 	plain, _ := publishCapturing(t, Review{Summary: "s", Comments: comments})
 	grouped, _ := publishCapturing(t, Review{Summary: "s", Comments: comments, GroupIndex: true})
 
-	if !strings.Contains(plain.Body, "| Severity | Finding | Where |") || strings.Contains(plain.Body, "<b>Error</b> ·") {
+	if !strings.Contains(plain.Body, "| Severity | Finding | Location |") || strings.Contains(plain.Body, "<b>Error</b> ·") {
 		t.Errorf("the default summary changed:\n%s", plain.Body)
 	}
-	if strings.Contains(grouped.Body, "| Severity | Finding | Where |") || !strings.Contains(grouped.Body, "<b>Error</b> · 1") {
+	if strings.Contains(grouped.Body, "| Severity | Finding | Location |") || !strings.Contains(grouped.Body, "<b>Error</b> · 1") {
 		t.Errorf("the grouped summary did not replace the table:\n%s", grouped.Body)
 	}
 }

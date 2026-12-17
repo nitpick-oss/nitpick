@@ -535,7 +535,7 @@ func TestTheUncoveredListIsBoundedPerReason(t *testing.T) {
 		t.Errorf("the bulk reason pushed the single build-excluded file out of the notice:\n%s", published)
 	}
 	// And the headline counts what was there, not what was printed.
-	if !strings.Contains(published, fmt.Sprintf("%d file(s)", vendored+1)) {
+	if !strings.Contains(published, fmt.Sprintf("%d files not fully covered", vendored+1)) {
 		t.Errorf("the collapsed heading reports the truncated count rather than the real one:\n%s", published)
 	}
 }
@@ -566,7 +566,7 @@ func TestAChangeNothingReviewedSaysSoRatherThanReadingClean(t *testing.T) {
 	}
 	// Counted rather than named: `go mod vendor` is hundreds of files, and the
 	// reader owns the ignore list that produced them.
-	if !strings.Contains(published, bundle.ReasonIgnored+": 2 file(s)") {
+	if !strings.Contains(published, bundle.ReasonIgnored+": 2 files") {
 		t.Errorf("the notice does not say how much was set aside, or why:\n%s", published)
 	}
 	if strings.Contains(published, "evil.go") {

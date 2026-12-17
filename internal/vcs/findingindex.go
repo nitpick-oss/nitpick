@@ -70,7 +70,7 @@ func (g *GitHub) findingIndex(ref Ref, comments []Comment) string {
 		fmt.Fprintf(&b, "**%s**\n\n", label)
 	}
 
-	b.WriteString("| Severity | Finding | Where |\n|:-:|:--|:-:|\n")
+	b.WriteString("| Severity | Finding | Location |\n|:-:|:--|:-:|\n")
 	for _, c := range comments {
 		title := indexTitle(c.Title)
 		if title == "" {

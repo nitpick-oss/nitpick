@@ -530,7 +530,7 @@ func TestIncrementalRunResolvesSupersededComments(t *testing.T) {
 	if len(report.Superseded) != 3 || !strings.Contains(provider.reply, "did not recur") || !strings.Contains(provider.reply, "old") {
 		t.Errorf("superseded = %+v, reply = %q", report.Superseded, provider.reply)
 	}
-	if !strings.Contains(Render(report, report.Files, newEngine(t, model, provider, nil).Config).Summary, "3 earlier comment thread(s) were resolved") {
+	if !strings.Contains(Render(report, report.Files, newEngine(t, model, provider, nil).Config).Summary, "Resolved 3 earlier threads") {
 		t.Error("the notice does not say the threads were resolved")
 	}
 

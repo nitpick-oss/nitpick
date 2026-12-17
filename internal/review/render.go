@@ -266,7 +266,7 @@ func composeComment(f Finding, emoji bool, read map[string][]string, invite bool
 
 	b.WriteString("**" + severityChip(f.Sev(), emoji) + "**")
 	if f.Category != "" {
-		fmt.Fprintf(&b, " &nbsp;·&nbsp; %s", md.Text(f.Category))
+		fmt.Fprintf(&b, " &nbsp;·&nbsp; `%s`", md.Text(f.Category))
 	}
 	b.WriteString("\n\n")
 
@@ -353,8 +353,12 @@ func composeComment(f Finding, emoji bool, read map[string][]string, invite bool
 	// Plain paragraphs, source first and the invitation under it. <sub> is out:
 	// GitHub gives it a zero line height, so a source line that wraps on a
 	// narrow screen prints over itself.
-	if footer := attribution(f); footer != "" {
-		fmt.Fprintf(&b, "\n%s\n", footer)
+	footer := attribution(f)
+	if footer != "" || invite {
+		b.WriteString("\n---\n")
+	}
+	if footer != "" {
+		fmt.Fprintf(&b, "\n*%s*\n", footer)
 	}
 	if invite {
 		fmt.Fprintf(&b, "\n💬 %s\n", ReplyInvitation)
@@ -525,11 +529,6 @@ func summaryParts(report *Report, cfg *config.Config) []summaryPart {
 			parts = append(parts, summaryPart{text: text})
 		}
 	}
-	may := func(kind, text string) {
-		if text != "" {
-			parts = append(parts, summaryPart{text: text, optional: true, kind: kind})
-		}
-	}
 
 	if notice := report.Learnings.notice(); notice != "" {
 		must(notice + "\n\n")
@@ -543,52 +542,71 @@ func summaryParts(report *Report, cfg *config.Config) []summaryPart {
 	must(unknownKeyNotice(report))
 	must(incrementalNotice(report))
 	must(nothingReviewedNotice(report))
-	must(linterNotice(report))
-	must(uncoveredNotice(report))
-	must(discardNotice(report))
-	must(callerWalkNotice(report))
-	must(flowNotice(report))
-	// With the others, and NOT inside the walkthrough: a ceiling that changed
-	// what was reviewed is a fact about coverage, and review.summary turning
-	// the walkthrough off must not turn it into a silent trim.
-	must(budgetNote(report))
-	if report.ReusedRequests > 0 {
-		must(fmt.Sprintf("Reused %d completed model result(s) from the previous review. Open comments are checked again.\n\n", report.ReusedRequests))
-	}
-	// Same rule, same reason. A stage that did not run is a fact about what
-	// the findings below have been through, and review.summary is a setting
-	// about prose.
+	// Stage failures qualify the headline verdict immediately, whether or not
+	// review.summary is enabled.
 	must(stageNotice(report))
-	must(expertAnswerNotice(report))
-	must(EscalationNotice(report))
 
+	var walkthroughDetails string
 	if cfg == nil || cfg.Review.Summary {
-		for _, part := range walkthroughParts(report, cfg) {
-			must(part)
-		}
+		wp := walkthroughParts(report, cfg)
+		must(wp[0])
+		must(wp[1])
+		walkthroughDetails = wp[2]
 	}
+
+	var riskDetails string
 	if cfg != nil && cfg.Review.MergeRisk && hasRiskEvidence(report) {
 		risk := AssessMergeRisk(report)
-		must("\n" + RenderMergeRiskMarkdown(risk, cfg.Review.EffectiveImagesURL(), vcs.Ref{}, false) + "\n")
+		must("\n" + RenderMergeRiskHero(risk, cfg.Review.EffectiveImagesURL()) + "\n")
+		riskDetails = "\n" + RenderMergeRiskDetails(risk, vcs.Ref{}, false) + "\n"
 	}
+
+	if len(report.Findings) > 0 && (cfg == nil || cfg.Review.FindingIndexEnabled()) {
+		must("\n" + vcs.SummaryIndexAnchor + "\n")
+	}
+
+	// Supporting technical disclosures sit below a visual divider so the
+	// verdict, risk gauge, and actionable Findings table lead the PR comment.
+	var detailParts []summaryPart
+	mustDetail := func(text string) {
+		if text != "" {
+			detailParts = append(detailParts, summaryPart{text: text})
+		}
+	}
+	mayDetail := func(kind, text string) {
+		if text != "" {
+			detailParts = append(detailParts, summaryPart{text: text, optional: true, kind: kind})
+		}
+	}
+
+	mustDetail(riskDetails)
+	mustDetail(walkthroughDetails)
+	mustDetail(linterNotice(report))
+	mustDetail(uncoveredNotice(report))
+	mustDetail(discardNotice(report))
+	mustDetail(callerWalkNotice(report))
+	mustDetail(flowNotice(report))
+	mustDetail(budgetNote(report))
+	if report.ReusedRequests > 0 {
+		mustDetail(fmt.Sprintf("Reused %s from the previous review. Open comments are checked again.\n\n", plural(report.ReusedRequests, "completed model result")))
+	}
+	mustDetail(expertAnswerNotice(report))
+	mustDetail(EscalationNotice(report))
 
 	// From here on each part is a list that grows with the change and that the review does
 	// not depend on to be read correctly, so each can be left out whole, and counted, to keep
 	// the engineering practices block in the body. See fitSummary.
 	if notes := overruledNotes(report); notes != "" {
-		// The heading has to describe what happened. These findings were
-		// reported and then withheld; calling them anything else repeats an
-		// error this renderer has already been fixed for once.
-		may("withheld findings", "\n<details>\n<summary>Reported by the reviewer, then withheld "+report.WithheldCause()+"</summary>\n\n"+notes+"\n</details>\n")
+		mayDetail("withheld findings", "\n<details>\n<summary>Findings withheld "+report.WithheldCause()+"</summary>\n\n"+notes+"\n</details>\n")
 	}
 
 	for _, finding := range report.Findings {
 		if finding.SummaryOnly {
-			may("design evidence", fmt.Sprintf("\n\n<details><summary>Design evidence: %s</summary>\n\n%s\n</details>\n", designEvidenceLocation(report, finding), renderComment(finding, cfg == nil || cfg.Persona.EmojiEnabled(), nil)))
+			mayDetail("design evidence", fmt.Sprintf("\n\n<details><summary>Design evidence: %s</summary>\n\n%s\n</details>\n", designEvidenceLocation(report, finding), renderComment(finding, cfg == nil || cfg.Persona.EmojiEnabled(), nil)))
 		}
 	}
 	if cfg != nil && cfg.Review.FixPromptAll {
-		may("fix prompt", wholeReviewPrompt(report.Findings))
+		mayDetail("fix prompt", wholeReviewPrompt(report.Findings))
 	}
 	if len(report.UnpublishedModelFindings) > 0 {
 		var b strings.Builder
@@ -597,8 +615,13 @@ func summaryParts(report *Report, cfg *config.Config) []summaryPart {
 			fmt.Fprintf(&b, "<p><code>%s:%d</code>: %s — %s (%s)</p>\n", md.Text(finding.Path), finding.Line, md.Text(finding.Title), md.Text(finding.Unresolved), claimOrigin(finding, report.Notary))
 		}
 		b.WriteString("\n</details>\n")
-		may("claims with unsupported locations", b.String())
+		mayDetail("claims with unsupported locations", b.String())
 	}
+
+	if len(parts) > 0 && len(detailParts) > 0 {
+		must("\n---\n")
+	}
+	parts = append(parts, detailParts...)
 	return parts
 }
 
@@ -769,26 +792,24 @@ func incrementalNotice(report *Report) string {
 		case inc.Recheck && len(inc.Unchanged) == 0:
 			fmt.Fprintf(&b, "**Rechecked the whole change because findings from the review at %s remain.**\n", md.Code(since))
 		case inc.Recheck:
-			fmt.Fprintf(&b, "**Reviewed the %d file(s) changed since the review at %s, or still carrying findings from it.**\n",
-				len(inc.Reviewed), md.Code(since))
+			fmt.Fprintf(&b, "**Reviewed %s changed since %s (including files with open findings).**\n",
+				plural(len(inc.Reviewed), "file"), md.Code(since))
 		case len(inc.Reviewed) == 0:
-			fmt.Fprintf(&b, "**Nothing in this change has moved since the review at %s.**\n", md.Code(since))
+			fmt.Fprintf(&b, "**No changes since the review at %s.**\n", md.Code(since))
 		default:
-			fmt.Fprintf(&b, "**Reviewed the %d file(s) changed since the review at %s.**\n",
-				len(inc.Reviewed), md.Code(since))
+			fmt.Fprintf(&b, "**Reviewed %s changed since %s.**\n",
+				plural(len(inc.Reviewed), "file"), md.Code(since))
 		}
 		if n := len(inc.Unchanged); n > 0 {
-			fmt.Fprintf(&b, "%d other changed file(s) in this pull request were reviewed on an earlier\n"+
-				"push and were not re-read; findings on them are in the earlier review.\n", n)
+			fmt.Fprintf(&b, "%s from an earlier push were unchanged and not re-reviewed; see the earlier review for their findings.\n",
+				capitalize(plural(n, "other file")))
 		}
 	}
 	if n := len(report.AlreadyReported); n > 0 {
-		fmt.Fprintf(&b, "%d finding(s) from this run were already posted by an earlier review and\n"+
-			"were not posted again.\n", n)
+		fmt.Fprintf(&b, "Skipped %s already posted in an earlier review.\n", plural(n, "finding"))
 	}
 	if n := len(report.Superseded); n > 0 {
-		fmt.Fprintf(&b, "%d earlier comment thread(s) were resolved: the lines they pointed at changed\n"+
-			"and the finding did not recur.\n", n)
+		fmt.Fprintf(&b, "Resolved %s where the code changed and the issue no longer applies.\n", plural(n, "earlier thread"))
 	}
 	return blockquote(b.String())
 }
@@ -835,7 +856,7 @@ func nothingReviewedNotice(report *Report) string {
 		"Every changed file was set aside before the review began, so the absence of\n" +
 		"findings below says nothing about this change:\n")
 	for _, reason := range order[:min(len(order), maxReasonLines)] {
-		fmt.Fprintf(&b, "- %s: %d file(s)\n", textClipped(reason, 2*maxNoticeText), counts[reason])
+		fmt.Fprintf(&b, "- %s: %s\n", textClipped(reason, 2*maxNoticeText), plural(counts[reason], "file"))
 	}
 	if len(order) > maxReasonLines {
 		rest := 0
@@ -941,8 +962,7 @@ func linterNotice(report *Report) string {
 	var b strings.Builder
 
 	fmt.Fprintf(&b, "\n<details>\n<summary>%s</summary>\n\n", linterHeadline(report.Linters))
-	b.WriteString("Analyzer configuration is policy, and a change may not supply the policy it is\n" +
-		"reviewed under, so no analyzer read this repository's own lint settings.\n\n")
+	b.WriteString("Analyzers ran with isolated configuration rather than lint settings from this pull request.\n\n")
 
 	// Both are escaped as literal text, because State carries an analyzer's own
 	// words and those quote the tree under review, golangci-lint's typechecking
@@ -977,10 +997,10 @@ func linterHeadline(statuses []LinterStatus) string {
 		}
 	}
 	if len(parts) == 0 {
-		return "Deterministic analyzers"
+		return "Static analyzers"
 	}
 
-	return "Deterministic analyzers: " + strings.Join(parts, ", ")
+	return "Static analyzers: " + strings.Join(parts, ", ")
 }
 
 // discardNotice states, ON THE PULL REQUEST, how many findings a deterministic
@@ -1159,7 +1179,7 @@ func uncoveredHeadline(uncovered []LinterUncovered) string {
 		files[u.Path] = struct{}{}
 	}
 
-	return fmt.Sprintf("Analyzed less than it ran over: %d file(s) the analyzers did not fully cover", len(files))
+	return fmt.Sprintf("Partial analyzer coverage: %s not fully covered", plural(len(files), "file"))
 }
 
 // policyFailureNotice explains on the pull request why no review ran. It is
@@ -1216,8 +1236,8 @@ func walkthroughParts(report *Report, cfg *config.Config) []string {
 	// review.summary_style picks between the receipt, counted from the report,
 	// and prose a model wrote; the receipt is the default.
 	if cfg != nil && cfg.Review.EffectiveSummaryStyle() == config.SummaryReceipt {
-		if r := strings.TrimSpace(receipt(report)); r != "" {
-			b.WriteString("<div align=\"center\">\n\n" + r + "\n\n</div>\n")
+		if hero := summaryHero(report, cfg); hero != "" {
+			b.WriteString(hero)
 		}
 	} else if s := strings.TrimSpace(report.Summary); s != "" {
 		b.WriteString(boundNotice(s, maxProseBytes))
@@ -1237,8 +1257,8 @@ func walkthroughParts(report *Report, cfg *config.Config) []string {
 	// a partially-failed run is indistinguishable from a clean bill of health,
 	// the single most misleading thing this tool could print.
 	if !report.Complete() {
-		fmt.Fprintf(&b, "\n> **This review is incomplete.** %d file(s) could not be reviewed, "+
-			"so the absence of findings for them means nothing:\n>\n", len(report.Incomplete))
+		fmt.Fprintf(&b, "\n> **This review is incomplete.** %s could not be reviewed, "+
+			"so the absence of findings for them does not mean they are clean:\n>\n", plural(len(report.Incomplete), "file"))
 		for _, path := range report.Incomplete[:min(len(report.Incomplete), maxIncompleteListed)] {
 			// Flattened for the same reason a finding's title is: this list can
 			// carry a path taken from the diff, and a name containing a newline

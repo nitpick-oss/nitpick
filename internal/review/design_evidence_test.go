@@ -53,11 +53,11 @@ func TestDesignEvidenceLinksEscapePathsAndRejectUnsafeMetadata(t *testing.T) {
 func TestDesignReceiptCountsOnlySuccessfulChangedSources(t *testing.T) {
 	file := &diff.File{Path: "a.go"}
 	report := &Report{Files: diff.Files{file}, DesignExecution: &DesignExecution{}, Plan: &bundle.Plan{Batches: []bundle.Batch{{DesignTask: "a", Entries: []bundle.Entry{{File: file}, {File: &diff.File{Path: "caller.go"}, SourceOnly: true}}}}}}
-	if text := receipt(report); !strings.Contains(text, "Read 0 of 1 changed file") {
+	if text := receipt(report); !strings.Contains(text, "0 of 1 file reviewed") {
 		t.Fatalf("planned task counted as read: %s", text)
 	}
 	report.AssessedDesignTasks = []string{"a"}
-	if text := receipt(report); !strings.Contains(text, "Read 1 changed file.") {
+	if text := receipt(report); !strings.Contains(text, "1 file passed review.") {
 		t.Fatalf("successful task scope was miscounted: %s", text)
 	}
 }

@@ -139,7 +139,7 @@ func TestFastReviewMakesAFileLimitIncomplete(t *testing.T) {
 	if report.ReusableCoverage() {
 		t.Fatal("a fast review with an omitted changed file claimed reusable coverage")
 	}
-	if provider.published == nil || !strings.Contains(provider.published.Summary, "Read 10 of 11 changed files") || !strings.Contains(provider.published.Summary, "exceeded review.max_files") {
+	if provider.published == nil || !strings.Contains(provider.published.Summary, "Reviewed 10 of 11 files") || !strings.Contains(provider.published.Summary, "exceeded review.max_files") {
 		t.Fatalf("file-limit receipt missing: %+v", provider.published)
 	}
 }
@@ -307,7 +307,7 @@ func TestFastReviewReadsMoreThanTenChangedFiles(t *testing.T) {
 	if report.ReusableCoverage() {
 		t.Fatal("a fast review with an omitted changed file claimed reusable coverage")
 	}
-	if provider.published == nil || !strings.Contains(provider.published.Summary, "Read 11 changed files") {
+	if provider.published == nil || !strings.Contains(provider.published.Summary, "Reviewed 11 files") {
 		t.Fatalf("whole-change receipt missing: %+v", provider.published)
 	}
 }

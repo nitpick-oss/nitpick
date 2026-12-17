@@ -181,9 +181,15 @@ type Comment struct {
 	Mark string
 }
 
-// SummaryFooter ends a review summary. The list of inline findings is added by
-// the provider after the summary is written, and goes above this line.
+// SummaryFooter ends a review summary. When a summary does not place
+// SummaryIndexAnchor, the list of inline findings is added by the provider
+// immediately above this line.
 const SummaryFooter = `<div align="center"><sub>Reviewed by nitpick.</sub></div>`
+
+// SummaryIndexAnchor marks where the forge injects the Findings index table
+// inside a review summary so actionable findings sit directly below the
+// headline verdict and above collapsed technical details.
+const SummaryIndexAnchor = `<!-- open-nitpick:findings-index -->`
 
 // Diff sides for a review comment, matching GitHub's LEFT/right parameter.
 const (

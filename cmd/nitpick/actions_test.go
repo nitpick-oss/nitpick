@@ -41,7 +41,7 @@ func TestActionsOutputsAndSummaryAreWrittenByTheCLI(t *testing.T) {
 
 	summary, _ := os.ReadFile(a.summary)
 	s := string(summary)
-	for _, want := range []string{"## nitpick", "Result: **findings**", "3 file(s) reviewed", "Adds a retry path.",
+	for _, want := range []string{"## nitpick", "Result: **findings**", "3 files reviewed", "Adds a retry path.",
 		"risk-moderate.svg", "**Merge Risk Score:** `27 / 100`", "<summary><strong>Risk Details</strong>",
 		"| Error findings | `+26` |",
 		"| error | [`a.go:4`](https://github.com/o/r/pull/7/files) | Ignored error \\| from Get |", "golangci-lint — ran", "already posted"} {

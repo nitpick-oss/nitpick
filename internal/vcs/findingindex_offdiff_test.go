@@ -76,7 +76,7 @@ func TestTheSummaryListsOffDiffFindingsOnlyWhenTheReviewCarriesThem(t *testing.T
 	if !strings.Contains(with.Body, "Outside the diff (1)") || !strings.Contains(with.Body, "`c.go:7`") {
 		t.Errorf("the off-diff finding is not in the summary:\n%s", with.Body)
 	}
-	if !strings.Contains(with.Body, "| Severity | Finding | Where |") {
+	if !strings.Contains(with.Body, "| Severity | Finding | Location |") {
 		t.Errorf("the inline table was lost:\n%s", with.Body)
 	}
 }

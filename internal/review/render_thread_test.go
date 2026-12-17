@@ -133,7 +133,7 @@ func TestTheReceiptLineIsCenteredAndAnEmptyOneWritesNoWrapper(t *testing.T) {
 	report.Files, report.Counts = files, counts(report.Findings)
 
 	got := Render(report, files, &cfg).Summary
-	if !strings.Contains(got, "<div align=\"center\">\n\nRead ") || !strings.Contains(got, "\n\n</div>") {
+	if !strings.Contains(got, "<div align=\"center\">\n\n**Found 1 issue") || !strings.Contains(got, "\n\n</div>") {
 		t.Errorf("the receipt line is not centered:\n%s", got)
 	}
 

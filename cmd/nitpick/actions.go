@@ -192,7 +192,11 @@ func (a actionsEnv) writeSummary(result actionResult, report *review.Report, ren
 	if report.Plan != nil {
 		files = report.Plan.Files()
 	}
-	fmt.Fprintf(&b, "Result: **%s** — %d file(s) reviewed, %s.\n\n", result, files, countsOr(report.Counts, "no inline review findings"))
+	fileLabel := "files"
+	if files == 1 {
+		fileLabel = "file"
+	}
+	fmt.Fprintf(&b, "Result: **%s** — %d %s reviewed, %s.\n\n", result, files, fileLabel, countsOr(report.Counts, "no inline findings"))
 
 	if result != resultSkipped && (rendered == nil || !strings.Contains(rendered.Summary, "**Merge Risk Score:**")) {
 		risk := review.AssessMergeRisk(report)
@@ -223,7 +227,11 @@ func (a actionsEnv) writeSummary(result actionResult, report *review.Report, ren
 		b.WriteString("\n")
 	}
 	if n := len(report.AlreadyReported); n > 0 {
-		fmt.Fprintf(&b, "%d finding(s) were already posted by an earlier review and were not posted again.\n\n", n)
+		noun := "findings"
+		if n == 1 {
+			noun = "finding"
+		}
+		fmt.Fprintf(&b, "Skipped %d %s already posted in an earlier review.\n\n", n, noun)
 	}
 	if len(report.Incomplete) > 0 {
 		fmt.Fprintf(&b, "**Not reviewed** (a batch failed): %s\n\n", md.Literal(strings.Join(report.Incomplete, ", ")))

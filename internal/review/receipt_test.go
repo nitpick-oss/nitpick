@@ -7,6 +7,7 @@ import (
 	"github.com/nitpick-oss/nitpick/internal/bundle"
 	"github.com/nitpick-oss/nitpick/internal/config"
 	"github.com/nitpick-oss/nitpick/internal/diff"
+	"github.com/nitpick-oss/nitpick/internal/vcs"
 )
 
 func planOfFiles(n int) *bundle.Plan {
@@ -34,12 +35,12 @@ func TestTheReceiptCountsWhatTheRunDid(t *testing.T) {
 	report.Counts = counts(report.Findings)
 
 	got := receipt(report)
-	for _, want := range []string{"Read 2 of 3 changed files", "2 findings", "1 file could not be reviewed"} {
+	for _, want := range []string{"Reviewed 2 of 3 files", "found 2 issues", "1 file could not be reviewed"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("receipt is missing %q:\n%s", want, got)
 		}
 	}
-	if !strings.Contains(got, "Analyzers: golangci-lint, ruff.") {
+	if !strings.Contains(got, "Checked with golangci-lint, ruff.") {
 		t.Errorf("analyzers wrong or unsorted:\n%s", got)
 	}
 	if strings.Contains(got, "semgrep") {
@@ -47,18 +48,137 @@ func TestTheReceiptCountsWhatTheRunDid(t *testing.T) {
 	}
 }
 
-// A clean review says nothing was found in what was read, not that the change
-// is clean. The difference is the whole point of the coverage notices.
-func TestACleanReceiptDoesNotClaimTheChangeIsClean(t *testing.T) {
-	report := &Report{Files: diff.Files{{Path: "a.go"}}, Plan: planOfFiles(1)}
-	got := receipt(report)
-
-	if !strings.Contains(got, "Nothing found in what was read") {
-		t.Errorf("receipt = %q", got)
+// A complete review with zero findings uses clear, natural pass wording, while
+// partial or failed reviews never claim that files passed.
+func TestCleanAndPartialReceiptsDistinguishPassedFromIncomplete(t *testing.T) {
+	one := &Report{Files: diff.Files{{Path: "a.go"}}, Plan: planOfFiles(1)}
+	if got := receipt(one); got != "1 file passed review.\n" {
+		t.Errorf("one-file clean receipt = %q", got)
 	}
-	for _, forbidden := range []string{"clean", "no issues", "looks good"} {
-		if strings.Contains(strings.ToLower(got), forbidden) {
-			t.Errorf("receipt claims more than it knows (%q):\n%s", forbidden, got)
+
+	two := &Report{
+		Files:   diff.Files{{Path: "a.go"}, {Path: "b.go"}},
+		Plan:    planOfFiles(2),
+		Linters: []LinterStatus{{Linter: "golangci-lint", Outcome: LinterRan}},
+	}
+	if got := receipt(two); got != "All 2 files passed review. Checked with golangci-lint.\n" {
+		t.Errorf("two-file clean receipt = %q", got)
+	}
+
+	partial := &Report{
+		Files:      diff.Files{{Path: "a.go"}, {Path: "b.go"}},
+		Plan:       planOfFiles(1),
+		Incomplete: []string{"b.go"},
+	}
+	if got := receipt(partial); strings.Contains(got, "passed review") || !strings.Contains(got, "Reviewed 1 of 2 files") {
+		t.Errorf("partial receipt must not claim pass:\n%s", got)
+	}
+
+	failedStage := &Report{
+		Files:  diff.Files{{Path: "a.go"}, {Path: "b.go"}},
+		Plan:   planOfFiles(2),
+		Stages: []StageStatus{{Stage: "triage", Reason: "rate-limited"}},
+	}
+	if got := receipt(failedStage); strings.Contains(got, "passed review") || !strings.Contains(got, "incomplete") {
+		t.Errorf("failed-stage receipt must not claim pass:\n%s", got)
+	}
+
+	fast := &Report{
+		Files:      diff.Files{{Path: "a.go"}, {Path: "b.go"}},
+		Plan:       planOfFiles(2),
+		FastReview: true,
+	}
+	if got := receipt(fast); strings.Contains(got, "passed review") || !strings.Contains(got, "fast pass") {
+		t.Errorf("fast-review receipt must not claim full pass:\n%s", got)
+	}
+}
+
+func TestVerdictLeadsStaticAnalyzerDetailsInSummary(t *testing.T) {
+	report := &Report{
+		Files:   diff.Files{{Path: "a.go"}, {Path: "b.go"}},
+		Plan:    planOfFiles(2),
+		Linters: []LinterStatus{{Linter: "golangci-lint", Outcome: LinterRan, State: "isolated"}},
+	}
+	summary := Render(report, report.Files, config.Defaults()).Summary
+	verdictIdx := strings.Index(summary, "All 2 files passed review.")
+	linterIdx := strings.Index(summary, "Static analyzers: 1 ran")
+	if verdictIdx < 0 || linterIdx < 0 || verdictIdx > linterIdx {
+		t.Errorf("want verdict (%d) before static analyzer details (%d):\n%s", verdictIdx, linterIdx, summary)
+	}
+	if !strings.Contains(summary, "| Status | Files | Findings | Analyzers |") {
+		t.Errorf("summary lacks at-a-glance scorecard:\n%s", summary)
+	}
+}
+
+func TestSummaryHeroRendersStatusSVGsOnlyWithoutMergeRiskCard(t *testing.T) {
+	clean := &Report{Files: diff.Files{{Path: "a.go"}}, Plan: planOfFiles(1)}
+	cfg := config.Defaults()
+	cfg.Review.Images = true
+	cfg.Review.ImagesURL = "https://example.test/v1"
+
+	got := Render(clean, clean.Files, cfg).Summary
+	if !strings.Contains(got, "https://example.test/v1/clean.svg") {
+		t.Errorf("clean summary with images on lacks clean.svg:\n%s", got)
+	}
+
+	cfg.Review.MergeRisk = true
+	withRisk := Render(clean, clean.Files, cfg).Summary
+	if strings.Contains(withRisk, "clean.svg") {
+		t.Errorf("merge-risk summary must not duplicate clean.svg beside risk card:\n%s", withRisk)
+	}
+	if !strings.Contains(withRisk, "risk-low.svg") {
+		t.Errorf("merge-risk summary lacks risk-low.svg:\n%s", withRisk)
+	}
+
+	cfg.Review.MergeRisk = false
+	incomplete := &Report{Files: diff.Files{{Path: "a.go"}}, Plan: planOfFiles(0), Incomplete: []string{"a.go"}}
+	gotInc := Render(incomplete, incomplete.Files, cfg).Summary
+	if !strings.Contains(gotInc, "https://example.test/v1/incomplete.svg") {
+		t.Errorf("incomplete summary with images on lacks incomplete.svg:\n%s", gotInc)
+	}
+}
+
+func TestSummaryPlacesIndexAnchorAboveDividerAndCollapsedDetails(t *testing.T) {
+	report := &Report{
+		Files:    diff.Files{{Path: "a.go"}, {Path: "b.go"}},
+		Plan:     planOfFiles(2),
+		Findings: []Finding{{Path: "a.go", Line: 4, Severity: "error", Title: "Nil deref"}},
+		Linters:  []LinterStatus{{Linter: "golangci-lint", Outcome: LinterRan, State: "isolated"}},
+		Overruled: []Overruled{{
+			Finding: Finding{Path: "b.go", Line: 2, Title: "Speculative"},
+			Expert:  deepCritiqueExpert,
+			Reason:  "unsupported",
+		}},
+	}
+	report.Counts = counts(report.Findings)
+
+	cfg := config.Defaults()
+	cfg.Review.MergeRisk = true
+	summary := Render(report, report.Files, cfg).Summary
+
+	heroIdx := strings.Index(summary, "Found 1 issue across 2 files.")
+	riskHeroIdx := strings.Index(summary, "**Merge Risk Score:**")
+	anchorIdx := strings.Index(summary, vcs.SummaryIndexAnchor)
+	dividerIdx := strings.Index(summary, "\n---\n")
+	riskDetailsIdx := strings.Index(summary, "<strong>Risk Details</strong>")
+	linterIdx := strings.Index(summary, "Static analyzers: 1 ran")
+	withheldIdx := strings.Index(summary, "Findings withheld")
+
+	order := []struct {
+		name string
+		pos  int
+	}{
+		{"hero", heroIdx},
+		{"risk hero", riskHeroIdx},
+		{"findings anchor", anchorIdx},
+		{"divider", dividerIdx},
+		{"risk details", riskDetailsIdx},
+		{"static analyzers", linterIdx},
+		{"withheld findings", withheldIdx},
+	}
+	for i := 1; i < len(order); i++ {
+		if order[i-1].pos < 0 || order[i].pos < 0 || order[i-1].pos >= order[i].pos {
+			t.Fatalf("unexpected section order %+v in:\n%s", order, summary)
 		}
 	}
 }
@@ -88,7 +208,7 @@ func TestTheStyleSwitchChoosesTheWalkthrough(t *testing.T) {
 	}
 
 	cfg := config.Defaults()
-	if got := walkthrough(report, cfg); !strings.Contains(got, "Read 1 changed file") {
+	if got := walkthrough(report, cfg); !strings.Contains(got, "1 file passed review.") {
 		t.Errorf("the default is not the receipt:\n%s", got)
 	}
 	if got := walkthrough(report, cfg); strings.Contains(got, "refactors the retry helper") {

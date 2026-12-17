@@ -142,7 +142,7 @@ func TestEveryNoticeGrowingBesideAPracticesReportAtItsBoundKeepsEachHeadline(t *
 		t.Errorf("the summary is %d bytes, over the %d the forge keeps", len(body), vcs.SummaryBudget)
 	}
 	for _, want := range []string{"Engineering practices", "more line(s) of this report are not shown",
-		"Deterministic analyzers: 3000 did not run", "Analyzer findings not published: 3000", "Analyzed less than it ran over: 1 file(s)",
+		"Static analyzers: 3000 did not run", "Analyzer findings not published: 3000", "Partial analyzer coverage: 1 file not fully covered",
 		"This review did not complete", "did not complete", "This nitpick does not have", "The configuration in this change was not applied",
 		"reviewed by a fallback model", "Flow around", "could not be reviewed"} {
 		if !strings.Contains(body, want) {
@@ -155,7 +155,7 @@ func TestEveryNoticeGrowingBesideAPracticesReportAtItsBoundKeepsEachHeadline(t *
 // them, so a short list is never read as a complete one.
 func TestABoundedNoticeNamesFewEntriesAndCountsTheRest(t *testing.T) {
 	cases := map[string]struct{ want []string }{
-		"analyzer roster":             {want: []string{"and 2980 more analyzer(s) not listed", "Deterministic analyzers: 3000 did not run"}},
+		"analyzer roster":             {want: []string{"and 2980 more analyzer(s) not listed", "Static analyzers: 3000 did not run"}},
 		"discarded analyzer findings": {want: []string{"and 2990 more not listed", "Analyzer findings not published: 3000"}},
 		"stages":                      {want: []string{"and 2990 more stage(s) that did not complete"}},
 		"unknown config keys":         {want: []string{"and 2990 more key(s)"}},

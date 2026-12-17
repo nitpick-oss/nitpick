@@ -369,23 +369,30 @@ func RenderRiskBar(score int) string {
 	return strings.Repeat("█", filled) + strings.Repeat("░", 10-filled)
 }
 
-// RenderMergeRiskMarkdown renders the visual Merge Risk card, numeric score,
-// and Risk Details breakdown in GitHub-Flavored Markdown. When imagesBase is
-// non-empty, it embeds the published SVG card for risk.Level; when expanded is
-// true, the Risk Details disclosure opens by default (used in Actions summaries).
-func RenderMergeRiskMarkdown(risk MergeRisk, imagesBase string, ref vcs.Ref, expanded bool) string {
+// RenderMergeRiskHero renders the centered visual Merge Risk SVG gauge,
+// numeric score, progress bar, and one-line summary for the top of a review.
+func RenderMergeRiskHero(risk MergeRisk, imagesBase string) string {
 	var b strings.Builder
 
 	if base := strings.TrimRight(strings.TrimSpace(imagesBase), "/"); base != "" {
 		name := RiskGraphicName(risk.Level)
 		alt := fmt.Sprintf("Nitpick Merge Risk: %s (%d/100)", risk.Level.Label(), risk.Score)
-		fmt.Fprintf(&b, "<p><img src=\"%s/%s.svg\" alt=\"%s\" width=\"520\"></p>\n\n",
+		fmt.Fprintf(&b, "<div align=\"center\">\n<img src=\"%s/%s.svg\" alt=\"%s\" width=\"520\">\n\n",
 			html.EscapeString(base), name, html.EscapeString(alt))
+	} else {
+		b.WriteString("<div align=\"center\">\n\n")
 	}
 
 	fmt.Fprintf(&b, "**Merge Risk Score:** `%d / 100` (`%s`) · **%s**\n\n",
 		risk.Score, RenderRiskBar(risk.Score), risk.Level.Label())
-	fmt.Fprintf(&b, "%s\n\n", md.Text(risk.Summary))
+	fmt.Fprintf(&b, "%s\n\n</div>\n", md.Text(risk.Summary))
+	return b.String()
+}
+
+// RenderMergeRiskDetails renders the collapsible Risk Details signal table and
+// top risk drivers. When expanded is true, the disclosure opens by default.
+func RenderMergeRiskDetails(risk MergeRisk, ref vcs.Ref, expanded bool) string {
+	var b strings.Builder
 
 	openAttr := ""
 	if expanded {
@@ -423,4 +430,12 @@ func RenderMergeRiskMarkdown(risk MergeRisk, imagesBase string, ref vcs.Ref, exp
 
 	b.WriteString("</details>\n")
 	return b.String()
+}
+
+// RenderMergeRiskMarkdown renders the visual Merge Risk card, numeric score,
+// and Risk Details breakdown in GitHub-Flavored Markdown. When imagesBase is
+// non-empty, it embeds the published SVG card for risk.Level; when expanded is
+// true, the Risk Details disclosure opens by default (used in Actions summaries).
+func RenderMergeRiskMarkdown(risk MergeRisk, imagesBase string, ref vcs.Ref, expanded bool) string {
+	return RenderMergeRiskHero(risk, imagesBase) + "\n" + RenderMergeRiskDetails(risk, ref, expanded)
 }

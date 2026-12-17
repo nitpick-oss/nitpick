@@ -331,3 +331,24 @@ func TestAFindingTitleIsEscapedOnceInTheIndex(t *testing.T) {
 		t.Errorf("the title was escaped twice:\n%s", got.Body)
 	}
 }
+
+func TestTheIndexReplacesSummaryIndexAnchorAboveCollapsedDetailsAndStripsWhenEmpty(t *testing.T) {
+	summary := "**Found 1 issue.**\n\n" + SummaryIndexAnchor + "\n\n---\n\n<details><summary>Static analyzers: 1 ran</summary></details>\n\n" + SummaryFooter
+	got, _ := publishCapturing(t, Review{
+		Summary:  summary,
+		Comments: []Comment{{Path: "a.go", Line: 1, Body: "b", Title: "Nil write", Severity: "error"}},
+	})
+	findingsIdx := strings.Index(got.Body, "**Findings (1)**")
+	detailsIdx := strings.Index(got.Body, "Static analyzers: 1 ran")
+	if findingsIdx < 0 || detailsIdx < 0 || findingsIdx > detailsIdx {
+		t.Fatalf("want Findings table (%d) before Static analyzers (%d):\n%s", findingsIdx, detailsIdx, got.Body)
+	}
+	if strings.Contains(got.Body, SummaryIndexAnchor) {
+		t.Errorf("SummaryIndexAnchor was left behind:\n%s", got.Body)
+	}
+
+	empty, _ := publishCapturing(t, Review{Summary: summary})
+	if strings.Contains(empty.Body, SummaryIndexAnchor) {
+		t.Errorf("empty review left SummaryIndexAnchor behind:\n%s", empty.Body)
+	}
+}
