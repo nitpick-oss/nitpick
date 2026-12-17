@@ -16,6 +16,7 @@ import (
 
 	"github.com/nitpick-oss/nitpick/internal/bundle"
 	"github.com/nitpick-oss/nitpick/internal/config"
+	"github.com/nitpick-oss/nitpick/internal/diff"
 	"github.com/nitpick-oss/nitpick/internal/llm"
 	"github.com/nitpick-oss/nitpick/internal/prompt"
 	"github.com/nitpick-oss/nitpick/internal/vcs"
@@ -32,7 +33,22 @@ import (
 const (
 	// deepToolBytes bounds what the lookups of one agent may return in total,
 	// so an agent that reads freely cannot fill its own context.
-	deepToolBytes = 80_000
+	deepToolBytes = 180_000
+
+	// deepSweepShardFiles and deepSweepSoloLines size the parallel per-file
+	// microscope shards: each changed file gets its own solo shard up to
+	// deepSweepMaxShards, falling back to balanced shards for larger batches.
+	deepSweepShardFiles = 1
+	deepSweepSoloLines  = 60
+	deepSweepMaxShards  = 16
+
+	// deepSweepMaxTurns caps each per-file microscope shard so it can inspect
+	// callees and every hunk without triggering multi-minute reasoning spirals.
+	deepSweepMaxTurns = 8
+
+	// deepMaxConcurrency bounds simultaneous agent LLM calls per batch across
+	// whole-PR telescope and per-file microscope agents.
+	deepMaxConcurrency = 8
 
 	// deepCallTimeout bounds one agent turn. A turn that submits findings
 	// writes them all out, after a reasoning model has thought.
@@ -59,7 +75,7 @@ type deepAgent struct {
 // and the one instruction about using them, and leaves what counts as a finding
 // to the prompt it extends.
 func deepToolNote(maxTurns int, canSearch bool) string {
-	tools, pronoun := "read_file(path, start_line, end_line) and grep_repo(pattern, path_glob)", "them"
+	tools, pronoun := "read_file(path, start_line, end_line), grep_repo(pattern, path_glob), and list_files(path)", "them"
 	if !canSearch {
 		tools, pronoun = "read_file(path, start_line, end_line)", "it"
 	}
@@ -71,12 +87,13 @@ You can inspect the repository before you file anything:
 %s. Use %s
 to check a claim that depends on code outside the diff before you file it: whether
 the function it calls behaves that way, whether every caller and implementer
-followed the change, whether the code that receives a new value handles it. Fetch
-what you need rather than browsing, and skip %s when the diff settles the
-question. You have at most %d turns; when they run out you will be asked to file
-what you have. Finish by calling submit_findings once with every finding you can
-defend, or with an empty list when there is none. A finding written in prose is
-lost.`, tools, pronoun, pronoun, maxTurns)
+followed the change, whether the code that receives a new value handles it.
+Batch multiple independent lookups in the same turn instead of issuing one call
+per turn so you inspect every changed file without running out of turns, and skip
+%s when the diff settles the question. You have at most %d turns; when they run
+out you will be asked to file what you have. Finish by calling submit_findings
+once with every finding you can defend, or with an empty list when there is none.
+A finding written in prose is lost.`, tools, pronoun, pronoun, maxTurns)
 }
 
 // deepAgents builds the configured agents over the review's system prompt.
@@ -284,11 +301,21 @@ func (n *deepNotes) stages() []StageStatus {
 	return out
 }
 
-// deepReviewBatch reviews one batch with every configured agent in parallel.
-// One agent failing does not cost the batch the others' findings. A batch no
-// agent could review, for want of a checkout to search or because every agent
-// failed, is left to the ordinary single call. Either way the report says so.
-func (e *Engine) deepReviewBatch(ctx context.Context, client *llm.Client, msgs []llms.Message, secBody string, hasSec bool, classes []string) (Result, deepOutcome) {
+// deepJob is one agent invocation scheduled in deepReviewBatch's parallel wave.
+type deepJob struct {
+	name     string
+	system   string
+	userBody string
+	maxTurns int
+}
+
+// deepReviewBatch reviews one batch with every configured whole-PR agent and,
+// when CoverageSweep is enabled, parallel per-file microscope shards in one
+// concurrent wave bounded by deepMaxConcurrency. One agent failing does not
+// cost the batch the others' findings. A batch no agent could review, for want
+// of a checkout to search or because every agent failed, is left to the
+// ordinary single call. Either way the report says so.
+func (e *Engine) deepReviewBatch(ctx context.Context, client *llm.Client, msgs []llms.Message, prContext string, b bundle.Batch, trailing, secBody string, hasSec bool, classes []string) (Result, deepOutcome) {
 	tools := e.repositoryTools(vcs.Ref{})
 	if !tools.canRead() {
 		e.log().Warn("deep-review needs a git checkout to search; reviewing from the diff alone")
@@ -310,53 +337,241 @@ func (e *Engine) deepReviewBatch(ctx context.Context, client *llm.Client, msgs [
 		e.deepNotes.ranWithoutTools("agents could not be built")
 		return Result{}, deepOutcome{degraded: true}
 	}
-	active := make([]deepAgent, 0, len(agents))
+	jobs := make([]deepJob, 0, len(agents)+deepSweepMaxShards)
 	for _, agent := range agents {
 		if agent.name == config.DeepAgentSecurity && !hasSec {
 			e.log().Info("skipping deep-review security agent for batch with no security-relevant files")
 			continue
 		}
-		active = append(active, agent)
+		body := ""
+		if agent.name == config.DeepAgentSecurity && secBody != "" {
+			body = secBody
+		}
+		jobs = append(jobs, deepJob{
+			name:     agent.name,
+			system:   agent.system,
+			userBody: body,
+			maxTurns: e.Config.Review.Deep.MaxTurns,
+		})
 	}
-	if len(active) == 0 {
+	if len(jobs) == 0 {
 		return Result{}, deepOutcome{reviewed: true}
 	}
 	userAt := slices.IndexFunc(msgs, func(m llms.Message) bool { return m.Role == llms.RoleUser })
 
-	results := make([]Result, len(active))
-	errs := make([]error, len(active))
+	degraded := false
+	if e.Config.Review.Deep.CoverageSweep && len(b.Entries) > 0 {
+		sweepJobs, err := e.deepMicroscopeJobs(client, prContext, b, trailing, tools.canSearch())
+		if err != nil {
+			e.log().Warn("deep-review microscope prompt unavailable; running whole-PR agents only", "error", err)
+			e.deepNotes.agentFailed("sweep", err)
+			degraded = true
+		} else {
+			jobs = append(jobs, sweepJobs...)
+		}
+	}
+
+	results := make([]Result, len(jobs))
+	errs := make([]error, len(jobs))
+	sem := make(chan struct{}, deepMaxConcurrency)
 	var wg sync.WaitGroup
-	for i, agent := range active {
+	for i, job := range jobs {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			convo := slices.Clone(msgs)
-			convo[at].Content = agent.system
-			if agent.name == config.DeepAgentSecurity && userAt >= 0 && secBody != "" {
-				convo[userAt].Content = secBody
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				errs[i] = ctx.Err()
+				return
 			}
-			results[i], errs[i] = e.runDeepAgent(ctx, client, agent.name, convo, classes, tools)
+			convo := slices.Clone(msgs)
+			convo[at].Content = job.system
+			if userAt >= 0 && job.userBody != "" {
+				convo[userAt].Content = job.userBody
+			}
+			results[i], errs[i] = e.runDeepAgent(ctx, client, job.name, convo, classes, tools, job.maxTurns)
 		}()
 	}
 	wg.Wait()
 
 	var merged Result
 	finished := 0
-	for i, agent := range active {
+	for i, job := range jobs {
 		if errs[i] != nil {
-			e.log().Warn("a deep-review agent failed; keeping the other agents' findings", "agent", agent.name, "error", errs[i])
-			e.deepNotes.agentFailed(agent.name, errs[i])
+			e.log().Warn("a deep-review agent failed; keeping the other agents' findings", "agent", job.name, "error", errs[i])
+			e.deepNotes.agentFailed(job.name, errs[i])
+			degraded = true
 			continue
 		}
 		finished++
 		merged.Findings = append(merged.Findings, results[i].Findings...)
 	}
 	if finished == 0 {
-		e.log().Warn("every deep-review agent failed; reviewing the batch from the diff alone", "agents", len(active))
+		e.log().Warn("every deep-review agent failed; reviewing the batch from the diff alone", "agents", len(jobs))
 		e.deepNotes.ranWithoutTools("every agent failed")
 		return Result{}, deepOutcome{degraded: true}
 	}
-	return merged, deepOutcome{reviewed: true, degraded: finished < len(active)}
+	return merged, deepOutcome{reviewed: true, degraded: degraded}
+}
+
+// entryChangedLines counts added and removed lines in e's diff hunks.
+func entryChangedLines(e bundle.Entry) int {
+	if e.File == nil {
+		return 0
+	}
+	n := 0
+	for _, h := range e.File.Hunks {
+		for _, l := range h.Lines {
+			if l.Kind == diff.LineAdded || l.Kind == diff.LineRemoved {
+				n++
+			}
+		}
+	}
+	return n
+}
+
+// shardForMicroscope splits b into small focused shards for per-file audits:
+// large files (>= soloLines changed lines) get solo shards, smaller files pair
+// up to maxFiles per shard, and very large batches fall back to balanced
+// shardBatch so total shards never exceed maxShards.
+func shardForMicroscope(b bundle.Batch, maxFiles, soloLines, maxShards int) []bundle.Batch {
+	n := len(b.Entries)
+	if n == 0 {
+		return nil
+	}
+	if maxFiles <= 0 {
+		maxFiles = 1
+	}
+	var out []bundle.Batch
+	var cur []bundle.Entry
+	flush := func() {
+		if len(cur) == 0 {
+			return
+		}
+		sub := b
+		sub.Entries = cur
+		out = append(out, sub)
+		cur = nil
+	}
+	for _, entry := range b.Entries {
+		if soloLines > 0 && entryChangedLines(entry) >= soloLines {
+			flush()
+			sub := b
+			sub.Entries = []bundle.Entry{entry}
+			out = append(out, sub)
+			continue
+		}
+		cur = append(cur, entry)
+		if len(cur) >= maxFiles {
+			flush()
+		}
+	}
+	flush()
+	if maxShards > 0 && len(out) > maxShards {
+		per := (n + maxShards - 1) / maxShards
+		return shardBatch(b, per)
+	}
+	return out
+}
+
+// shardBatch splits b into balanced shards of at most maxFiles entries so a
+// large pull request does not suffer lost-in-the-middle attention dilution.
+func shardBatch(b bundle.Batch, maxFiles int) []bundle.Batch {
+	n := len(b.Entries)
+	if maxFiles <= 0 || n <= maxFiles {
+		return []bundle.Batch{b}
+	}
+	shardsCount := (n + maxFiles - 1) / maxFiles
+	out := make([]bundle.Batch, 0, shardsCount)
+	start := 0
+	for i := range shardsCount {
+		rem := n - start
+		groups := shardsCount - i
+		size := (rem + groups - 1) / groups
+		sub := b
+		sub.Entries = b.Entries[start : start+size]
+		out = append(out, sub)
+		start += size
+	}
+	return out
+}
+
+// deepMicroscopeJobs constructs parallel per-file audit jobs for b.
+func (e *Engine) deepMicroscopeJobs(
+	client *llm.Client,
+	prContext string,
+	b bundle.Batch,
+	trailing string,
+	canSearch bool,
+) ([]deepJob, error) {
+	base, err := prompt.DeepSweep()
+	if err != nil {
+		return nil, err
+	}
+	sweepPrompt, err := e.reviewPromptWith(client, base, prompt.Persona(e.Config.Persona))
+	if err != nil {
+		return nil, err
+	}
+	sweepTurns := min(e.Config.Review.Deep.MaxTurns, deepSweepMaxTurns)
+	sweepSystem := sweepPrompt + deepToolNote(sweepTurns, canSearch)
+	shards := shardForMicroscope(b, deepSweepShardFiles, deepSweepSoloLines, deepSweepMaxShards)
+	allPaths := b.Paths()
+
+	jobs := make([]deepJob, 0, len(shards))
+	for i, shard := range shards {
+		name := "sweep"
+		if len(shards) > 1 {
+			name = fmt.Sprintf("sweep-%d", i+1)
+		}
+		jobs = append(jobs, deepJob{
+			name:     name,
+			system:   sweepSystem,
+			userBody: e.deepSweepUserBody(prContext, shard, allPaths, trailing),
+			maxTurns: sweepTurns,
+		})
+	}
+	return jobs, nil
+}
+
+// deepSweepUserBody builds the user message for one per-file microscope shard,
+// listing sibling changed files in the PR for cross-file lookup context and
+// rendering only the shard's assigned diff(s).
+func (e *Engine) deepSweepUserBody(prContext string, shard bundle.Batch, allPaths []string, trailing string) string {
+	shardPaths := shard.Paths()
+	inShard := make(map[string]bool, len(shardPaths))
+	for _, p := range shardPaths {
+		inShard[p] = true
+	}
+
+	var body strings.Builder
+	if prContext != "" {
+		body.WriteString(prContext)
+		body.WriteString("\n")
+	}
+	if len(allPaths) > len(shardPaths) {
+		fmt.Fprintf(&body, "This pull request touches %d files total. Your focused audit covers %d of them:\n", len(allPaths), len(shardPaths))
+		for _, p := range shardPaths {
+			fmt.Fprintf(&body, "- %s\n", defang(clip(oneLine(p), 300)))
+		}
+		body.WriteString("\nOther changed files in this pull request (use read_file/grep_repo if your assigned file interacts with them):\n")
+		for _, p := range allPaths {
+			if !inShard[p] {
+				fmt.Fprintf(&body, "- %s\n", defang(clip(oneLine(p), 300)))
+			}
+		}
+		body.WriteString("\n")
+	}
+	body.WriteString("Perform a thorough line-by-line audit of every changed hunk in the following file(s).\n\n")
+	rendered := bundle.RenderBatch(shard)
+	if e.Config.Review.FenceDiff {
+		body.WriteString(fencedDiff(rendered))
+	} else {
+		body.WriteString(rendered)
+	}
+	body.WriteString(trailing)
+	return body.String()
 }
 
 // agentRun is what one agent's loop reports beside its findings.
@@ -374,18 +589,46 @@ func (r *agentRun) add(u llms.Usage) {
 	r.usage.ReasoningTokens += u.ReasoningTokens
 }
 
+// publishableClasses narrows classes to those the configured nitpick level and
+// slop switch will publish, so deep-review agents cannot file a proven
+// defect under an unpublishable class (such as style at normal level) that
+// FilterWith would silently discard after critique.
+func publishableClasses(classes []string, level config.NitpickLevel, slop bool) []string {
+	out := make([]string, 0, len(classes))
+	for _, c := range classes {
+		cls := config.Class(c)
+		if cls == config.ClassSlop {
+			if slop {
+				out = append(out, c)
+			}
+			continue
+		}
+		if level.Publishes(cls) {
+			out = append(out, c)
+		}
+	}
+	if len(out) == 0 {
+		return classes
+	}
+	return out
+}
+
 // runDeepAgent runs one agent's tool loop over a batch.
 //
 // An agent that stops calling tools, runs out of turns, or whose later turn
 // fails is asked to submit over the transcript it has, because what it read is
 // in that transcript. Only a first turn that fails outright fails the agent.
-func (e *Engine) runDeepAgent(ctx context.Context, client *llm.Client, name string, msgs []llms.Message, classes []string, tools *repoTools) (Result, error) {
+func (e *Engine) runDeepAgent(ctx context.Context, client *llm.Client, name string, msgs []llms.Message, classes []string, tools *repoTools, maxTurns int) (Result, error) {
 	ctx = llm.WithCallRole(ctx, "deep_agent")
-	schema, err := findingsSchema(classes)
+	allowed := publishableClasses(classes, e.Config.Persona.Nitpick, e.Config.Review.Slop)
+	schema, err := findingsSchemaFor(allowed, e.Config.Review.MinSeverity)
 	if err != nil {
 		return Result{}, err
 	}
 	deep := e.Config.Review.Deep
+	if maxTurns <= 0 {
+		maxTurns = deep.MaxTurns
+	}
 	temperature := deep.Temperature
 	offered := llms.WithTools(deepTools(tools.canSearch(), schema))
 	opts := client.CallOptionsWith(&temperature, deep.Reasoning)
@@ -421,7 +664,7 @@ func (e *Engine) runDeepAgent(ctx context.Context, client *llm.Client, name stri
 		return r, nil
 	}
 	started := time.Now()
-	for run.turns < deep.MaxTurns {
+	for run.turns < maxTurns {
 		if run.turns > 0 && deep.Timeout > 0 && time.Since(started) >= deep.Timeout {
 			e.log().Warn("a deep-review agent used its time budget; asking it to submit what it has",
 				"agent", name, "budget", deep.Timeout, "turns", run.turns)
@@ -482,12 +725,20 @@ func (e *Engine) runDeepAgent(ctx context.Context, client *llm.Client, name stri
 			// What the model is shown is what counts against the budget.
 			shown := bound(result)
 			run.bytes += len(shown)
+			if i == len(resp.ToolCalls)-1 {
+				switch {
+				case maxTurns >= 4 && run.turns == maxTurns-2:
+					shown += "\n[Note: 2 turns remain before submission. Finish any remaining lookups and prepare to call " + submitFindings + ".]"
+				case maxTurns >= 3 && run.turns == maxTurns-1:
+					shown += "\n[Note: 1 turn remains. Finish scanning every remaining changed hunk and call " + submitFindings + " on your next turn with every concrete defect you found.]"
+				}
+			}
 			msgs = append(msgs, llms.Message{Role: llms.RoleTool, ToolCallID: call.ID, Content: shown})
 		}
 	}
 
 	run.forced = true
-	r, err := e.forceSubmission(ctx, client, msgs, ladder, run.turns >= deep.MaxTurns, &run)
+	r, err := e.forceSubmission(ctx, client, msgs, ladder, run.turns >= maxTurns, &run)
 	if err != nil {
 		return Result{}, err
 	}

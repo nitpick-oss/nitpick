@@ -40,6 +40,7 @@ type reviewFlags struct {
 	dryRun              bool
 	skipDraft           bool
 	allowDegradedTriage bool
+	mergeRisk           bool
 	verbose             bool
 	logFormat           string
 	format              string
@@ -86,6 +87,9 @@ func applyReviewScope(cfg *config.Config) {
 	}
 	if !cfg.HasExplicit("review.deep.max_turns") && cfg.Review.Deep.MaxTurns == builtin.MaxTurns {
 		cfg.Review.Deep.MaxTurns = defaultReviewMaxTurns
+	}
+	if !cfg.HasExplicit("review.deep.coverage_sweep") && cfg.Review.Deep.CoverageSweep == builtin.CoverageSweep {
+		cfg.Review.Deep.CoverageSweep = false
 	}
 	// Honor an explicit review.critique: false from operators who disabled
 	// critique before review switched to the multi-turn engine, unless they
@@ -198,6 +202,7 @@ func reviewWithScope(ctx context.Context, name string, args []string, scope func
 	fs.BoolVar(&f.dryRun, "dry-run", false, "print the review instead of publishing it")
 	fs.BoolVar(&f.skipDraft, "skip-draft", false, "do nothing when the pull request is a draft")
 	fs.BoolVar(&f.allowDegradedTriage, "allow-degraded-triage", false, "publish and gate on the findings when only triage or the critique failed, reporting result=degraded instead of exiting 2")
+	fs.BoolVar(&f.mergeRisk, "merge-risk", false, "include merge risk score, visual graphic, and Risk Details section in the review summary")
 	fs.BoolVar(&f.noLinters, "no-linters", false, "skip linters even when configured")
 	fs.BoolVar(&f.full, "full", false, "review the whole change even if an earlier run reviewed part of it (no incremental narrowing)")
 	fs.BoolVar(&f.verbose, "v", false, "verbose logging")
@@ -309,6 +314,9 @@ func reviewWithScope(ctx context.Context, name string, args []string, scope func
 	if scope != nil {
 		scope(cfg)
 	}
+	if f.mergeRisk {
+		cfg.Review.MergeRisk = true
+	}
 	if name == "improve" {
 		cfg.Persona.Nitpick = config.NitpickLevel(level)
 		cfg.Review.Slop = slop
@@ -383,6 +391,20 @@ func reviewWithScope(ctx context.Context, name string, args []string, scope func
 	}
 	if configure != nil {
 		configure(engine)
+	}
+	if f.mergeRisk {
+		prev := engine.OnPolicy
+		engine.OnPolicy = func(e *review.Engine, policy *config.Config) error {
+			if prev != nil {
+				if err := prev(e, policy); err != nil {
+					return err
+				}
+			}
+			if policy != nil && !policy.HasExplicit("review.merge_risk") {
+				policy.Review.MergeRisk = true
+			}
+			return nil
+		}
 	}
 
 	startedAt := time.Now()

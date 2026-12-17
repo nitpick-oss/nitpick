@@ -21,12 +21,13 @@ const (
 // severityEnum is the closed set a model may return.
 var severityEnum = []string{"nit", "info", "warning", "error", "critical"}
 
-// findingProperties describes one finding. classes is the closed set the
-// model may label a finding with: every class the configuration knows,
-// less slop when the slop switch is off, so a model is never offered a
-// class the operator did not ask for and FilterWith's relabelling of an
-// unasked slop finding is a defence, not the ordinary path.
-func findingProperties(classes []string) map[string]any {
+// findingProperties describes one finding. classes and severities are closed
+// sets so a model is never offered a class or severity below the operator's
+// publication floor that would later be silently discarded.
+func findingProperties(classes, severities []string) map[string]any {
+	if len(severities) == 0 {
+		severities = severityEnum
+	}
 	return map[string]any{
 		"path": map[string]any{
 			"type":        "string",
@@ -38,7 +39,7 @@ func findingProperties(classes []string) map[string]any {
 		},
 		"severity": map[string]any{
 			"type":        "string",
-			"enum":        severityEnum,
+			"enum":        severities,
 			"description": "How serious the defect is.",
 		},
 		"category": map[string]any{
@@ -79,11 +80,36 @@ func findingProperties(classes []string) map[string]any {
 	}
 }
 
+// severitiesAtLeast returns every schema severity at or above minSev,
+// preserving the full enum when minSev is unset or unknown.
+func severitiesAtLeast(minSev config.Severity) []string {
+	if minSev == "" || minSev == config.SeverityNone {
+		return severityEnum
+	}
+	out := make([]string, 0, len(severityEnum))
+	for _, s := range severityEnum {
+		if config.Severity(s).AtLeast(minSev) {
+			out = append(out, s)
+		}
+	}
+	if len(out) == 0 {
+		return severityEnum
+	}
+	return out
+}
+
 // findingsSchema is the response schema for a review pass.
 //
 // Note what is absent from `required`: suggestion. That omission is the whole
 // point of hand-authoring this.
 func findingsSchema(classes []string) (json.RawMessage, error) {
+	return findingsSchemaFor(classes, "")
+}
+
+// findingsSchemaFor builds the findings schema restricted to severities at or
+// above minSev so the model cannot file a proven defect at a severity that
+// FilterWith would later drop silently.
+func findingsSchemaFor(classes []string, minSev config.Severity) (json.RawMessage, error) {
 	schema := map[string]any{
 		"type": "object",
 		"properties": map[string]any{
@@ -92,7 +118,7 @@ func findingsSchema(classes []string) (json.RawMessage, error) {
 				"description": "Defects found. An empty array is a valid and common answer.",
 				"items": map[string]any{
 					"type":                 "object",
-					"properties":           findingProperties(classes),
+					"properties":           findingProperties(classes, severitiesAtLeast(minSev)),
 					"required":             []string{"path", "line", "severity", "category", "class", "title", "rationale", "confidence"},
 					"additionalProperties": false,
 				},

@@ -128,8 +128,8 @@ func TestTheCritiqueKeepRule(t *testing.T) {
 		keep               bool
 	}{
 		{"proven", "info", 0.70, true},
-		{"plausible", "warning", 0.75, true},
-		{"plausible", "warning", 0.74, false},
+		{"plausible", "warning", 0.60, true},
+		{"plausible", "warning", 0.59, false},
 		{"plausible", "info", 0.95, false},
 		{"plausible", "critical", 0.80, true},
 		{"unsupported", "critical", 1.0, false},
@@ -248,9 +248,12 @@ func TestTheDeepDuplicateRule(t *testing.T) {
 		a, b Finding
 		dup  bool
 	}{
-		{"same line and class, unrelated titles",
+		{"same line and class, overlapping titles",
 			at("b.tsx", 553, "correctness", "Async forEach leaves calendar deletion unawaited", "x"),
-			at("b.tsx", 553, "correctness", "requestReschedule returns before calendar events are deleted", "y"), true},
+			at("b.tsx", 553, "correctness", "requestReschedule returns before calendar deletion finishes", "y"), true},
+		{"same line and class, genuinely distinct bugs",
+			at("cache.go", 31, "security", "Cache key collides when UIDs contain underscore delimiter", "delimiter ambiguity lets forged UIDs collide"),
+			at("cache.go", 31, "security", "Cache key omits identity type for anonymous subjects", "anonymous subjects collide with render service"), false},
 		{"same line, two classes, unrelated titles",
 			at("a.go", 9, "resource", "File handle leaks on the error path", "x"),
 			at("a.go", 9, "security", "Path joins untrusted input", "y"), false},
@@ -283,7 +286,7 @@ func TestTheDeepDuplicateRule(t *testing.T) {
 // other is listed as repeating it.
 func TestTheDeepFilterKeepsTheHigherRankedOfTwoDuplicates(t *testing.T) {
 	lower := finding("Async forEach leaves calendar deletion unawaited", "warning", 0.95)
-	higher := finding("requestReschedule returns before calendar events are deleted", "error", 0.80)
+	higher := finding("requestReschedule returns before calendar deletion finishes", "error", 0.80)
 	kept, withheld := deepFilter([]Finding{lower, higher}, 0.7, 5)
 	if got := keptTitles(kept); len(got) != 1 || got[0] != higher.Title {
 		t.Errorf("kept = %v, want only the error", got)
@@ -294,7 +297,7 @@ func TestTheDeepFilterKeepsTheHigherRankedOfTwoDuplicates(t *testing.T) {
 
 	// At one severity, the more confident of the two is the one posted.
 	doubtful := finding("Async forEach leaves calendar deletion unawaited", "warning", 0.75)
-	sure := finding("requestReschedule returns before calendar events are deleted", "warning", 0.95)
+	sure := finding("requestReschedule returns before calendar deletion finishes", "warning", 0.95)
 	kept, _ = deepFilter([]Finding{doubtful, sure}, 0.7, 5)
 	if got := keptTitles(kept); len(got) != 1 || got[0] != sure.Title {
 		t.Errorf("kept = %v, want the more confident warning", got)
@@ -503,5 +506,125 @@ func TestCritiqueRequestIncludesBoundedSurroundingSourceInsideTheFence(t *testin
 	}
 	if n := strings.Count(out, untrustedClaimFence); n != 2 {
 		t.Fatalf("source fence escaped: %d markers:\n%s", n, out)
+	}
+}
+
+func TestDeepDuplicateDoesNotCollapseDistinctBugsSharingOnlyStopwords(t *testing.T) {
+	a := Finding{
+		Path: "a.go", Line: 20, EndLine: 30, Class: "correctness",
+		Title: "The cache is not cleared when the key is missing",
+	}
+	b := Finding{
+		Path: "a.go", Line: 24, EndLine: 26, Class: "resource",
+		Title: "The loop is not stopped when the file is resized",
+	}
+	if deepDuplicate(a, b) {
+		t.Errorf("distinct overlapping bugs sharing only stopwords were collapsed as duplicates")
+	}
+}
+
+func TestDeepCritiqueUsesRepositoryLookupsToVerifyCrossFileClaims(t *testing.T) {
+	root := gitRepo(t, map[string]string{
+		"app.go":    "package app\nfunc main() { helper(-1) }\n",
+		"helper.go": "package app\nfunc helper(n int) int { return 10 / (n + 1) }\n",
+	})
+	fs := []Finding{finding("helper divides by zero on sentinel -1", "error", 0.7)}
+	lookupCall := llms.Response{ToolCalls: []llms.ToolCall{{
+		ID: "r1", Type: llms.ToolTypeFunction,
+		Function: &llms.FunctionCall{Name: "read_file", Arguments: `{"path":"helper.go","start_line":1,"end_line":10}`},
+	}}}
+	reviewer := &deepLLM{
+		critiqueReplies: []llms.Response{lookupCall, *gradeAll(t, "proven")},
+	}
+	e, _ := deepEngine(t, reviewer, root)
+	kept, withheld, failed := e.deepCritique(context.Background(), fs, nil)
+	if failed != nil {
+		t.Fatalf("stage failed: %+v", failed)
+	}
+	if reviewer.critiqued != 2 {
+		t.Fatalf("critique calls = %d, want 2 (lookup turn then submit_grades)", reviewer.critiqued)
+	}
+	if !strings.Contains(reviewer.critiqueRequest, "return 10 / (n + 1)") {
+		t.Errorf("critique did not receive helper.go contents on turn 2: %q", reviewer.critiqueRequest)
+	}
+	if got := keptTitles(kept); len(got) != 1 || got[0] != fs[0].Title || len(withheld) != 0 {
+		t.Errorf("kept = %v, withheld = %v; want the cross-file finding verified and kept", got, withheld)
+	}
+}
+
+func TestDeepSelectAppliesLowPriorityCapAfterCritique(t *testing.T) {
+	fs := apart([]Finding{
+		finding("noisy info 1", "info", 0.95),
+		finding("noisy info 2", "info", 0.90),
+		finding("real info 3", "info", 0.70),
+	})
+	reviewer := &deepLLM{grades: gradeAll(t, "unsupported", "unsupported", "proven")}
+	e := critiqueEngine(t, reviewer)
+	e.Config.Review.Deep.LowPriorityCap = 1
+	kept, withheld, stages := e.deepSelect(context.Background(), fs, nil)
+	if len(stages) != 0 {
+		t.Fatalf("unexpected stages: %+v", stages)
+	}
+	if got := keptTitles(kept); !slices.Equal(got, []string{"real info 3"}) {
+		t.Errorf("kept = %v, want real info 3 surviving after unsupported findings are dropped", got)
+	}
+	if len(withheld) != 2 {
+		t.Errorf("withheld = %d, want only the 2 unsupported findings", len(withheld))
+	}
+}
+
+func TestDeepSelectDoesNotLetAnUnsupportedFindingShadowAProvenFindingOnTheSameLine(t *testing.T) {
+	c95, c85 := 0.95, 0.85
+	wrong := Finding{
+		Path: "cache.go", Line: 31, Severity: "error", Class: "security",
+		Title:      "Denial cache key collides with anonymous permission key",
+		Rationale:  "anonymous key is identical",
+		Confidence: &c95,
+	}
+	real := Finding{
+		Path: "cache.go", Line: 31, Severity: "warning", Class: "security",
+		Title:      "Denial cache key collides when UIDs contain underscore",
+		Rationale:  "underscore concatenation is ambiguous",
+		Confidence: &c85,
+	}
+	reviewer := &deepLLM{grades: gradeAll(t, "unsupported", "proven")}
+	e := critiqueEngine(t, reviewer)
+	kept, withheld, stages := e.deepSelect(context.Background(), []Finding{wrong, real}, nil)
+	if len(stages) != 0 {
+		t.Fatalf("unexpected stages: %+v", stages)
+	}
+	if got := keptTitles(kept); !slices.Equal(got, []string{real.Title}) {
+		t.Errorf("kept = %v, want real proven finding preserved after unsupported finding is dropped", got)
+	}
+	if len(withheld) != 1 || withheld[0].Finding.Title != wrong.Title {
+		t.Errorf("withheld = %+v, want only the unsupported finding withheld", withheld)
+	}
+}
+
+func TestFindingsSchemaForOmitsSeveritiesBelowMinSeverity(t *testing.T) {
+	raw, err := findingsSchemaFor([]string{"correctness"}, config.SeverityInfo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), `"nit"`) {
+		t.Errorf("schema with minSeverity=info still offered nit: %s", raw)
+	}
+	if !strings.Contains(string(raw), `"info"`) || !strings.Contains(string(raw), `"critical"`) {
+		t.Errorf("schema missing expected severities: %s", raw)
+	}
+}
+
+func TestPublishableClassesExcludesUnpublishableStyleAtNormalLevel(t *testing.T) {
+	all := offeredClasses(false)
+	normal := publishableClasses(all, config.NitpickNormal, false)
+	if slices.Contains(normal, string(config.ClassStyle)) {
+		t.Errorf("normal level offered unpublishable style class: %v", normal)
+	}
+	if !slices.Contains(normal, string(config.ClassContract)) || !slices.Contains(normal, string(config.ClassCorrectness)) {
+		t.Errorf("normal level missing core classes: %v", normal)
+	}
+	pedantic := publishableClasses(all, config.NitpickPedantic, false)
+	if !slices.Contains(pedantic, string(config.ClassStyle)) {
+		t.Errorf("pedantic level omitted style class: %v", pedantic)
 	}
 }

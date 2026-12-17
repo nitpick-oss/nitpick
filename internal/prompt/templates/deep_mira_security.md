@@ -51,7 +51,7 @@ Reading the diff this closely, you will sometimes spot a plain bug that is not a
 - **Only flag what the diff and repository show**: don't speculate about code you can't see.
 - **One finding per issue.** Cite file and line range. State one atomic vulnerability per finding and do not fold a second distinct bug or unrelated line into the same rationale. Be specific about why it's a vulnerability and what the attack vector is.
 - **Severity:** `error` for exploitable-in-prod issues (authn or authz bypass, RCE, SQLi, XSS in a user-facing surface), and `critical` when the breach is also data loss or a full compromise. `warning` for issues that need a specific config or attacker capability. `info` for hardening and defense in depth.
-- **Confidence:** be accurate. Use 0.8 and above only when the diff alone proves the vulnerability. Pattern-matching on a name (for example "this looks like an auth function") is 0.6, not 0.9. Only include findings with confidence >= 0.7.
+- **Confidence:** be accurate. Use 0.8 and above only when the diff alone proves the vulnerability. Pattern-matching on a name (for example "this looks like an auth function") is 0.6, not 0.9. Only include findings with confidence >= 0.6.
 - **No nits.** If the only argument is "could be more defensive," skip it.
 - **Set every security finding's `category` to `security`** and its `class` to `security`; only the non-security defects described above use another category.
 

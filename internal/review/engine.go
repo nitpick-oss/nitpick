@@ -2377,7 +2377,7 @@ func (e *Engine) analyzeBatchWith(ctx context.Context, client *llm.Client, base,
 			// they were cut off partway, and the fallback below inherited the
 			// expired context and failed the batch.
 			secBody, hasSec := e.deepSecurityUserBody(prContext, b, trailing.String(), body.String())
-			result, deep = e.deepReviewBatch(ctx, client, msgs, secBody, hasSec, offeredClasses(e.Config.Review.Slop))
+			result, deep = e.deepReviewBatch(ctx, client, msgs, prContext, b, trailing.String(), secBody, hasSec, offeredClasses(e.Config.Review.Slop))
 		}
 		if !deep.reviewed {
 			callCtx := ctx

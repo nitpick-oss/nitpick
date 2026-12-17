@@ -23,6 +23,10 @@ func DeepMiraSecurity() (string, error) { return raw("deep_mira_security") }
 // grades findings and does not write them.
 func DeepCritique() (string, error) { return raw("deep_critique") }
 
+// DeepSweep returns the base prompt of the second-pass coverage sweep agent,
+// which audits changed files for genuine defects missed by the first pass.
+func DeepSweep() (string, error) { return raw("deep_sweep") }
+
 // raw reads a template that is used as written, without Build's layers.
 func raw(name string) (string, error) {
 	data, err := templates.ReadFile("templates/" + name + ".md")

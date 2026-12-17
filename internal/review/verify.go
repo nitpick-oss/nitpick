@@ -103,17 +103,21 @@ func networkTimeout(err error) bool {
 	return errors.As(err, &ne) && ne.Timeout()
 }
 
-// lookupTools are the two functions that read the repository, shared by the
-// checker and the deep-review agents. grep_repo is offered only where a git
-// checkout exists to search.
+// lookupTools are the read-only functions that inspect the repository, shared
+// by the checker, the deep-review agents, and the tool-capable critique.
+// grep_repo and list_files are offered only where a git checkout exists.
 func lookupTools(canSearch bool) []llms.Tool {
 	tools := []llms.Tool{toolDef("read_file",
 		"Read a window of a file in the repository at the head of the pull request. Lines are numbered.",
 		`{"type":"object","properties":{"path":{"type":"string"},"start_line":{"type":"integer"},"end_line":{"type":"integer"}},"required":["path"]}`)}
 	if canSearch {
-		tools = append(tools, toolDef("grep_repo",
-			"Search the repository with an extended regular expression. Returns up to 30 matching lines as path:line:text.",
-			`{"type":"object","properties":{"pattern":{"type":"string"},"path_glob":{"type":"string","description":"Optional pathspec such as '*.py' or 'src/'"}},"required":["pattern"]}`))
+		tools = append(tools,
+			toolDef("grep_repo",
+				"Search the repository with an extended regular expression. Returns up to 50 matching lines as path:line:text.",
+				`{"type":"object","properties":{"pattern":{"type":"string"},"path_glob":{"type":"string","description":"Optional pathspec such as '*.py' or 'src/'"}},"required":["pattern"]}`),
+			toolDef("list_files",
+				"List files and subdirectories directly under a repository directory (omit path or pass '.' for the repository root). Directories end with '/'.",
+				`{"type":"object","properties":{"path":{"type":"string","description":"Repository-relative directory path, or '.' for root"}}}`))
 	}
 	return tools
 }
@@ -131,14 +135,16 @@ func verifyTools(canSearch bool) []llms.Tool {
 		`{"type":"object","properties":{"verdict":{"type":"string","enum":["confirmed","refuted","uncertain"]},"reason":{"type":"string","description":"One sentence naming the file and line you decided on."}},"required":["verdict","reason"]}`))
 }
 
-// runLookup answers one read_file or grep_repo call. The second result is false
-// for a name that is neither, so the caller decides what an unknown tool means.
+// runLookup answers one read_file, grep_repo, or list_files call. The second
+// result is false for any other name, so the caller decides what an unknown tool means.
 func runLookup(ctx context.Context, tools *repoTools, name string, args map[string]any) (string, bool) {
 	switch name {
 	case "read_file":
 		return tools.read(ctx, str(args["path"]), intArg(args["start_line"]), intArg(args["end_line"])), true
 	case "grep_repo":
 		return tools.grep(ctx, str(args["pattern"]), str(args["path_glob"])), true
+	case "list_files":
+		return tools.listFiles(ctx, str(args["path"])), true
 	}
 	return "", false
 }

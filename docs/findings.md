@@ -4236,3 +4236,41 @@ Resampling the 9 shared PRs 10,000 times (seed 1), 95% gap intervals (`tool` min
 - `fast-review`: Terra `-27.8` to `-2.2` (ahead 1.2%), Sol `-30.0` to `-5.8` (ahead 0.3%).
 
 Decision: `nitpick review` (CLI and MCP) now defaults to `deep-general` (`agents: [general]`, `max_turns: 6`, `reasoning: medium`), while `nitpick deep-review` keeps `[general, security]` and 10 turns for maximum recall and `nitpick fast-review` stays the sub-5-second diff-only pass. Explicit `review.deep` settings in user or repository configuration override the command default, and `-profile engineering` stays on the single-pass engine. Limits: one model snapshot, 9 shared PRs (Mira was not rerun concurrently), one run per variant, and neither `deep-general` nor `deep-review` clears a two-sided 95% interval against Mira at N = 9.
+
+## High-recall deep-review: parallel microscope, tool-backed critique, and remediation (2026-12-17)
+
+Starting from the `deep-review` baseline above (54.5% recall / 50.0% precision / 52.2% F1 on the 9 shared Martian PRs under `deepseek/deepseek-flash-latest`), five iterative changes were measured on the same 10-PR Martian offline dev slice (`e616e84`, judged with both `openai/gpt-6.1-terra` and `openai/gpt-6.2-sol`), then validated on two disjoint 10-PR unseen Martian holdout slices (20 unseen PRs across `cal.com`, `discourse-graphite`, `grafana`, `keycloak`, and `sentry`):
+
+1. **Tool-backed critique & `list_files`** (`Exp1`): added `list_files` to `repoTools`, gave `deepCritique` read/search tools (5 turns), deferred `low_priority_cap` until after critique, and ran a sequential second-pass sweep. Result: 54.3% recall (both judges) in 41m 8s — sequential 16-turn whole-PR agents still starved small files and spent 150k–190k reasoning tokens.
+2. **Parallel Telescope + Microscope wave** (`Exp2`): replaced the sequential sweep with concurrent 1–2 file Microscope shards (bounded by 8 concurrent calls) alongside whole-PR `general` + `security` (10 turns), lowered `confidence_floor` to `0.55` and `deepPlausibleConfidence` to `0.65`, and recognized stdlib/CLI semantics in critique. Result: **60.0% Terra / 62.9% Sol recall** in **18m 3s** (2.2× faster).
+3. **Solo nontrivial shards, 8-turn microscope, and fact-first critique** (`Exp3`): solo shards at `>=60` changed lines, penultimate-turn wrap-up nudge, and forbidding critique from rationalizing away verified code facts as "minor" or "intended". Result: **65.7% Terra / 68.6% Sol recall** (66.7% / 69.7% on 9 shared PRs).
+4. **Schema floor & post-critique deduplication** (`Exp4`): removed severities below `min_severity` from `submit_findings` (preventing proven `nit` findings from being silently dropped by `FilterWith`), deferred heuristic `deepDedupe` until after `deepCritique` so an unsupported false positive can never shadow a proven finding on the same line, and required text overlap on same-line same-class dedup. Result: **77.1% Terra / 74.3% Sol recall** (**78.8% Terra / 75.8% Sol** on 9 shared PRs, **49.1% Terra F1**).
+5. **Publishable-class schema & 1-file solo microscope shards** (`Exp5`): restricted `submit_findings` classes to `publishableClasses` (preventing proven findings filed under `style` at `normal` level from shadowing publishable duplicates and then being silently dropped by `FilterWith`) and set `deepSweepShardFiles = 1` (up to 16 solo shards per batch). Result: **80.0% recall on both judges** (**81.8% on 9 shared PRs**), **40.0% Terra / 37.3% Sol precision**, **53.3% Terra / 50.9% Sol F1** (**53.5% Terra F1** on 9 shared PRs) in 21m 8s.
+
+| Run / Slice | PRs | Terra R / P / F1 | Sol R / P / F1 | Wall-clock (5 repos parallel) |
+| --- | ---: | --- | --- | ---: |
+| Exp1 (dev slice) | 10 (35 golden) | 54.3% / 32.8% / 40.9% | 54.3% / 30.6% / 39.2% | 41m 8s |
+| Exp2 (dev slice) | 10 (35 golden) | 60.0% / 30.0% / 40.0% | 62.9% / 28.9% / 39.6% | 18m 3s |
+| Exp3 (dev slice) | 10 (35 golden) | 65.7% / 30.3% / 41.4% | 68.6% / 27.9% / 39.7% | 30m 51s |
+| Exp4 (dev slice) | 10 (35 golden) | 77.1% / 35.5% / 48.6% | 74.3% / 32.9% / 45.6% | 26m 9s |
+| Exp5 (dev slice, all 10) | 10 (35 golden) | 80.0% / 40.0% / 53.3% | 80.0% / 37.3% / 50.9% | 21m 8s |
+| Exp5 (9 shared PRs vs baseline) | 9 (33 golden) | 81.8% / 39.7% / 53.5% | 81.8% / 37.0% / 50.9% | 21m 8s |
+| Unseen Holdout #1 (before prompt broadening) | 10 (36 golden) | 61.1% / 27.5% / 37.9% | 58.3% / 24.1% / 34.1% | 21m 42s |
+| Blind Unseen Holdout #2 (after prompt broadening) | 10 (26 golden) | 69.2% / 20.0% / 31.0% | 69.2% / 18.6% / 29.3% | 33m 32s |
+
+What the unseen holdouts show honestly: Holdout #1 dropped to 61.1% recall because `deep_sweep.md` had narrowed toward dev-slice bug shapes and banned redundant-query remarks too broadly; generalizing `deep_sweep.md` lifted the completely blind Holdout #2 slice to **69.2% recall on both judges** (5 of 10 PRs at 100% recall, zero 0% PRs), giving **68/97 (70.1%) recall across all 30 PRs**. The cost is higher comment volume and lower Martian precision on unseen PRs (20.0% Terra / 18.6% Sol on Holdout #2, where 90–97 candidates competed against only 26 golden comments), plus more model calls per PR; `nitpick review` keeps `coverage_sweep: false` and 6 turns so everyday CI runs stay fast and quiet while `nitpick deep-review` delivers high recall.
+
+### Remediation / autofix verification (2026-12-17)
+
+Running the current three-role `nitpick autofix` agent (`reviewer` -> `implementer` -> `critic`, `deepseek/deepseek-v4.1-flash`, `tests-ok` scoring) across all four `autofix-benchmark` verification suites:
+
+| Suite | Fix cases fixed | Wrong / None | Policy / no-bug held |
+| --- | ---: | ---: | ---: |
+| `cases` | 8 / 8 (100%) | 0 / 0 | 1 / 1 |
+| `cases-hard` | 8 / 8 (100%) | 0 / 0 | 1 / 1 |
+| `cases-heldout` | 4 / 4 (100%) | 0 / 0 | 2 / 2 |
+| `cases-heldout2` | 3 / 3 (100%) | 0 / 0 | 1 / 1 |
+| **Total fresh verification** | **23 / 23 (100%)** | **0 / 0** | **5 / 5 (100%)** |
+
+On `cases-hard`, strict scoring (which rejects added regression tests in `*_test.go`) was 3/8 (38%) because the implementer added regression tests in 5 cases; `tests-ok` (the primary scoring mode, which restores original tests before running hidden tests) was 8/8 (100%). The separate 117-case `cases-holdout2` pre-registered evaluation remains at 92% DeepSeek / 88% Haiku / 98% Sonnet with 0/30 false edits on no-bug cases.
+

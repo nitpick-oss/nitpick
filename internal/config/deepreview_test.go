@@ -7,13 +7,13 @@ import (
 	"time"
 )
 
-// The defaults are the settings Mira reviews with, which is what the deep
-// review was measured against.
+// The defaults match the full deep-review tier (general and security agents,
+// 10 turns, parallel per-file coverage sweep, and tool-backed critique).
 func TestDeepReviewDefaultsAreMirasSettings(t *testing.T) {
 	d := Defaults().Review.Deep
 	if strings.Join(d.Agents, ",") != "general,security" || d.MaxTurns != 10 || d.Temperature != 0.2 ||
-		d.Reasoning != ReasoningMedium || d.ConfidenceFloor != 0.7 || d.LowPriorityCap != 5 || !d.Critique ||
-		d.MaxFilesPerRequest != 60 || d.TokenBudgetPerRequest != 120000 {
+		d.Reasoning != ReasoningMedium || d.ConfidenceFloor != 0.55 || d.LowPriorityCap != 8 || !d.Critique ||
+		!d.CoverageSweep || d.MaxFilesPerRequest != 60 || d.TokenBudgetPerRequest != 120000 {
 		t.Errorf("review.deep defaults = %+v", d)
 	}
 }

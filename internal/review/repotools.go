@@ -20,12 +20,13 @@ import (
 // the whole repository into its context pays for it and loses the thread, and
 // a model-supplied pattern or path is input, so each bound is also a defence.
 const (
-	toolReadLines   = 200
-	toolReadDefault = 120
+	toolReadLines   = 300
+	toolReadDefault = 160
 	toolReadBytes   = 1 << 20
-	toolGrepLines   = 30
+	toolGrepLines   = 50
 	toolGrepWidth   = 240
-	toolResultBytes = 6000
+	toolListEntries = 100
+	toolResultBytes = 10000
 	toolGrepTimeout = 20 * time.Second
 	toolCacheBytes  = 8 << 20
 )
@@ -40,6 +41,7 @@ type repoTools struct {
 	files       memo.Cache[string, capturedFile]
 	lines       memo.Cache[string, []string]
 	searches    memo.Cache[[2]string, string]
+	listings    memo.Cache[string, string]
 	grepTimeout time.Duration
 	cacheBytes  atomic.Int64
 }
@@ -350,6 +352,161 @@ func (t *repoTools) search(ctx context.Context, pattern, glob string) (string, e
 		return "(no matches)", nil
 	}
 	return strings.Join(lines, "\n"), nil
+}
+
+// listFiles returns the direct entries of one directory in the reviewed tree,
+// with a trailing slash on subdirectories. Ignored and .git entries are omitted.
+func (t *repoTools) listFiles(ctx context.Context, dir string) string {
+	dir = strings.TrimSpace(dir)
+	if dir == "" || dir == "." || dir == "./" {
+		dir = "."
+	} else {
+		dir = filepath.ToSlash(filepath.Clean(dir))
+		dir = strings.TrimSuffix(dir, "/")
+	}
+	if dir == "" {
+		dir = "."
+	}
+	if strings.HasPrefix(dir, "../") || dir == ".." || filepath.IsAbs(dir) {
+		return "no such directory: " + dir
+	}
+	for _, seg := range strings.Split(dir, "/") {
+		if strings.EqualFold(seg, ".git") {
+			return "no such directory: " + dir
+		}
+	}
+	result, err := t.listings.GetIf(ctx, dir, func() (string, error) {
+		return t.listDir(ctx, dir)
+	}, func(out string) bool {
+		return t.retainBytes(int64(len(out) + len(dir) + 128))
+	})
+	if err != nil {
+		t.fail(ctx)
+		if result != "" {
+			return result
+		}
+		return "could not list directory: " + dir
+	}
+	return result
+}
+
+func (t *repoTools) listDir(ctx context.Context, dir string) (string, error) {
+	if t.root == "" {
+		return "listing files is unavailable: there is no git checkout, so read files by path", nil
+	}
+	if t.pinned() {
+		if !t.headPresent {
+			return "listing failed: reviewed revision is not present in the local checkout", errors.New("reviewed revision is not present in the local checkout")
+		}
+		if strings.HasPrefix(t.ref.Head, "-") {
+			return "listing failed: invalid revision", errors.New("invalid revision")
+		}
+		treeSpec := t.ref.Head
+		if dir != "." {
+			treeSpec = t.ref.Head + ":" + dir
+		}
+		ctx, cancel := context.WithTimeout(ctx, t.grepTimeout)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "git", "--no-pager", "ls-tree", treeSpec)
+		cmd.Dir = t.root
+		var out, errOut bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &out, &errOut
+		if err := cmd.Run(); err != nil {
+			if ctx.Err() != nil {
+				return "", ctx.Err()
+			}
+			return "no such directory: " + dir, nil
+		}
+		var entries []string
+		for _, line := range strings.Split(strings.TrimSpace(out.String()), "\n") {
+			if line == "" {
+				continue
+			}
+			meta, name, ok := strings.Cut(line, "\t")
+			if !ok {
+				continue
+			}
+			fields := strings.Fields(meta)
+			if len(fields) >= 2 && fields[1] == "tree" {
+				name += "/"
+			}
+			entries = append(entries, name)
+		}
+		return formatListEntries(dir, entries), nil
+	}
+	full := t.root
+	if dir != "." {
+		full = filepath.Join(t.root, filepath.FromSlash(dir))
+	}
+	resolved, err := filepath.EvalSymlinks(full)
+	if err != nil {
+		return "no such directory: " + dir, nil
+	}
+	root, err := filepath.EvalSymlinks(t.root)
+	if err != nil {
+		return "no such directory: " + dir, nil
+	}
+	if resolved != root && !strings.HasPrefix(resolved, root+string(filepath.Separator)) {
+		return "no such directory: " + dir, nil
+	}
+	if resolved != root {
+		rel, relErr := filepath.Rel(root, resolved)
+		if relErr != nil || t.private(ctx, rel) {
+			return "no such directory: " + dir, nil
+		}
+	}
+	dirEntries, err := os.ReadDir(resolved)
+	if err != nil {
+		return "no such directory: " + dir, nil
+	}
+	var entries []string
+	for _, de := range dirEntries {
+		name := de.Name()
+		if strings.EqualFold(name, ".git") {
+			continue
+		}
+		relPath := name
+		if dir != "." {
+			relPath = dir + "/" + name
+		}
+		if t.private(ctx, relPath) {
+			continue
+		}
+		entryFull := filepath.Join(resolved, name)
+		if entryResolved, evalErr := filepath.EvalSymlinks(entryFull); evalErr != nil ||
+			(entryResolved != root && !strings.HasPrefix(entryResolved, root+string(filepath.Separator))) {
+			continue
+		}
+		if de.IsDir() {
+			name += "/"
+		}
+		entries = append(entries, name)
+	}
+	return formatListEntries(dir, entries), nil
+}
+
+func formatListEntries(dir string, entries []string) string {
+	if len(entries) == 0 {
+		return "(empty directory)"
+	}
+	prefix := ""
+	if dir != "." {
+		prefix = dir + "/"
+	}
+	truncated := len(entries) > toolListEntries
+	if truncated {
+		entries = entries[:toolListEntries]
+	}
+	var b strings.Builder
+	for _, name := range entries {
+		b.WriteString(prefix)
+		b.WriteString(name)
+		b.WriteByte('\n')
+	}
+	if truncated {
+		fmt.Fprintf(&b, "[truncated after %d entries]\n", toolListEntries)
+	}
+	return strings.TrimRight(b.String(), "\n")
 }
 
 // bound caps a tool result at what the checker is given back.

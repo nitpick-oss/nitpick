@@ -862,6 +862,11 @@ type Review struct {
 	// picture where a word used to be.
 	Images bool `yaml:"images"`
 
+	// MergeRisk adds a merge risk score (0-100), risk gauge graphic, and
+	// expandable Risk Details breakdown to the review summary. Enabled by
+	// default in the GitHub Action; off in plain local CLI runs unless requested.
+	MergeRisk bool `yaml:"merge_risk"`
+
 	// FindingIndex lists the posted inline findings, linked to their lines, at
 	// the end of the summary. On unless set to false.
 	FindingIndex *bool `yaml:"finding_index"`
@@ -1665,8 +1670,9 @@ func (s ModelSpec) ReasoningValues() []string { return ReasoningLevels() }
 
 // DeepReview configures the multi-agent review loop used by nitpick review
 // and nitpick deep-review. Its built-in defaults are the full deep-review
-// settings (general + security agents, 10 turns); nitpick review narrows
-// untouched defaults to the general agent and 6 turns.
+// settings (general + security agents, 10 turns, parallel per-file coverage
+// sweep); nitpick review narrows untouched defaults to the general agent, 6
+// turns, and no coverage sweep.
 type DeepReview struct {
 	// Agents names the reviewers that read each batch in parallel: general
 	// reviews with the ordinary prompt, and security looks only for
@@ -1699,19 +1705,26 @@ type DeepReview struct {
 
 	// ConfidenceFloor is the confidence a finding needs to be posted. One
 	// below it is listed with the withheld findings, not dropped unseen.
-	// Default 0.7.
+	// Default 0.55.
 	ConfidenceFloor float64 `yaml:"confidence_floor"`
 
 	// LowPriorityCap keeps at most this many info and nit findings a review.
 	// They are ranked as all findings are, by severity and then confidence, so
 	// an info finding is kept before a nit whatever either's confidence.
 	// Warnings and above are never capped. Zero
-	// turns the cap off. Default 5.
+	// turns the cap off. Default 8.
 	LowPriorityCap int `yaml:"low_priority_cap"`
 
 	// Critique grades each finding that passed the floor against the code it
-	// cites, and withholds the ones the code does not support. Default on.
+	// cites, using repository tools when needed to check cross-file claims, and
+	// withholds the ones the code does not support. Default on.
 	Critique bool `yaml:"critique"`
+
+	// CoverageSweep runs focused per-file audit shards in parallel with the
+	// whole-PR agents so small or late files receive dedicated line-by-line
+	// scrutiny alongside cross-file analysis. Default false under review,
+	// true under deep-review.
+	CoverageSweep bool `yaml:"coverage_sweep"`
 
 	// Prompts names the instructions the agents review under. "mira", the
 	// default, uses the general and security prompts of Mira

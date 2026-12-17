@@ -3,6 +3,7 @@ package review
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"slices"
 	"strings"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/nitpick-oss/nitpick/internal/bundle"
 	"github.com/nitpick-oss/nitpick/internal/config"
+	"github.com/nitpick-oss/nitpick/internal/diff"
 	"github.com/nitpick-oss/nitpick/internal/llm"
 	"github.com/nitpick-oss/nitpick/internal/vcs"
 )
@@ -27,8 +29,8 @@ import (
 type deepLLM struct {
 	mu sync.Mutex
 
-	general, security       []llms.Response
-	generalErr, securityErr error
+	general, security, sweep          []llms.Response
+	generalErr, securityErr, sweepErr error
 
 	// refuseTemperature answers a request that carries a temperature with the
 	// router's refusal, as the newest models behind require_parameters do: "all"
@@ -118,7 +120,10 @@ func (d *deepLLM) GenerateContent(ctx context.Context, msgs []llms.Message, opts
 		return &llms.Response{Content: d.ordinary}, nil
 	}
 	agent, script, fail := config.DeepAgentGeneral, d.general, d.generalErr
-	if strings.Contains(system, "## Your focus: security") || strings.Contains(system, "## What to look for") {
+	switch {
+	case strings.Contains(system, "## Systematic Per-File Audit"):
+		agent, script, fail = "sweep", d.sweep, d.sweepErr
+	case strings.Contains(system, "## Your focus: security") || strings.Contains(system, "## What to look for"):
 		agent, script, fail = config.DeepAgentSecurity, d.security, d.securityErr
 	}
 	if len(msgs) > 1 {
@@ -218,6 +223,7 @@ func deepEngine(t *testing.T, reviewer *deepLLM, root string) (*Engine, *scripte
 	// These tests are about the agent loop, and deepLLM finds the security agent
 	// by this tool's own focus section, which Mira's prompt does not carry.
 	e.Config.Review.Deep.Prompts = config.DeepPromptsNitpick
+	e.Config.Review.Deep.CoverageSweep = false
 	e.Deep = true
 	e.RepoRoot = root
 	return e, model
@@ -376,6 +382,7 @@ func TestADegradedDeepBatchIsNotServedFromTheCacheOnAResumedRun(t *testing.T) {
 	e := resumeEngine(t, &scriptedLLM{fallback: `{"findings":[]}`}, provider)
 	e.Roles.Review = llm.NewClientForTest(reviewer, e.Config.Models.Default)
 	e.Config.Review.Deep.Prompts = config.DeepPromptsNitpick
+	e.Config.Review.Deep.CoverageSweep = false
 	e.Deep = true
 	e.RepoRoot = appRepo(t)
 
@@ -1039,5 +1046,121 @@ func TestWithPolicyInvokesOnPolicyHookForModeSwapAndRefusal(t *testing.T) {
 	e.OnPolicy = func(*Engine, *config.Config) error { return wantErr }
 	if _, err := e.withPolicy(Policy{Config: baseCfg}); !errors.Is(err, wantErr) {
 		t.Fatalf("refusal err = %v, want %v", err, wantErr)
+	}
+}
+
+func TestDeepCoverageSweepRunsParallelMicroscopeAndMergesFindings(t *testing.T) {
+	fs := confident(twoFindings(), 0.9)
+	sweepFinding := fs[1]
+	sweepFinding.Title = "Missed edge case on per-file audit"
+	reviewer := &deepLLM{
+		general:  []llms.Response{submit(t, fs[:1])},
+		security: []llms.Response{submit(t, nil)},
+		sweep:    []llms.Response{submit(t, []Finding{sweepFinding})},
+		grades:   gradeAll(t, "proven", "proven"),
+	}
+	e, _ := deepEngine(t, reviewer, appRepo(t))
+	e.Config.Review.Deep.CoverageSweep = true
+
+	report, err := e.Review(context.Background(), vcs.Ref{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.FailedStages()) != 0 {
+		t.Fatalf("failed stages = %+v, want none", report.FailedStages())
+	}
+	if got := titles(report); !slices.Contains(got, fs[0].Title) || !slices.Contains(got, sweepFinding.Title) {
+		t.Errorf("findings = %v, want both telescope and microscope findings", got)
+	}
+	sweepUser := reviewer.userPrompts["sweep"]
+	if !strings.Contains(sweepUser, "line-by-line audit") {
+		t.Errorf("sweep user prompt missing microscope instructions:\n%s", sweepUser)
+	}
+}
+
+func TestDeepCoverageSweepFailureKeepsPass1FindingsAndMarksReviewDegraded(t *testing.T) {
+	fs := confident(twoFindings(), 0.9)
+	reviewer := &deepLLM{
+		general:  []llms.Response{submit(t, fs[:1])},
+		security: []llms.Response{submit(t, nil)},
+		sweepErr: errors.New("upstream 503"),
+		grades:   gradeAll(t, "proven"),
+	}
+	e, _ := deepEngine(t, reviewer, appRepo(t))
+	e.Config.Review.Deep.CoverageSweep = true
+
+	report, err := e.Review(context.Background(), vcs.Ref{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := titles(report); !slices.Equal(got, []string{fs[0].Title}) {
+		t.Errorf("findings = %v, want telescope finding preserved when microscope shard fails", got)
+	}
+	if len(report.FailedStages()) == 0 {
+		t.Fatal("failed microscope shard did not report a degraded stage (Rule 10 silence check)")
+	}
+}
+
+func TestShardForMicroscopeGivesLargeFilesSoloShardsAndCapsFanOut(t *testing.T) {
+	makeEntry := func(path string, changed int) bundle.Entry {
+		lines := make([]diff.Line, changed)
+		for i := range lines {
+			lines[i] = diff.Line{Kind: diff.LineAdded}
+		}
+		return bundle.Entry{File: &diff.File{Path: path, Hunks: []diff.Hunk{{Lines: lines}}}}
+	}
+	b := bundle.Batch{Entries: []bundle.Entry{
+		makeEntry("small1.go", 10),
+		makeEntry("big.go", 150),
+		makeEntry("small2.go", 20),
+		makeEntry("small3.go", 25),
+	}}
+	shards := shardForMicroscope(b, 2, 120, 12)
+	if len(shards) != 3 {
+		t.Fatalf("got %d shards, want 3 ([small1], [big], [small2, small3])", len(shards))
+	}
+	if len(shards[0].Entries) != 1 || len(shards[1].Entries) != 1 || len(shards[2].Entries) != 2 {
+		t.Fatalf("shard sizes = [%d, %d, %d], want [1, 1, 2]", len(shards[0].Entries), len(shards[1].Entries), len(shards[2].Entries))
+	}
+
+	many := bundle.Batch{Entries: make([]bundle.Entry, 30)}
+	for i := range many.Entries {
+		many.Entries[i] = makeEntry(fmt.Sprintf("f%02d.go", i), 10)
+	}
+	capped := shardForMicroscope(many, 2, 120, 12)
+	if len(capped) > 12 {
+		t.Fatalf("capped shards = %d, want <= 12", len(capped))
+	}
+	total := 0
+	for _, s := range capped {
+		total += len(s.Entries)
+	}
+	if total != 30 {
+		t.Fatalf("capped total entries = %d, want 30", total)
+	}
+}
+
+func TestShardBatchSplitsLargeBatchesIntoBalancedShards(t *testing.T) {
+	makeBatch := func(n int) bundle.Batch {
+		entries := make([]bundle.Entry, n)
+		return bundle.Batch{Entries: entries}
+	}
+	if shards := shardBatch(makeBatch(10), 10); len(shards) != 1 || len(shards[0].Entries) != 10 {
+		t.Fatalf("10 files with max 10 gave %d shards, want 1", len(shards))
+	}
+	shards := shardBatch(makeBatch(16), 10)
+	if len(shards) != 2 || len(shards[0].Entries) != 8 || len(shards[1].Entries) != 8 {
+		t.Fatalf("16 files with max 10 gave %d shards (%d, %d), want 2 shards of 8", len(shards), len(shards[0].Entries), len(shards[1].Entries))
+	}
+	shards25 := shardBatch(makeBatch(25), 10)
+	total := 0
+	for _, s := range shards25 {
+		if len(s.Entries) > 10 {
+			t.Errorf("shard size %d exceeds max 10", len(s.Entries))
+		}
+		total += len(s.Entries)
+	}
+	if len(shards25) != 3 || total != 25 {
+		t.Fatalf("25 files gave %d shards totaling %d entries, want 3 totaling 25", len(shards25), total)
 	}
 }

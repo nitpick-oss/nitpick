@@ -17,6 +17,7 @@ import (
 	"github.com/nitpick-oss/nitpick/internal/diff"
 	"github.com/nitpick-oss/nitpick/internal/llm"
 	"github.com/nitpick-oss/nitpick/internal/prompt"
+	"github.com/nitpick-oss/nitpick/internal/vcs"
 )
 
 // Deep review posts fewer findings than it drafts. Mira's drafts on the tuning
@@ -33,7 +34,7 @@ const (
 	// deepPlausibleConfidence is the confidence a warning-or-worse finding the
 	// critique graded plausible needs to be kept: above the posting floor, so
 	// a finding the code does not prove is kept only when its author was sure.
-	deepPlausibleConfidence = 0.75
+	deepPlausibleConfidence = 0.60
 
 	// deepEvidenceLines and deepEvidenceChars bound the diff the critique is
 	// shown around each finding's cited line; deepSourceLines and
@@ -43,6 +44,11 @@ const (
 	deepEvidenceChars = 4000
 	deepSourceLines   = 25
 	deepSourceChars   = 2400
+
+	// deepCritiqueMaxTurns and deepCritiqueToolBytes bound the tool-assisted
+	// verification lookups the critique may run before submitting grades.
+	deepCritiqueMaxTurns  = 5
+	deepCritiqueToolBytes = 60_000
 
 	submitGrades = "submit_grades"
 )
@@ -60,7 +66,16 @@ func (e *Engine) deepSelect(ctx context.Context, findings []Finding, plan *bundl
 		}
 	}
 	deep := e.Config.Review.Deep
-	kept, withheld := deepFilter(model, deep.ConfidenceFloor, deep.LowPriorityCap)
+	var kept []Finding
+	var withheld []Overruled
+	if deep.Critique {
+		// Defer heuristic deduplication and low-priority capping until after
+		// critique so an unsupported finding cannot shadow a proven defect on
+		// the same line or consume a low-priority slot.
+		kept, withheld = deepFloorAndSort(model, deep.ConfidenceFloor)
+	} else {
+		kept, withheld = deepFilter(model, deep.ConfidenceFloor, deep.LowPriorityCap)
+	}
 	afterFilter := len(kept)
 	var stages []StageStatus
 	if deep.Critique && len(kept) > 0 {
@@ -70,6 +85,14 @@ func (e *Engine) deepSelect(ctx context.Context, findings []Finding, plan *bundl
 		withheld = append(withheld, dropped...)
 		if failed != nil {
 			stages = append(stages, *failed)
+		}
+		var dupes []Overruled
+		kept, dupes = deepDedupe(kept)
+		withheld = append(withheld, dupes...)
+		if deep.LowPriorityCap > 0 {
+			var capped []Overruled
+			kept, capped = capLowPriority(kept, deep.LowPriorityCap)
+			withheld = append(withheld, capped...)
 		}
 	}
 	e.log().Info("deep-review selected findings", "drafted", len(model), "after_filter", afterFilter, "posted", len(kept))
@@ -84,12 +107,9 @@ func confidenceOf(f Finding) float64 {
 	return *f.Confidence
 }
 
-// deepFilter withholds findings below the confidence floor, orders the rest by
-// severity and then confidence, withholds a finding that repeats one ranked
-// above it, and keeps at most lowCap info and nit findings. Warnings and above
-// are never capped: the cap controls noise, and a real defect is not noise
-// however many there are.
-func deepFilter(findings []Finding, floor float64, lowCap int) ([]Finding, []Overruled) {
+// deepFloorAndSort withholds findings below the confidence floor and orders the
+// rest by severity and then confidence.
+func deepFloorAndSort(findings []Finding, floor float64) ([]Finding, []Overruled) {
 	var kept []Finding
 	var withheld []Overruled
 	for _, f := range findings {
@@ -106,7 +126,13 @@ func deepFilter(findings []Finding, floor float64, lowCap int) ([]Finding, []Ove
 		}
 		return confidenceOf(kept[i]) > confidenceOf(kept[j])
 	})
-	unique := kept[:0:0]
+	return kept, withheld
+}
+
+// deepDedupe withholds any finding that repeats an earlier higher-ranked finding.
+func deepDedupe(kept []Finding) ([]Finding, []Overruled) {
+	unique := make([]Finding, 0, len(kept))
+	var withheld []Overruled
 	for _, f := range kept {
 		if i := slices.IndexFunc(unique, func(u Finding) bool { return deepDuplicate(f, u) }); i >= 0 {
 			withheld = append(withheld, Overruled{Finding: f, Expert: deepFilterExpert,
@@ -115,13 +141,35 @@ func deepFilter(findings []Finding, floor float64, lowCap int) ([]Finding, []Ove
 		}
 		unique = append(unique, f)
 	}
-	kept = unique
+	return unique, withheld
+}
+
+// deepFilter withholds findings below the confidence floor, orders the rest by
+// severity and then confidence, withholds a finding that repeats one ranked
+// above it, and keeps at most lowCap info and nit findings. Warnings and above
+// are never capped: the cap controls noise, and a real defect is not noise
+// however many there are.
+func deepFilter(findings []Finding, floor float64, lowCap int) ([]Finding, []Overruled) {
+	kept, withheld := deepFloorAndSort(findings, floor)
+	kept, dupes := deepDedupe(kept)
+	withheld = append(withheld, dupes...)
 	if lowCap == 0 {
 		return kept, withheld
 	}
-	out := kept[:0:0]
+	out, capped := capLowPriority(kept, lowCap)
+	return out, append(withheld, capped...)
+}
+
+// capLowPriority keeps at most lowCap findings below warning severity, assuming
+// findings are already ordered by severity then confidence.
+func capLowPriority(findings []Finding, lowCap int) ([]Finding, []Overruled) {
+	if lowCap <= 0 {
+		return findings, nil
+	}
+	out := make([]Finding, 0, len(findings))
+	var withheld []Overruled
 	low := 0
-	for _, f := range kept {
+	for _, f := range findings {
 		if !f.Sev().AtLeast(config.SeverityWarning) {
 			low++
 			if low > lowCap {
@@ -156,14 +204,16 @@ func deepDuplicate(a, b Finding) bool {
 		return title >= 0.8 && wordOverlap(a.Rationale, b.Rationale) >= 0.5
 	}
 	endA, endB := lastLine(a), lastLine(b)
-	if a.Line == b.Line && endA == endB && a.Class == b.Class {
+	if a.Line == b.Line && endA == endB && a.Class == b.Class &&
+		(significantWordOverlap(a.Title, b.Title) >= 0.2 ||
+			tokenOverlap(a.Title+" "+a.Rationale, b.Title+" "+b.Rationale) >= deepNearTextThreshold) {
 		return true
 	}
 	if a.Class == b.Class && abs(a.Line-b.Line) <= deepNearLines &&
 		tokenOverlap(a.Title+" "+a.Rationale, b.Title+" "+b.Rationale) >= deepNearTextThreshold {
 		return true
 	}
-	if a.Line <= endB && b.Line <= endA && title >= 0.2 {
+	if a.Line <= endB && b.Line <= endA && significantWordOverlap(a.Title, b.Title) >= 0.2 {
 		return true
 	}
 	return title >= deepTitleThreshold
@@ -179,6 +229,35 @@ func lastLine(f Finding) int {
 // wordOverlap is the Jaccard overlap of two texts' lowercased words.
 func wordOverlap(a, b string) float64 {
 	return jaccard(strings.Fields(strings.ToLower(a)), strings.Fields(strings.ToLower(b)))
+}
+
+// deepStopwords are high-frequency English function words stripped before
+// comparing overlapping-line titles so two distinct defects sharing only
+// phrasing like "when", "is", or "not" are not collapsed together.
+var deepStopwords = map[string]bool{
+	"a": true, "an": true, "and": true, "are": true, "as": true, "at": true,
+	"be": true, "by": true, "can": true, "do": true, "does": true, "for": true,
+	"from": true, "if": true, "in": true, "into": true, "is": true, "it": true,
+	"its": true, "may": true, "no": true, "not": true, "of": true, "on": true,
+	"or": true, "that": true, "the": true, "their": true, "this": true,
+	"to": true, "was": true, "when": true, "where": true, "will": true, "with": true,
+}
+
+// significantWordOverlap is the Jaccard overlap of non-stopword identifier
+// tokens in a and b.
+func significantWordOverlap(a, b string) float64 {
+	filter := func(s string) []string {
+		raw := identifierToken.FindAllString(strings.ToLower(s), -1)
+		out := make([]string, 0, len(raw))
+		for _, tok := range raw {
+			if len(tok) <= 1 || deepStopwords[tok] {
+				continue
+			}
+			out = append(out, tok)
+		}
+		return out
+	}
+	return jaccard(filter(a), filter(b))
 }
 
 var identifierToken = regexp.MustCompile(`[a-z0-9_]+`)
@@ -236,10 +315,11 @@ func deepCritiqueKeeps(evidence string, f Finding) bool {
 	return false
 }
 
-// deepCritique grades every finding in one call and withholds those its rule
-// drops. A critique that fails, or returns no grades at all, has not judged
-// anything: every finding is kept and the stage is reported as not run. Once it
-// returns grades, a finding it left ungraded is withheld, as Mira does.
+// deepCritique grades every finding, using repository lookup tools when
+// available to verify cross-file claims, and withholds those its rule drops.
+// A critique that fails, or returns no grades at all, has not judged anything:
+// every finding is kept and the stage is reported as not run. Once it returns
+// grades, a finding it left ungraded is withheld, as Mira does.
 func (e *Engine) deepCritique(ctx context.Context, findings []Finding, plan *bundle.Plan) ([]Finding, []Overruled, *StageStatus) {
 	ctx = llm.WithCallRole(ctx, "deep_critique")
 	system, err := prompt.DeepCritique()
@@ -248,53 +328,163 @@ func (e *Engine) deepCritique(ctx context.Context, findings []Finding, plan *bun
 	}
 	client := e.Roles.Review
 	zero := 0.0
-	tool := llms.WithTools([]llms.Tool{toolDef(submitGrades, "Submit one grade for every draft comment.", critiqueSchema)})
-	choice := llms.WithToolChoiceTool(submitGrades)
-	opts := append(client.CallOptionsWith(&zero, e.Config.Review.Deep.Reasoning), tool, choice)
+	tools := e.repositoryTools(vcs.Ref{})
+	canLookup := tools.canRead()
+	gradeTool := toolDef(submitGrades, "Submit one grade for every draft comment.", critiqueSchema)
+	submitOnly := llms.WithTools([]llms.Tool{gradeTool})
+	choiceSubmit := llms.WithToolChoiceTool(submitGrades)
+
+	var loopOpts []llms.CallOption
+	if canLookup {
+		offered := append(lookupTools(tools.canSearch()), gradeTool)
+		loopOpts = append(client.CallOptionsWith(&zero, e.Config.Review.Deep.Reasoning), llms.WithTools(offered), llms.WithToolChoiceAuto())
+	} else {
+		loopOpts = append(client.CallOptionsWith(&zero, e.Config.Review.Deep.Reasoning), submitOnly, choiceSubmit)
+	}
 	msgs := []llms.Message{
 		{Role: llms.RoleSystem, Content: system},
 		{Role: llms.RoleUser, Content: critiqueRequestWithSources(findings, filesByPath(plan), sourcesByPath(plan))},
 	}
 
-	key := e.stageKeyFor("critique", client, system, msgs[1].Content, findingPaths(findings), opts...)
+	key := e.stageKeyFor("critique", client, system, msgs[1].Content, findingPaths(findings), loopOpts...)
 	if grades, reused := loadStageChecked[[]critiqueGrade](e.progress, key, rankStage, func(grades []critiqueGrade) bool {
 		return hasUsableGrades(grades, len(findings))
 	}); reused {
 		e.log().Info("reusing completed deep-review critique", "findings", len(findings))
 		return applyGrades(findings, grades)
 	}
-	resp, err := e.generateDeep(ctx, client, msgs, opts, deepCallTimeout)
+
 	var grades []critiqueGrade
 	var ok bool
-	if err == nil {
-		grades, ok = parseGrades(resp)
-		grades = normalizeGradeNumbers(grades, len(findings))
+	var lastResp *llms.Response
+	var lastErr error
+	var totalUsage llms.Usage
+	lookups := 0
+	toolBytes := 0
+	turns := 0
+
+	maxTurns := 1
+	if canLookup {
+		maxTurns = deepCritiqueMaxTurns
 	}
-	timedOut := errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil && e.Config.Review.Deep.Reasoning != config.ReasoningOff
-	if timedOut || (err == nil && (!ok || !hasUsableGrades(grades, len(findings)))) {
+
+	for turns < maxTurns {
+		turns++
+		resp, callErr := e.generateDeep(ctx, client, msgs, loopOpts, deepCallTimeout)
+		lastResp, lastErr = resp, callErr
+		if callErr != nil {
+			break
+		}
+		totalUsage.PromptTokens += resp.Usage.PromptTokens
+		totalUsage.CompletionTokens += resp.Usage.CompletionTokens
+		totalUsage.ReasoningTokens += resp.Usage.ReasoningTokens
+
+		if g, parsed := parseGrades(resp); parsed {
+			g = normalizeGradeNumbers(g, len(findings))
+			grades, ok = g, true
+			break
+		}
+		if !canLookup || len(resp.ToolCalls) == 0 {
+			if strings.TrimSpace(resp.Content) != "" {
+				msgs = append(msgs, llms.Message{Role: llms.RoleAssistant, Content: resp.Content, Reasoning: resp.Reasoning})
+			}
+			break
+		}
+		// Check whether any call is a repository lookup; an unparseable
+		// submit_grades with no lookup calls ends the loop for retry below.
+		hasLookup := false
+		for _, call := range resp.ToolCalls {
+			if call.Function != nil && call.Function.Name != submitGrades {
+				hasLookup = true
+				break
+			}
+		}
+		if !hasLookup {
+			break
+		}
+
+		msgs = append(msgs, llms.Message{Role: llms.RoleAssistant, Content: resp.Content, ToolCalls: resp.ToolCalls, Reasoning: resp.Reasoning})
+		answers := lookupTurn(ctx, tools, resp.ToolCalls, len(resp.ToolCalls))
+		for i, call := range resp.ToolCalls {
+			fn, args := "", map[string]any{}
+			if call.Function != nil {
+				fn = call.Function.Name
+				_ = json.Unmarshal([]byte(call.Function.Arguments), &args)
+			}
+			if fn == submitGrades {
+				msgs = append(msgs, llms.Message{Role: llms.RoleTool, ToolCallID: call.ID,
+					Content: "The grades did not parse as JSON. Call " + submitGrades + " with valid JSON."})
+				continue
+			}
+			lookups++
+			var result string
+			found := i < len(answers)
+			if found {
+				result = answers[i]
+			} else {
+				result, found = runLookup(ctx, tools, fn, args)
+			}
+			switch {
+			case !found:
+				result = "unknown tool " + fn
+			case toolBytes >= deepCritiqueToolBytes:
+				result = "the lookup budget is spent: call " + submitGrades + " now"
+			}
+			shown := bound(result)
+			toolBytes += len(shown)
+			msgs = append(msgs, llms.Message{Role: llms.RoleTool, ToolCallID: call.ID, Content: shown})
+		}
+	}
+
+	// If the critique ran lookups without calling submit_grades yet, force a
+	// final submission over the gathered evidence before considering fallback.
+	if lastErr == nil && (!ok || !hasUsableGrades(grades, len(findings))) && lookups > 0 {
+		forceMsgs := append(slices.Clone(msgs), llms.Message{
+			Role:    llms.RoleUser,
+			Content: "Your lookups are complete. Call " + submitGrades + " now with one grade for every draft comment.",
+		})
+		forceOpts := append(client.CallOptionsWith(&zero, e.Config.Review.Deep.Reasoning), submitOnly, choiceSubmit)
+		resp, callErr := e.generateDeep(ctx, client, forceMsgs, forceOpts, deepCallTimeout)
+		lastResp, lastErr = resp, callErr
+		if callErr == nil {
+			totalUsage.PromptTokens += resp.Usage.PromptTokens
+			totalUsage.CompletionTokens += resp.Usage.CompletionTokens
+			totalUsage.ReasoningTokens += resp.Usage.ReasoningTokens
+			grades, ok = parseGrades(resp)
+			grades = normalizeGradeNumbers(grades, len(findings))
+			msgs = forceMsgs
+		}
+	}
+
+	timedOut := errors.Is(lastErr, context.DeadlineExceeded) && ctx.Err() == nil && e.Config.Review.Deep.Reasoning != config.ReasoningOff
+	if timedOut || (lastErr == nil && (!ok || !hasUsableGrades(grades, len(findings)))) {
 		// A critique that timed out or gave no usable grades is asked once more
 		// without reasoning: a reasoning model can spend the call timeout or
 		// the whole output cap thinking without calling submit_grades.
 		if timedOut {
 			e.log().Warn("the critique timed out; asking again without reasoning", "timeout", deepCallTimeout)
-		} else {
+		} else if lastResp != nil {
 			e.log().Warn("the critique gave no usable grades; asking again without reasoning",
-				"finish", resp.FinishReason, "tool_calls", len(resp.ToolCalls), "reasoning_tokens", resp.Usage.ReasoningTokens)
+				"finish", lastResp.FinishReason, "tool_calls", len(lastResp.ToolCalls), "reasoning_tokens", lastResp.Usage.ReasoningTokens)
 		}
-		opts = append(client.CallOptionsWith(&zero, config.ReasoningOff), tool, choice)
-		resp, err = e.generateDeep(ctx, client, msgs, opts, deepCallTimeout)
-		if err == nil {
+		retryOpts := append(client.CallOptionsWith(&zero, config.ReasoningOff), submitOnly, choiceSubmit)
+		resp, callErr := e.generateDeep(ctx, client, msgs, retryOpts, deepCallTimeout)
+		lastResp, lastErr = resp, callErr
+		if callErr == nil {
+			totalUsage.PromptTokens += resp.Usage.PromptTokens
+			totalUsage.CompletionTokens += resp.Usage.CompletionTokens
+			totalUsage.ReasoningTokens += resp.Usage.ReasoningTokens
 			grades, ok = parseGrades(resp)
 			grades = normalizeGradeNumbers(grades, len(findings))
 		}
 	}
-	if err != nil {
-		e.log().Warn("the critique failed; keeping every finding", "error", err)
-		return findings, nil, &StageStatus{Stage: "critique", Reason: errorKind(err)}
+	if lastErr != nil {
+		e.log().Warn("the critique failed; keeping every finding", "error", lastErr)
+		return findings, nil, &StageStatus{Stage: "critique", Reason: errorKind(lastErr)}
 	}
-	e.log().Info("deep-review critique answered", "findings", len(findings),
-		"prompt_tokens", resp.Usage.PromptTokens, "completion_tokens", resp.Usage.CompletionTokens,
-		"reasoning_tokens", resp.Usage.ReasoningTokens)
+	e.log().Info("deep-review critique answered", "findings", len(findings), "turns", turns, "lookups", lookups,
+		"prompt_tokens", totalUsage.PromptTokens, "completion_tokens", totalUsage.CompletionTokens,
+		"reasoning_tokens", totalUsage.ReasoningTokens)
 	if !ok || !hasUsableGrades(grades, len(findings)) {
 		e.log().Warn("the critique returned no usable grades; keeping every finding", "findings", len(findings))
 		return findings, nil, &StageStatus{Stage: "critique", Reason: "no grades"}

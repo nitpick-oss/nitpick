@@ -186,11 +186,11 @@ func TestReviewScopeSurvivesAPolicyResolvedForOnePullRequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Review.MaxFilesPerRequest != 60 || !slices.Equal(got.Review.Deep.Agents, []string{config.DeepAgentGeneral}) || got.Review.Deep.MaxTurns != 6 {
-		t.Errorf("resolved policy lost the review scope: %d files, agents=%v, turns=%d",
-			got.Review.MaxFilesPerRequest, got.Review.Deep.Agents, got.Review.Deep.MaxTurns)
+	if got.Review.MaxFilesPerRequest != 60 || !slices.Equal(got.Review.Deep.Agents, []string{config.DeepAgentGeneral}) || got.Review.Deep.MaxTurns != 6 || got.Review.Deep.CoverageSweep {
+		t.Errorf("resolved policy lost the review scope: %d files, agents=%v, turns=%d, sweep=%v",
+			got.Review.MaxFilesPerRequest, got.Review.Deep.Agents, got.Review.Deep.MaxTurns, got.Review.Deep.CoverageSweep)
 	}
-	if base.Review.MaxFilesPerRequest != config.Defaults().Review.MaxFilesPerRequest || len(base.Review.Deep.Agents) != 2 || base.Review.Deep.MaxTurns != 10 {
+	if base.Review.MaxFilesPerRequest != config.Defaults().Review.MaxFilesPerRequest || len(base.Review.Deep.Agents) != 2 || base.Review.Deep.MaxTurns != config.Defaults().Review.Deep.MaxTurns || !base.Review.Deep.CoverageSweep {
 		t.Error("scoping changed the policy it was resolved from")
 	}
 	if none, _, err := (reviewScoped{}).ResolvePolicy(context.Background(), vcs.Ref{}, nil, nil); none != nil || err != nil {
@@ -247,11 +247,11 @@ func TestRunReviewAndRunDeepReviewSelectDistinctTiers(t *testing.T) {
 	if revName != "review" || !revDeep || deepName != "deep-review" || !deepDeep {
 		t.Fatalf("tiers: review=(%q, deep=%v) deep-review=(%q, deep=%v)", revName, revDeep, deepName, deepDeep)
 	}
-	if !slices.Equal(revCfg.Review.Deep.Agents, []string{config.DeepAgentGeneral}) || revCfg.Review.Deep.MaxTurns != 6 {
-		t.Errorf("review tier = agents=%v turns=%d; want [general] 6", revCfg.Review.Deep.Agents, revCfg.Review.Deep.MaxTurns)
+	if !slices.Equal(revCfg.Review.Deep.Agents, []string{config.DeepAgentGeneral}) || revCfg.Review.Deep.MaxTurns != 6 || revCfg.Review.Deep.CoverageSweep {
+		t.Errorf("review tier = agents=%v turns=%d sweep=%v; want [general] 6 false", revCfg.Review.Deep.Agents, revCfg.Review.Deep.MaxTurns, revCfg.Review.Deep.CoverageSweep)
 	}
-	if !slices.Equal(deepCfg.Review.Deep.Agents, []string{config.DeepAgentGeneral, config.DeepAgentSecurity}) || deepCfg.Review.Deep.MaxTurns != 10 {
-		t.Errorf("deep-review tier = agents=%v turns=%d; want [general security] 10", deepCfg.Review.Deep.Agents, deepCfg.Review.Deep.MaxTurns)
+	if !slices.Equal(deepCfg.Review.Deep.Agents, []string{config.DeepAgentGeneral, config.DeepAgentSecurity}) || deepCfg.Review.Deep.MaxTurns != 10 || !deepCfg.Review.Deep.CoverageSweep {
+		t.Errorf("deep-review tier = agents=%v turns=%d sweep=%v; want [general security] 10 true", deepCfg.Review.Deep.Agents, deepCfg.Review.Deep.MaxTurns, deepCfg.Review.Deep.CoverageSweep)
 	}
 	revBytes, err := yaml.Marshal(revCfg)
 	if err != nil {
