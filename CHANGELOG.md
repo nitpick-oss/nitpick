@@ -1,5 +1,23 @@
 # Changelog
 
+## [3.16.0](https://github.com/nitpick-oss/nitpick/compare/v3.15.0...v3.16.0) (2026-12-18)
+
+
+### Features
+
+* improve deep-review precision, OTLP sessions, and nitpick doctor ([#571](https://github.com/nitpick-oss/nitpick/issues/571)) ([62dc640](https://github.com/nitpick-oss/nitpick/commit/62dc6407e9529094dd71e8740aee6079807fe664))
+* **review:** upgrade PR summary layout, scorecard, and comment polish ([85d2430](https://github.com/nitpick-oss/nitpick/commit/85d2430ee0316cb4ade07faf01218f11e0233446))
+
+
+### Fixes
+
+* **linters:** fail closed on analyzer errors and fix multicall shims ([21989de](https://github.com/nitpick-oss/nitpick/commit/21989de1e906002240ea00ef23383e1f10b29983))
+
+
+### Documentation
+
+* update benchmark results and guides for v3.15.0 vs Mira ([#568](https://github.com/nitpick-oss/nitpick/issues/568)) ([63df3f3](https://github.com/nitpick-oss/nitpick/commit/63df3f376b2d71bded3d7c5e993c0800bfd91134))
+
 ## [3.15.0](https://github.com/nitpick-oss/nitpick/compare/v3.14.0...v3.15.0) (2026-12-17)
 
 
