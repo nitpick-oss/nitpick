@@ -45,6 +45,10 @@ type Finding struct {
 	TaskContext *TaskContext `json:"-"`
 	// SummaryOnly keeps valid source evidence off invented inline anchors.
 	SummaryOnly bool `json:"-"`
+	// deepAgents records the distinct deep-review agents (for example "general",
+	// "security", "sweep:1") that independently drafted this finding or a
+	// duplicate merged into it.
+	deepAgents []string
 	// Path is the repository-relative file the finding is about.
 	Path string `json:"path"`
 

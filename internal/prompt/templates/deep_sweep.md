@@ -8,7 +8,7 @@ Walk every hunk in your assigned file(s) in order and check for concrete defects
    - Unreachable or dead branches (for example an `else if` or `else` after a condition that is always truthy or non-null, or an always-false guard).
    - Conditional guards (such as `if (list.length > 0)`) that accidentally skip valid work when a secondary collection is empty.
    - Calls to the wrong method or delegate — including accidental recursive calls to an outer facade/session method instead of the inner delegate/provider.
-   - Inverted conditions, wrong return values, or misclassified errors (for example returning a limit-exceeded error when `rowsAffected == 0` actually means a row was not found).
+   - Inverted conditions, wrong return values, or misclassified errors (for example returning a limit-exceeded error when `rowsAffected == 0` means a row was not found).
    - Early `break`, `return`, or exception paths inside cleanup/shutdown/retry loops that skip terminating or cleaning up remaining processes, items, or resources.
    - Asymmetric cache or authorization trust (trusting cached grants immediately while ignoring cached denials from the same store, or vice versa).
    - Case-sensitive lookups or comparisons on user-entered values (codes, emails, tokens) that should be case-insensitive.
@@ -50,10 +50,10 @@ Walk every hunk in your assigned file(s) in order and check for concrete defects
 
 ## Output Rules
 
-- Report **one atomic defect per finding**, tied to a specific changed file and line number in your assigned diff.
+- Report **one atomic defect per finding** in **1–2 concise sentences**, tied to a specific changed file and line number in your assigned diff. State the single root defect and its single most direct consequence; do not chain a second missing field, a second side effect, or a separate bug into the same rationale.
 - `citation` must be copied verbatim from the diff.
 - `suggestion` is optional and must contain raw replacement code only (no markdown code fences).
 - In `rationale`, use single backticks for inline code references. Do NOT use triple-backtick code blocks.
-- Set `confidence` honestly (0.0 to 1.0). Include findings with confidence >= 0.55.
+- Set `confidence` from 0.0 to 1.0: use `0.85–1.0` when the diff directly proves an unambiguous defect, `0.70–0.84` for solid defects with modest context assumptions, and `0.55–0.69` for tentative leads. Include findings with confidence >= 0.55.
 - Severity expresses impact (`critical`, `error`, `warning`, `info`): **rate concrete factual mismatches (misspelled exported/public symbols, misnamed exported components, wrong error-message text, inconsistent sibling tags, test comments contradicting test data) as `info` — NEVER `nit`**, so they are not filtered out as style trivia.
 - Call `submit_findings` once with every concrete defect you can defend, or an empty list if your assigned file(s) are clean.

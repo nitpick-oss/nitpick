@@ -167,6 +167,7 @@ func absorb(survivor *Finding, merged Finding) {
 	}
 
 	survivor.FromAnalyzer = survivor.FromAnalyzer || merged.FromAnalyzer
+	survivor.deepAgents = union(survivor.deepAgents, merged.deepAgents)
 	if merged.Confidence != nil && (survivor.Confidence == nil || *merged.Confidence > *survivor.Confidence) {
 		c := *merged.Confidence
 		survivor.Confidence = &c

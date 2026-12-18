@@ -406,6 +406,9 @@ func (e *Engine) deepReviewBatch(ctx context.Context, client *llm.Client, msgs [
 			continue
 		}
 		finished++
+		for j := range results[i].Findings {
+			results[i].Findings[j].deepAgents = union(results[i].Findings[j].deepAgents, []string{job.name})
+		}
 		merged.Findings = append(merged.Findings, results[i].Findings...)
 	}
 	if finished == 0 {

@@ -4302,3 +4302,35 @@ On the 9-PR subset shared with the December 16 `v3.13.1` table (33 golden commen
 
 What this measurement changes: fresh `mira 0.11.1` on the December 14 DeepSeek snapshot jumped from the December 13 baseline (40.0 / 42.9 F1, 33.3% / 36.4% recall on 9 PRs) to 51.6 / 50.8 F1 (45.7% recall on 10/10 PRs), reinforcing Rule 2 (reusing stale opponent baselines exaggerates gaps). Together, the three nitpick tiers separate cleanly by job: `fast-review` for sub-10-second diff checks ($0.001 / PR), default `review` for balanced everyday PR review matching Mira's F1 ($0.011 / PR), and `deep-review` when missing a defect costs more than reading extra findings (74.3% recall, clearing a 95% interval over Mira on both judges, at $0.091 / PR). Limits: N = 10 public PRs, one run per tool, gateway hop on `nitpick` only, and `deep-review` was iterated on this 10-PR slice before the blind Holdout #2 check above (69.2% recall on both judges).
 
+## Deep-review precision, corroboration, and editorial critique (2026-12-18)
+
+Following the `v3.15.0` head-to-head run above, `deep-review` was iterated on the same 10-PR Martian dev slice (`e616e84`, 35 golden comments, `deepseek/deepseek-flash-latest` via `https://np.dziat.com/v1`) and validated on the disjoint 10-PR Blind Holdout #2 slice (26 golden comments) to close the Martian precision gap without sacrificing unseen generalization. Every candidate run was judged fresh over 3 passes each with `openai/gpt-6.1-terra` and `openai/gpt-6.2-sol` (0 judge errors); intervals below are 10,000-resample paired PR bootstraps (seed 42).
+
+Five iterations were measured, including one negative experiment kept on record:
+
+1. **Two-axis critique (`evidence` + `impact`) and multi-agent corroboration** (`dev2`): added independent editorial `impact` grading (`high` / `medium` / `low`), cross-agent corroboration tracking on duplicate consolidation, and same-pattern `duplicate_of` consolidation. Result: **50.6% F1** on both judges (42.3% P / 62.9% R), exposing an off-by-one `duplicate_of: 0` merge bug against 0-indexed draft numbers and over-aggressive `0.20` post-critique same-line dedup.
+2. **1-based draft numbering, raised post-critique overlap (`0.50` / `0.45`), and single-agent confidence floors (`0.70` high / `0.85` medium)** (`dev3`): fixed the `duplicate_of: 0` bug and gated uncorroborated single-agent findings while keeping multi-agent corroborated findings. Result: **59.0% Terra F1 / 56.6% Sol F1** on Dev (+10.1 / +9.8 over `v3.15.0`), generalizing to **40.4% Terra / 36.4% Sol F1** on Blind Holdout #2 (+9.3 / +7.1 over `v3.15.0`).
+3. **Negative experiment: removing low-impact consensus override and lowering solo medium floor to `0.75`** (`dev4`): tested atomic 1–2 sentence rationales alongside dropping `deepConsensusConfidence` and lowering `deepMediumSoloConfidence` from `0.85` to `0.75`. Result: regressed to **48.1% Terra F1 / 44.7% Sol F1** (43.2% / 38.0% P, 54.3% R). The atomic rationale change eliminated multi-claim candidate splitting completely (44 raw findings -> 44 extracted), and moving skipped shutdown process cleanup into `high` impact lifted `sentry#93824` to 5/5 TP, but removing `deepConsensusConfidence` dropped 2 corroborated `0.90` TPs and lowering the solo medium floor to `0.75` admitted 4 extra single-agent FPs. Diagnostics also uncovered two bugs: non-atomic `COUNT`+`INSERT` / read-modify-write races were downgraded to `plausible`, and `grafana#103633` lost cross-agent corroboration when the critique cited `"Same ... as [5]"` in prose while omitting `duplicate_of`.
+4. **Atomic rationales + prose `duplicate_of` recovery + proven non-atomic races (`dev5`, shipped)**: restored `deepMediumSoloConfidence = 0.85` and `deepConsensusConfidence = 0.85`, kept atomic 1–2 sentence rationales and `high` impact sentinel/cleanup clarity, added `inferProseDuplicate` recovery when the critique cites `[N]` in prose without populating `duplicate_of`, and clarified in `deep_critique.md` that visible non-atomic check-then-act / read-modify-write races are `proven`.
+
+### Dev slice (10 PRs, 35 golden comments, 3-pass mean)
+
+| Tool | Terra F1 (P / R) | Sol F1 (P / R) | Candidates (Terra \| Sol) | Gap vs `v3.15.0` (10k bootstrap) | Gap vs `mira 0.11.1` (10k bootstrap) |
+| --- | ---: | ---: | ---: | --- | --- |
+| `nitpick-deep` (`v3.15.0`) | 48.9% (36.4 / 74.3) | 46.8% (34.2 / 74.3) | 71.3 \| 76.0 | — | -2.7 / -3.9 F1 |
+| `mira 0.11.1` (fresh) | 51.6% (59.3 / 45.7) | 50.8% (57.1 / 45.7) | 27.0 \| 28.0 | — | — |
+| `nitpick-deep` (`dev3`) | 59.0% (53.5 / 65.7) | 56.6% (49.6 / 65.7) | 43.0 \| 46.3 | +10.1 / +9.8 F1 | +7.4 / +5.8 F1 |
+| `nitpick-deep` (`dev4`, reverted) | 48.1% (43.2 / 54.3) | 44.7% (38.0 / 54.3) | 44.0 \| 50.0 | -0.8 / -2.1 F1 | -3.5 / -6.1 F1 |
+| **`nitpick-deep` (`dev5`, shipped)** | **63.6% (67.7 / 60.0)** | **58.9% (59.8 / 58.1)** | **31.0 \| 34.0** | **+14.7 `[+6.1..+21.1]` (`99.9%`) / +12.1 `[-2.7..+22.4]` (`95.0%`)** | **+12.0 `[-1.0..+23.7]` (`96.5%`) / +8.1 `[-8.9..+23.1]` (`83.1%`)** |
+
+### Blind Holdout #2 (10 completely unseen PRs, 26 golden comments, 3-pass mean)
+
+| Tool | Terra F1 (P / R) | Sol F1 (P / R) | Candidates (Terra \| Sol) | Gap vs `v3.15.0` (10k bootstrap) | Gap vs `dev3` (10k bootstrap) |
+| --- | ---: | ---: | ---: | --- | --- |
+| `nitpick-deep` (`v3.15.0`) | 31.0% (20.0 / 69.2) | 29.3% (18.6 / 69.2) | 90.0 \| 97.0 | — | — |
+| `nitpick-deep` (`dev3`) | 40.4% (31.0 / 57.7) | 36.4% (27.5 / 53.8) | 48.3 \| 51.0 | +9.3 / +7.1 F1 | — |
+| **`nitpick-deep` (`dev5`, shipped)** | **45.7% (36.4 / 61.5)** | **43.8% (34.0 / 61.5)** | **44.0 \| 47.0** | **+14.7 `[+3.7..+24.2]` (`99.3%`) / +14.6 `[+3.7..+23.8]` (`99.4%`)** | **+5.4 `[+0.0..+10.7]` (`97.0%`) / +7.5 `[+1.4..+11.5]` (`98.7%`)** |
+
+What this measurement changes: `dev5` cuts `deep-review` comment volume roughly in half (71–76 -> 31–34 candidates on Dev; 90–97 -> 44–47 on Blind Holdout #2) and delivers an identical **+14.7 Terra F1** / **+14.6 Sol F1** lift over `v3.15.0` on unseen PRs, with strictly positive 95% intervals on both judges. On Dev, `nitpick-deep` now leads `mira 0.11.1` on precision (+8.4 Terra / +2.7 Sol pts), recall (+14.3 / +12.4 pts), and F1 (+12.0 / +8.1 pts) at once. The tradeoff is explicit: recall moves from 74.3% to 60.0% on Dev and from 69.2% to 61.5% on Blind Holdout #2 in exchange for nearly doubling Martian precision (36.4% -> 67.7% Terra on Dev, 20.0% -> 36.4% Terra on Holdout #2).
+
+

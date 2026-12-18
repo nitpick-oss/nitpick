@@ -128,8 +128,8 @@ func TestTheCritiqueKeepRule(t *testing.T) {
 		keep               bool
 	}{
 		{"proven", "info", 0.70, true},
-		{"plausible", "warning", 0.60, true},
-		{"plausible", "warning", 0.59, false},
+		{"plausible", "warning", 0.75, true},
+		{"plausible", "warning", 0.74, false},
 		{"plausible", "info", 0.95, false},
 		{"plausible", "critical", 0.80, true},
 		{"unsupported", "critical", 1.0, false},
@@ -626,5 +626,248 @@ func TestPublishableClassesExcludesUnpublishableStyleAtNormalLevel(t *testing.T)
 	pedantic := publishableClasses(all, config.NitpickPedantic, false)
 	if !slices.Contains(pedantic, string(config.ClassStyle)) {
 		t.Errorf("pedantic level omitted style class: %v", pedantic)
+	}
+}
+
+func TestApplyGradesForWithholdsLowImpactFindingsEvenWhenProven(t *testing.T) {
+	fs := apart([]Finding{
+		finding("defensive nit", "warning", 0.95),
+		finding("consensus dead code", "info", 0.90),
+		finding("concrete crash", "error", 0.70),
+		finding("uncorroborated weak high", "warning", 0.60),
+	})
+	fs[0].deepAgents = []string{"sweep:0"}
+	fs[1].deepAgents = []string{"general", "sweep:0"}
+	fs[2].deepAgents = []string{"sweep:0"}
+	fs[3].deepAgents = []string{"sweep:0"}
+	grades := []critiqueGrade{
+		{Number: 0, Evidence: "proven", Impact: "low", Reason: "defensive hardening only"},
+		{Number: 1, Evidence: "proven", Impact: "low", Reason: "discarded encoder work"},
+		{Number: 2, Evidence: "proven", Impact: "high", Reason: "nil dereference on normal path"},
+		{Number: 3, Evidence: "proven", Impact: "high", Reason: "speculative single-agent edge case"},
+	}
+	kept, withheld, status := applyGradesFor(fs, grades, true)
+	if status != nil {
+		t.Fatalf("status = %+v, want nil", status)
+	}
+	if got := keptTitles(kept); !slices.Equal(got, []string{"consensus dead code", "concrete crash"}) {
+		t.Errorf("kept = %v, want high-impact crash and multi-agent high-confidence consensus", got)
+	}
+	if len(withheld) != 2 || !strings.Contains(withheld[0].Reason, "low impact") || !strings.Contains(withheld[1].Reason, "single-agent confidence") {
+		t.Errorf("withheld = %+v, want low-impact and single-agent confidence reasons", withheld)
+	}
+}
+
+func TestApplyGradesForUsesMultiAgentCorroborationForMediumImpactFindings(t *testing.T) {
+	intPtr := func(n int) *int { return &n }
+
+	t.Run("withholds uncorroborated medium finding below 0.85 in multi-agent mode", func(t *testing.T) {
+		fs := apart([]Finding{
+			finding("solo low-conf medium", "warning", 0.75),
+			finding("solo high-conf medium", "info", 0.85),
+		})
+		fs[0].deepAgents = []string{"sweep:0"}
+		fs[1].deepAgents = []string{"sweep:0"}
+		grades := []critiqueGrade{
+			{Number: 0, Evidence: "proven", Impact: "medium", Reason: "localized defect"},
+			{Number: 1, Evidence: "proven", Impact: "medium", Reason: "misspelled exported symbol"},
+		}
+		kept, withheld, _ := applyGradesFor(fs, grades, true)
+		if got := keptTitles(kept); !slices.Equal(got, []string{"solo high-conf medium"}) {
+			t.Errorf("kept = %v, want only 0.85 medium finding", got)
+		}
+		if len(withheld) != 1 || !strings.Contains(withheld[0].Reason, "single-agent confidence") {
+			t.Errorf("withheld = %+v, want single-agent confidence reason", withheld)
+		}
+	})
+
+	t.Run("recovers corroboration when critique cites duplicate in prose without duplicate_of", func(t *testing.T) {
+		fs := apart([]Finding{
+			finding("Undelimited concatenation lets distinct name/parent pairs collide", "warning", 0.72),
+			finding("Denial cache key collides when name or parent contains an underscore", "warning", 0.60),
+		})
+		fs[0].deepAgents = []string{"general"}
+		fs[1].deepAgents = []string{"sweep:0"}
+		grades := []critiqueGrade{
+			{Number: 1, Evidence: "proven", Impact: "medium", Reason: "Undelimited '_' concatenation is ambiguous"},
+			{Number: 2, Evidence: "proven", Impact: "medium", Reason: "Same ambiguous underscore concatenation as [1]."},
+		}
+		kept, withheld, _ := applyGradesFor(fs, grades, true)
+		if got := keptTitles(kept); !slices.Equal(got, []string{"Undelimited concatenation lets distinct name/parent pairs collide"}) {
+			t.Errorf("kept = %v, want corroborated canonical finding kept", got)
+		}
+		if len(withheld) != 1 || !strings.Contains(withheld[0].Reason, "repeats") {
+			t.Errorf("withheld = %+v, want secondary finding withheld as duplicate", withheld)
+		}
+	})
+
+	t.Run("keeps medium finding corroborated by two distinct agents via duplicate_of", func(t *testing.T) {
+		fs := apart([]Finding{
+			finding("canonical defect", "warning", 0.60),
+			finding("sibling manifestation", "warning", 0.60),
+		})
+		fs[0].deepAgents = []string{"general"}
+		fs[1].deepAgents = []string{"sweep:0"}
+		grades := []critiqueGrade{
+			{Number: 0, Evidence: "proven", Impact: "medium", Reason: "primary site"},
+			{Number: 1, Evidence: "proven", Impact: "medium", Reason: "same pattern", DuplicateOf: intPtr(0)},
+		}
+		kept, _, _ := applyGradesFor(fs, grades, true)
+		if got := keptTitles(kept); !slices.Equal(got, []string{"canonical defect"}) {
+			t.Errorf("kept = %v, want corroborated medium finding kept", got)
+		}
+	})
+
+	t.Run("same agent twice or unsupported duplicate does not corroborate", func(t *testing.T) {
+		fs := apart([]Finding{
+			finding("same-agent primary", "warning", 0.60),
+			finding("same-agent repeat", "warning", 0.60),
+			finding("unsupported-backed", "warning", 0.60),
+			finding("wrong claim", "warning", 0.90),
+		})
+		fs[0].deepAgents = []string{"sweep:0"}
+		fs[1].deepAgents = []string{"sweep:0"}
+		fs[2].deepAgents = []string{"general"}
+		fs[3].deepAgents = []string{"sweep:1"}
+		grades := []critiqueGrade{
+			{Number: 0, Evidence: "proven", Impact: "medium", Reason: "site 1"},
+			{Number: 1, Evidence: "proven", Impact: "medium", Reason: "site 2", DuplicateOf: intPtr(0)},
+			{Number: 2, Evidence: "proven", Impact: "medium", Reason: "single agent"},
+			{Number: 3, Evidence: "unsupported", Impact: "high", Reason: "refuted", DuplicateOf: intPtr(2)},
+		}
+		kept, _, _ := applyGradesFor(fs, grades, true)
+		if len(kept) != 0 {
+			t.Errorf("kept = %v, want empty when neither finding has valid cross-agent corroboration", keptTitles(kept))
+		}
+	})
+
+	t.Run("single-agent mode keeps proven medium finding at 0.65", func(t *testing.T) {
+		fs := []Finding{finding("single-agent medium", "warning", 0.65)}
+		fs[0].deepAgents = []string{"general"}
+		grades := []critiqueGrade{
+			{Number: 0, Evidence: "proven", Impact: "medium", Reason: "real defect"},
+		}
+		kept, _, _ := applyGradesFor(fs, grades, false)
+		if got := keptTitles(kept); !slices.Equal(got, []string{"single-agent medium"}) {
+			t.Errorf("kept = %v, want single-agent medium finding kept", got)
+		}
+	})
+}
+
+func TestApplyGradesForPromotesImpactFromMergedDuplicate(t *testing.T) {
+	intPtr := func(n int) *int { return &n }
+	fs := apart([]Finding{
+		finding("primary site", "warning", 0.60),
+		finding("secondary site", "error", 0.85),
+	})
+	fs[0].deepAgents = []string{"general"}
+	fs[1].deepAgents = []string{"sweep:0"}
+	grades := []critiqueGrade{
+		{Number: 0, Evidence: "proven", Impact: "low", Reason: "looks minor in isolation"},
+		{Number: 1, Evidence: "proven", Impact: "high", Reason: "same root cause breaks caller", DuplicateOf: intPtr(0)},
+	}
+	kept, _, _ := applyGradesFor(fs, grades, true)
+	if got := keptTitles(kept); !slices.Equal(got, []string{"primary site"}) {
+		t.Errorf("kept = %v, want canonical primary site promoted to high impact", got)
+	}
+	if len(kept) == 1 && confidenceOf(kept[0]) != 0.85 {
+		t.Errorf("confidence = %.2f, want promoted 0.85", confidenceOf(kept[0]))
+	}
+}
+
+func TestNormalizeGradeNumbersHandlesPartialOneBasedGradesAndZeroDuplicateOf(t *testing.T) {
+	intPtr := func(n int) *int { return &n }
+	fs := apart([]Finding{
+		finding("wire provider signature", "error", 0.80),
+		finding("cache bypass on device limit", "error", 0.85),
+		finding("missing third grade", "warning", 0.80),
+	})
+	// Model graded 1-based [1, 2] of 3 (omitting 3) and wrote duplicate_of: 0 to
+	// mean "distinct". Finding 2 must not be merged into finding 1.
+	grades := []critiqueGrade{
+		{Number: 1, Evidence: "proven", Impact: "high", Reason: "wire mismatch", DuplicateOf: intPtr(0)},
+		{Number: 2, Evidence: "proven", Impact: "high", Reason: "cache bypass", DuplicateOf: intPtr(0)},
+	}
+	kept, withheld, _ := applyGradesFor(fs, grades, true)
+	if got := keptTitles(kept); !slices.Equal(got, []string{"wire provider signature", "cache bypass on device limit"}) {
+		t.Errorf("kept = %v, want both graded findings preserved when duplicate_of is 0", got)
+	}
+	if len(withheld) != 1 || !strings.Contains(withheld[0].Reason, "no grade") {
+		t.Errorf("withheld = %+v, want only ungraded finding 3", withheld)
+	}
+}
+
+func TestApplyGradesForPreservesDistinctBugsOnSameLineAfterCritique(t *testing.T) {
+	a := finding("Denial cache key omits identity type for anonymous subjects", "error", 0.85)
+	b := finding("Denial cache key delimiter concatenation is ambiguous", "warning", 0.85)
+	a.Path, a.Line = "service.go", 116
+	b.Path, b.Line = "service.go", 116
+	a.deepAgents = []string{"general", "sweep:0"}
+	b.deepAgents = []string{"general", "sweep:0"}
+	grades := []critiqueGrade{
+		{Number: 1, Evidence: "proven", Impact: "high", Reason: "identity type omitted"},
+		{Number: 2, Evidence: "proven", Impact: "high", Reason: "delimiter collision"},
+	}
+	kept, _, _ := applyGradesFor([]Finding{a, b}, grades, true)
+	if got := keptTitles(kept); len(got) != 2 {
+		t.Errorf("kept = %v, want both distinct defects on service.go:116 preserved after critique", got)
+	}
+}
+
+func TestParseGradesFallsBackToContentJSONWhenNoToolCalls(t *testing.T) {
+	cases := []struct {
+		name    string
+		resp    *llms.Response
+		wantOK  bool
+		wantLen int
+	}{
+		{
+			name: "fenced JSON in content without tool calls",
+			resp: &llms.Response{
+				Content: "```json\n{\"grades\":[{\"number\":1,\"evidence\":\"proven\",\"impact\":\"high\",\"reason\":\"real bug\"}]}\n```",
+			},
+			wantOK:  true,
+			wantLen: 1,
+		},
+		{
+			name: "raw JSON after closing think tag",
+			resp: &llms.Response{
+				Content: "<think>checking</think>\n{\"grades\":[{\"number\":1,\"evidence\":\"unsupported\",\"impact\":\"low\",\"reason\":\"guard exists\"}]}",
+			},
+			wantOK:  true,
+			wantLen: 1,
+		},
+		{
+			name: "lookup tool call does not trigger content fallback",
+			resp: &llms.Response{
+				Content: `{"grades":[{"number":1,"evidence":"proven","impact":"high","reason":"should wait"}]}`,
+				ToolCalls: []llms.ToolCall{
+					{Function: &llms.FunctionCall{Name: "read_file", Arguments: `{"path":"a.go"}`}},
+				},
+			},
+			wantOK:  false,
+			wantLen: 0,
+		},
+		{
+			name:    "empty JSON object without grades key is rejected",
+			resp:    &llms.Response{Content: `{}`},
+			wantOK:  false,
+			wantLen: 0,
+		},
+		{
+			name:    "plain prose without grades JSON is rejected",
+			resp:    &llms.Response{Content: "Comment 1 looks fine."},
+			wantOK:  false,
+			wantLen: 0,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := parseGrades(tc.resp)
+			if ok != tc.wantOK || len(got) != tc.wantLen {
+				t.Errorf("parseGrades() = (%d grades, %v), want (%d, %v)", len(got), ok, tc.wantLen, tc.wantOK)
+			}
+		})
 	}
 }

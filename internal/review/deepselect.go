@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	llms "github.com/nocturnium/llm-go-sdk/v6"
@@ -32,9 +33,30 @@ const (
 	deepCritiqueExpert = "the deep-review critique"
 
 	// deepPlausibleConfidence is the confidence a warning-or-worse finding the
-	// critique graded plausible needs to be kept: above the posting floor, so
-	// a finding the code does not prove is kept only when its author was sure.
-	deepPlausibleConfidence = 0.60
+	// critique graded plausible needs to be kept without corroboration.
+	deepPlausibleConfidence = 0.75
+
+	// deepPlausibleCorrobConfidence is the confidence floor for a plausible
+	// finding corroborated by at least two independent agents.
+	deepPlausibleCorrobConfidence = 0.65
+
+	// deepHighSoloConfidence is the confidence a single-agent proven high-impact
+	// finding needs in multi-agent mode when no second agent corroborated it.
+	deepHighSoloConfidence = 0.70
+
+	// deepMediumSoloConfidence is the confidence a single-agent proven finding
+	// with medium impact needs in multi-agent mode when no second agent
+	// corroborated it.
+	deepMediumSoloConfidence = 0.85
+
+	// deepConsensusConfidence is the confidence floor at which a proven finding
+	// independently corroborated by two or more agents overrides a low-impact
+	// downgrade from the critique.
+	deepConsensusConfidence = 0.85
+
+	// deepMediumSingleConfidence is the confidence floor for a proven
+	// medium-impact finding in single-agent mode.
+	deepMediumSingleConfidence = 0.65
 
 	// deepEvidenceLines and deepEvidenceChars bound the diff the critique is
 	// shown around each finding's cited line; deepSourceLines and
@@ -85,10 +107,10 @@ func (e *Engine) deepSelect(ctx context.Context, findings []Finding, plan *bundl
 		withheld = append(withheld, dropped...)
 		if failed != nil {
 			stages = append(stages, *failed)
+			var dupes []Overruled
+			kept, dupes = deepDedupe(kept)
+			withheld = append(withheld, dupes...)
 		}
-		var dupes []Overruled
-		kept, dupes = deepDedupe(kept)
-		withheld = append(withheld, dupes...)
 		if deep.LowPriorityCap > 0 {
 			var capped []Overruled
 			kept, capped = capLowPriority(kept, deep.LowPriorityCap)
@@ -135,6 +157,7 @@ func deepDedupe(kept []Finding) ([]Finding, []Overruled) {
 	var withheld []Overruled
 	for _, f := range kept {
 		if i := slices.IndexFunc(unique, func(u Finding) bool { return deepDuplicate(f, u) }); i >= 0 {
+			absorb(&unique[i], f)
 			withheld = append(withheld, Overruled{Finding: f, Expert: deepFilterExpert,
 				Reason: fmt.Sprintf("it repeats %q at %s:%d", oneLine(unique[i].Title), unique[i].Path, unique[i].Line)})
 			continue
@@ -187,10 +210,13 @@ func capLowPriority(findings []Finding, lowCap int) ([]Finding, []Overruled) {
 // titles and often on adjacent lines, and the exact match dedupe makes keeps
 // both. deepDuplicate is Mira's composite rule (core/noise_filter.py).
 const (
-	deepNearLines         = 3
-	deepNearTextThreshold = 0.25
-	deepMinTextTokens     = 8
-	deepTitleThreshold    = 0.6
+	deepNearLines                 = 3
+	deepNearTextThreshold         = 0.25
+	deepMinTextTokens             = 8
+	deepTitleThreshold            = 0.6
+	deepSameLineOverlap           = 0.2
+	deepPostCritiqueLineOverlap   = 0.50
+	deepPostCritiqueTextThreshold = 0.45
 )
 
 // deepDuplicate reports whether two findings are one defect: in different
@@ -199,21 +225,25 @@ const (
 // lines with titles that share words, or near-identical titles anywhere. Two
 // classes on one line stay apart, since one call can leak and inject at once.
 func deepDuplicate(a, b Finding) bool {
+	return deepDuplicateWithThresholds(a, b, deepSameLineOverlap, deepNearTextThreshold)
+}
+
+func deepDuplicateWithThresholds(a, b Finding, lineOverlap, textThreshold float64) bool {
 	title := wordOverlap(a.Title, b.Title)
 	if a.Path != b.Path {
 		return title >= 0.8 && wordOverlap(a.Rationale, b.Rationale) >= 0.5
 	}
 	endA, endB := lastLine(a), lastLine(b)
 	if a.Line == b.Line && endA == endB && a.Class == b.Class &&
-		(significantWordOverlap(a.Title, b.Title) >= 0.2 ||
-			tokenOverlap(a.Title+" "+a.Rationale, b.Title+" "+b.Rationale) >= deepNearTextThreshold) {
+		(significantWordOverlap(a.Title, b.Title) >= lineOverlap ||
+			tokenOverlap(a.Title+" "+a.Rationale, b.Title+" "+b.Rationale) >= textThreshold) {
 		return true
 	}
 	if a.Class == b.Class && abs(a.Line-b.Line) <= deepNearLines &&
-		tokenOverlap(a.Title+" "+a.Rationale, b.Title+" "+b.Rationale) >= deepNearTextThreshold {
+		tokenOverlap(a.Title+" "+a.Rationale, b.Title+" "+b.Rationale) >= textThreshold {
 		return true
 	}
-	if a.Line <= endB && b.Line <= endA && significantWordOverlap(a.Title, b.Title) >= 0.2 {
+	if a.Line <= endB && b.Line <= endA && significantWordOverlap(a.Title, b.Title) >= lineOverlap {
 		return true
 	}
 	return title >= deepTitleThreshold
@@ -299,20 +329,152 @@ func jaccard(a, b []string) float64 {
 type critiqueGrade struct {
 	Number      int    `json:"number"`
 	Evidence    string `json:"evidence"`
+	Impact      string `json:"impact,omitempty"`
 	Reason      string `json:"reason"`
 	DuplicateOf *int   `json:"duplicate_of,omitempty"`
 }
 
-// deepCritiqueKeeps is the rule that turns a grade into a decision. It lives in
-// code, where a test can see the dial move, rather than in the prompt's wording.
+// isDeepMultiAgent reports whether this engine's deep-review configuration runs
+// multiple independent agents over changed files.
+func (e *Engine) isDeepMultiAgent() bool {
+	if e == nil {
+		return false
+	}
+	deep := e.Config.Review.Deep
+	return len(deep.Agents) > 1 || deep.CoverageSweep
+}
+
+func normalizeEvidence(evidence string) string {
+	return strings.ToLower(strings.TrimSpace(evidence))
+}
+
+func normalizeImpact(impact string) string {
+	switch strings.ToLower(strings.TrimSpace(impact)) {
+	case "high", "medium", "low":
+		return strings.ToLower(strings.TrimSpace(impact))
+	default:
+		return ""
+	}
+}
+
+func impactRank(impact string) int {
+	switch normalizeImpact(impact) {
+	case "high":
+		return 3
+	case "medium":
+		return 2
+	case "low":
+		return 1
+	default:
+		return 0
+	}
+}
+
+func evidenceRank(evidence string) int {
+	switch normalizeEvidence(evidence) {
+	case "proven":
+		return 2
+	case "plausible":
+		return 1
+	default:
+		return 0
+	}
+}
+
+func promoteGrade(dst *critiqueGrade, src critiqueGrade) {
+	if evidenceRank(src.Evidence) > evidenceRank(dst.Evidence) {
+		dst.Evidence = src.Evidence
+	}
+	if impactRank(src.Impact) > impactRank(dst.Impact) {
+		dst.Impact = src.Impact
+	}
+}
+
+func corroborationsOf(f Finding) int {
+	if len(f.deepAgents) > 0 {
+		return len(f.deepAgents)
+	}
+	return 1
+}
+
+// deepCritiqueKeeps is the baseline evidence rule without impact or
+// corroboration context.
 func deepCritiqueKeeps(evidence string, f Finding) bool {
-	switch strings.ToLower(strings.TrimSpace(evidence)) {
+	switch normalizeEvidence(evidence) {
 	case "proven":
 		return true
 	case "plausible":
 		return f.Sev().AtLeast(config.SeverityWarning) && confidenceOf(f) >= deepPlausibleConfidence
 	}
 	return false
+}
+
+// deepEvidenceSurvives reports whether a draft is factually valid enough to
+// survive into consolidation and corroborate a canonical finding.
+func deepEvidenceSurvives(g critiqueGrade, f Finding) bool {
+	switch normalizeEvidence(g.Evidence) {
+	case "proven":
+		return true
+	case "plausible":
+		return f.Sev().AtLeast(config.SeverityWarning) && confidenceOf(f) >= deepPlausibleCorrobConfidence
+	}
+	return false
+}
+
+// deepEditorialKeeps decides whether a factually valid, consolidated finding
+// clears the editorial bar for publication and returns a concise withhold
+// reason when it does not.
+func deepEditorialKeeps(g critiqueGrade, f Finding, multiAgent bool) (bool, string) {
+	ev := normalizeEvidence(g.Evidence)
+	imp := normalizeImpact(g.Impact)
+	conf := confidenceOf(f)
+	corrob := corroborationsOf(f)
+
+	if imp == "low" {
+		if multiAgent && ev == "proven" && corrob >= 2 && conf >= deepConsensusConfidence {
+			return true, ""
+		}
+		return false, fmt.Sprintf("graded %s with low impact (%s)", ev, oneLine(g.Reason))
+	}
+	switch ev {
+	case "proven":
+		if imp == "" {
+			return true, ""
+		}
+		if imp == "high" {
+			if !multiAgent || corrob >= 2 || conf >= deepHighSoloConfidence {
+				return true, ""
+			}
+			return false, fmt.Sprintf("graded proven with high impact and single-agent confidence %.2f below %.2f (%s)",
+				conf, deepHighSoloConfidence, oneLine(g.Reason))
+		}
+		if multiAgent {
+			if corrob >= 2 || conf >= deepMediumSoloConfidence {
+				return true, ""
+			}
+			return false, fmt.Sprintf("graded proven with medium impact and single-agent confidence %.2f below %.2f (%s)",
+				conf, deepMediumSoloConfidence, oneLine(g.Reason))
+		}
+		if conf >= deepMediumSingleConfidence {
+			return true, ""
+		}
+		return false, fmt.Sprintf("graded proven with medium impact and confidence %.2f below %.2f (%s)",
+			conf, deepMediumSingleConfidence, oneLine(g.Reason))
+	case "plausible":
+		if !f.Sev().AtLeast(config.SeverityWarning) {
+			return false, fmt.Sprintf("graded plausible below warning severity (%s)", oneLine(g.Reason))
+		}
+		if imp == "medium" {
+			return false, fmt.Sprintf("graded plausible with medium impact (%s)", oneLine(g.Reason))
+		}
+		if conf >= deepPlausibleConfidence || (multiAgent && corrob >= 2 && conf >= deepPlausibleCorrobConfidence) {
+			return true, ""
+		}
+		return false, fmt.Sprintf("graded plausible with confidence %.2f below %.2f (%s)",
+			conf, deepPlausibleConfidence, oneLine(g.Reason))
+	default:
+		return false, fmt.Sprintf("graded %s (%s)", g.Evidence, oneLine(g.Reason))
+	}
 }
 
 // deepCritique grades every finding, using repository lookup tools when
@@ -351,7 +513,7 @@ func (e *Engine) deepCritique(ctx context.Context, findings []Finding, plan *bun
 		return hasUsableGrades(grades, len(findings))
 	}); reused {
 		e.log().Info("reusing completed deep-review critique", "findings", len(findings))
-		return applyGrades(findings, grades)
+		return applyGradesFor(findings, grades, e.isDeepMultiAgent())
 	}
 
 	var grades []critiqueGrade
@@ -490,40 +652,75 @@ func (e *Engine) deepCritique(ctx context.Context, findings []Finding, plan *bun
 		return findings, nil, &StageStatus{Stage: "critique", Reason: "no grades"}
 	}
 	saveStage(e.progress, key, rankStage, grades)
-	return applyGrades(findings, grades)
+	return applyGradesFor(findings, grades, e.isDeepMultiAgent())
 }
 
-// normalizeGradeNumbers converts cleanly 1-based grade numbering (1..n with no
-// 0 entry) to 0-based numbering so a model that uses 1-based numbering does not
-// shift every grade or drop finding 0.
+// normalizeGradeNumbers converts 1-based grade numbering (1..n with no 0
+// entry) to 0-based numbering and clears duplicate_of <= 0 so a model writing
+// duplicate_of: 0 to mean "distinct" never merges unrelated comments into
+// finding 0.
 func normalizeGradeNumbers(grades []critiqueGrade, n int) []critiqueGrade {
 	if len(grades) == 0 || n <= 0 {
 		return grades
 	}
 	allOneBased := true
+	hasOne := false
 	hasN := false
 	for _, g := range grades {
 		if g.Number < 1 || g.Number > n {
 			allOneBased = false
 			break
 		}
+		if g.Number == 1 {
+			hasOne = true
+		}
 		if g.Number == n {
 			hasN = true
 		}
 	}
-	if !allOneBased || !hasN {
+	if !allOneBased || (!hasOne && !hasN) {
 		return grades
 	}
 	out := make([]critiqueGrade, len(grades))
 	for i, g := range grades {
+		selfOneBased := g.Number
 		g.Number--
-		if g.DuplicateOf != nil && *g.DuplicateOf >= 1 && *g.DuplicateOf <= n {
-			d := *g.DuplicateOf - 1
+		if g.DuplicateOf != nil {
+			if *g.DuplicateOf >= 1 && *g.DuplicateOf <= n {
+				d := *g.DuplicateOf - 1
+				g.DuplicateOf = &d
+			} else {
+				g.DuplicateOf = nil
+			}
+		} else if target, ok := inferProseDuplicate(g.Reason, selfOneBased, n); ok {
+			d := target - 1
 			g.DuplicateOf = &d
 		}
 		out[i] = g
 	}
 	return out
+}
+
+// proseDuplicateRef recovers a 1-based duplicate target when the critique
+// states in its reason that a comment repeats another (for example "Same
+// ambiguous underscore concatenation as [5]") while omitting duplicate_of.
+var proseDuplicateRef = regexp.MustCompile(`(?i)\b(?:same\b[^.;]{0,80}\bas|duplicate\s+of|repeats)\s+(?:\[(\d+)\]|comment\s+(\d+)|#(\d+))`)
+
+func inferProseDuplicate(reason string, selfOneBased, n int) (int, bool) {
+	m := proseDuplicateRef.FindStringSubmatch(reason)
+	if len(m) == 0 {
+		return 0, false
+	}
+	for _, group := range m[1:] {
+		if group == "" {
+			continue
+		}
+		target, err := strconv.Atoi(group)
+		if err == nil && target >= 1 && target <= n && target != selfOneBased {
+			return target, true
+		}
+	}
+	return 0, false
 }
 
 func hasUsableGrades(grades []critiqueGrade, n int) bool {
@@ -535,12 +732,16 @@ func hasUsableGrades(grades []critiqueGrade, n int) bool {
 	return false
 }
 
-// applyGrades keeps or withholds each finding by its grade. A finding with no
-// grade is withheld, as it was before the grades could be reused. A finding
-// marked duplicate_of another is withheld only when the target survives and
-// does not form a cycle, so a broken or cyclic duplicate pointer never drops
-// the only copy of a real defect.
+// applyGrades keeps or withholds each finding by its grade under single-agent
+// editorial thresholds.
 func applyGrades(findings []Finding, grades []critiqueGrade) ([]Finding, []Overruled, *StageStatus) {
+	return applyGradesFor(findings, grades, false)
+}
+
+// applyGradesFor evaluates critique grades in three stages: factual evidence
+// checks, duplicate consolidation (merging corroborating agents and strongest
+// grades onto the canonical finding), and the editorial impact gate.
+func applyGradesFor(findings []Finding, grades []critiqueGrade, multiAgent bool) ([]Finding, []Overruled, *StageStatus) {
 	grades = normalizeGradeNumbers(grades, len(findings))
 	byNumber := make(map[int]critiqueGrade, len(grades))
 	for _, g := range grades {
@@ -548,30 +749,71 @@ func applyGrades(findings []Finding, grades []critiqueGrade) ([]Finding, []Overr
 			byNumber[g.Number] = g
 		}
 	}
-	survives := make([]bool, len(findings))
+	factuallyValid := make([]bool, len(findings))
+	merged := slices.Clone(findings)
+	mergedGrades := make([]critiqueGrade, len(findings))
 	for i, f := range findings {
-		if g, graded := byNumber[i]; graded && deepCritiqueKeeps(g.Evidence, f) {
-			survives[i] = true
+		if g, graded := byNumber[i]; graded {
+			mergedGrades[i] = g
+			if deepEvidenceSurvives(g, f) {
+				factuallyValid[i] = true
+			}
 		}
 	}
-	var kept []Finding
+
 	var withheld []Overruled
+	droppedAsDup := make([]bool, len(findings))
 	for i, f := range findings {
 		g, graded := byNumber[i]
 		switch {
 		case !graded:
 			withheld = append(withheld, Overruled{Finding: f, Expert: deepCritiqueExpert, Reason: "the critique returned no grade for it"})
-		case !survives[i]:
+		case !factuallyValid[i]:
 			withheld = append(withheld, Overruled{Finding: f, Expert: deepCritiqueExpert,
 				Reason: fmt.Sprintf("graded %s (%s)", g.Evidence, oneLine(g.Reason))})
 		default:
-			if target, dup := resolveCritiqueDuplicate(i, byNumber, survives); dup {
+			if target, dup := resolveCritiqueDuplicate(i, byNumber, factuallyValid); dup {
+				absorb(&merged[target], merged[i])
+				promoteGrade(&mergedGrades[target], mergedGrades[i])
+				droppedAsDup[i] = true
 				withheld = append(withheld, Overruled{Finding: f, Expert: deepCritiqueExpert,
-					Reason: fmt.Sprintf("repeats %q at %s:%d (%s)", oneLine(findings[target].Title), findings[target].Path, findings[target].Line, oneLine(g.Reason))})
-				continue
+					Reason: fmt.Sprintf("repeats %q at %s:%d (%s)", oneLine(merged[target].Title), merged[target].Path, merged[target].Line, oneLine(g.Reason))})
 			}
-			kept = append(kept, f)
 		}
+	}
+
+	// Consolidate heuristic near-duplicates before applying the corroboration
+	// gate so independent agents on the same defect strengthen the survivor.
+	type candidate struct {
+		finding Finding
+		grade   critiqueGrade
+	}
+	var unique []candidate
+	for i := range merged {
+		if !factuallyValid[i] || droppedAsDup[i] {
+			continue
+		}
+		f := merged[i]
+		g := mergedGrades[i]
+		if idx := slices.IndexFunc(unique, func(u candidate) bool {
+			return deepDuplicateWithThresholds(f, u.finding, deepPostCritiqueLineOverlap, deepPostCritiqueTextThreshold)
+		}); idx >= 0 {
+			absorb(&unique[idx].finding, f)
+			promoteGrade(&unique[idx].grade, g)
+			withheld = append(withheld, Overruled{Finding: f, Expert: deepFilterExpert,
+				Reason: fmt.Sprintf("it repeats %q at %s:%d", oneLine(unique[idx].finding.Title), unique[idx].finding.Path, unique[idx].finding.Line)})
+			continue
+		}
+		unique = append(unique, candidate{finding: f, grade: g})
+	}
+
+	var kept []Finding
+	for _, c := range unique {
+		if keep, reason := deepEditorialKeeps(c.grade, c.finding, multiAgent); !keep {
+			withheld = append(withheld, Overruled{Finding: c.finding, Expert: deepCritiqueExpert, Reason: reason})
+			continue
+		}
+		kept = append(kept, c.finding)
 	}
 	return kept, withheld, nil
 }
@@ -599,25 +841,59 @@ func resolveCritiqueDuplicate(start int, byNumber map[int]critiqueGrade, survive
 }
 
 const critiqueSchema = `{"type":"object","properties":{"grades":{"type":"array","items":{"type":"object","properties":{` +
-	`"number":{"type":"integer","description":"The draft comment's number."},` +
+	`"number":{"type":"integer","description":"The draft comment's 1-based number ([1]..[N])."},` +
 	`"evidence":{"type":"string","enum":["proven","plausible","unsupported"]},` +
-	`"reason":{"type":"string","description":"One short sentence explaining the grade."},` +
-	`"duplicate_of":{"type":"integer","description":"Number of an earlier surviving comment reporting the same single root cause; omit when distinct."}},` +
-	`"required":["number","evidence","reason"]}}},"required":["grades"]}`
+	`"impact":{"type":"string","enum":["high","medium","low"],"description":"Editorial importance across the pull request."},` +
+	`"reason":{"type":"string","description":"One short sentence explaining the evidence and impact."},` +
+	`"duplicate_of":{"type":"integer","description":"1-based number of an earlier surviving comment reporting the same root cause or repeated pattern; omit or set to 0 when distinct."}},` +
+	`"required":["number","evidence","impact","reason"]}}},"required":["grades"]}`
 
-// parseGrades reads the submit_grades call, if the reply made one.
+// parseGrades reads the submit_grades call, or falls back to a JSON grades
+// payload in Content when the reply made no tool calls (e.g., local models
+// emitting raw JSON instead of wrapping submit_grades).
 func parseGrades(resp *llms.Response) ([]critiqueGrade, bool) {
 	for _, call := range resp.ToolCalls {
 		if call.Function == nil || call.Function.Name != submitGrades {
 			continue
 		}
-		var body struct {
-			Grades []critiqueGrade `json:"grades"`
+		return decodeGradesJSON(call.Function.Arguments)
+	}
+	if len(resp.ToolCalls) > 0 || strings.TrimSpace(resp.Content) == "" {
+		return nil, false
+	}
+	return extractGradesFromContent(resp.Content)
+}
+
+func decodeGradesJSON(raw string) ([]critiqueGrade, bool) {
+	var body struct {
+		Grades *[]critiqueGrade `json:"grades"`
+	}
+	if err := json.Unmarshal([]byte(raw), &body); err != nil || body.Grades == nil {
+		return nil, false
+	}
+	return *body.Grades, true
+}
+
+func extractGradesFromContent(content string) ([]critiqueGrade, bool) {
+	s := strings.TrimSpace(content)
+	if idx := strings.LastIndex(s, "</think>"); idx >= 0 {
+		s = strings.TrimSpace(s[idx+len("</think>"):])
+	}
+	if strings.HasPrefix(s, "```") {
+		if nl := strings.IndexByte(s, '\n'); nl >= 0 {
+			s = s[nl+1:]
 		}
-		if err := json.Unmarshal([]byte(call.Function.Arguments), &body); err != nil {
-			return nil, false
+		if end := strings.LastIndex(s, "```"); end >= 0 {
+			s = strings.TrimSpace(s[:end])
 		}
-		return body.Grades, true
+	}
+	if grades, ok := decodeGradesJSON(s); ok {
+		return grades, true
+	}
+	start := strings.IndexByte(s, '{')
+	end := strings.LastIndexByte(s, '}')
+	if start >= 0 && end > start {
+		return decodeGradesJSON(s[start : end+1])
 	}
 	return nil, false
 }
@@ -643,7 +919,7 @@ func critiqueRequestWithSources(findings []Finding, files map[string]*diff.File,
 		}
 		field := func(s string, n int) string { return defang(clip(oneLine(s), n)) }
 		fmt.Fprintf(&b, "[%d] %s:%d, %s, %s\n    Title: %s\n    Rationale: %s\n    Cites: %s\n",
-			i, field(f.Path, 300), f.Line, field(f.Severity, 40), field(f.Class, 40), field(f.Title, 300), field(f.Rationale, 500), field(cites, 400))
+			i+1, field(f.Path, 300), f.Line, field(f.Severity, 40), field(f.Class, 40), field(f.Title, 300), field(f.Rationale, 500), field(cites, 400))
 		if file := files[f.Path]; file != nil {
 			if window := diffWindow(file, f.Line, deepEvidenceLines); window != "" {
 				fmt.Fprintf(&b, "    Diff around the cited lines:\n%s\n", defang(clip(window, deepEvidenceChars)))
