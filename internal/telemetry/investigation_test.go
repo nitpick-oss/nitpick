@@ -107,4 +107,27 @@ func TestInvestigationExportEmitsSessionIDOnRootAndChildSpans(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("blank session.id attr does not overwrite context session", func(t *testing.T) {
+		c := newCollector(t, 200)
+		tr, err := BuildKeyed(investigationConfig(c.srv.URL+"/"), fakeInvestigationKey, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx := WithSession(t.Context(), "nitpick-oss/nitpick#571")
+		_, stage := tr.Start(ctx, "stage.generation", KindStage, String(AttrSessionID, "   "))
+		stage.End(nil)
+		flush(t, tr)
+
+		spans, _ := c.all()
+		if len(spans) != 1 {
+			t.Fatalf("got %d spans, want 1", len(spans))
+		}
+		for _, key := range []string{AttrSessionID, AttrLangfuseSessionID} {
+			got, ok := attr(spans[0], key)
+			if !ok || got != "nitpick-oss/nitpick#571" {
+				t.Errorf("span %s = %q (ok=%v), want nitpick-oss/nitpick#571", key, got, ok)
+			}
+		}
+	})
 }

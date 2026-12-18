@@ -422,24 +422,22 @@ func (e *doctorEnv) checkCredentials(ctx context.Context, cfg *config.Config, ne
 	roles := []struct {
 		name string
 		spec config.ModelSpec
-		ok   bool
 	}{
-		{name: "review", spec: cfg.Models.ResolveModel(config.RoleReview), ok: true},
-		{name: "triage", spec: cfg.Models.ResolveModel(config.RoleTriage), ok: true},
+		{name: "review", spec: cfg.Models.ResolveModel(config.RoleReview)},
+		{name: "triage", spec: cfg.Models.ResolveModel(config.RoleTriage)},
 	}
 	if fixSpec, ok := cfg.Models.ResolveFix(); ok {
 		roles = append(roles, struct {
 			name string
 			spec config.ModelSpec
-			ok   bool
-		}{name: "fix", spec: fixSpec, ok: true})
+		}{name: "fix", spec: fixSpec})
 	}
 	checked := 0
 	var problems []string
 	seen := map[string]bool{}
 	for _, r := range roles {
 		spec := r.spec
-		if !r.ok || strings.TrimSpace(spec.Provider) == "" || strings.TrimSpace(spec.Model) == "" {
+		if strings.TrimSpace(spec.Provider) == "" || strings.TrimSpace(spec.Model) == "" {
 			continue
 		}
 		if specUsesGateway(cfg, spec) {
