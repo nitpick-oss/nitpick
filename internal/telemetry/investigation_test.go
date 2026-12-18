@@ -50,3 +50,61 @@ func TestInvestigationExporterWithoutAKeyIsAnErrorThatNamesNoKey(t *testing.T) {
 		t.Fatal("Build, which has no key, built the investigation exporter")
 	}
 }
+
+func TestInvestigationExportEmitsSessionIDOnRootAndChildSpans(t *testing.T) {
+	t.Run("explicit session attribute propagates to child spans", func(t *testing.T) {
+		c := newCollector(t, 200)
+		tr, err := BuildKeyed(investigationConfig(c.srv.URL+"/"), fakeInvestigationKey, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, run := tr.Start(t.Context(), "review", KindRun, String(AttrSessionID, "nitpick-oss/nitpick#570"))
+		_, gen := tr.Start(ctx, "model.call", KindGeneration)
+		gen.End(nil)
+		run.End(nil)
+		flush(t, tr)
+
+		spans, _ := c.all()
+		if len(spans) != 2 {
+			t.Fatalf("got %d spans, want 2", len(spans))
+		}
+		for _, sp := range spans {
+			for _, key := range []string{AttrSessionID, AttrLangfuseSessionID} {
+				got, ok := attr(sp, key)
+				if !ok || got != "nitpick-oss/nitpick#570" {
+					t.Errorf("span %q %s = %q (ok=%v), want nitpick-oss/nitpick#570", sp.GetName(), key, got, ok)
+				}
+			}
+		}
+	})
+
+	t.Run("local run without explicit session falls back to trace ID", func(t *testing.T) {
+		c := newCollector(t, 200)
+		tr, err := BuildKeyed(investigationConfig(c.srv.URL+"/"), fakeInvestigationKey, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, run := tr.Start(t.Context(), "review", KindRun)
+		_, stage := tr.Start(ctx, "stage.generation", KindStage)
+		stage.End(nil)
+		run.End(nil)
+		flush(t, tr)
+
+		spans, _ := c.all()
+		if len(spans) != 2 {
+			t.Fatalf("got %d spans, want 2", len(spans))
+		}
+		rootSID, ok := attr(spans[0], AttrSessionID)
+		if !ok || rootSID == "" {
+			t.Fatalf("root span missing fallback session.id")
+		}
+		for _, sp := range spans {
+			for _, key := range []string{AttrSessionID, AttrLangfuseSessionID} {
+				got, ok := attr(sp, key)
+				if !ok || got != rootSID {
+					t.Errorf("span %q %s = %q (ok=%v), want %q", sp.GetName(), key, got, ok, rootSID)
+				}
+			}
+		}
+	})
+}

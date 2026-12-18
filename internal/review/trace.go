@@ -2,6 +2,7 @@ package review
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/nitpick-oss/nitpick/internal/telemetry"
 	"github.com/nitpick-oss/nitpick/internal/vcs"
@@ -20,6 +21,18 @@ func (e *Engine) stage(ctx context.Context, name string) (context.Context, func(
 	return ctx, span.End
 }
 
+// runSessionID returns a stable session identifier for a review target without
+// carrying branch names or change content.
+func runSessionID(ref vcs.Ref) string {
+	if ref.Owner == "" || ref.Repo == "" {
+		return ""
+	}
+	if ref.Number > 0 {
+		return fmt.Sprintf("%s/%s#%d", ref.Owner, ref.Repo, ref.Number)
+	}
+	return ref.Owner + "/" + ref.Repo
+}
+
 // runAttrs names the run without carrying any of the change's content.
 func runAttrs(ref vcs.Ref) []telemetry.Attr {
 	attrs := []telemetry.Attr{telemetry.String("nitpick.operation", "review")}
@@ -28,6 +41,12 @@ func runAttrs(ref vcs.Ref) []telemetry.Attr {
 	}
 	if ref.Number > 0 {
 		attrs = append(attrs, telemetry.Int("nitpick.pull_request", ref.Number))
+	}
+	if sid := runSessionID(ref); sid != "" {
+		attrs = append(attrs,
+			telemetry.String(telemetry.AttrSessionID, sid),
+			telemetry.String(telemetry.AttrLangfuseSessionID, sid),
+		)
 	}
 	return attrs
 }

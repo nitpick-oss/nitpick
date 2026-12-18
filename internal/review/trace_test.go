@@ -59,6 +59,11 @@ func TestAReviewIsOneRunWithItsStagesAndTheirModelCallsNestedUnderThem(t *testin
 	if run.Attrs["nitpick.repository"] != "o/r" || run.Attrs["nitpick.findings"] != len(report.Findings) {
 		t.Errorf("run attrs = %v", run.Attrs)
 	}
+	for _, s := range spans {
+		if s.Attrs[telemetry.AttrSessionID] != "o/r" || s.Attrs[telemetry.AttrLangfuseSessionID] != "o/r" {
+			t.Errorf("span %q session attrs = (%v, %v), want o/r", s.Name, s.Attrs[telemetry.AttrSessionID], s.Attrs[telemetry.AttrLangfuseSessionID])
+		}
+	}
 
 	stages := names(spans, telemetry.KindStage)
 	for _, want := range []string{"stage.generation", "stage.triage", "stage.validation"} {
@@ -144,6 +149,9 @@ func TestRunAttributesNameTheChangeWithoutCarryingItsContent(t *testing.T) {
 	}
 	if got["nitpick.repository"] != "o/r" || got["nitpick.pull_request"] != 7 {
 		t.Fatalf("attrs = %v", got)
+	}
+	if got[telemetry.AttrSessionID] != "o/r#7" || got[telemetry.AttrLangfuseSessionID] != "o/r#7" {
+		t.Fatalf("session attrs = (%v, %v), want o/r#7", got[telemetry.AttrSessionID], got[telemetry.AttrLangfuseSessionID])
 	}
 	for k, v := range got {
 		if s, ok := v.(string); ok && strings.Contains(s, "secret-branch-name") {

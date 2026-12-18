@@ -9,9 +9,53 @@ package telemetry
 
 import (
 	"context"
+	"strings"
 
 	"github.com/nitpick-oss/nitpick/internal/redact"
 )
+
+// Standard session attributes recognized by Investigation, OpenTelemetry
+// collectors, and Langfuse.
+const (
+	AttrSessionID         = "session.id"
+	AttrLangfuseSessionID = "langfuse.session.id"
+)
+
+type sessionKey struct{}
+
+// WithSession attaches a session identifier to ctx so every span opened under
+// it carries session.id and langfuse.session.id.
+func WithSession(ctx context.Context, id string) context.Context {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, sessionKey{}, id)
+}
+
+// SessionFromContext returns the session identifier carried by ctx, or empty
+// when none has been set.
+func SessionFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	id, _ := ctx.Value(sessionKey{}).(string)
+	return id
+}
+
+func resolveSession(ctx context.Context, attrs []Attr) string {
+	for _, a := range attrs {
+		if a.Key != AttrSessionID && a.Key != AttrLangfuseSessionID {
+			continue
+		}
+		if s, ok := a.Value.(string); ok {
+			if s = strings.TrimSpace(s); s != "" {
+				return s
+			}
+		}
+	}
+	return SessionFromContext(ctx)
+}
 
 // Kind says what a span measures. The exporter maps it to the observation type
 // Langfuse draws it as.

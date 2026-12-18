@@ -49,6 +49,13 @@ func (r *Recorder) Start(ctx context.Context, name string, kind Kind, attrs ...A
 	r.spans = append(r.spans, &Recorded{Name: name, Kind: kind, Parent: parent, Attrs: map[string]any{}})
 	r.mu.Unlock()
 	s := &recordedSpan{r: r, idx: idx}
+	if sessionID := resolveSession(ctx, attrs); sessionID != "" {
+		ctx = WithSession(ctx, sessionID)
+		s.Set(
+			String(AttrSessionID, sessionID),
+			String(AttrLangfuseSessionID, sessionID),
+		)
+	}
 	s.Set(attrs...)
 	return context.WithValue(ctx, recorderKey{r}, idx), s
 }

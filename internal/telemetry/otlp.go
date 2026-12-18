@@ -169,6 +169,17 @@ func (t *otlpTracer) Start(ctx context.Context, name string, kind Kind, attrs ..
 	if kind == KindGeneration {
 		s.Set(String("gen_ai.operation.name", "chat"))
 	}
+	sessionID := resolveSession(ctx, attrs)
+	if sessionID == "" && kind == KindRun && sp.SpanContext().TraceID().IsValid() {
+		sessionID = sp.SpanContext().TraceID().String()
+	}
+	if sessionID != "" {
+		ctx = WithSession(ctx, sessionID)
+		s.Set(
+			String(AttrSessionID, sessionID),
+			String(AttrLangfuseSessionID, sessionID),
+		)
+	}
 	s.Set(attrs...)
 	return ctx, s
 }
