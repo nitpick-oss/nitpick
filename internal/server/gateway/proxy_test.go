@@ -527,11 +527,16 @@ func TestAProviderErrorIsAnswerWithoutItsWordsExceptForAnInvalidRequest(t *testi
 		for _, c := range []struct {
 			upstream, want int
 			leaks          bool
-		}{{401, 502, false}, {403, 502, false}, {402, 502, false}, {429, 429, false}, {500, 500, false}, {503, 503, false}, {400, 400, true}, {404, 400, true}} {
+		}{{401, 502, false}, {403, 502, false}, {402, 402, false}, {429, 429, false}, {500, 500, false}, {503, 503, false}, {400, 400, true}, {404, 400, true}} {
 			status.Store(int32(c.upstream))
 			code, body, _ := g.post("/v1/gateway/chat/completions", g.secret, chatBody("x", nil))
 			if code != c.want {
 				t.Errorf("upstream %d answered %d, want %d", c.upstream, code, c.want)
+			}
+			if c.upstream == 402 {
+				if !strings.Contains(body, `"provider_budget_exceeded"`) || !strings.Contains(body, `"insufficient_quota"`) {
+					t.Errorf("upstream 402 body = %s, want provider_budget_exceeded and insufficient_quota", body)
+				}
 			}
 			if strings.Contains(body, "acct-9") != c.leaks {
 				t.Errorf("upstream %d: provider text in answer = %v, want %v: %s", c.upstream, !c.leaks, c.leaks, body)

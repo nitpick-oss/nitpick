@@ -602,6 +602,47 @@ func TestAllBatchesFailingForAnotherReasonStillSayTheyFailed(t *testing.T) {
 	}
 }
 
+func TestAllBatchesRefusedForProviderBudgetSurfaceClearOutOfBudgetError(t *testing.T) {
+	const words = "the gateway's upstream provider is out of credits or budget; an administrator needs to top up the provider account"
+	model := &scriptedLLM{err: &llms.APIError{StatusCode: 402, Type: "insufficient_quota", Code: "provider_budget_exceeded", Message: words}}
+	engine := newEngine(t, model, &stubProvider{diff: engineDiff}, nil)
+
+	_, err := engine.Review(context.Background(), vcs.Ref{})
+	if err == nil {
+		t.Fatal("want an error when every batch is refused for provider budget")
+	}
+	if _, ok := llm.AsBudgetRefusal(err); ok {
+		t.Errorf("provider budget error was mistaken for a personal spend cap: %v", err)
+	}
+	q, ok := llm.AsProviderBudgetError(err)
+	if !ok || !q.Upstream {
+		t.Fatalf("AsProviderBudgetError = %+v %v, want upstream ProviderBudgetError", q, ok)
+	}
+	if !strings.Contains(err.Error(), "out of budget") || !strings.Contains(err.Error(), "nitpick doctor -probe") {
+		t.Errorf("error lacks clear budget message and doctor hint: %v", err)
+	}
+}
+
+func TestDeepReviewStopsOnBudgetFailureWithoutDiffOnlyFallback(t *testing.T) {
+	model := &scriptedLLM{err: &llms.APIError{StatusCode: 402, Type: "insufficient_quota", Code: "provider_budget_exceeded", Message: "out of credits"}}
+	engine := newEngine(t, model, &stubProvider{diff: engineDiff}, nil)
+	engine.Deep = true
+	engine.RepoRoot = t.TempDir()
+
+	_, err := engine.Review(context.Background(), vcs.Ref{})
+	if err == nil {
+		t.Fatal("want error when deep-review agents are refused for budget")
+	}
+	if _, ok := llm.AsProviderBudgetError(err); !ok {
+		t.Fatalf("err = %v, want ProviderBudgetError", err)
+	}
+	// Two default deep agents (general + security) each make one call; a third
+	// call would mean deepReviewBatch fell back to diff-only review.
+	if model.calls > 2 {
+		t.Errorf("model called %d times, want at most 2 (no diff-only fallback on 402)", model.calls)
+	}
+}
+
 func TestEmptyDiffPublishesNothing(t *testing.T) {
 	model := &scriptedLLM{fallback: "{}"}
 	provider := &stubProvider{diff: ""}

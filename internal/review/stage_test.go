@@ -2,8 +2,12 @@ package review
 
 import (
 	"errors"
+	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/nitpick-oss/nitpick/internal/llm"
+	llms "github.com/nocturnium/llm-go-sdk/v6"
 )
 
 // A provider's message carries milliseconds and token counts, and a status
@@ -21,6 +25,9 @@ func TestErrorKindDoesNotReadDigitsOutOfAMessage(t *testing.T) {
 		{errors.New("context deadline exceeded"), "timeout"},
 		{errors.New("invalid api key"), "credential"},
 		{errors.New("structured output is not valid json"), "malformed-output"},
+		{&llms.APIError{StatusCode: http.StatusPaymentRequired, Code: "provider_budget_exceeded", Message: "out"}, "out-of-budget"},
+		{&llm.BudgetRefusal{Message: "day cap spent"}, "out-of-budget"},
+		{&llm.ProviderBudgetError{Upstream: true, Message: "credits gone"}, "out-of-budget"},
 	} {
 		if got := errorKind(tc.err); got != tc.want {
 			t.Errorf("errorKind(%q) = %q, want %q", tc.err, got, tc.want)

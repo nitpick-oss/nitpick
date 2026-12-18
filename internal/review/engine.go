@@ -2037,6 +2037,9 @@ func (e *Engine) analyze(ctx context.Context, pr *vcs.PullRequest, plan *bundle.
 		// spent, when the window resets, and how to ask for more, and the log line it came in is
 		// not where a person looks.
 		refused *llm.BudgetRefusal
+		// providerBudget is the first batch refused by a provider or gateway
+		// upstream for exhausted credits (HTTP 402 outside budget_exceeded).
+		providerBudget *llm.ProviderBudgetError
 		// escalated collects the batches a fallback model answered after the
 		// primary could not.
 		escalated []Escalation
@@ -2097,6 +2100,9 @@ func (e *Engine) analyze(ctx context.Context, pr *vcs.PullRequest, plan *bundle.
 				if r, ok := llm.AsBudgetRefusal(err); ok && refused == nil {
 					refused = r
 				}
+				if q, ok := llm.AsProviderBudgetError(err); ok && providerBudget == nil {
+					providerBudget = q
+				}
 				failures++
 				unreviewed = append(unreviewed, b.Paths()...)
 				return
@@ -2127,12 +2133,18 @@ func (e *Engine) analyze(ctx context.Context, pr *vcs.PullRequest, plan *bundle.
 		if refused != nil {
 			return findings, unreviewed, escalated, refused
 		}
+		if providerBudget != nil {
+			return findings, unreviewed, escalated, fmt.Errorf("all %d review batches failed: %w", failures, providerBudget)
+		}
 		return findings, unreviewed, escalated, fmt.Errorf("all %d review batches failed; see log for details", failures)
 	}
 	if failures > 0 {
 		attrs := []any{"failed_batches", failures, "of", len(plan.Batches), "unreviewed_files", len(unreviewed)}
 		if refused != nil {
 			attrs = append(attrs, "spend_cap", refused.Message)
+		}
+		if providerBudget != nil {
+			attrs = append(attrs, "provider_budget", providerBudget.Error())
 		}
 		e.log().Warn("review is incomplete", attrs...)
 	}
@@ -2378,6 +2390,9 @@ func (e *Engine) analyzeBatchWith(ctx context.Context, client *llm.Client, base,
 			// expired context and failed the batch.
 			secBody, hasSec := e.deepSecurityUserBody(prContext, b, trailing.String(), body.String())
 			result, deep = e.deepReviewBatch(ctx, client, msgs, prContext, b, trailing.String(), secBody, hasSec, offeredClasses(e.Config.Review.Slop))
+		}
+		if deep.fatal != nil {
+			return nil, deep.fatal
 		}
 		if !deep.reviewed {
 			callCtx := ctx

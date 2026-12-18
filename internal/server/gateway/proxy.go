@@ -640,8 +640,9 @@ func withCost(answer []byte, cost Money) []byte {
 
 // passUpstreamError tells the caller the provider refused. The provider's own words may name an
 // account, so they are left out. A rate limit or a server fault keeps its status, and the SDK
-// retries it. A refusal of the gateway's key becomes 502, which the caller cannot mistake for a
-// fault in its own token.
+// retries it. An upstream 402 keeps 402 with a distinct code so callers and proxies do not
+// mistake an exhausted provider account for a transient 502 or a personal spend cap. A refusal
+// of the gateway's key becomes 502, which the caller cannot mistake for a fault in its own token.
 func (c *Component) passUpstreamError(w http.ResponseWriter, status int, retryAfter string, body []byte) (int, string) {
 	switch {
 	case status == http.StatusTooManyRequests || status >= 500:
@@ -650,7 +651,11 @@ func (c *Component) passUpstreamError(w http.ResponseWriter, status int, retryAf
 		}
 		openAIError(w, status, "server_error", "provider_busy", "the provider could not take the request now")
 		return status, "provider_busy"
-	case status == http.StatusUnauthorized || status == http.StatusForbidden || status == http.StatusPaymentRequired:
+	case status == http.StatusPaymentRequired:
+		openAIError(w, StatusOverBudget, "insufficient_quota", "provider_budget_exceeded",
+			"the gateway's upstream provider is out of credits or budget; an administrator needs to top up the provider account")
+		return StatusOverBudget, "provider_budget_exceeded"
+	case status == http.StatusUnauthorized || status == http.StatusForbidden:
 		openAIError(w, http.StatusBadGateway, "server_error", "provider_refused", "the provider refused the gateway's key or account; tell an administrator")
 		return http.StatusBadGateway, "provider_refused"
 	default:

@@ -100,6 +100,8 @@ func run() int {
 		err = runInit(ctx, os.Args[2:], os.Stdout)
 	case "explain-config":
 		err = runExplainConfig(os.Args[2:])
+	case "doctor":
+		err = runDoctor(ctx, os.Args[2:])
 	case "linters":
 		err = runLinters()
 	case "providers":
@@ -197,6 +199,7 @@ Usage:
   nitpick gateway request          Ask an administrator for more room in a budget
   nitpick logout [flags]           Forget the sign-in
   nitpick explain-config [flags]   Show the resolved configuration and prompts
+  nitpick doctor [flags]           Check config, server health, sign-in, gateway budgets, credentials, and tracing
   nitpick providers                List available model providers
   nitpick learn draft|accept [flags]
                                    Propose and individually accept repository references; activation requires trusted-base policy

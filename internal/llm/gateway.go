@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"net/url"
 	"strings"
 
@@ -145,10 +146,53 @@ func AsBudgetRefusal(err error) (*BudgetRefusal, bool) {
 		return already, true
 	}
 	var api *llms.APIError
-	if !errors.As(err, &api) || api.StatusCode != 402 || api.Code != "budget_exceeded" {
+	if !errors.As(err, &api) || api.StatusCode != http.StatusPaymentRequired || api.Code != "budget_exceeded" {
 		return nil, false
 	}
 	return &BudgetRefusal{Message: api.Message}, true
+}
+
+// ProviderBudgetError is an HTTP 402 refusal from an upstream provider account
+// (either relayed by the gateway as provider_budget_exceeded or returned
+// directly by a provider). It is distinct from BudgetRefusal, which names a
+// personal or server spend cap that `nitpick gateway request` can raise.
+type ProviderBudgetError struct {
+	// Upstream is true when the nitpick gateway reported that its upstream
+	// provider account is out of credits or budget.
+	Upstream bool
+	// Message is the sanitized error detail returned with the 402 response.
+	Message string
+}
+
+// Error implements error.
+func (p *ProviderBudgetError) Error() string {
+	if p.Upstream {
+		if msg := strings.TrimSpace(p.Message); msg != "" {
+			return "out of budget: " + msg + " (run `nitpick doctor -probe` to check)"
+		}
+		return "out of budget: the gateway's upstream provider is out of credits or budget; an administrator needs to top up the provider account (run `nitpick doctor -probe` to check)"
+	}
+	if msg := strings.TrimSpace(p.Message); msg != "" {
+		return "out of budget: the provider rejected the request (HTTP 402): " + msg + " (check your provider account credits or run `nitpick doctor -probe`)"
+	}
+	return "out of budget: the provider rejected the request (HTTP 402); check your provider account credits or run `nitpick doctor -probe`"
+}
+
+// AsProviderBudgetError reports whether err is a provider-level out-of-budget
+// refusal (HTTP 402 other than the gateway's own budget_exceeded spend cap).
+func AsProviderBudgetError(err error) (*ProviderBudgetError, bool) {
+	var already *ProviderBudgetError
+	if errors.As(err, &already) && already != nil {
+		return already, true
+	}
+	var api *llms.APIError
+	if !errors.As(err, &api) || api.StatusCode != http.StatusPaymentRequired || api.Code == "budget_exceeded" {
+		return nil, false
+	}
+	return &ProviderBudgetError{
+		Upstream: api.Code == "provider_budget_exceeded",
+		Message:  api.Message,
+	}, true
 }
 
 // plainHTTPToLoopback is true only for an http address on this machine. A sign-in token travels with every

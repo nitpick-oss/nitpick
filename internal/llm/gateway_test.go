@@ -314,6 +314,44 @@ func TestARefusalAlreadyClassifiedIsStillOneAndWrappingDoesNotHideIt(t *testing.
 	}
 }
 
+func TestAsProviderBudgetErrorClassifiesUpstreamAndDirect402WithoutMatchingSpendCap(t *testing.T) {
+	upstream := &llms.APIError{StatusCode: 402, Type: "insufficient_quota", Code: "provider_budget_exceeded", Message: "upstream out of credits"}
+	got, ok := AsProviderBudgetError(upstream)
+	if !ok || !got.Upstream || !strings.Contains(got.Error(), "out of budget") || !strings.Contains(got.Error(), "nitpick doctor -probe") {
+		t.Fatalf("upstream 402 = %+v %v, want upstream ProviderBudgetError", got, ok)
+	}
+	if _, isCap := AsBudgetRefusal(upstream); isCap {
+		t.Error("upstream 402 was mistaken for a personal spend cap")
+	}
+
+	direct := &llms.APIError{StatusCode: 402, Type: "insufficient_quota", Code: "insufficient_quota", Message: "insufficient credits"}
+	got, ok = AsProviderBudgetError(direct)
+	if !ok || got.Upstream || !strings.Contains(got.Error(), "insufficient credits") {
+		t.Fatalf("direct 402 = %+v %v, want direct ProviderBudgetError", got, ok)
+	}
+
+	spendCap := &llms.APIError{StatusCode: 402, Type: "insufficient_quota", Code: "budget_exceeded", Message: "over your day cap"}
+	if got, ok := AsProviderBudgetError(spendCap); ok || got != nil {
+		t.Errorf("spend cap 402 matched AsProviderBudgetError: %+v", got)
+	}
+
+	for name, err := range map[string]error{
+		"nil":       nil,
+		"typed nil": (*ProviderBudgetError)(nil),
+		"401":       &llms.APIError{StatusCode: 401, Code: "invalid_token"},
+		"502":       &llms.APIError{StatusCode: 502, Code: "provider_refused"},
+	} {
+		if got, ok := AsProviderBudgetError(err); ok || got != nil {
+			t.Errorf("%s matched AsProviderBudgetError: %+v", name, got)
+		}
+	}
+
+	wrapped := fmt.Errorf("batch 1: %w", &ProviderBudgetError{Upstream: true, Message: "out"})
+	if got, ok := AsProviderBudgetError(wrapped); !ok || !got.Upstream {
+		t.Errorf("wrapped ProviderBudgetError = %+v %v, want match", got, ok)
+	}
+}
+
 func TestAModelOfALocalProviderIsNotTakenOverByTheGateway(t *testing.T) {
 	g := newFakeGateway(t, okAnswer)
 	ctx := WithGateway(t.Context(), routeTo(g, "npt_x"))

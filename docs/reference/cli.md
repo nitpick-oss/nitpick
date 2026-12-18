@@ -30,6 +30,7 @@ from "could not run" (2). Use `-dry-run` with
 | Use your team's notary and insights server from this machine, or from CI | [`login`](#login) |
 | Send traces of your reviews to an Investigation server | [`observability`](#observability) |
 | Inspect configuration or generated reference material | [`explain-config`](#explain-config) or [`config-reference`](#config-reference) |
+| Diagnose config, server health, budgets, and credentials | [`doctor`](#doctor) |
 
 ## `learn`
 
@@ -723,6 +724,28 @@ Shows the resolved configuration, the model assigned to each role, and the
 review prompt that would be sent. `-repo` chooses the repository and `-config`
 chooses the configuration file. `-path` is a file path: it also shows the
 path-scoped instructions that apply to that file.
+
+## `doctor`
+
+```sh
+nitpick doctor
+nitpick doctor -probe
+nitpick doctor -format json
+```
+
+Checks configuration, server `/healthz` reachability, sign-in tokens, gateway
+budgets and allowed models, direct provider credentials, and observability
+setup. By default it makes no model calls; pass `-probe` to send a single
+1-token test request to the resolved review model and classify budget,
+credential, or proxy errors directly. Exits `0` when no check fails and `2`
+when any check fails.
+
+| flag | meaning |
+| --- | --- |
+| `-repo` | repository root (default `.`) |
+| `-config` | path to `.nitpick.yaml` |
+| `-format` | output format: `text` or `json` (default `text`) |
+| `-probe` | send a 1-token test call to the resolved review model |
 
 ## `providers`
 

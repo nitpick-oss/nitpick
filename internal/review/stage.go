@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/nitpick-oss/nitpick/internal/llm"
 	llms "github.com/nocturnium/llm-go-sdk/v6"
 )
 
@@ -36,12 +37,20 @@ func errorKind(err error) string {
 	case errors.Is(err, context.DeadlineExceeded):
 		return "timeout"
 	}
+	if _, ok := llm.AsBudgetRefusal(err); ok {
+		return "out-of-budget"
+	}
+	if _, ok := llm.AsProviderBudgetError(err); ok {
+		return "out-of-budget"
+	}
 
 	// The status when the SDK typed the error, which is the only place a
 	// status can be read without guessing.
 	var apiErr *llms.APIError
 	if errors.As(err, &apiErr) {
 		switch {
+		case apiErr.StatusCode == http.StatusPaymentRequired:
+			return "out-of-budget"
 		case apiErr.StatusCode == http.StatusTooManyRequests:
 			return "rate-limited"
 		case apiErr.StatusCode == http.StatusUnauthorized,
@@ -58,6 +67,9 @@ func errorKind(err error) string {
 	// pull request.
 	msg := strings.ToLower(err.Error())
 	switch {
+	case strings.Contains(msg, "out of budget"), strings.Contains(msg, "budget_exceeded"),
+		strings.Contains(msg, "insufficient_quota"), strings.Contains(msg, "insufficient credits"):
+		return "out-of-budget"
 	case strings.Contains(msg, "rate limit"), strings.Contains(msg, "too many requests"):
 		return "rate-limited"
 	case strings.Contains(msg, "timeout"), strings.Contains(msg, "deadline"):

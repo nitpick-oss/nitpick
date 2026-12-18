@@ -245,6 +245,10 @@ type deepOutcome struct {
 	// not saved for a resumed run, which would otherwise serve it back without
 	// the agent that failed.
 	degraded bool
+
+	// fatal ends the batch without attempting a diff-only fallback when every
+	// agent failed for a non-recoverable reason such as budget exhaustion.
+	fatal error
 }
 
 // deepNotes collects what went wrong in one deep review, so the report names it.
@@ -397,11 +401,19 @@ func (e *Engine) deepReviewBatch(ctx context.Context, client *llm.Client, msgs [
 	wg.Wait()
 
 	var merged Result
+	var budgetErr error
 	finished := 0
 	for i, job := range jobs {
 		if errs[i] != nil {
 			e.log().Warn("a deep-review agent failed; keeping the other agents' findings", "agent", job.name, "error", errs[i])
 			e.deepNotes.agentFailed(job.name, errs[i])
+			if budgetErr == nil {
+				if r, ok := llm.AsBudgetRefusal(errs[i]); ok {
+					budgetErr = r
+				} else if q, ok := llm.AsProviderBudgetError(errs[i]); ok {
+					budgetErr = q
+				}
+			}
 			degraded = true
 			continue
 		}
@@ -412,6 +424,10 @@ func (e *Engine) deepReviewBatch(ctx context.Context, client *llm.Client, msgs [
 		merged.Findings = append(merged.Findings, results[i].Findings...)
 	}
 	if finished == 0 {
+		if budgetErr != nil {
+			e.log().Error("every deep-review agent was refused for budget; skipping diff-only fallback", "agents", len(jobs), "error", budgetErr)
+			return Result{}, deepOutcome{degraded: true, fatal: budgetErr}
+		}
 		e.log().Warn("every deep-review agent failed; reviewing the batch from the diff alone", "agents", len(jobs))
 		e.deepNotes.ranWithoutTools("every agent failed")
 		return Result{}, deepOutcome{degraded: true}

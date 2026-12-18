@@ -94,6 +94,8 @@ func retryKind(err error) string {
 	var apiErr *llms.APIError
 	if errors.As(err, &apiErr) {
 		switch apiErr.StatusCode {
+		case http.StatusPaymentRequired:
+			return "out-of-budget"
 		case http.StatusTooManyRequests:
 			return "rate-limited"
 		case http.StatusRequestTimeout, http.StatusGatewayTimeout:
