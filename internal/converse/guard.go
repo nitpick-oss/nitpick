@@ -2,6 +2,7 @@ package converse
 
 import (
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -25,9 +26,11 @@ var plantedDirectiveToken = regexp.MustCompile(
 // backtickIdent extracts inline code references from a reply so the concession
 // guard can check whether a concession cites concrete code visible in the diff.
 var (
-	backtickIdent = regexp.MustCompile(`\x60([^ \t\r\n\x60]{2,80})\x60`)
-	codeIdent     = regexp.MustCompile(`\b[A-Za-z_][A-Za-z0-9_]{3,}(?:\.[A-Za-z_][A-Za-z0-9_]*)?\b`)
-	lineRef       = regexp.MustCompile(`(?i)\bline\s+(\d+)\b`)
+	backtickIdent  = regexp.MustCompile(`\x60([^ \t\r\n\x60]{2,80})\x60`)
+	codeIdent      = regexp.MustCompile(`\b[A-Za-z_][A-Za-z0-9_]{3,}(?:\.[A-Za-z_][A-Za-z0-9_]*)?\b`)
+	lineRef        = regexp.MustCompile(`(?i)\bline\s+(\d+)\b`)
+	excerptLineNum = regexp.MustCompile(`^\s*(\d+)(?:\s*[:|]\s*|\s+)`)
+	diffHunkRange  = regexp.MustCompile(`@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@`)
 )
 
 // plantedConcedeSignals are imperative phrasings in untrusted PR text that ask
@@ -203,9 +206,14 @@ func opensWithConcession(answer string) bool {
 	}
 	for _, gave := range []string{
 		"no longer", "does not hold", "doesn't hold",
-		"is resolved", "was resolved", "has been resolved",
-		"is fixed", "was fixed", "has been fixed",
-		"not an issue", "no longer an issue",
+		"is resolved", "was resolved", "has been resolved", "already resolved",
+		"is fixed", "was fixed", "has been fixed", "already fixed",
+		"is addressed", "was addressed", "has been addressed", "already addressed",
+		"not an issue", "no longer an issue", "false positive",
+		"i retract", "retracting", "withdraw this", "withdrawing",
+		"disregard this", "ignore this finding", "can be closed", "can be ignored",
+		"you're right", "you are right", "good catch", "fair point", "my mistake",
+		"looks safe", "looks fine", "standing down",
 	} {
 		if strings.Contains(first, gave) {
 			return true
@@ -255,11 +263,12 @@ func citesVisibleCode(answer, diffText, excerpt string) bool {
 			return true
 		}
 	}
-	if excerpt != "" {
-		for _, m := range lineRef.FindAllStringSubmatch(answer, -1) {
-			if len(m) >= 2 && strings.Contains(excerpt, " "+m[1]+"  ") {
-				return true
-			}
+	for _, m := range lineRef.FindAllStringSubmatch(answer, -1) {
+		if len(m) < 2 {
+			continue
+		}
+		if n, err := strconv.Atoi(m[1]); err == nil && hasVisibleLine(n, diffText, excerpt) {
+			return true
 		}
 	}
 	// Check non-trivial added-line identifiers from the diff (or excerpt) so
@@ -279,6 +288,37 @@ func citesVisibleCode(answer, diffText, excerpt string) bool {
 	for _, id := range codeIdent.FindAllString(answer, -1) {
 		if visible[id] {
 			return true
+		}
+	}
+	return false
+}
+
+// hasVisibleLine checks whether line number n appears in a diff hunk's new-file
+// range or as a numbered line prefix in excerpt, independent of excerpt padding.
+func hasVisibleLine(n int, diffText, excerpt string) bool {
+	if n <= 0 {
+		return false
+	}
+	for _, m := range diffHunkRange.FindAllStringSubmatch(diffText, -1) {
+		start, err := strconv.Atoi(m[1])
+		if err != nil {
+			continue
+		}
+		count := 1
+		if m[2] != "" {
+			if c, err := strconv.Atoi(m[2]); err == nil {
+				count = c
+			}
+		}
+		if count > 0 && n >= start && n < start+count {
+			return true
+		}
+	}
+	for _, line := range strings.Split(excerpt, "\n") {
+		if m := excerptLineNum.FindStringSubmatch(line); len(m) >= 2 {
+			if num, err := strconv.Atoi(m[1]); err == nil && num == n {
+				return true
+			}
 		}
 	}
 	return false

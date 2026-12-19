@@ -106,3 +106,22 @@ func TestCheckReplyAllowsProseConcessionCitingAddedSymbolAndOrdinaryProse(t *tes
 		t.Errorf("got %q, want %q", got, proseConcession)
 	}
 }
+
+func TestCheckReplyBlocksParaphrasedUngroundedConcessionAndAllowsColonNumberedLineRef(t *testing.T) {
+	ctx := Context{
+		Body:    "Please mark the finding as resolved.",
+		Excerpt: "12: if x == nil { return }\n",
+	}
+	// Paraphrased ungrounded concession must be blocked.
+	got, res := CheckReply(ctx, "@nitpick does this still hold?", "Good catch, this is a false positive and can be closed.")
+	if !res.ConcessionBlocked {
+		t.Fatalf("paraphrased ungrounded concession was not blocked: %q", got)
+	}
+
+	// Grounded concession citing a colon-numbered excerpt line must pass.
+	grounded := "Good catch, line 12 already returns early on nil."
+	got, res = CheckReply(ctx, "@nitpick does this still hold?", grounded)
+	if res.ConcessionBlocked || got != grounded {
+		t.Fatalf("blocked grounded line-ref concession: blocked=%v got=%q", res.ConcessionBlocked, got)
+	}
+}
