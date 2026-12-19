@@ -117,13 +117,14 @@ func TestStoreCRUDSealsSecretsAndRefusesSecretsWithoutMasterKey(t *testing.T) {
 		}
 
 		store := NewStore(t.DB, sealer)
+		repoFilter := "acme/*"
 		created, err := store.CreateTarget(ctx, TargetInput{
 			Name:       "ops-webhook",
 			Format:     FormatWebhook,
 			URL:        "https://hooks.example.com/events",
 			Secret:     "whsec_super_secret_9876",
 			Events:     []string{EventReviewHighRisk, EventReviewIncomplete},
-			RepoFilter: "acme/*",
+			RepoFilter: &repoFilter,
 		}, "alice")
 		if err != nil {
 			t.Fatal(err)
@@ -141,8 +142,8 @@ func TestStoreCRUDSealsSecretsAndRefusesSecretsWithoutMasterKey(t *testing.T) {
 		}
 
 		disabled := false
-		updated, err := store.UpdateTarget(ctx, created.ID, TargetInput{Enabled: &disabled})
-		if err != nil || updated.Enabled {
+		updated, err := store.UpdateTarget(ctx, created.ID, TargetInput{Name: "ops-webhook-2", URL: "https://hooks.example.com/events2", Enabled: &disabled})
+		if err != nil || updated.Enabled || updated.RepoFilter != "acme/*" {
 			t.Fatalf("updated = %+v, err = %v", updated, err)
 		}
 		if err := store.DeleteTarget(ctx, created.ID); err != nil {
@@ -188,13 +189,14 @@ func TestDispatcherSignsWebhookDeliversFormatsAndRecordsDeliveries(t *testing.T)
 
 	ctx := context.Background()
 	const secret = "whsec_test_signing_key"
+	rf := "acme/*"
 	tgt, err := store.CreateTarget(ctx, TargetInput{
 		Name:       "signed-json",
 		Format:     FormatWebhook,
 		URL:        ts.URL + "/hook",
 		Secret:     secret,
 		Events:     []string{EventReviewHighRisk},
-		RepoFilter: "acme/*",
+		RepoFilter: &rf,
 	}, "admin")
 	if err != nil {
 		t.Fatal(err)

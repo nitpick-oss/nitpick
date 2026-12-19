@@ -271,22 +271,27 @@ func NewStore(db *database.DB) *Store { return &Store{db: db} }
 // twice is kept once, by any server: a CI job that retries must not double a
 // repo's findings, and which replica it reached must not matter.
 func (s *Store) Add(ctx context.Context, r Review) (Review, error) {
+	kept, _, err := s.add(ctx, r)
+	return kept, err
+}
+
+func (s *Store) add(ctx context.Context, r Review) (Review, bool, error) {
 	if err := ctx.Err(); err != nil {
-		return Review{}, err
+		return Review{}, false, err
 	}
 	r, err := clean(r)
 	if err != nil {
-		return Review{}, err
+		return Review{}, false, err
 	}
 	withheld := r.WithheldFindings
 	r.WithheldFindings = nil
 	body, err := json.Marshal(r)
 	if err != nil {
-		return Review{}, fmt.Errorf("encode the review: %w", err)
+		return Review{}, false, fmt.Errorf("encode the review: %w", err)
 	}
 	rows, err := withheldRows(r.ID, withheld)
 	if err != nil {
-		return Review{}, err
+		return Review{}, false, err
 	}
 	row := storedReview{ID: r.ID, Repo: r.Repo, At: r.At, Complete: r.Complete, Body: body}
 	findings := findingRows(r.ID, r.Findings)
@@ -315,19 +320,19 @@ func (s *Store) Add(ctx context.Context, r Review) (Review, error) {
 		return tx.CreateInBatches(rows, withheldBatch).Error
 	})
 	if err != nil {
-		return Review{}, fmt.Errorf("store the review: %w", err)
+		return Review{}, false, fmt.Errorf("store the review: %w", err)
 	}
 	if !created {
 		kept, ok, err := s.Review(ctx, r.ID)
 		if err != nil {
-			return Review{}, err
+			return Review{}, false, err
 		}
 		if !ok {
-			return Review{}, errors.New("store the review: a duplicate was reported and none was found")
+			return Review{}, false, errors.New("store the review: a duplicate was reported and none was found")
 		}
-		return kept, nil
+		return kept, false, nil
 	}
-	return r, nil
+	return r, true, nil
 }
 
 // withheldBatch is how many rows one insert carries. Both engines cap a statement's

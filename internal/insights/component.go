@@ -314,7 +314,7 @@ func (c *Component) post(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "the body is not a review: "+err.Error(), http.StatusBadRequest)
 		return
 	}
-	kept, err := c.store.Add(r.Context(), sub.Review(who.Name))
+	kept, created, err := c.store.add(r.Context(), sub.Review(who.Name))
 	switch {
 	case errors.Is(err, ErrInvalid):
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -324,7 +324,7 @@ func (c *Component) post(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "the review could not be kept", http.StatusInternalServerError)
 		return
 	}
-	if c.onReview != nil {
+	if created && c.onReview != nil {
 		c.onReview(r.Context(), kept)
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"id": kept.ID, "findings": len(kept.Findings), "truncated": kept.Truncated})

@@ -51,7 +51,8 @@ type Dispatcher struct {
 }
 
 // NewDispatcher builds a Dispatcher backed by store and starts its background
-// delivery worker. Call Close on server shutdown to drain queued events.
+// delivery worker. Call Close on server shutdown to stop accepting new events
+// and wait for any in-flight delivery to finish.
 func NewDispatcher(store *Store, log *slog.Logger) *Dispatcher {
 	if log == nil {
 		log = slog.Default()

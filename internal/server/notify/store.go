@@ -133,7 +133,7 @@ type TargetInput struct {
 	URL        string   `json:"url"`
 	Secret     string   `json:"secret,omitempty"`
 	Events     []string `json:"events"`
-	RepoFilter string   `json:"repo_filter"`
+	RepoFilter *string  `json:"repo_filter,omitempty"`
 	Enabled    *bool    `json:"enabled,omitempty"`
 }
 
@@ -333,7 +333,10 @@ func (s *Store) CreateTarget(ctx context.Context, in TargetInput, actor string) 
 	if err != nil {
 		return Target{}, err
 	}
-	repoFilter := strings.TrimSpace(in.RepoFilter)
+	repoFilter := ""
+	if in.RepoFilter != nil {
+		repoFilter = strings.TrimSpace(*in.RepoFilter)
+	}
 	if len(repoFilter) > 200 {
 		return Target{}, fmt.Errorf("%w: repository filter is too long", ErrInvalid)
 	}
@@ -411,8 +414,8 @@ func (s *Store) UpdateTarget(ctx context.Context, id uint, in TargetInput) (Targ
 		}
 		row.EventsJSON = string(raw)
 	}
-	if in.RepoFilter != "" || (in.Name != "" && in.URL != "") {
-		rf := strings.TrimSpace(in.RepoFilter)
+	if in.RepoFilter != nil {
+		rf := strings.TrimSpace(*in.RepoFilter)
 		if len(rf) > 200 {
 			return Target{}, fmt.Errorf("%w: repository filter is too long", ErrInvalid)
 		}
@@ -483,7 +486,7 @@ func (s *Store) enabledTargetRows(ctx context.Context) ([]targetRow, error) {
 	return rows, nil
 }
 
-// RecordDelivery stores one delivery attempt and prunes old rows beyond 1000.
+// RecordDelivery stores one delivery attempt.
 func (s *Store) RecordDelivery(ctx context.Context, d Delivery) (Delivery, error) {
 	errMsg := strings.TrimSpace(d.Error)
 	if runes := []rune(errMsg); len(runes) > 480 {

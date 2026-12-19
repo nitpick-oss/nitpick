@@ -57,7 +57,9 @@ func (c *Component) notifyTargetCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req notify.TargetInput
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody)).Decode(&req); err != nil {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
 		fail(w, http.StatusBadRequest, "the request body is not valid JSON")
 		return
 	}
@@ -96,7 +98,9 @@ func (c *Component) notifyTargetUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req notify.TargetInput
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody)).Decode(&req); err != nil {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
 		fail(w, http.StatusBadRequest, "the request body is not valid JSON")
 		return
 	}
