@@ -397,7 +397,11 @@ func goConstAt(lines []string) func(i int) string {
 func regexpConstAt(lines []string, re *regexp.Regexp) func(i int) string {
 	return func(i int) string {
 		if m := re.FindStringSubmatch(lines[i]); m != nil {
-			return m[1]
+			for _, g := range m[1:] {
+				if g != "" {
+					return g
+				}
+			}
 		}
 		return ""
 	}

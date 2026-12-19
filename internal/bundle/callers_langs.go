@@ -146,6 +146,7 @@ func (c *relatedCollector) rustCallerWants(e *Entry) []want {
 			continue
 		}
 		code := codeLines(nonTestLines, false)
+		codeText := strings.Join(code, "\n")
 		constAt := regexpConstAt(nonTestLines, rustConstDef)
 		for _, s := range syms {
 			key := s.receiver + "::" + s.name
@@ -155,7 +156,7 @@ func (c *relatedCollector) rustCallerWants(e *Entry) []want {
 			var alts []string
 			if s.receiver != "" {
 				recvRe := regexp.MustCompile(`\b` + regexp.QuoteMeta(s.receiver) + `\b`)
-				if _, ok := locals[s.receiver]; ok || (len(mods) > 0 && recvRe.MatchString(nonTestContent)) {
+				if _, ok := locals[s.receiver]; ok || (len(mods) > 0 && recvRe.MatchString(codeText)) {
 					alts = append(alts, rustMethodCallRegexp(s.name).String())
 				}
 			} else {
@@ -339,6 +340,7 @@ func (c *relatedCollector) jvmCallerWants(e *Entry, ext string) []want {
 		}
 		lines := splitLines(content)
 		code := codeLines(lines, false)
+		codeText := strings.Join(code, "\n")
 		constAt := regexpConstAt(lines, jvmConstDef)
 		for _, s := range syms {
 			key := s.receiver + "." + s.name
@@ -351,6 +353,10 @@ func (c *relatedCollector) jvmCallerWants(e *Entry, ext string) []want {
 			}
 			var re *regexp.Regexp
 			if s.receiver != "" {
+				recvRe := regexp.MustCompile(`\b` + regexp.QuoteMeta(s.receiver) + `\b`)
+				if !recvRe.MatchString(codeText) {
+					continue
+				}
 				re = regexp.MustCompile(`(?:\.\s*` + regexp.QuoteMeta(s.name) + `\s*\(|\b` + regexp.QuoteMeta(s.receiver) + `\s*\.\s*` + regexp.QuoteMeta(s.name) + `\s*\()`)
 			} else {
 				re = callRegexp(s.name)
@@ -509,15 +515,30 @@ func (c *relatedCollector) rubyCallerWants(e *Entry) []want {
 		required := c.rubyRequiresTarget(file, content, targets)
 		lines := splitLines(content)
 		code := codeLines(lines, true)
+		codeText := strings.Join(code, "\n")
 		constAt := regexpConstAt(lines, rubyConstDef)
 		for _, s := range syms {
 			key := s.receiver + "." + s.name
 			if attached[key] >= maxCallersPerSymbol {
 				continue
 			}
-			// Rails autoload resolves class/module constants without require.
-			autoloadMatch := s.receiver != "" && strings.Contains(content, s.receiver)
-			if !required && !autoloadMatch {
+			recvConstMatch := false
+			recvVarMatch := false
+			if s.receiver != "" {
+				recvRe := regexp.MustCompile(`\b` + regexp.QuoteMeta(s.receiver) + `\b`)
+				recvConstMatch = recvRe.MatchString(codeText)
+				if required && !recvConstMatch {
+					varRe := regexp.MustCompile(`(?i)\b` + regexp.QuoteMeta(s.receiver) + `\b`)
+					recvVarMatch = varRe.MatchString(codeText)
+				}
+			}
+			// Rails autoload resolves class/module constants without require,
+			// while an explicit require also allows snake/lower receiver variables
+			// (e.g. billing.charge) so unrelated receivers stay excluded.
+			if s.receiver != "" && !recvConstMatch && !recvVarMatch {
+				continue
+			}
+			if !required && !recvConstMatch {
 				continue
 			}
 			var re *regexp.Regexp

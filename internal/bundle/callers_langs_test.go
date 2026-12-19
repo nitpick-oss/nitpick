@@ -233,3 +233,52 @@ int start_server(const char *arg) {
 		t.Errorf("attached C caller without header include:\n%s", got)
 	}
 }
+
+func TestCppConstexprConstantAndStrictReceiverGuardsAcrossLanguages(t *testing.T) {
+	// C++ constexpr constant must be extracted and attached to the caller.
+	header := "int parse_port(const char *s);\n"
+	impl := "#include \"net.hpp\"\nint parse_port(const char *s) {\n    return 80;\n}\n"
+	caller := "#include \"net.hpp\"\nstatic constexpr const char *DEFAULT_ADDR = \"8080\";\nint boot() {\n    return parse_port(DEFAULT_ADDR);\n}\n"
+	plan := assembleCallers(t, map[string]string{
+		"src/net.hpp":  header,
+		"src/net.cpp":  impl,
+		"src/boot.cpp": caller,
+	}, true, modifiedFile("src/net.cpp", impl, 3))
+	got := strings.Join(callerNames(plan), "\n")
+	if !strings.Contains(got, "DEFAULT_ADDR") {
+		t.Errorf("missing C++ constexpr constant DEFAULT_ADDR in:\n%s", got)
+	}
+
+	// Java file in same package calling unrelated .charge() without naming BillingService must not attach.
+	billing := "package com.acme;\npublic class BillingService {\n    public int charge(int cents) { return cents; }\n}\n"
+	unrelatedJava := "package com.acme;\npublic class Battery {\n    // unrelated to BillingService\n    public void run(Cell c) { c.charge(5); }\n}\n"
+	jplan := assembleCallers(t, map[string]string{
+		"src/BillingService.java": billing,
+		"src/Battery.java":        unrelatedJava,
+	}, true, modifiedFile("src/BillingService.java", billing, 3))
+	if got := strings.Join(callerNames(jplan), "\n"); strings.Contains(got, "Battery.java") {
+		t.Errorf("Java receiver guard failed open on comment mention:\n%s", got)
+	}
+
+	// Ruby file mentioning Billing only in a comment must not attach unrelated .charge call.
+	rbDef := "class Billing\n  def charge(amount)\n    amount\n  end\nend\n"
+	rbUnrelated := "require_relative 'billing'\n# Note: not using Billing here\ndef run(battery)\n  battery.charge(1)\nend\n"
+	rbPlan := assembleCallers(t, map[string]string{
+		"lib/billing.rb": rbDef,
+		"lib/battery.rb": rbUnrelated,
+	}, true, modifiedFile("lib/billing.rb", rbDef, 3))
+	if got := strings.Join(callerNames(rbPlan), "\n"); strings.Contains(got, "battery.rb") {
+		t.Errorf("Ruby receiver guard failed open on comment mention:\n%s", got)
+	}
+
+	// Rust file mentioning Client only in a comment must not attach unrelated .send() call.
+	rsDef := "pub struct Client;\nimpl Client {\n    pub fn send(&self) {}\n}\n"
+	rsUnrelated := "use crate::net;\n// Not using Client here\npub fn run(ch: &Channel) {\n    ch.send();\n}\n"
+	rsPlan := assembleCallers(t, map[string]string{
+		"src/net.rs":   rsDef,
+		"src/other.rs": rsUnrelated,
+	}, true, modifiedFile("src/net.rs", rsDef, 3))
+	if got := strings.Join(callerNames(rsPlan), "\n"); strings.Contains(got, "other.rs") {
+		t.Errorf("Rust receiver guard failed open on comment mention:\n%s", got)
+	}
+}
