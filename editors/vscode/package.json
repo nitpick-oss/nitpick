@@ -1,0 +1,105 @@
+{
+  "name": "nitpick-vscode",
+  "displayName": "nitpick",
+  "description": "Local AI + static analyzer code review, security scanning, and AI-slop diagnostics powered by the nitpick CLI.",
+  "version": "0.1.0",
+  "publisher": "nitpick-oss",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/nitpick-oss/nitpick"
+  },
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Linters",
+    "Other"
+  ],
+  "main": "./dist/extension.js",
+  "activationEvents": [
+    "onCommand:nitpick.reviewWorkingTree",
+    "onCommand:nitpick.reviewAgainstBase",
+    "onCommand:nitpick.securityScan",
+    "onCommand:nitpick.checkSlop",
+    "onCommand:nitpick.clearDiagnostics",
+    "onView:nitpick.findings"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "nitpick.reviewWorkingTree",
+        "title": "nitpick: Review Working Tree"
+      },
+      {
+        "command": "nitpick.reviewAgainstBase",
+        "title": "nitpick: Review Against Base Branch"
+      },
+      {
+        "command": "nitpick.securityScan",
+        "title": "nitpick: Run Security Scan"
+      },
+      {
+        "command": "nitpick.checkSlop",
+        "title": "nitpick: Check AI Slop (No Model)"
+      },
+      {
+        "command": "nitpick.clearDiagnostics",
+        "title": "nitpick: Clear Diagnostics"
+      }
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "nitpick",
+          "title": "nitpick",
+          "icon": "$(checklist)"
+        }
+      ]
+    },
+    "views": {
+      "nitpick": [
+        {
+          "id": "nitpick.findings",
+          "name": "Findings"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "nitpick",
+      "properties": {
+        "nitpick.binaryPath": {
+          "type": "string",
+          "default": "nitpick",
+          "description": "Path to the local nitpick CLI binary."
+        },
+        "nitpick.configPath": {
+          "type": "string",
+          "default": "",
+          "description": "Optional path to .nitpick.yaml (defaults to repository root)."
+        },
+        "nitpick.baseBranch": {
+          "type": "string",
+          "default": "origin/main",
+          "description": "Default base revision used by 'nitpick: Review Against Base Branch'."
+        },
+        "nitpick.runSlopOnSave": {
+          "type": "boolean",
+          "default": false,
+          "description": "Run offline deterministic AI-slop tell checks whenever a file is saved."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/vscode": "^1.85.0",
+    "typescript": "^5.7.3",
+    "vitest": "^3.0.5"
+  }
+}
