@@ -54,6 +54,9 @@ func ExtractDir(root string) ([]Package, error) {
 
 	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, werr error) error {
 		if werr != nil {
+			if p == root {
+				return werr
+			}
 			return nil
 		}
 		name := d.Name()

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -79,22 +78,6 @@ type storedRepoVulnerability struct {
 
 func (storedRepoVulnerability) TableName() string { return "insights_repo_vulnerabilities" }
 
-func safeAdvisoryURL(raw string) string {
-	raw = strings.TrimSpace(raw)
-	if raw == "" || len(raw) > 500 {
-		return ""
-	}
-	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" {
-		return ""
-	}
-	scheme := strings.ToLower(u.Scheme)
-	if scheme != "http" && scheme != "https" {
-		return ""
-	}
-	return u.String()
-}
-
 // ReplaceRepoInventory atomically replaces the latest package and vulnerability
 // snapshots for repo. Pass replacePackages/replaceVulns to allow updating one
 // independently of the other.
@@ -164,7 +147,7 @@ func (s *Store) ReplaceRepoInventory(ctx context.Context, repo, reviewID string,
 				Severity:     sev,
 				SeverityRank: severityRank(sev),
 				Title:        text(strings.TrimSpace(v.Title), 300),
-				URL:          safeAdvisoryURL(v.URL),
+				URL:          webURL(v.URL),
 				ReviewID:     reviewID,
 				UpdatedAt:    now,
 			})

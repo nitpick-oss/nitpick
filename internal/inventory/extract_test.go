@@ -50,4 +50,7 @@ func TestExtractDirParsesGoNpmPythonAndCargoManifestsAndSkipsVendor(t *testing.T
 	if _, leaked := byKey["npm:should-not-appear"]; leaked {
 		t.Error("node_modules manifest was not skipped")
 	}
+	if _, err := ExtractDir(filepath.Join(dir, "does-not-exist")); err == nil {
+		t.Error("ExtractDir on missing root returned nil error")
+	}
 }
