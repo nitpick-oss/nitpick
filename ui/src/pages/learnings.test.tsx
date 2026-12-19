@@ -1,12 +1,17 @@
 import { render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { json, stubFetch } from '@/test/fetch'
-import type { LearningsRow } from '@/lib/types'
+import type { AutoLearning, LearningsRow } from '@/lib/types'
 import Learnings, { entriesNote } from './learnings'
 
-vi.mock('@/lib/session', () => ({ session: { csrf: 'tok', name: 'root', provider: 'oidc', roles: ['insights'], components: ['insights'] } }))
-afterEach(() => vi.unstubAllGlobals())
+const mockSession = vi.hoisted(() => ({ csrf: 'tok', name: 'root', provider: 'oidc', roles: ['insights'] as string[], components: ['insights'] }))
+vi.mock('@/lib/session', () => ({ session: mockSession }))
+afterEach(() => {
+  mockSession.roles = ['insights']
+  vi.unstubAllGlobals()
+})
 
 const row = (over: Partial<LearningsRow> = {}): LearningsRow => ({
   repo: 'acme/api', at: '2026-12-03T10:00:00Z', commit: 'abc1234', review: 'r1', state: 'retrieved', revision: 'base-1', applicable: 3, retrieved: 2, total: 3, listed: true, ...over,
@@ -102,13 +107,74 @@ describe('when the page has nothing to show', () => {
   })
 
   it('shows the error and a retry when the server cannot answer', async () => {
-    stubFetch({ 'GET /v1/insights/learnings?days=30&page=1&page_size=20&sort=repo&order=asc': () => json({ error: 'not found' }, 404) })
+    stubFetch({
+      'GET /v1/insights/learnings?days=30&page=1&page_size=20&sort=repo&order=asc': () => json({ error: 'not found' }, 404),
+      'GET /v1/insights/auto-learnings?include_inactive=1': () => json({ items: [] }),
+    })
     render(
       <MemoryRouter initialEntries={['/insights/learnings?days=30']}>
         <Learnings />
       </MemoryRouter>,
     )
     expect(await screen.findByRole('button', { name: /retry|try again/i })).toBeInTheDocument()
+  })
+})
+
+describe('automatic learnings panel', () => {
+  const autoEntry: AutoLearning = {
+    id: 'al-1',
+    repo: 'acme/api',
+    kind: 'exception',
+    title: 'Ignore style nits in generated client',
+    guidance: 'Do not flag generated client style.',
+    path: 'gen/client.go',
+    class: 'style',
+    status: 'active',
+    provenance: { signals: 4, people: 3, pull_requests: 3 },
+    created_at: '2026-12-01T10:00:00Z',
+    expires_at: '2027-03-01T10:00:00Z',
+  }
+
+  it('shows provenance and lets an admin revoke an active automatic learning', async () => {
+    mockSession.roles = ['insights', 'admin']
+    let revoked = false
+    const net = stubFetch({
+      'GET /v1/insights/learnings?days=30&page=1&page_size=20&sort=repo&order=asc': () => json(page([])),
+      'GET /v1/insights/auto-learnings?include_inactive=1': () => json({ items: [{ ...autoEntry, status: revoked ? 'revoked' : 'active' }] }),
+      'POST /v1/insights/auto-learnings/al-1/revoke': () => {
+        revoked = true
+        return json({ status: 'revoked' })
+      },
+    })
+    render(
+      <MemoryRouter initialEntries={['/insights/learnings?days=30']}>
+        <Learnings />
+      </MemoryRouter>,
+    )
+    const table = await screen.findByRole('table', { name: 'Automatic learnings' })
+    expect(within(table).getByText('Ignore style nits in generated client')).toBeInTheDocument()
+    expect(within(table).getByText(/4 signals · 3 people · 3 PRs/)).toBeInTheDocument()
+
+    const user = userEvent.setup()
+    await user.click(within(table).getByRole('button', { name: 'Revoke' }))
+    expect(net.of('POST', '/v1/insights/auto-learnings/al-1/revoke')).toHaveLength(1)
+    expect(await within(table).findByText('revoked')).toBeInTheDocument()
+  })
+
+  it('hides the revoke button for non-admin viewers', async () => {
+    mockSession.roles = ['insights']
+    stubFetch({
+      'GET /v1/insights/learnings?days=30&page=1&page_size=20&sort=repo&order=asc': () => json(page([])),
+      'GET /v1/insights/auto-learnings?include_inactive=1': () => json({ items: [autoEntry] }),
+    })
+    render(
+      <MemoryRouter initialEntries={['/insights/learnings?days=30']}>
+        <Learnings />
+      </MemoryRouter>,
+    )
+    const table = await screen.findByRole('table', { name: 'Automatic learnings' })
+    expect(within(table).getByText('Ignore style nits in generated client')).toBeInTheDocument()
+    expect(within(table).queryByRole('button', { name: 'Revoke' })).not.toBeInTheDocument()
   })
 })
 

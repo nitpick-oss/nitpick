@@ -259,7 +259,9 @@ type storedWithheld struct {
 func (storedWithheld) TableName() string { return "insights_withheld" }
 
 // Models are the tables the insights component keeps, for the migration.
-func Models() []any { return []any{&storedReview{}, &storedWithheld{}, &storedFinding{}} }
+func Models() []any {
+	return []any{&storedReview{}, &storedWithheld{}, &storedFinding{}, &storedAutoLearning{}}
+}
 
 // Store holds reviews in a SQL database that any number of servers may write.
 type Store struct{ db *database.DB }

@@ -19,4 +19,24 @@ type Learnings struct {
 	// was drafted on. Off by default, so the author may accept; an operator who wants a second
 	// person turns it on. Operator-only, like the rest of this block.
 	RequireOtherAccepter bool `yaml:"require_other_accepter"`
+	// Mode controls automatic learning from forge signals and measured standards:
+	// off (default), approve (reply-driven drafts), propose (signal-driven draft
+	// proposals), or auto (operator-owned server store with expiry and revocation).
+	Mode string `yaml:"mode"`
+	// MinSignals is the minimum qualifying resolutions required before a file/class
+	// exception is proposed or activated automatically. Zero uses the default of 3.
+	MinSignals int `yaml:"min_signals"`
+	// MinPeople is the minimum distinct reviewers with write access required for an
+	// automatic exception. Zero uses the default of 2.
+	MinPeople int `yaml:"min_people"`
+	// MinPullRequests is the minimum distinct merged pull requests required for an
+	// automatic exception. Zero uses the default of 2.
+	MinPullRequests int `yaml:"min_pull_requests"`
+	// TTLDays is how long an automatic learning remains active without recurring
+	// signals. Zero uses the default of 90 days.
+	TTLDays int `yaml:"ttl_days"`
+	// MaxAutoPerRepo caps active automatic learnings per repository. Zero uses 25.
+	MaxAutoPerRepo int `yaml:"max_auto_per_repo"`
+	// MaxAutoPerFile caps active automatic learnings per file. Zero uses 3.
+	MaxAutoPerFile int `yaml:"max_auto_per_file"`
 }

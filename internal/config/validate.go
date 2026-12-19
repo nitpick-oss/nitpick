@@ -258,6 +258,15 @@ func (r Review) validate() []error {
 	if r.Learnings.MaxTokens < 0 || r.Learnings.MaxTokens > 8192 {
 		errs = append(errs, fmt.Errorf("review.learnings.max_tokens must be from 0 to 8192"))
 	}
+	switch strings.ToLower(strings.TrimSpace(r.Learnings.Mode)) {
+	case "", "off", "approve", "propose", "auto":
+	default:
+		errs = append(errs, fmt.Errorf("review.learnings.mode %q must be off, approve, propose or auto", r.Learnings.Mode))
+	}
+	if r.Learnings.MinSignals < 0 || r.Learnings.MinPeople < 0 || r.Learnings.MinPullRequests < 0 ||
+		r.Learnings.TTLDays < 0 || r.Learnings.MaxAutoPerRepo < 0 || r.Learnings.MaxAutoPerFile < 0 {
+		errs = append(errs, errors.New("review.learnings automatic thresholds must not be negative"))
+	}
 
 	// A mention is the origin converse.Command reads the verb relative to, so
 	// a blank one anchors at the start of every comment and reads whatever

@@ -112,6 +112,9 @@ Each MCP request is statelessly authenticated. Both `nitpick mcp` and `/mcp` adv
 | `GET /v1/insights/findings` | `read` | `days`, `repo`, `path` (file or `dir/`), `class`, `min_severity`, pagination/sort |
 | `GET /v1/insights/repos` | `read` | `days`, pagination/sort |
 | `GET /v1/insights/learnings` | `read` | `days`, `repo` (returns full entry list when filtering to one repo) |
+| `GET /v1/insights/auto-learnings` | `read` | `repo`, `include_inactive` (`1` to include expired/revoked/retracted entries) |
+| `POST /v1/insights/auto-learnings` | `write` | Upsert evaluated automatic learnings and retractions from `nitpick learn sync` |
+| `POST /v1/insights/auto-learnings/{id}/revoke` | `admin` | Revoke an active automatic learning from the Hub UI or admin tooling |
 | `GET /v1/insights/facets` | `read` | Active repositories and classes in the period |
 
 All list endpoints return `{ "items": [...], "total": N, "page": P, "page_size": S, "pages": K }`. Unknown query parameters or sort fields return `400`.

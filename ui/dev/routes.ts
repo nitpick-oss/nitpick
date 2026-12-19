@@ -275,6 +275,9 @@ export function createMock(now = Date.now()) {
         const rows = inRepo(hasText(f.learningRows, q), q).map((r) => (one ? r : { ...r, entries: undefined }))
         return ok(paged(ordered(rows, q), q))
       }
+      if (p === '/v1/insights/auto-learnings') {
+        return ok({ items: [] })
+      }
       if (p === '/v1/insights/mcp') {
         return ok({
           endpoint: '/mcp',
@@ -615,6 +618,9 @@ export function createMock(now = Date.now()) {
       }
     }
 
+    if (method === 'POST' && /^\/v1\/insights\/auto-learnings\/[^/]+\/revoke$/.test(p)) {
+      return ok({ status: 'revoked' })
+    }
     if (method === 'POST' && p === '/v1/device/decision') {
       const b = (body ?? {}) as { user_code?: string; approve?: boolean }
       if ((b.user_code ?? '').toUpperCase() !== MOCK_DEVICE_CODE) return { status: 404, body: { error: 'unknown_code' } }

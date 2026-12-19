@@ -135,6 +135,35 @@ pull request job. It needs a credential that can read pull requests and
 | `-repository` | Owner/repository to read. Required. |
 | `-last` | How many recently merged pull requests to read, at most 100. |
 
+### `learn sync`
+
+```sh
+nitpick learn sync -repository acme/service -signals signals.json -repo . -insights https://nitpick.example.com
+nitpick learn sync -repository acme/service -signals signals.json -dry-run
+```
+
+Evaluate merged-PR signal reports from `nitpick learn signals` and/or measured repository
+conventions from `standards` against the configured evidence floors, TTL, and per-file /
+per-repository caps, then push the resulting automatic learnings and retractions to
+`nitpick-server` (`POST /v1/insights/auto-learnings`). `security` and `data-loss` classes
+are never suppressed. Runs with `-dry-run` (or without `-insights`) print the JSON payload
+without sending it.
+
+| Flag | Meaning |
+| --- | --- |
+| `-repository` | Owner/repository identity. Required. |
+| `-signals` | Path to a JSON report produced by `nitpick learn signals`. |
+| `-repo` | Local repository path to measure standards conventions from. |
+| `-insights` | Insights server base URL (or `NITPICK_INSIGHTS_URL`). |
+| `-insights-token` | Insights write token (or `NITPICK_INSIGHTS_TOKEN`). |
+| `-min-signals` | Minimum qualifying resolutions per single-file exception. |
+| `-min-people` | Minimum distinct reviewers per exception. |
+| `-min-prs` | Minimum distinct merged pull requests per exception. |
+| `-ttl-days` | Days before an automatic learning expires. |
+| `-max-per-repo` | Maximum active automatic learnings per repository. |
+| `-max-per-file` | Maximum active automatic learnings per file. |
+| `-dry-run` | Print evaluated entries and retractions as JSON without posting. |
+
 ## `review`
 
 ```sh

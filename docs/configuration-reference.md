@@ -1922,10 +1922,40 @@ Enabled includes accepted repository references in review prompts.
 boolean, default `false`.
 LearnFromReplies lets a person ask for a learning to be drafted from a reply under one of the reviewer's findings.
 
+### `review.learnings.max_auto_per_file`
+
+integer, default `0`.
+MaxAutoPerFile caps active automatic learnings per file. Zero uses 3.
+
+### `review.learnings.max_auto_per_repo`
+
+integer, default `0`.
+MaxAutoPerRepo caps active automatic learnings per repository. Zero uses 25.
+
 ### `review.learnings.max_tokens`
 
 integer, default `0`.
 MaxTokens caps the complete rendered section. Zero selects the built-in cap of 2,000 tokens; it does not mean unbounded.
+
+### `review.learnings.min_people`
+
+integer, default `0`.
+MinPeople is the minimum distinct reviewers with write access required for an automatic exception. Zero uses the default of 2.
+
+### `review.learnings.min_pull_requests`
+
+integer, default `0`.
+MinPullRequests is the minimum distinct merged pull requests required for an automatic exception. Zero uses the default of 2.
+
+### `review.learnings.min_signals`
+
+integer, default `0`.
+MinSignals is the minimum qualifying resolutions required before a file/class exception is proposed or activated automatically. Zero uses the default of 3.
+
+### `review.learnings.mode`
+
+string, default `none`.
+Mode controls automatic learning from forge signals and measured standards: off (default), approve (reply-driven drafts), propose (signal-driven draft proposals), or auto (operator-owned server store with expiry and revocation).
 
 ### `review.learnings.repository`
 
@@ -1936,6 +1966,11 @@ Repository is the operator-authorized repository identity bound to each referenc
 
 boolean, default `false`.
 RequireOtherAccepter refuses an acceptance from the author of the pull request the learning was drafted on.
+
+### `review.learnings.ttl_days`
+
+integer, default `0`.
+TTLDays is how long an automatic learning remains active without recurring signals. Zero uses the default of 90 days.
 
 ### `review.max_design_tasks`
 
