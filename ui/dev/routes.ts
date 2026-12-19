@@ -284,6 +284,8 @@ export function createMock(now = Date.now()) {
       if (p === '/v1/insights/vulnerabilities') {
         return ok({ items: [], total: 0, page: 1, page_size: 25, pages: 1, by_severity: {}, repos: [] })
       }
+      if (p === '/v1/insights/rules') return ok({ items: [] })
+      if (p === '/v1/insights/relationships') return ok({ nodes: [], edges: [] })
       if (p === '/v1/insights/mcp') {
         return ok({
           endpoint: '/mcp',

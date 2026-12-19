@@ -69,6 +69,8 @@ Available under `/ui/` with URL-synced sorting, search, and filters:
 | **Learnings** | Latest accepted repository learnings overlay reported by each repository. |
 | **Packages** | Latest declared dependency snapshots per repository, filterable by ecosystem and search. |
 | **Vulnerabilities** | Known package advisories ranked by severity across repositories. |
+| **Rules** | Redacted effective `.nitpick.yaml` review policy summaries per repository. |
+| **Relationships** | Cross-repository dependency graph derived from reported package manifests. |
 
 ### Hotspot scoring
 
@@ -120,6 +122,10 @@ Each MCP request is statelessly authenticated. Both `nitpick mcp` and `/mcp` adv
 | `GET /v1/insights/packages` | `read` | `repo`, `ecosystem`, `q`, `page`, `page_size` |
 | `GET /v1/insights/vulnerabilities` | `read` | `repo`, `ecosystem`, `severity`, `q`, `page`, `page_size` |
 | `POST /v1/insights/inventory` | `write` | Replace latest package and/or vulnerability snapshot for a repository |
+| `GET /v1/insights/rules` | `read` | `repo`, `q` (redacted repository policy summaries) |
+| `POST /v1/insights/policies` | `write` | Upsert redacted `.nitpick.yaml` policy summary for a repository |
+| `GET /v1/insights/relationships` | `read` | `repo`, `q` (cross-repository dependency nodes and edges) |
+| `POST /v1/insights/relationships` | `write` | Replace outbound dependency edges for a source repository |
 | `GET /v1/insights/facets` | `read` | Active repositories and classes in the period |
 
 All list endpoints return `{ "items": [...], "total": N, "page": P, "page_size": S, "pages": K }`. Unknown query parameters or sort fields return `400`.

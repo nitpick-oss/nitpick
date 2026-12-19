@@ -33,6 +33,8 @@ const Repositories = lazy(() => import('@/pages/repos'))
 const Learnings = lazy(() => import('@/pages/learnings'))
 const Packages = lazy(() => import('@/pages/packages'))
 const Vulnerabilities = lazy(() => import('@/pages/vulnerabilities'))
+const Rules = lazy(() => import('@/pages/rules'))
+const Relationships = lazy(() => import('@/pages/relationships'))
 const InsightsMCP = lazy(() => import('@/pages/mcp'))
 const ReviewDetail = lazy(() => import('@/pages/review-detail'))
 const Reviews = lazy(() => import('@/pages/reviews'))
@@ -89,6 +91,8 @@ export function App() {
                     <Route path="insights/learnings" element={<Learnings />} />
                     <Route path="insights/packages" element={<Packages />} />
                     <Route path="insights/vulnerabilities" element={<Vulnerabilities />} />
+                    <Route path="insights/rules" element={<Rules />} />
+                    <Route path="insights/relationships" element={<Relationships />} />
                     <Route path="insights/mcp" element={<InsightsMCP />} />
                   </>
                 )}

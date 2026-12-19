@@ -136,6 +136,10 @@ func (c *Component) Routes() []server.Route {
 		{Pattern: "GET /v1/insights/packages", Handler: h(c.listPackages)},
 		{Pattern: "GET /v1/insights/vulnerabilities", Handler: h(c.listVulnerabilities)},
 		{Pattern: "POST /v1/insights/inventory", Handler: h(c.syncInventory)},
+		{Pattern: "GET /v1/insights/rules", Handler: h(c.listRules)},
+		{Pattern: "POST /v1/insights/policies", Handler: h(c.syncPolicy)},
+		{Pattern: "GET /v1/insights/relationships", Handler: h(c.listRelationships)},
+		{Pattern: "POST /v1/insights/relationships", Handler: h(c.syncRelationships)},
 		{Pattern: "GET /v1/insights/facets", Handler: h(c.facets)},
 		{Pattern: "GET /v1/insights/findings", Handler: h(c.findings)},
 		{Pattern: "GET /v1/insights/mcp", Handler: h(c.mcpInfo)},
@@ -231,6 +235,8 @@ type Report struct {
 	// Packages and Vulnerabilities are optional dependency/advisory snapshots reported alongside a review.
 	Packages        []Package       `json:"packages,omitempty"`
 	Vulnerabilities []Vulnerability `json:"vulnerabilities,omitempty"`
+	// Policy is an optional redacted effective policy summary reported alongside a review.
+	Policy *RepoPolicy `json:"policy,omitempty"`
 }
 
 // postedLearnings is the overlay the run reported, or nil when it reported none. A run with the
@@ -346,6 +352,14 @@ func (c *Component) post(w http.ResponseWriter, r *http.Request) {
 			kept.At,
 		); err != nil {
 			c.log.Warn("insights: update inventory from review", "repo", kept.Repo, "error", err)
+		}
+	}
+	if sub.Report.Policy != nil {
+		pol := *sub.Report.Policy
+		pol.Repo = kept.Repo
+		pol.ReviewID = kept.ID
+		if _, err := c.store.UpsertRepoPolicy(r.Context(), pol, kept.At); err != nil {
+			c.log.Warn("insights: update policy from review", "repo", kept.Repo, "error", err)
 		}
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"id": kept.ID, "findings": len(kept.Findings), "truncated": kept.Truncated})

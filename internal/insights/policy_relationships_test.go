@@ -1,0 +1,73 @@
+package insights
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestRepoPolicyStoreUpsertsRedactsAndFilters(t *testing.T) {
+	store := openStore(t)
+	ctx := context.Background()
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+
+	saved, err := store.UpsertRepoPolicy(ctx, RepoPolicy{
+		Repo:          "acme/api",
+		ReviewMode:    "deep",
+		MinSeverity:   "warning",
+		FailOn:        "error",
+		WholePR:       true,
+		Analyzers:     []string{"golangci-lint", "gitleaks"},
+		CustomRules:   []string{"Never leak ghp_012345678901234567890123456789012345"},
+		LearningsMode: "approve",
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(saved.CustomRules[0], "ghp_012345") {
+		t.Fatalf("secret in custom rule was not scrubbed: %q", saved.CustomRules[0])
+	}
+
+	items, err := store.ListRepoPolicies(ctx, "", "gitleaks")
+	if err != nil || len(items) != 1 || items[0].Repo != "acme/api" {
+		t.Fatalf("ListRepoPolicies = %+v, err=%v", items, err)
+	}
+}
+
+func TestRelationshipsDeriveAndHTTPRoutesEnforceRoles(t *testing.T) {
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	derived := DerivePackageRelationships("acme/web", []struct{ Ecosystem, Name, Version string }{
+		{Ecosystem: "go", Name: "github.com/acme/sdk", Version: "v1.2.0"},
+		{Ecosystem: "npm", Name: "@acme/ui-kit", Version: "2.0.0"},
+		{Ecosystem: "go", Name: "github.com/acme/web", Version: "v0.0.0"}, // self edge excluded
+	}, []string{"acme/sdk", "acme/ui-kit", "acme/web"}, now)
+	if len(derived) != 2 {
+		t.Fatalf("derived edges = %+v, want 2", derived)
+	}
+
+	ts, _ := newHub(t)
+	polBody := `{"repo":"acme/web","review_mode":"deep","min_severity":"info","fail_on":"error","whole_pr":true,"analyzers":["oxlint"]}`
+	if code, _ := do(t, http.MethodPost, ts.URL+"/v1/insights/policies", readSecret, polBody); code != http.StatusForbidden {
+		t.Fatalf("read token POST policies = %d, want 403", code)
+	}
+	if code, body := do(t, http.MethodPost, ts.URL+"/v1/insights/policies", writeSecret, polBody); code != http.StatusOK {
+		t.Fatalf("write token POST policies = %d: %s", code, body)
+	}
+
+	relBody := `{"source_repo":"acme/web","edges":[{"target_repo":"acme/sdk","kind":"package_dependency","ecosystem":"go","package":"github.com/acme/sdk","version":"v1.2.0"}]}`
+	if code, body := do(t, http.MethodPost, ts.URL+"/v1/insights/relationships", writeSecret, relBody); code != http.StatusOK {
+		t.Fatalf("write token POST relationships = %d: %s", code, body)
+	}
+
+	code, body := do(t, http.MethodGet, ts.URL+"/v1/insights/relationships?repo=acme/sdk", readSecret, "")
+	if code != http.StatusOK {
+		t.Fatalf("GET relationships = %d: %s", code, body)
+	}
+	var view RelationshipsView
+	if err := json.Unmarshal([]byte(body), &view); err != nil || len(view.Edges) != 1 || len(view.Nodes) != 2 {
+		t.Fatalf("relationships view = %+v, err=%v", view, err)
+	}
+}
