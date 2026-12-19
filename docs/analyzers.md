@@ -67,7 +67,7 @@ To avoid installing analyzers at job startup, run the multi-arch container image
 docker run --rm \
   -v "$PWD:/workspace" \
   -e ANTHROPIC_API_KEY \
-  ghcr.io/nitpick-oss/nitpick-ci:latest \
+  ghcr.io/nitpick-oss/nitpick-ci:<version> \
   review -repo /workspace -base origin/main
 ```
 

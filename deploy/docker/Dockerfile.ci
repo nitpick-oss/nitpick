@@ -23,7 +23,7 @@ RUN CGO_ENABLED=0 go build -trimpath \
 
 # Build Go-based analyzers with the same toolchain so golangci-lint matches the
 # Go version in the runtime stage and every module is verified via sum.golang.org.
-RUN GOBIN=/out go install -C tools github.com/golangci/golangci-lint/v2/cmd/golangci-lint && \
+RUN GOBIN=/out go -C tools install github.com/golangci/golangci-lint/v2/cmd/golangci-lint && \
     GOBIN=/out go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.7 && \
     GOBIN=/out go install github.com/zricethezav/gitleaks/v8@v8.24.2 && \
     GOBIN=/out go install github.com/google/osv-scanner/v2/cmd/osv-scanner@v2.0.2 && \
