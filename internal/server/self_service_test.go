@@ -50,14 +50,15 @@ func (s *stubSelfService) RequestPasswordReset(_ context.Context, identifier str
 	return nil
 }
 
-func newBrowserClient(t *testing.T) *http.Client {
+func newBrowserClient(t *testing.T, base *http.Client) *http.Client {
 	t.Helper()
 	jar, err := cookiejar.New(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return &http.Client{
-		Jar: jar,
+		Transport: base.Transport,
+		Jar:       jar,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
@@ -122,8 +123,8 @@ func TestSelfServicePasswordChangeRotatesSessionAndInvalidatesOthers(t *testing.
 		return info.CSRF
 	}
 
-	c1 := newBrowserClient(t)
-	c2 := newBrowserClient(t)
+	c1 := newBrowserClient(t, e.ts.Client())
+	c2 := newBrowserClient(t, e.ts.Client())
 	csrf1 := signInPassword(c1)
 	_ = signInPassword(c2)
 

@@ -26,7 +26,7 @@ func TestSelfServiceChangePasswordVerifiesCurrentAndRevokesResets(t *testing.T) 
 		store := NewStore(t.DB)
 		ctx := context.Background()
 
-		_, invToken, err := store.CreateInvite(ctx, NewInviteRequest{Username: "alice", Email: "alice@example.com"}, "admin")
+		_, invToken, err := store.CreateInvite(ctx, NewInviteRequest{Username: "alice", Email: "alice@example.com", Roles: []string{"insights"}}, "admin")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -88,7 +88,7 @@ func TestSelfServiceForgotPasswordRequiresMailAndNeverEnumerates(t *testing.T) {
 		store := NewStore(t.DB)
 		ctx := context.Background()
 
-		_, invToken, err := store.CreateInvite(ctx, NewInviteRequest{Username: "alice", Email: "alice@example.com"}, "admin")
+		_, invToken, err := store.CreateInvite(ctx, NewInviteRequest{Username: "alice", Email: "alice@example.com", Roles: []string{"insights"}}, "admin")
 		if err != nil {
 			t.Fatal(err)
 		}
