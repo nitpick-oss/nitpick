@@ -32,7 +32,9 @@ import (
 	"github.com/nitpick-oss/nitpick/internal/server/auth"
 	"github.com/nitpick-oss/nitpick/internal/server/device"
 	"github.com/nitpick-oss/nitpick/internal/server/gateway"
+	"github.com/nitpick-oss/nitpick/internal/server/gateway/seal"
 	"github.com/nitpick-oss/nitpick/internal/server/idp"
+	"github.com/nitpick-oss/nitpick/internal/server/notify"
 	"github.com/nitpick-oss/nitpick/internal/server/settings"
 	"github.com/nitpick-oss/nitpick/internal/server/state"
 	"github.com/nitpick-oss/nitpick/internal/server/users"
@@ -355,6 +357,7 @@ func assemble(ctx context.Context, o *options, log *slog.Logger) (server.Config,
 	models = append(models, server.Models()...)
 	models = append(models, access.Models()...)
 	models = append(models, users.Models()...)
+	models = append(models, notify.Models()...)
 	if enabled["scim"] {
 		models = append(models, scim.Models()...)
 	}
@@ -371,6 +374,19 @@ func assemble(ctx context.Context, o *options, log *slog.Logger) (server.Config,
 		return zero, nil, err
 	}
 	closeStore := func() { _ = db.Close() }
+
+	var notifySealer *seal.Sealer
+	if cfg.Gateway.MasterKeyFile != "" {
+		if s, serr := loadSealer(cfg, log); serr == nil {
+			notifySealer = s
+		}
+	}
+	notifyDisp := notify.NewDispatcher(notify.NewStore(db, notifySealer), log)
+	closeNotify := closeStore
+	closeStore = func() {
+		notifyDisp.Close()
+		closeNotify()
+	}
 
 	// The settings are known before any provider is built, since the database may
 	// set up a provider and the file may override what the database says.
@@ -430,6 +446,9 @@ func assemble(ctx context.Context, o *options, log *slog.Logger) (server.Config,
 			if hasInsightsOIDC {
 				c.WithOIDC(oidcAuth)
 			}
+			c.WithOnReview(func(_ context.Context, rev insights.Review) {
+				emitReviewNotifications(notifyDisp, cfg.publicURL(), rev)
+			})
 			components = append(components, c.WithTokens(acc))
 			continue
 		}
@@ -536,6 +555,10 @@ func assemble(ctx context.Context, o *options, log *slog.Logger) (server.Config,
 				StaticUsers:  staticNames,
 				Mailer:       mailer,
 				PublicURL:    cfg.publicURL(),
+			}).
+			WithNotifications(access.NotificationConfig{
+				Dispatcher: notifyDisp,
+				PublicURL:  cfg.publicURL(),
 			}).
 			WithSystem(access.System{
 				Components: cfg.components(), Providers: ids, Database: string(db.Dialect), Started: processStart,

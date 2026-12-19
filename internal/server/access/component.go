@@ -32,6 +32,7 @@ type Component struct {
 	resolved  *settings.Resolved
 	system    *System
 	users     *UserAdminConfig
+	notify    *NotificationConfig
 }
 
 // NewComponent returns the component. known is every role a component declares and
@@ -79,6 +80,12 @@ func (c *Component) Routes() []server.Route {
 		{Pattern: "GET /v1/admin/invites", Need: RoleAdmin, Handler: h(c.inviteList)},
 		{Pattern: "POST /v1/admin/invites", Need: RoleAdmin, Handler: h(c.inviteCreate)},
 		{Pattern: "DELETE /v1/admin/invites/{id}", Need: RoleAdmin, Handler: h(c.inviteRevoke)},
+		{Pattern: "GET /v1/admin/notifications/targets", Need: RoleAdmin, Handler: h(c.notifyTargetsList)},
+		{Pattern: "POST /v1/admin/notifications/targets", Need: RoleAdmin, Handler: h(c.notifyTargetCreate)},
+		{Pattern: "PUT /v1/admin/notifications/targets/{id}", Need: RoleAdmin, Handler: h(c.notifyTargetUpdate)},
+		{Pattern: "DELETE /v1/admin/notifications/targets/{id}", Need: RoleAdmin, Handler: h(c.notifyTargetDelete)},
+		{Pattern: "POST /v1/admin/notifications/targets/{id}/test", Need: RoleAdmin, Handler: h(c.notifyTargetTest)},
+		{Pattern: "GET /v1/admin/notifications/deliveries", Need: RoleAdmin, Handler: h(c.notifyDeliveriesList)},
 	}
 }
 

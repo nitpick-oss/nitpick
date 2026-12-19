@@ -345,6 +345,16 @@ Mount database-referenced secrets via `secretsExistingSecret` (`/etc/nitpick-sec
 and SCIM hashes via `scimTokens` / `scimExistingSecret`. See [Notary Kubernetes
 options](notary.md#kubernetes) for replica and database tuning.
 
+## Outbound webhooks and notifications
+
+When `access` is enabled, administrators can configure outbound HTTPS webhook targets
+under `/admin/notifications` (`GET`/`POST`/`PUT`/`DELETE /v1/admin/notifications/targets`,
+`POST /v1/admin/notifications/targets/{id}/test`, and `GET /v1/admin/notifications/deliveries`).
+
+- **Formats**: `webhook` (structured JSON with `X-Nitpick-Event`, `X-Nitpick-Timestamp`, and optional HMAC-SHA256 `X-Nitpick-Signature-256`), `slack`, `discord`, and `teams`.
+- **Events**: `review.high_risk`, `review.incomplete`, `review.critical_vulnerability`, and `gateway.spend_cap`, optionally scoped by `repo_filter` (`owner/repo` or `owner/*`).
+- **Security**: destinations must use `https://` on public hosts; dial-time IP checks refuse loopback, private, link-local, and cloud metadata addresses, redirects are never followed, and optional signing secrets are sealed with the server's master key.
+
 ## Writing a custom component
 
 Implement `server.Component` (name, URL prefixes, routes with required roles, pages,
