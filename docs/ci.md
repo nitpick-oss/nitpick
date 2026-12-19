@@ -501,6 +501,40 @@ nitpick-review:
 Fork merge requests (`source_project_id != target_project_id`) follow the same untrusted
 policy rules as GitHub forks: `.nitpick.yaml` is always read from the target base commit.
 
+## Bitbucket Pipelines
+
+Use `vcs.NewBitbucket` (`NITPICK_BITBUCKET_TOKEN` or `NITPICK_BITBUCKET_USERNAME` +
+`NITPICK_BITBUCKET_APP_PASSWORD`) with `BITBUCKET_WORKSPACE`, `BITBUCKET_REPO_SLUG`,
+`BITBUCKET_PR_ID`, and `BITBUCKET_COMMIT`:
+
+```yaml
+pipelines:
+  pull-requests:
+    '**':
+      - step:
+          name: nitpick review
+          image: golang:1.25
+          script:
+            - curl -fsSL https://nitpick.dev/install.sh | sh
+            - nitpick review -vcs bitbucket -owner "$BITBUCKET_WORKSPACE" -repo-name "$BITBUCKET_REPO_SLUG" -pr "$BITBUCKET_PR_ID"
+```
+
+## Azure Pipelines
+
+Use `vcs.NewAzureDevOps` with `SYSTEM_ACCESSTOKEN` (or `NITPICK_AZURE_DEVOPS_TOKEN`),
+`SYSTEM_TEAMFOUNDATIONCOLLECTIONURI`, `SYSTEM_TEAMPROJECT`, `BUILD_REPOSITORY_NAME`, and
+`SYSTEM_PULLREQUEST_PULLREQUESTID`:
+
+```yaml
+steps:
+  - script: |
+      curl -fsSL https://nitpick.dev/install.sh | sh
+      nitpick review -vcs azuredevops -owner "$(System.TeamProject)" -repo-name "$(Build.Repository.Name)" -pr "$(System.PullRequest.PullRequestId)"
+    displayName: nitpick review
+    env:
+      SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+```
+
 ## Pre-packed analyzer container image
 
 `ghcr.io/nitpick-oss/nitpick-ci` bundles the `nitpick` CLI with pinned static analyzers (`go`, `golangci-lint`, `ruff`, `yamllint`, `pylint`, `actionlint`, `gitleaks`, `osv-scanner`, `checkmake`, `hadolint`, `shellcheck`, `cppcheck`) for `linux/amd64` and `linux/arm64`. Use it directly in GitLab CI, Bitbucket Pipelines, Buildkite, Jenkins, or CircleCI without installing toolchains on each run:
