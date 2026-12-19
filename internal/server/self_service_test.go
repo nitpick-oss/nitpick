@@ -36,11 +36,11 @@ func (s *stubSelfService) ChangePassword(_ context.Context, id Identity, current
 	}
 	s.currentPassword[id.Subject] = next
 	if s.dir != nil {
-		entry := s.dir.entries[id.Provider+"\x00"+id.Subject]
+		entry, _ := s.dir.Lookup(context.Background(), id.Provider, id.Subject)
 		entry.Generation++
 		s.dir.set(id.Provider, id.Subject, entry)
 	}
-	return id, nil
+	return Identity{Provider: id.Provider, Subject: id.Subject, Name: id.Name}, nil
 }
 
 func (s *stubSelfService) CanRequestPasswordReset() bool { return s.canReset }

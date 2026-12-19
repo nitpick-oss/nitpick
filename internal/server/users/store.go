@@ -505,7 +505,7 @@ func (s *Store) FindActiveByIdentifier(ctx context.Context, identifier string) (
 		Find(&matches).Error; err != nil {
 		return User{}, fmt.Errorf("find local user by email: %w", err)
 	}
-	if len(matches) != 1 || matches[0].Email == "" {
+	if len(matches) != 1 {
 		return User{}, ErrNotFound
 	}
 	return userOf(matches[0]), nil

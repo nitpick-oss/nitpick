@@ -618,9 +618,9 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 	updated, err := svc.ChangePassword(r.Context(), id, req.CurrentPassword, req.NewPassword)
 	switch {
 	case err == nil:
-		// Re-resolve access to pick up the incremented revocation generation so
-		// this session stays valid while every other session for this account ends.
-		res, rerr := s.access.resolve(r.Context(), updated, false)
+		// Re-resolve access as a fresh sign-in so this session adopts the
+		// incremented revocation generation while every other session ends.
+		res, rerr := s.access.resolve(r.Context(), updated, true)
 		if rerr != nil || res.Denial != denyNone {
 			s.sessions.End(w, r)
 			writeJSONError(w, http.StatusInternalServerError, "password updated, but session refresh failed; please sign in again")
@@ -691,12 +691,14 @@ func (s *Server) forgotPasswordSubmit(w http.ResponseWriter, r *http.Request) {
 		targetAllowed = s.checkRateLimit(r.Context(), targetKey, maxForgotRequestsPerTarget, selfServiceWindow, true)
 	}
 	if ipAllowed && targetAllowed {
+		outcome := "ok"
 		if err := svc.RequestPasswordReset(r.Context(), identifier); err != nil {
 			s.log.Error("self-service password reset request", "error", err)
+			outcome = "error"
 		}
 		s.recordThrottled(r.Context(), "password-reset-request", 10*time.Second, AuditEvent{
 			Action:  "user.password_reset_request",
-			Outcome: "ok",
+			Outcome: outcome,
 		})
 	}
 	csrfTok, err := s.formCSRFToken(w, r)
