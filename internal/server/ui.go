@@ -61,6 +61,9 @@ func (s *Server) mountUI() error {
 	}
 	s.tmpl = t
 
+	s.mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/ui/", http.StatusSeeOther)
+	})
 	s.mux.HandleFunc("GET /ui/assets/{name}", s.assets.serve)
 	s.mux.HandleFunc("GET /ui/{path...}", s.shell)
 	s.mux.HandleFunc("GET /auth/login", s.loginPage)

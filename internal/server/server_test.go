@@ -651,6 +651,24 @@ func TestADeepLinkSurvivesSigningIn(t *testing.T) {
 	}
 }
 
+func TestRootPathRedirectsToUIOnlyWhenHubUIIsEnabled(t *testing.T) {
+	withUI := standard(t)
+	for _, method := range []string{"GET", "HEAD"} {
+		resp, _ := withUI.do(method, "/", nil, nil)
+		if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != "/ui/" {
+			t.Errorf("%s / = %d Location=%q, want 303 /ui/", method, resp.StatusCode, resp.Header.Get("Location"))
+		}
+	}
+	if resp, _ := withUI.do("GET", "/does-not-exist", nil, nil); resp.StatusCode != http.StatusNotFound {
+		t.Errorf("GET /does-not-exist = %d, want 404", resp.StatusCode)
+	}
+
+	headless := newEnv(t, Config{Components: []Component{&stubComponent{name: "stub"}}})
+	if resp, _ := headless.do("GET", "/", nil, nil); resp.StatusCode != http.StatusNotFound {
+		t.Errorf("headless GET / = %d, want 404", resp.StatusCode)
+	}
+}
+
 // sessionCount is how many sessions the server holds.
 func sessionCount(t *testing.T, e *env) int {
 	t.Helper()

@@ -65,7 +65,7 @@ func TestWithNoConfigurationTheServerIsTheNotaryAlone(t *testing.T) {
 	ts := httptest.NewServer(h)
 	defer ts.Close()
 
-	for path, want := range map[string]int{"/healthz": 200, "/ui/": 404, "/auth/login": 404, "/v1/records/" + strings.Repeat("a", 64): 401} {
+	for path, want := range map[string]int{"/healthz": 200, "/": 404, "/ui/": 404, "/auth/login": 404, "/v1/records/" + strings.Repeat("a", 64): 401} {
 		resp, err := http.Get(ts.URL + path)
 		if err != nil {
 			t.Fatal(err)
@@ -102,6 +102,14 @@ func TestAPasswordProviderTurnsTheUIOnForAPersonWithAUsersFile(t *testing.T) {
 	// (a built UI). Which one depends on whether `make ui` ran in this tree, and
 	// either shows the UI is wired in; a 404 would mean it is not.
 	noFollow := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err = noFollow.Get(ts.URL + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != "/ui/" {
+		t.Errorf("GET / = %d Location=%q, want 303 /ui/", resp.StatusCode, resp.Header.Get("Location"))
+	}
 	resp, err = noFollow.Get(ts.URL + "/ui/")
 	if err != nil {
 		t.Fatal(err)
