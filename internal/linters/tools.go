@@ -342,10 +342,12 @@ func (t *catalogTool) Run(ctx context.Context, repoRoot string, files []string) 
 		}
 		findings, err := t.spec.parse(inv, report, exit)
 		if err != nil {
-			if !t.spec.reportOnStderr {
-				if msg := strings.TrimSpace(string(stderr)); msg != "" {
-					return nil, fmt.Errorf("%s: %w: %s", t.spec.name, err, truncate(msg, 300))
-				}
+			other := stderr
+			if t.spec.reportOnStderr {
+				other = stdout
+			}
+			if msg := strings.TrimSpace(string(other)); msg != "" {
+				return nil, fmt.Errorf("%s: %w: %s", t.spec.name, err, truncate(msg, 300))
 			}
 			return nil, fmt.Errorf("%s: %w", t.spec.name, err)
 		}

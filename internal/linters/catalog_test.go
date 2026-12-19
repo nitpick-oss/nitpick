@@ -220,6 +220,45 @@ func TestReportOnStderrIsRead(t *testing.T) {
 	}
 }
 
+func TestCppcheckOmitsDoubleDashAndGuardsLeadingDashPaths(t *testing.T) {
+	argv := stubTool(t, "cppcheck", "src/a.c\t12\terror\tnullPointer\tNull pointer dereference: p", true, 0)
+	tool := &catalogTool{spec: ptr(specByName(t, "cppcheck"))}
+	if _, err := tool.Run(context.Background(), t.TempDir(), []string{"src/a.c"}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	raw, err := os.ReadFile(argv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if slices.Contains(got, "--") {
+		t.Fatalf("cppcheck argv = %v; must not pass \"--\" (rejected by cppcheck 2.13)", got)
+	}
+	if got[len(got)-1] != "src/a.c" {
+		t.Errorf("cppcheck trailing target = %q, want src/a.c", got[len(got)-1])
+	}
+
+	direct := specByName(t, "cppcheck").args(invocation{files: []string{"-weird.c", "src/b.hpp"}})
+	if slices.Contains(direct, "--") {
+		t.Fatalf("direct cppcheck args = %v; must not contain \"--\"", direct)
+	}
+	if direct[len(direct)-2] != "./-weird.c" || direct[len(direct)-1] != "src/b.hpp" {
+		t.Errorf("direct cppcheck targets = %v, want [./-weird.c src/b.hpp]", direct[len(direct)-2:])
+	}
+}
+
+func TestReportOnStderrSurfacesStdoutWhenToolFails(t *testing.T) {
+	stubTool(t, "cppcheck", `cppcheck: error: unrecognized command line option: "--".`, false, 1)
+	tool := &catalogTool{spec: ptr(specByName(t, "cppcheck"))}
+	_, err := tool.Run(context.Background(), t.TempDir(), []string{"src/a.c"})
+	if err == nil {
+		t.Fatal("expected error when cppcheck exits 1")
+	}
+	if !strings.Contains(err.Error(), "unrecognized command line option") {
+		t.Errorf("error = %q, want stdout diagnostic preserved", err.Error())
+	}
+}
+
 func TestUnreadableReportIsAnErrorNotACleanRun(t *testing.T) {
 	stubTool(t, "shellcheck", "shellcheck: unexpected flag --json1", false, 2)
 	tool := &catalogTool{spec: ptr(specByName(t, "shellcheck"))}

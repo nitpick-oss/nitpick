@@ -431,8 +431,18 @@ func cppcheckSpec() toolSpec {
 		args: func(inv invocation) []string {
 			// No --inline-suppr: an inline suppression is the tree's policy.
 			// No --project: a project file is the tree's configuration.
-			return append([]string{"--quiet", "--enable=warning,performance,portability",
-				"--template={file}\t{line}\t{severity}\t{id}\t{message}", "--"}, inv.files...)
+			// cppcheck rejects "--" as an unrecognized option; safePaths drops
+			// leading-dash paths, and prefixing "./" guards direct callers too.
+			args := make([]string, 0, 3+len(inv.files))
+			args = append(args, "--quiet", "--enable=warning,performance,portability",
+				"--template={file}\t{line}\t{severity}\t{id}\t{message}")
+			for _, f := range inv.files {
+				if strings.HasPrefix(f, "-") {
+					f = "./" + f
+				}
+				args = append(args, f)
+			}
+			return args
 		},
 		parse: func(inv invocation, report []byte, exit int) ([]Finding, error) {
 			if err := checkExit("cppcheck", exit); err != nil {
