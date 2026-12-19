@@ -830,11 +830,32 @@ func (s *Store) RedeemReset(ctx context.Context, rawToken, newPasswordHash strin
 		return User{}, fmt.Errorf("%w: password hash must be argon2id", ErrInvalid)
 	}
 	now := s.now()
+	var preview resetRow
+	if err := s.db.WithContext(ctx).Where("token_hash = ?", hashOf(rawToken)).First(&preview).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return User{}, ErrResetUnavailable
+		}
+		return User{}, fmt.Errorf("read password reset: %w", err)
+	}
+	if preview.UsedAt != nil || !preview.ExpiresAt.After(now) {
+		return User{}, ErrResetUnavailable
+	}
 	var user localUserRow
 	err := s.db.Transact(ctx, func(tx *gorm.DB) error {
+		// Lock local_users before password_resets to match CreateReset and DeleteUserWith
+		// and prevent cross-table lock-order deadlocks.
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&user, "id = ?", preview.UserID).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrResetUnavailable
+			}
+			return fmt.Errorf("lock local user: %w", err)
+		}
+		if !user.Active {
+			return ErrResetUnavailable
+		}
 		var row resetRow
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-			Where("token_hash = ?", hashOf(rawToken)).
+			Where("id = ? AND token_hash = ?", preview.ID, hashOf(rawToken)).
 			First(&row).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ErrResetUnavailable
@@ -842,15 +863,6 @@ func (s *Store) RedeemReset(ctx context.Context, rawToken, newPasswordHash strin
 			return fmt.Errorf("lock password reset: %w", err)
 		}
 		if row.UsedAt != nil || !row.ExpiresAt.After(now) {
-			return ErrResetUnavailable
-		}
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&user, "id = ?", row.UserID).Error; err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return ErrResetUnavailable
-			}
-			return fmt.Errorf("lock local user: %w", err)
-		}
-		if !user.Active {
 			return ErrResetUnavailable
 		}
 		user.PasswordHash = newPasswordHash

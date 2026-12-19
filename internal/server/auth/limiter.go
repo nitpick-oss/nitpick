@@ -240,6 +240,21 @@ func (l *Limiter) Success(ctx context.Context, key string) {
 	}
 }
 
+// Reset clears recorded failures and any active lockout for key after an
+// administrator-issued password reset.
+func (l *Limiter) Reset(ctx context.Context, key string) {
+	if l == nil || l.st == nil {
+		return
+	}
+	err := l.change(ctx, key, func(e *entry, _ time.Time) {
+		e.LockedUntil = 0
+		e.Failures = nil
+	})
+	if err != nil {
+		l.fail("reset a sign-in limit", err)
+	}
+}
+
 // Len is how many keys are tracked.
 func (l *Limiter) Len(ctx context.Context) int {
 	n, err := l.st.Count(ctx, l.prefix()+":")

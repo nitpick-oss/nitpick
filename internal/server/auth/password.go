@@ -194,7 +194,7 @@ func (p *Password) ClearAccountLimit(ctx context.Context, name string) {
 	if p == nil || p.ByAccount == nil || strings.TrimSpace(name) == "" {
 		return
 	}
-	p.ByAccount.Success(ctx, "account:"+strings.ToLower(strings.TrimSpace(name)))
+	p.ByAccount.Reset(ctx, "account:"+strings.ToLower(strings.TrimSpace(name)))
 }
 
 // validToken reads the token the login form carries.

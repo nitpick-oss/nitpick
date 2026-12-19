@@ -283,6 +283,10 @@ func TestALockoutEndsAndASuccessClearsTheCount(t *testing.T) {
 	if ok, _ := l.Allowed(bg, "locked"); ok {
 		t.Error("a success lifted a running lockout")
 	}
+	l.Reset(bg, "locked")
+	if ok, _ := l.Allowed(bg, "locked"); !ok {
+		t.Error("Reset did not lift a running lockout")
+	}
 }
 
 func TestTheLimiterTableDoesNotGrowWithoutBound(t *testing.T) {

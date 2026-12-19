@@ -90,8 +90,8 @@ func NewSMTP(cfg SMTPConfig) (*SMTP, error) {
 	if err != nil {
 		return nil, fmt.Errorf("mail: from address: %w", err)
 	}
-	if cfg.TLS == TLSNone && cfg.Password != "" && !isLoopbackHost(cfg.Host) {
-		return nil, errors.New("mail: password cannot be sent over unencrypted smtp; use starttls or tls")
+	if cfg.TLS == TLSNone && (cfg.Username != "" || cfg.Password != "") && !isLoopbackHost(cfg.Host) {
+		return nil, errors.New("mail: credentials cannot be sent over unencrypted smtp; use starttls or tls")
 	}
 	timeout := cfg.Timeout
 	if timeout <= 0 {
@@ -210,6 +210,7 @@ func (s *SMTP) tlsConfig() *tls.Config {
 
 func formatMessage(from, to, subject, body string) string {
 	normalized := strings.ReplaceAll(body, "\r\n", "\n")
+	normalized = strings.ReplaceAll(normalized, "\r", "\n")
 	normalized = strings.ReplaceAll(normalized, "\n", "\r\n")
 	var b strings.Builder
 	b.WriteString("From: " + from + "\r\n")

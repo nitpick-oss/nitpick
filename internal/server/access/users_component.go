@@ -138,12 +138,19 @@ func (c *Component) userUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	var details []string
+	if req.Active != nil {
+		details = append(details, fmt.Sprintf("active=%t", updated.Active))
+	}
+	if req.Email != nil {
+		details = append(details, "email updated")
+	}
 	c.store.Record(r.Context(), server.AuditEvent{
 		Actor:   actor(r),
 		Action:  "user.update",
 		Target:  updated.Username,
 		Outcome: "ok",
-		Detail:  fmt.Sprintf("active=%t", updated.Active),
+		Detail:  strings.Join(details, ", "),
 	})
 	writeJSON(w, http.StatusOK, map[string]any{"user": updated})
 }
