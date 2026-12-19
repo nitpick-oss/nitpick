@@ -720,3 +720,31 @@ func TestZeroEditNonDeclinedAndCriticRejectionEscalateToAgent(t *testing.T) {
 		})
 	}
 }
+
+func TestDeclinedFindingSharingFileWithEditedSiblingIsNotMarkedFixed(t *testing.T) {
+	w := &world{
+		files: map[string]string{"a.go": "package p\n\nvar x = 0\n"},
+		model: func(r fix.Request) (fix.Result, error) {
+			declined := map[int]string{}
+			for i, f := range r.Findings {
+				if f.Line == 3 {
+					declined[i+1] = "already guarded by caller"
+				}
+			}
+			return fix.Result{
+				Edits:    map[string]string{"a.go": "package p\n\nvar x = 1\n"},
+				Declined: declined,
+			}, nil
+		},
+	}
+	rep, err := Run(context.Background(), Policy{UseModel: true}, []Candidate{plain("a.go", 1), plain("a.go", 3)}, nil, w.deps())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Fixed) != 1 || rep.Fixed[0].Candidate.Finding.Line != 1 {
+		t.Fatalf("fixed = %+v, want only line 1 fixed", rep.Fixed)
+	}
+	if len(rep.Unfixed) != 1 || rep.Unfixed[0].Candidate.Finding.Line != 3 || !strings.Contains(rep.Unfixed[0].Reason, "already guarded by caller") {
+		t.Fatalf("unfixed = %+v, want line 3 declined with reason", rep.Unfixed)
+	}
+}

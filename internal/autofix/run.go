@@ -300,9 +300,6 @@ func tryModel(ctx context.Context, p Policy, d Deps, remaining []Candidate, orig
 			files := map[string]string{}
 			cfindings := make([]fix.Finding, 0, len(remaining))
 			for _, c := range remaining {
-				if _, ok := by[c.key()]; !ok {
-					continue
-				}
 				files[c.Finding.Path] = work[c.Finding.Path]
 				cfindings = append(cfindings, c.Finding)
 			}
@@ -315,7 +312,10 @@ func tryModel(ctx context.Context, p Policy, d Deps, remaining []Candidate, orig
 			if cerr != nil {
 				rep.trail("attempt %d: the critic could not run: %v", attempt, cerr)
 				rep.Why = "the critic could not run, so the change was not validated: " + cerr.Error()
-				rep.Unfixed = append(rep.Unfixed, itemsFor(remaining, rep.Why)...)
+				if p.EscalateToAgent && d.Roles.complete() {
+					return remaining, nil, nil
+				}
+				rep.Unfixed = append(rep.Unfixed, failureItems(remaining, reasons, by, rep.Why)...)
 				return nil, nil, nil
 			}
 			switch {
@@ -327,7 +327,7 @@ func tryModel(ctx context.Context, p Policy, d Deps, remaining []Candidate, orig
 				if p.EscalateToAgent && d.Roles.complete() {
 					return remaining, nil, nil
 				}
-				rep.Unfixed = append(rep.Unfixed, itemsFor(remaining, rep.Why)...)
+				rep.Unfixed = append(rep.Unfixed, failureItems(remaining, reasons, by, rep.Why)...)
 				return nil, nil, nil
 			default:
 				feedback = "The critic did not accept your change:\n" + crit.Feedback()
@@ -513,17 +513,41 @@ func modelPass(ctx context.Context, d Deps, cands []Candidate, work map[string]s
 	}
 	by := map[string]string{}
 	reasons := map[string]string{}
-	for _, c := range cands {
+	for i, c := range cands {
 		key := c.key()
-		if edit, named := res.Edits[c.Finding.Path]; named && edit != work[c.Finding.Path] {
-			by[key] = "model"
+		if why, ok := res.Declined[i+1]; ok {
+			reasons[key] = "the model declined: " + strings.TrimSpace(why)
 			continue
 		}
 		if why, ok := res.Skipped[c.Finding.Path]; ok {
 			reasons[key] = "the model declined: " + strings.TrimSpace(why)
+			continue
+		}
+		if edit, named := res.Edits[c.Finding.Path]; named && edit != work[c.Finding.Path] {
+			by[key] = "model"
 		}
 	}
 	return next, by, reasons, nil
+}
+
+// failureItems records each candidate's unfixed reason when validation fails:
+// attempted findings carry the validation failure, while findings the model
+// left untouched keep their own unedited reason.
+func failureItems(cands []Candidate, reasons, by map[string]string, failure string) []Item {
+	out := make([]Item, 0, len(cands))
+	for _, c := range cands {
+		key := c.key()
+		if _, edited := by[key]; edited {
+			out = append(out, Item{Candidate: c, Reason: failure})
+			continue
+		}
+		why := reasons[key]
+		if why == "" {
+			why = "the model produced no change for it"
+		}
+		out = append(out, Item{Candidate: c, Reason: why})
+	}
+	return out
 }
 
 // withReasons is the candidates the model did not fix, with why.
