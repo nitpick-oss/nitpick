@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -167,8 +168,8 @@ func (s *Store) UpsertAutoLearnings(ctx context.Context, repo string, entries []
 				Kind:       e.Kind,
 				Path:       strings.TrimSpace(e.Path),
 				Class:      strings.ToLower(strings.TrimSpace(e.Class)),
-				Title:      clip(printable(strings.TrimSpace(e.Title)), 300),
-				Guidance:   clip(printable(strings.TrimSpace(e.Guidance)), maxText),
+				Title:      text(strings.TrimSpace(e.Title), 300),
+				Guidance:   text(strings.TrimSpace(e.Guidance), maxText),
 				Provenance: provRaw,
 				CreatedAt:  created,
 				ExpiresAt:  expires,
@@ -236,8 +237,8 @@ func (s *Store) RevokeAutoLearning(ctx context.Context, id, actor, reason string
 	}
 	if row.RevokedAt == nil {
 		row.RevokedAt = &now
-		row.RevokedBy = clip(printable(strings.TrimSpace(actor)), 200)
-		row.RetractReason = clip(printable(strings.TrimSpace(reason)), 500)
+		row.RevokedBy = text(strings.TrimSpace(actor), 200)
+		row.RetractReason = text(strings.TrimSpace(reason), 500)
 		if err := s.db.WithContext(ctx).Model(&row).Updates(map[string]any{
 			"revoked_at":     row.RevokedAt,
 			"revoked_by":     row.RevokedBy,
@@ -262,7 +263,7 @@ func (s *Store) RetractAutoLearnings(ctx context.Context, repo, filePath, class,
 		Updates(map[string]any{
 			"revoked_at":     now,
 			"revoked_by":     "auto-retract",
-			"retract_reason": clip(printable(strings.TrimSpace(reason)), 500),
+			"retract_reason": text(strings.TrimSpace(reason), 500),
 		})
 	if res.Error != nil {
 		return 0, fmt.Errorf("retract auto-learnings for %s %s (%s): %w", repo, filePath, class, res.Error)
@@ -363,7 +364,10 @@ func (c *Component) revokeAutoLearning(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Reason string `json:"reason"`
 	}
-	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body)
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+		http.Error(w, "invalid JSON payload", http.StatusBadRequest)
+		return
+	}
 	reason := strings.TrimSpace(body.Reason)
 	if reason == "" {
 		reason = "revoked by operator"
@@ -379,18 +383,4 @@ func (c *Component) revokeAutoLearning(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, item)
-}
-
-func clip(s string, maxBytes int) string {
-	if len(s) <= maxBytes {
-		return s
-	}
-	n := 0
-	for i := range s {
-		if i > maxBytes {
-			break
-		}
-		n = i
-	}
-	return s[:n]
 }

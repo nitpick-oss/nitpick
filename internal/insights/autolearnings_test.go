@@ -115,6 +115,14 @@ func (autoLearnTestProvider) Mount(mux *http.ServeMux, host server.Host) {
 	})
 }
 
+type stubAdminRoleComponent struct{}
+
+func (stubAdminRoleComponent) Name() string                 { return "access" }
+func (stubAdminRoleComponent) Prefixes() []string           { return []string{"/v1/admin/"} }
+func (stubAdminRoleComponent) Routes() []server.Route       { return nil }
+func (stubAdminRoleComponent) Health(context.Context) error { return nil }
+func (stubAdminRoleComponent) Roles() []server.Role         { return []server.Role{"admin"} }
+
 func TestAutoLearningsHTTPRoleGatingAndAdminRevoke(t *testing.T) {
 	store, db := openServerStore(t)
 	comp := NewComponent(store, []Token{
@@ -130,7 +138,7 @@ func TestAutoLearningsHTTPRoleGatingAndAdminRevoke(t *testing.T) {
 	}
 	srv, err := server.New(server.Config{
 		DB:         db,
-		Components: []server.Component{comp},
+		Components: []server.Component{comp, stubAdminRoleComponent{}},
 		Providers:  []server.Provider{autoLearnTestProvider{}},
 		Roles:      roles,
 	})
