@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+<title>Accept invite · nitpick</title>
+{{template "head" .}}
+</head>
+<body class="bg-muted/40 text-foreground min-h-svh font-sans antialiased">
+<main class="flex min-h-svh items-center justify-center p-6">
+<div class="w-full max-w-sm">
+<div class="mb-6 flex items-center justify-center gap-2.5">
+{{if .Logo}}<img src="/ui/assets/{{.Logo}}" alt="" class="size-8 rounded-lg">
+{{end}}<span class="text-lg font-semibold tracking-tight">nitpick</span>
+</div>
+<div class="bg-card text-card-foreground rounded-xl border shadow-sm">
+<div class="space-y-1 p-6 pb-0">
+<h1 class="text-xl leading-none font-semibold tracking-tight">Join nitpick</h1>
+<p class="text-muted-foreground text-sm">Accept your single-use invitation</p>
+</div>
+<div class="space-y-5 p-6">
+{{if .Message}}<p class="border-destructive/30 bg-destructive/10 text-destructive rounded-md border px-3 py-2 text-sm" role="alert">{{.Message}}</p>{{end}}
+{{if .InviteValid}}
+<div class="bg-muted/60 space-y-2 rounded-md border p-3 text-xs">
+<div class="flex flex-wrap items-center gap-1.5">
+<span class="text-muted-foreground">Assigned roles:</span>
+{{range .Roles}}<code class="bg-background rounded border px-1.5 py-0.5 font-mono text-xs">{{.}}</code>{{end}}
+</div>
+<p class="text-muted-foreground">Expires {{.ExpiresAt}}</p>
+</div>
+{{if and .SignedIn (not .LockedUsername)}}
+<div class="space-y-3">
+<p class="text-sm">Signed in as <strong>{{.SignedInName}}</strong> ({{.SignedInProvider}}).</p>
+<form method="post" action="/auth/invite/{{.Token}}/sso">
+<input type="hidden" name="csrf_token" value="{{.CSRF}}">
+<button type="submit" class="bg-primary text-primary-foreground hover:bg-primary/90 focus-visible:ring-ring/50 inline-flex h-9 w-full items-center justify-center rounded-md px-4 text-sm font-medium shadow-xs outline-none focus-visible:ring-[3px]">Accept invite for this account</button>
+</form>
+<form method="post" action="/auth/logout">
+<input type="hidden" name="csrf_token" value="{{.CSRF}}">
+<button type="submit" class="border-input bg-background text-foreground hover:bg-accent hover:text-accent-foreground focus-visible:ring-ring/50 inline-flex h-9 w-full items-center justify-center rounded-md border px-4 text-sm font-medium shadow-xs outline-none focus-visible:ring-[3px]">Sign out to use another account</button>
+</form>
+</div>
+{{else}}
+{{if .LocalEnabled}}
+<form class="space-y-4" method="post" action="/auth/invite/{{.Token}}">
+<div class="space-y-2">
+<label class="text-sm leading-none font-medium" for="invite-username">Username</label>
+{{if .LockedUsername}}
+<input id="invite-username" name="username" value="{{.Username}}" readonly class="border-input bg-muted text-muted-foreground h-9 w-full rounded-md border px-3 py-1 text-sm shadow-xs outline-none">
+{{else}}
+<input id="invite-username" name="username" value="{{.Username}}" autocomplete="username" required maxlength="100" class="border-input placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-ring/50 h-9 w-full rounded-md border bg-transparent px-3 py-1 text-sm shadow-xs outline-none focus-visible:ring-[3px]">
+{{end}}
+</div>
+<div class="space-y-2">
+<label class="text-sm leading-none font-medium" for="invite-password">Password</label>
+<input id="invite-password" name="password" type="password" autocomplete="new-password" required minlength="12" class="border-input placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-ring/50 h-9 w-full rounded-md border bg-transparent px-3 py-1 text-sm shadow-xs outline-none focus-visible:ring-[3px]">
+<p class="text-muted-foreground text-xs">At least 12 characters.</p>
+</div>
+<div class="space-y-2">
+<label class="text-sm leading-none font-medium" for="invite-confirm">Confirm password</label>
+<input id="invite-confirm" name="confirm_password" type="password" autocomplete="new-password" required minlength="12" class="border-input placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-ring/50 h-9 w-full rounded-md border bg-transparent px-3 py-1 text-sm shadow-xs outline-none focus-visible:ring-[3px]">
+</div>
+<input type="hidden" name="csrf_token" value="{{.CSRF}}">
+<button type="submit" class="bg-primary text-primary-foreground hover:bg-primary/90 focus-visible:ring-ring/50 inline-flex h-9 w-full items-center justify-center rounded-md px-4 text-sm font-medium shadow-xs outline-none focus-visible:ring-[3px]">Create account</button>
+</form>
+{{end}}
+{{if and .LocalEnabled (gt (len .Providers) 0)}}
+<div class="relative flex items-center py-1">
+<div class="border-border flex-1 border-t"></div>
+<span class="text-muted-foreground px-3 text-xs">or continue with</span>
+<div class="border-border flex-1 border-t"></div>
+</div>
+{{end}}
+{{if gt (len .Providers) 0}}
+<div class="space-y-2.5">
+{{range .Providers}}
+<form method="post" action="/auth/invite/{{$.Token}}/start-sso">
+<input type="hidden" name="csrf_token" value="{{$.CSRF}}">
+<input type="hidden" name="provider" value="{{.ID}}">
+<button type="submit" class="{{if $.LocalEnabled}}border-input bg-background text-foreground hover:bg-accent hover:text-accent-foreground border{{else}}bg-primary text-primary-foreground hover:bg-primary/90{{end}} focus-visible:ring-ring/50 inline-flex h-9 w-full items-center justify-center rounded-md px-4 text-sm font-medium shadow-xs outline-none focus-visible:ring-[3px]">Accept with {{.Label}}</button>
+</form>
+{{end}}
+</div>
+{{end}}
+{{if and (not .LocalEnabled) (eq (len .Providers) 0)}}
+<p class="text-muted-foreground text-sm">No compatible sign-in method is configured for this invite. Ask an administrator.</p>
+{{end}}
+{{end}}
+{{else}}
+<a class="border-input bg-background text-foreground hover:bg-accent hover:text-accent-foreground focus-visible:ring-ring/50 inline-flex h-9 w-full items-center justify-center rounded-md border px-4 text-sm font-medium shadow-xs outline-none focus-visible:ring-[3px]" href="/auth/login">Back to sign in</a>
+{{end}}
+</div>
+</div>
+</div>
+</main>
+</body>
+</html>

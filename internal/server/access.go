@@ -46,6 +46,41 @@ type Directory interface {
 	Lookup(ctx context.Context, provider, subject string) (DirectoryEntry, error)
 }
 
+// CombineDirectories composes multiple directories so each can govern its own
+// sign-in provider (for example database password accounts alongside SCIM).
+// Lookup returns the first entry with Governed true.
+func CombineDirectories(dirs ...Directory) Directory {
+	var active []Directory
+	for _, d := range dirs {
+		if d != nil {
+			active = append(active, d)
+		}
+	}
+	switch len(active) {
+	case 0:
+		return nil
+	case 1:
+		return active[0]
+	default:
+		return multiDirectory(active)
+	}
+}
+
+type multiDirectory []Directory
+
+func (m multiDirectory) Lookup(ctx context.Context, provider, subject string) (DirectoryEntry, error) {
+	for _, d := range m {
+		entry, err := d.Lookup(ctx, provider, subject)
+		if err != nil {
+			return DirectoryEntry{}, err
+		}
+		if entry.Governed {
+			return entry, nil
+		}
+	}
+	return DirectoryEntry{}, nil
+}
+
 // RuleSource supplies role rules kept outside the configuration file, such as
 // bindings an administrator manages at run time. They are read on every request, so a
 // change applies at once.

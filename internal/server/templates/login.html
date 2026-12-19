@@ -20,7 +20,6 @@
 {{if .Message}}<p class="border-destructive/30 bg-destructive/10 text-destructive rounded-md border px-3 py-2 text-sm" role="alert">{{.Message}}</p>{{end}}
 {{range .Providers}}{{if .Credentials}}
 <form class="space-y-4" method="post" action="/auth/{{.ID}}/login">
-{{if gt (len $.Providers) 1}}<h2 class="text-muted-foreground text-xs font-medium tracking-wide uppercase">{{.Label}}</h2>{{end}}
 <div class="space-y-2">
 <label class="text-sm leading-none font-medium" for="username-{{.ID}}">Username</label>
 <input id="username-{{.ID}}" name="username" autocomplete="username" required class="border-input placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-ring/50 h-9 w-full rounded-md border bg-transparent px-3 py-1 text-sm shadow-xs outline-none focus-visible:ring-[3px]">
@@ -33,9 +32,21 @@
 <input type="hidden" name="next" value="{{$.Next}}">
 <button type="submit" class="bg-primary text-primary-foreground hover:bg-primary/90 focus-visible:ring-ring/50 inline-flex h-9 w-full items-center justify-center rounded-md px-4 text-sm font-medium shadow-xs outline-none focus-visible:ring-[3px]">Sign in</button>
 </form>
-{{else}}
-<a class="bg-primary text-primary-foreground hover:bg-primary/90 focus-visible:ring-ring/50 inline-flex h-9 w-full items-center justify-center rounded-md px-4 text-sm font-medium shadow-xs outline-none focus-visible:ring-[3px]" href="/auth/{{.ID}}/login?next={{$.NextQuery}}">Sign in with {{.Label}}</a>
 {{end}}{{end}}
+{{if and .HasCredentials .HasRedirect}}
+<div class="relative flex items-center py-1">
+<div class="border-border flex-1 border-t"></div>
+<span class="text-muted-foreground px-3 text-xs">or continue with</span>
+<div class="border-border flex-1 border-t"></div>
+</div>
+{{end}}
+{{if .HasRedirect}}
+<div class="space-y-2.5">
+{{range .Providers}}{{if not .Credentials}}
+<a class="{{if $.HasCredentials}}border-input bg-background text-foreground hover:bg-accent hover:text-accent-foreground border{{else}}bg-primary text-primary-foreground hover:bg-primary/90{{end}} focus-visible:ring-ring/50 inline-flex h-9 w-full items-center justify-center rounded-md px-4 text-sm font-medium shadow-xs outline-none focus-visible:ring-[3px]" href="/auth/{{.ID}}/login?next={{$.NextQuery}}">Sign in with {{.Label}}</a>
+{{end}}{{end}}
+</div>
+{{end}}
 </div>
 </div>
 </div>

@@ -29,16 +29,29 @@ type providerEntry struct {
 	Credentials bool
 }
 
-// pageData is what the login and shell templates are executed with.
+// pageData is what the login, onboarding, and shell templates are executed with.
 type pageData struct {
 	CSS, JS, Theme, Logo string // the built files, by their hashed names
 	Forge                string // the forge the pages link to
 	Session              string // the shell's session JSON
 	Message              string
 	Providers            []providerEntry
+	HasCredentials       bool
+	HasRedirect          bool
 	CSRF                 string
 	Next                 string
 	NextQuery            string
+	Token                string
+	InviteValid          bool
+	ResetValid           bool
+	LocalEnabled         bool
+	LockedUsername       bool
+	Username             string
+	Roles                []string
+	ExpiresAt            string
+	SignedIn             bool
+	SignedInName         string
+	SignedInProvider     string
 }
 
 // SessionInfo is what the web app is told about whoever is signed in. It is the
@@ -65,13 +78,14 @@ func (s *Server) mountUI() error {
 		http.Redirect(w, r, "/ui/", http.StatusSeeOther)
 	})
 	s.mux.HandleFunc("GET /ui/assets/{name}", s.assets.serve)
+	s.mountOnboarding()
 	s.mux.HandleFunc("GET /ui/{path...}", s.shell)
 	s.mux.HandleFunc("GET /auth/login", s.loginPage)
 	s.mux.HandleFunc("POST /auth/logout", s.logout)
 
 	ids := map[string]bool{}
 	for _, p := range s.providers {
-		if p.ID() == "" || ids[p.ID()] || strings.ContainsAny(p.ID(), "/ ?#") || p.ID() == "login" || p.ID() == "logout" {
+		if p.ID() == "" || ids[p.ID()] || strings.ContainsAny(p.ID(), "/ ?#") || p.ID() == "login" || p.ID() == "logout" || p.ID() == "invite" || p.ID() == "reset" {
 			return fmt.Errorf("provider id %q is empty, reserved or repeated", p.ID())
 		}
 		ids[p.ID()] = true
@@ -159,7 +173,13 @@ func (s *Server) renderLogin(w http.ResponseWriter, r *http.Request, status int,
 	data := s.page()
 	data.Message, data.Next, data.NextQuery, data.CSRF = message, next, next, s.csrf.Token(secret)
 	for _, p := range s.providers {
-		data.Providers = append(data.Providers, providerEntry{ID: p.ID(), Label: p.Label(), Credentials: p.Form() == FormCredentials})
+		creds := p.Form() == FormCredentials
+		if creds {
+			data.HasCredentials = true
+		} else {
+			data.HasRedirect = true
+		}
+		data.Providers = append(data.Providers, providerEntry{ID: p.ID(), Label: p.Label(), Credentials: creds})
 	}
 	s.write(w, "login.html", status, data)
 }

@@ -33,6 +33,7 @@ import (
 	"github.com/nitpick-oss/nitpick/internal/server/idp"
 	"github.com/nitpick-oss/nitpick/internal/server/settings"
 	"github.com/nitpick-oss/nitpick/internal/server/state"
+	"github.com/nitpick-oss/nitpick/internal/server/users"
 )
 
 type tokenFlags []notary.Token
@@ -193,6 +194,11 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		defer stop()
 		return runImport(ctx, args[1:], stdout, stderr)
 	}
+	if len(args) > 0 && args[0] == "invite" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return runInvite(ctx, args[1:], stdout, stderr)
+	}
 	var mode struct{ hash, hashPassword bool }
 	flagsOnly := make([]string, 0, len(args))
 	for _, a := range args {
@@ -346,6 +352,7 @@ func assemble(ctx context.Context, o *options, log *slog.Logger) (server.Config,
 	models = append(models, insights.Models()...)
 	models = append(models, server.Models()...)
 	models = append(models, access.Models()...)
+	models = append(models, users.Models()...)
 	if enabled["scim"] {
 		models = append(models, scim.Models()...)
 	}
@@ -376,7 +383,18 @@ func assemble(ctx context.Context, o *options, log *slog.Logger) (server.Config,
 		closeStore()
 		return zero, nil, err
 	}
-	providers, err := cfg.providers(ctx, resolved, log)
+	userStore := users.NewStore(db)
+	userStore.OnError = func(op string, err error) { log.Error("users: "+op, "error", err) }
+	built, err := cfg.buildProviders(ctx, resolved, userStore, log)
+	if err != nil {
+		closeStore()
+		return zero, nil, err
+	}
+	providers := built.list
+	if built.staticUsers != nil {
+		userStore.WithStaticUsers(built.staticUsers.Has)
+	}
+	mailer, err := cfg.buildMailer()
 	if err != nil {
 		closeStore()
 		return zero, nil, err
@@ -482,8 +500,15 @@ func assemble(ctx context.Context, o *options, log *slog.Logger) (server.Config,
 		}
 		components = append(components, c)
 	}
+	if cfg.localUsersEnabled() {
+		var hasStatic func(string) bool
+		if built.staticUsers != nil {
+			hasStatic = built.staticUsers.Has
+		}
+		directory = server.CombineDirectories(users.NewDirectory(userStore, hasStatic), directory)
+	}
 	if enabled["access"] {
-		if !cfg.grantsRole(string(access.RoleAdmin)) || len(providers) == 0 {
+		if (!cfg.grantsRole(string(access.RoleAdmin)) && !cfg.localUsersEnabled()) || len(providers) == 0 {
 			closeStore()
 			return zero, nil, errors.New("access: give a role rule that grants the admin role to someone who can sign in, or no one could use it")
 		}
@@ -497,16 +522,50 @@ func assemble(ctx context.Context, o *options, log *slog.Logger) (server.Config,
 		for _, p := range providers {
 			ids = append(ids, p.ID())
 		}
-		components = append(components, access.NewComponent(acc, known, ids, roles).WithSettings(resolved).WithSystem(access.System{
-			Components: cfg.components(), Providers: ids, Database: string(db.Dialect), Started: processStart,
-			Limits: connectionLimits(defaultLimits),
-		}))
+		var staticNames []string
+		if built.staticUsers != nil {
+			staticNames = built.staticUsers.Names()
+		}
+		components = append(components, access.NewComponent(acc, known, ids, roles).
+			WithSettings(resolved).
+			WithUsers(access.UserAdminConfig{
+				Store:        userStore,
+				LocalEnabled: cfg.localUsersEnabled(),
+				StaticUsers:  staticNames,
+				Mailer:       mailer,
+				PublicURL:    cfg.publicURL(),
+			}).
+			WithSystem(access.System{
+				Components: cfg.components(), Providers: ids, Database: string(db.Dialect), Started: processStart,
+				Limits: connectionLimits(defaultLimits),
+			}))
+	}
+	var onboarding server.Onboarding
+	if len(providers) > 0 {
+		grantRoles := func(ctx context.Context, provider, subject string, grantList []string, createdBy string) error {
+			for _, role := range grantList {
+				if _, err := acc.Create(ctx, access.Binding{
+					Provider: provider,
+					Kind:     access.KindUser,
+					Selector: subject,
+					Role:     role,
+				}, createdBy); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+		var onReset func(context.Context, string)
+		if built.password != nil {
+			onReset = built.password.ClearAccountLimit
+		}
+		onboarding = users.NewOnboardingService(userStore, cfg.localUsersEnabled(), grantRoles, onReset)
 	}
 	return server.Config{
 		ForgeURL:   o.forgeURL,
 		DB:         db,
 		Components: components, Providers: providers, Roles: roles,
-		Rules: acc, Audit: acc, Directory: directory,
+		Rules: acc, Audit: acc, Directory: directory, Onboarding: onboarding,
 		Sessions: sessionConfig(resolved),
 		Logger:   log,
 	}, closeStore, nil
@@ -708,7 +767,7 @@ func trimLineEnd(s string) string {
 // identityModels are the tables whose lookups must compare strings exactly: a role
 // binding or a SCIM user found by a different case is a different person's access.
 func identityModels(scimOn bool) []any {
-	models := access.Models()
+	models := append(access.Models(), users.Models()...)
 	if scimOn {
 		models = append(models, scim.Models()...)
 	}

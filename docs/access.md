@@ -55,11 +55,19 @@ All `/v1/admin/*` routes require an authenticated `admin` session (plus CSRF hea
 | `GET /v1/admin/tokens` | List admin-provisioned machine tokens |
 | `POST /v1/admin/tokens` | Mint a new machine token (returns `npt_...` secret once, `no-store`) |
 | `DELETE /v1/admin/tokens/{id}` | Revoke a machine token immediately |
+| `GET /v1/admin/users` | List local password accounts (both `users_file` and database-backed) |
+| `PATCH /v1/admin/users/{id}` | Enable/disable or update email on a database-backed local account |
+| `DELETE /v1/admin/users/{id}` | Delete a database-backed local account and its local user role bindings |
+| `POST /v1/admin/users/{id}/revoke-sessions` | End all open sessions for a database-backed local account |
+| `POST /v1/admin/users/{id}/reset` | Mint a single-use password reset link (`npr_...`, optional SMTP delivery) |
+| `GET /v1/admin/invites` | List pending, accepted, and expired invites |
+| `POST /v1/admin/invites` | Mint a single-use invite link (`npi_...`) with pre-assigned roles (optional SMTP delivery) |
+| `DELETE /v1/admin/invites/{id}` | Revoke an invite |
 | `GET /v1/admin/audit` | Query audit trail (`actor`, `action`, `limit` 1-200, `before`) |
 | `GET /v1/admin/settings` | Read-only view of effective config and source (file / DB / default; redacts secrets) |
 | `GET /v1/admin/system` | Build version, commit, Go runtime, uptime, DB engine, active components |
 
-The hub UI exposes **Access**, **Tokens**, and **Audit log** under **Administration** for users with `admin`.
+The hub UI exposes **Access**, **Users**, **Tokens**, and **Audit log** under **Administration** for users with `admin`.
 
 ## Machine tokens
 

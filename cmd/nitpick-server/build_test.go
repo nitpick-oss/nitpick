@@ -328,9 +328,7 @@ func TestAWorldReadableUsersFileIsWarnedAbout(t *testing.T) {
 	}
 	var buf strings.Builder
 	cfg := &fileConfig{}
-	cfg.Auth.Password = &struct {
-		UsersFile string `yaml:"users_file"`
-	}{UsersFile: users}
+	cfg.Auth.Password = &filePassword{UsersFile: users}
 	if _, err := cfg.providers(context.Background(), noSettings(t), slog.New(slog.NewTextHandler(&buf, nil))); err != nil {
 		t.Fatal(err)
 	}

@@ -58,7 +58,7 @@ export async function getJSON<T>(path: string, params: Params = {}, signal?: Abo
  * requires of any write a cookie authorizes. The answer is read as JSON, except that a
  * 204 has none.
  */
-export async function sendJSON<T = void>(method: 'POST' | 'PUT' | 'DELETE', path: string, body?: unknown): Promise<T> {
+export async function sendJSON<T = void>(method: 'POST' | 'PUT' | 'PATCH' | 'DELETE', path: string, body?: unknown): Promise<T> {
   const res = await fetch(path, {
     method,
     credentials: 'same-origin',

@@ -2,7 +2,7 @@
 // would give, over the sample data in fixtures.ts. Nothing here touches the network
 // or the clock except through createMock's argument, so tests can run it directly.
 import type { Paged } from '../src/lib/api.ts'
-import type { AdminOptions, AuditEvent, Binding, Bucket, DayPoint, Effective, GatewayBudget, GatewayModel, GatewayProvider, GatewayRaise, MachineToken, WithheldFinding } from '../src/lib/types.ts'
+import type { AdminOptions, AuditEvent, Binding, Bucket, DayPoint, Effective, GatewayBudget, GatewayModel, GatewayProvider, GatewayRaise, LocalUser, MachineToken, UserInvite, WithheldFinding } from '../src/lib/types.ts'
 import { adminOptions, build, buildGateway, gatewayListing, gatewayOptions, severities } from './fixtures.ts'
 
 export type Reply = { status: number; body: unknown }
@@ -234,6 +234,14 @@ export function createMock(now = Date.now()) {
   let nextBinding = Math.max(...bindings.map((b) => b.id)) + 1
   const tokens = [...f.tokens]
   let nextToken = Math.max(...tokens.map((t) => t.id)) + 1
+  const localUsers: LocalUser[] = [
+    { id: 0, username: 'root', email: '', source: 'file', active: true, revocation_gen: 0, created_by: '', created_at: new Date(now).toISOString(), updated_at: new Date(now).toISOString(), last_login_at: null },
+    { id: 1, username: 'jordan', email: 'jordan@example.com', source: 'database', active: true, revocation_gen: 0, created_by: 'password:root', created_at: new Date(now - 86_400_000).toISOString(), updated_at: new Date(now - 86_400_000).toISOString(), last_login_at: new Date(now - 3600_000).toISOString() },
+  ]
+  const invites: UserInvite[] = [
+    { id: 1, hint: 'a1b2', username: '', email: 'teammate@example.com', roles: ['insights'], note: 'platform', created_by: 'password:root', created_at: new Date(now - 3600_000).toISOString(), expires_at: new Date(now + 6 * 86_400_000).toISOString(), used_at: null, used_by: '', status: 'pending' },
+  ]
+  let nextInvite = 2
   let deviceDecided = false
   const gw = buildGateway(now)
   let nextGW = 100
@@ -364,6 +372,8 @@ export function createMock(now = Date.now()) {
       }
 
       if (p === '/v1/admin/bindings') return ok({ bindings })
+      if (p === '/v1/admin/users') return ok({ users: localUsers, local_enabled: true })
+      if (p === '/v1/admin/invites') return ok({ invites })
       if (p === '/v1/admin/tokens') return ok({ tokens })
       if (p === '/v1/admin/settings') return ok({ settings: f.settings, unknown_stored: [] })
       if (p === '/v1/admin/system') {
@@ -643,6 +653,73 @@ export function createMock(now = Date.now()) {
       const i = bindings.findIndex((x) => x.id === Number(p.slice('/v1/admin/bindings/'.length)))
       if (i < 0) return { status: 404, body: { error: 'no such binding' } }
       bindings.splice(i, 1)
+      return { status: 204, body: undefined }
+    }
+    if (method === 'PATCH' && p.startsWith('/v1/admin/users/')) {
+      const id = Number(p.slice('/v1/admin/users/'.length))
+      const u = localUsers.find((x) => x.source === 'database' && x.id === id)
+      if (!u) return { status: 404, body: { error: 'no such local user' } }
+      const b = (body ?? {}) as { active?: boolean; email?: string }
+      if (typeof b.active === 'boolean') u.active = b.active
+      if (typeof b.email === 'string') u.email = b.email
+      u.updated_at = new Date(now).toISOString()
+      return ok({ user: u })
+    }
+    if (method === 'DELETE' && p.startsWith('/v1/admin/users/')) {
+      const id = Number(p.slice('/v1/admin/users/'.length))
+      const i = localUsers.findIndex((x) => x.source === 'database' && x.id === id)
+      if (i < 0) return { status: 404, body: { error: 'no such local user' } }
+      localUsers.splice(i, 1)
+      return { status: 204, body: undefined }
+    }
+    if (method === 'POST' && /^\/v1\/admin\/users\/[^/]+\/revoke-sessions$/.test(p)) {
+      const id = Number(p.split('/')[4])
+      const u = localUsers.find((x) => x.source === 'database' && x.id === id)
+      if (!u) return { status: 404, body: { error: 'no such local user' } }
+      u.revocation_gen += 1
+      return ok({ user: u })
+    }
+    if (method === 'POST' && /^\/v1\/admin\/users\/[^/]+\/reset$/.test(p)) {
+      const id = Number(p.split('/')[4])
+      const u = localUsers.find((x) => x.source === 'database' && x.id === id)
+      if (!u) return { status: 404, body: { error: 'no such local user' } }
+      const token = `npr_mock-reset-${u.id}`
+      return {
+        status: 201,
+        body: {
+          reset: { id: 1, user_id: u.id, username: u.username, hint: token.slice(-4), created_by: 'Jordan', created_at: new Date(now).toISOString(), expires_at: new Date(now + 86_400_000).toISOString() },
+          path: `/auth/reset/${token}`,
+          url: '',
+          email_sent: false,
+        },
+      }
+    }
+    if (method === 'POST' && p === '/v1/admin/invites') {
+      const b = (body ?? {}) as { username?: string; email?: string; roles?: string[]; note?: string; expires_in_days?: number; send_email?: boolean }
+      const token = `npi_mock-invite-${nextInvite}`
+      const days = Number(b.expires_in_days) || 7
+      const inv: UserInvite = {
+        id: nextInvite++,
+        hint: token.slice(-4),
+        username: b.username ?? '',
+        email: b.email ?? '',
+        roles: b.roles ?? ['insights'],
+        note: b.note ?? '',
+        created_by: 'Jordan',
+        created_at: new Date(now).toISOString(),
+        expires_at: new Date(now + days * 86_400_000).toISOString(),
+        used_at: null,
+        used_by: '',
+        status: 'pending',
+      }
+      invites.unshift(inv)
+      return { status: 201, body: { invite: inv, path: `/auth/invite/${token}`, url: '', email_sent: Boolean(b.send_email) } }
+    }
+    if (method === 'DELETE' && p.startsWith('/v1/admin/invites/')) {
+      const id = Number(p.slice('/v1/admin/invites/'.length))
+      const i = invites.findIndex((x) => x.id === id)
+      if (i < 0) return { status: 404, body: { error: 'no such invite' } }
+      invites.splice(i, 1)
       return { status: 204, body: undefined }
     }
     return undefined

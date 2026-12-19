@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -204,3 +205,49 @@ func (u *Users) Verify(name, password string) (account string, groups []string, 
 
 // Len is how many accounts the file holds.
 func (u *Users) Len() int { return len(u.byName) }
+
+// Has reports whether name is in the static users file.
+func (u *Users) Has(name string) bool {
+	if u == nil {
+		return false
+	}
+	_, ok := u.byName[strings.ToLower(name)]
+	return ok
+}
+
+// Names returns the static users file account names in sorted order.
+func (u *Users) Names() []string {
+	if u == nil {
+		return nil
+	}
+	out := make([]string, 0, len(u.byName))
+	for _, us := range u.byName {
+		out = append(out, us.name)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// VerifyPasswordHash checks password against an argon2id PHC string.
+func VerifyPasswordHash(hash, password string) (bool, error) {
+	ph, err := parseHash(hash)
+	if err != nil {
+		return false, err
+	}
+	return ph.verify(password), nil
+}
+
+// defaultDecoy is a fixed-cost dummy hash used when a database-backed password
+// lookup misses, so unknown and disabled accounts burn the same argon2id cost.
+var defaultDecoy = parsedHash{
+	memory:  argonMemory,
+	time:    argonTime,
+	threads: argonThreads,
+	salt:    randomBytes(argonSaltLen),
+	key:     randomBytes(argonKeyLen),
+}
+
+// VerifyDecoy runs one default-cost argon2id verification against a dummy hash.
+func VerifyDecoy(password string) {
+	defaultDecoy.verify(password)
+}

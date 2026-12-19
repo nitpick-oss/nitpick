@@ -164,6 +164,18 @@ func (s *Store) Delete(ctx context.Context, id uint) (Binding, error) {
 	return s.DeleteUnless(ctx, id, nil)
 }
 
+// DeleteUserBindings removes every user binding for provider and selector. It is
+// used when deleting a local account so a future account with the same name does
+// not inherit stale grants.
+func (s *Store) DeleteUserBindings(ctx context.Context, provider, selector string) error {
+	if err := s.db.WithContext(ctx).
+		Where("provider = ? AND kind = ? AND selector = ?", provider, KindUser, selector).
+		Delete(&bindingRow{}).Error; err != nil {
+		return fmt.Errorf("delete user bindings: %w", err)
+	}
+	return nil
+}
+
 // ErrWouldRemoveAdmin is returned when a deletion would leave its caller without the
 // admin role they hold.
 var ErrWouldRemoveAdmin = errors.New("this would remove the caller's own admin role")

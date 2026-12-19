@@ -1,4 +1,4 @@
-import { CpuIcon, DatabaseIcon, FlameIcon, GaugeIcon, InboxIcon, PlugIcon, PlugZapIcon, ReceiptTextIcon, KeyRoundIcon, ScrollTextIcon, SlidersHorizontalIcon, ServerIcon, ShieldCheckIcon, FolderGitIcon, LightbulbIcon, GitPullRequestArrowIcon, LayoutDashboardIcon, ListChecksIcon, ExternalLinkIcon } from 'lucide-react'
+import { CpuIcon, DatabaseIcon, FlameIcon, GaugeIcon, InboxIcon, PlugIcon, PlugZapIcon, ReceiptTextIcon, KeyRoundIcon, ScrollTextIcon, SlidersHorizontalIcon, ServerIcon, ShieldCheckIcon, UsersIcon, FolderGitIcon, LightbulbIcon, GitPullRequestArrowIcon, LayoutDashboardIcon, ListChecksIcon, ExternalLinkIcon } from 'lucide-react'
 import mark from '@/assets/mark.svg'
 import { matchPath, NavLink, useLocation } from 'react-router'
 import {
@@ -38,6 +38,7 @@ const gateway: Item[] = [
 ]
 const admin: Item[] = [
   { to: '/admin/access', label: 'Access', icon: ShieldCheckIcon },
+  { to: '/admin/users', label: 'Users', icon: UsersIcon },
   { to: '/admin/tokens', label: 'Tokens', icon: KeyRoundIcon },
   { to: '/admin/audit', label: 'Audit log', icon: ScrollTextIcon },
   { to: '/admin/settings', label: 'Settings', icon: SlidersHorizontalIcon },

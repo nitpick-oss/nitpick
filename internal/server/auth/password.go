@@ -12,9 +12,15 @@ import (
 	"github.com/nitpick-oss/nitpick/internal/server"
 )
 
-// Password signs in local accounts from a users file.
+// LocalAccountStore verifies credentials for database-backed local accounts.
+type LocalAccountStore interface {
+	Verify(ctx context.Context, name, password string) (account string, ok bool, err error)
+}
+
+// Password signs in local accounts from a users file, a database store, or both.
 type Password struct {
 	Users *Users
+	Store LocalAccountStore
 
 	// ByAccount and ByAddress lock a name and a source that keep failing. Each
 	// is its own limiter, with its own counts.
@@ -150,9 +156,27 @@ func (p *Password) login(w http.ResponseWriter, r *http.Request, host server.Hos
 		return
 	}
 	defer release()
-	account, groups, ok := p.Users.Verify(name, password)
+	var account string
+	var groups []string
+	var verified bool
+	switch {
+	case p.Users != nil && p.Users.Has(name):
+		account, groups, verified = p.Users.Verify(name, password)
+	case p.Store != nil:
+		var verifyErr error
+		account, verified, verifyErr = p.Store.Verify(r.Context(), name, password)
+		if verifyErr != nil {
+			p.Log.Error("password: verify database account", "error", verifyErr)
+			host.LoginFailed(w, r, http.StatusServiceUnavailable, "Sign-in is temporarily unavailable. Try again later.")
+			return
+		}
+	case p.Users != nil:
+		account, groups, verified = p.Users.Verify(name, password)
+	default:
+		VerifyDecoy(password)
+	}
 	resolved = true
-	if !ok {
+	if !verified {
 		p.ByAccount.Fail(r.Context(), acct)
 		p.ByAddress.Fail(r.Context(), src)
 		p.Log.Warn("sign-in failed", "provider", "password", "account", strings.ToLower(name), "address", addr)
@@ -162,6 +186,15 @@ func (p *Password) login(w http.ResponseWriter, r *http.Request, host server.Hos
 	p.ByAccount.Success(r.Context(), acct)
 	p.ByAddress.Success(r.Context(), src)
 	host.SignIn(w, r, server.Identity{Provider: p.ID(), Subject: account, Name: account, Groups: groups}, r.PostFormValue("next"))
+}
+
+// ClearAccountLimit resets failed-attempt lockout state for an account after a
+// password reset.
+func (p *Password) ClearAccountLimit(ctx context.Context, name string) {
+	if p == nil || p.ByAccount == nil || strings.TrimSpace(name) == "" {
+		return
+	}
+	p.ByAccount.Success(ctx, "account:"+strings.ToLower(strings.TrimSpace(name)))
 }
 
 // validToken reads the token the login form carries.

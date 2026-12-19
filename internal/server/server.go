@@ -41,6 +41,9 @@ type Config struct {
 	// Audit keeps the audit trail. Nil keeps none.
 	Audit Auditor
 
+	// Onboarding handles single-use invite links and password resets. Nil disables those routes.
+	Onboarding Onboarding
+
 	Sessions SessionConfig
 	Logger   *slog.Logger
 
@@ -70,6 +73,7 @@ type Server struct {
 	roles      *RoleMap
 	access     *access
 	audit      Auditor
+	onboarding Onboarding
 	sessions   *Sessions
 	state      *state.Store
 	csrf       *CSRF
@@ -114,6 +118,7 @@ func New(cfg Config) (*Server, error) {
 		roles:      cfg.Roles,
 		access:     &access{roles: cfg.Roles, rules: cfg.Rules, directory: cfg.Directory},
 		audit:      cfg.Audit,
+		onboarding: cfg.Onboarding,
 		sessions:   NewSessions(cfg.State, cfg.Sessions),
 		state:      cfg.State,
 		csrf:       csrf,

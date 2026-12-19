@@ -24,7 +24,9 @@ import (
 	"github.com/nitpick-oss/nitpick/internal/server/access"
 	"github.com/nitpick-oss/nitpick/internal/server/auth"
 	"github.com/nitpick-oss/nitpick/internal/server/device"
+	"github.com/nitpick-oss/nitpick/internal/server/mail"
 	"github.com/nitpick-oss/nitpick/internal/server/settings"
+	"github.com/nitpick-oss/nitpick/internal/server/users"
 )
 
 // fileConfig is the server's configuration file. It holds how people sign in and
@@ -49,9 +51,7 @@ type fileConfig struct {
 		// nothing: only the first overrides a database value that says true.
 		TrustForwardedFor *bool `yaml:"trust_forwarded_for"`
 
-		Password *struct {
-			UsersFile string `yaml:"users_file"`
-		} `yaml:"password"`
+		Password *filePassword `yaml:"password"`
 
 		OIDC *fileOIDC `yaml:"oidc"`
 
@@ -186,6 +186,27 @@ type fileConfig struct {
 	// OIDC accepts workload identity tokens (such as GitHub Actions OIDC JWTs)
 	// for notary, insights, and gateway routes without static secrets.
 	OIDC *fileWorkloadOIDC `yaml:"oidc"`
+
+	// PublicURL is the external origin of this server (for example https://np.example.com),
+	// used to construct invite and password-reset links without trusting the Host header.
+	PublicURL string `yaml:"public_url"`
+
+	// Mail configures optional outbound SMTP email delivery for invites and password resets.
+	Mail *fileMail `yaml:"mail"`
+}
+
+type filePassword struct {
+	UsersFile string `yaml:"users_file"`
+	Database  bool   `yaml:"database"`
+}
+
+type fileMail struct {
+	Host         string `yaml:"host"`
+	Port         int    `yaml:"port"`
+	Username     string `yaml:"username"`
+	PasswordFile string `yaml:"password_file"`
+	From         string `yaml:"from"`
+	TLS          string `yaml:"tls"`
 }
 
 // fileWorkloadOIDC configures keyless workload authentication (for example
@@ -304,7 +325,64 @@ func (c *fileConfig) check() error {
 	if err := c.checkWorkloadOIDC(); err != nil {
 		return err
 	}
+	if err := c.checkPublicURLAndMail(); err != nil {
+		return err
+	}
 	return c.checkSCIM(seen)
+}
+
+func (c *fileConfig) checkPublicURLAndMail() error {
+	if raw := strings.TrimSpace(c.PublicURL); raw != "" {
+		u, err := url.Parse(raw)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+			return errors.New("public_url: must be an absolute http or https URL without query or fragment")
+		}
+	}
+	if c.Mail == nil {
+		return nil
+	}
+	if strings.TrimSpace(c.PublicURL) == "" {
+		return errors.New("mail: public_url is required so emailed links do not trust the request Host header")
+	}
+	// Validate static fields early; PasswordFile is read when building the mailer.
+	_, err := mail.NewSMTP(mail.SMTPConfig{
+		Host:     c.Mail.Host,
+		Port:     c.Mail.Port,
+		Username: c.Mail.Username,
+		From:     c.Mail.From,
+		TLS:      c.Mail.TLS,
+	})
+	return err
+}
+
+func (c *fileConfig) buildMailer() (mail.Sender, error) {
+	if c.Mail == nil {
+		return nil, nil
+	}
+	password := ""
+	if c.Mail.PasswordFile != "" {
+		b, err := os.ReadFile(c.Mail.PasswordFile)
+		if err != nil {
+			return nil, fmt.Errorf("mail.password_file: %w", err)
+		}
+		password = trimLineEnd(string(b))
+	}
+	return mail.NewSMTP(mail.SMTPConfig{
+		Host:     c.Mail.Host,
+		Port:     c.Mail.Port,
+		Username: c.Mail.Username,
+		Password: password,
+		From:     c.Mail.From,
+		TLS:      c.Mail.TLS,
+	})
+}
+
+func (c *fileConfig) publicURL() string {
+	return strings.TrimRight(strings.TrimSpace(c.PublicURL), "/")
+}
+
+func (c *fileConfig) localUsersEnabled() bool {
+	return c.Auth.Password != nil && c.Auth.Password.Database
 }
 
 func (c *fileConfig) checkWorkloadOIDC() error {
@@ -560,7 +638,22 @@ func (c *fileConfig) auditRetention() time.Duration {
 	return *c.Audit.Retention
 }
 
-// providers builds every configured sign-in provider from the file and the
+type builtProviders struct {
+	list        []server.Provider
+	staticUsers *auth.Users
+	password    *auth.Password
+}
+
+// providers builds every configured sign-in provider from the file and database settings.
+func (c *fileConfig) providers(ctx context.Context, r settings.Resolved, log *slog.Logger) ([]server.Provider, error) {
+	built, err := c.buildProviders(ctx, r, nil, log)
+	if err != nil {
+		return nil, err
+	}
+	return built.list, nil
+}
+
+// buildProviders builds every configured sign-in provider from the file and the
 // settings. Each is built here, at start-up, so one that cannot work stops the
 // process and is not found by the first person to try it.
 //
@@ -569,38 +662,47 @@ func (c *fileConfig) auditRetention() time.Duration {
 // issuer, or an issuer that is briefly down, could not be fixed from the UI that
 // would fix it, and would take the notary down with it. That provider is skipped
 // and the error logged. One the file names stays strict, as it always was.
-func (c *fileConfig) providers(ctx context.Context, r settings.Resolved, log *slog.Logger) ([]server.Provider, error) {
-	var out []server.Provider
+func (c *fileConfig) buildProviders(ctx context.Context, r settings.Resolved, userStore *users.Store, log *slog.Logger) (builtProviders, error) {
+	var out builtProviders
 	trust := trustForwardedFor(r)
 
 	if p := c.Auth.Password; p != nil {
-		if p.UsersFile == "" {
-			return nil, errors.New("auth.password: users_file is required")
+		if p.UsersFile == "" && !p.Database {
+			return out, errors.New("auth.password: users_file is required (or set database: true)")
 		}
-		f, err := os.Open(p.UsersFile)
-		if err != nil {
-			return nil, fmt.Errorf("auth.password: %w", err)
+		var staticUsers *auth.Users
+		if p.UsersFile != "" {
+			f, err := os.Open(p.UsersFile)
+			if err != nil {
+				return out, fmt.Errorf("auth.password: %w", err)
+			}
+			defer func() { _ = f.Close() }()
+			if info, err := f.Stat(); err == nil && info.Mode().Perm()&0o007 != 0 {
+				log.Warn("the users file is readable by every account on this machine", "file", p.UsersFile, "mode", info.Mode().Perm().String())
+			}
+			parsed, err := auth.ParseUsers(f)
+			if err != nil {
+				return out, fmt.Errorf("auth.password: %w", err)
+			}
+			staticUsers = parsed
 		}
-		defer func() { _ = f.Close() }()
-		if info, err := f.Stat(); err == nil && info.Mode().Perm()&0o007 != 0 {
-			log.Warn("the users file is readable by every account on this machine", "file", p.UsersFile, "mode", info.Mode().Perm().String())
+		pw := auth.NewPassword(staticUsers, log)
+		if p.Database {
+			pw.Store = userStore
 		}
-		users, err := auth.ParseUsers(f)
-		if err != nil {
-			return nil, fmt.Errorf("auth.password: %w", err)
-		}
-		pw := auth.NewPassword(users, log)
 		pw.TrustForwardedFor = trust
-		out = append(out, pw)
+		out.staticUsers = staticUsers
+		out.password = pw
+		out.list = append(out.list, pw)
 	}
 
 	if c.configuredProviders(r)["oidc"] {
 		p, err := buildOIDC(ctx, r, log)
 		switch {
 		case err == nil:
-			out = append(out, p)
+			out.list = append(out.list, p)
 		case c.Auth.OIDC != nil:
-			return nil, fmt.Errorf("auth.oidc: %w", err)
+			return out, fmt.Errorf("auth.oidc: %w", err)
 		default:
 			log.Error("auth.oidc is set up in the database and could not be built, so the server runs without it",
 				"error", err.Error())
@@ -612,7 +714,7 @@ func (c *fileConfig) providers(ctx context.Context, r settings.Resolved, log *sl
 		if o.ClientSecretFile != "" {
 			b, err := os.ReadFile(o.ClientSecretFile)
 			if err != nil {
-				return nil, fmt.Errorf("auth.oauth2: %w", err)
+				return out, fmt.Errorf("auth.oauth2: %w", err)
 			}
 			secret = strings.TrimSpace(string(b))
 		}
@@ -623,17 +725,17 @@ func (c *fileConfig) providers(ctx context.Context, r settings.Resolved, log *sl
 			Label: o.Label, TrustForwardedFor: trust,
 		}, log)
 		if err != nil {
-			return nil, fmt.Errorf("auth.oauth2: %w", err)
+			return out, fmt.Errorf("auth.oauth2: %w", err)
 		}
-		out = append(out, p)
+		out.list = append(out.list, p)
 	}
 
 	if s := c.Auth.SAML; s != nil {
 		p, err := buildSAML(s.IDPMetadataFile, s.EntityID, s.ACSURL, s.KeyFile, s.CertFile, s.GroupsAttribute, s.DirectoryAttribute, s.Label, trust, log)
 		if err != nil {
-			return nil, fmt.Errorf("auth.saml: %w", err)
+			return out, fmt.Errorf("auth.saml: %w", err)
 		}
-		out = append(out, p)
+		out.list = append(out.list, p)
 	}
 	return out, nil
 }

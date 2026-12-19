@@ -234,7 +234,71 @@ export type Binding = {
 }
 
 /** What a binding may name: the providers that are configured and the roles some component declares. */
-export type AdminOptions = { providers: string[]; roles: string[]; token_roles: Record<string, string[]> }
+export type AdminOptions = {
+  providers: string[]
+  roles: string[]
+  token_roles: Record<string, string[]>
+  local_users_enabled?: boolean
+  smtp_configured?: boolean
+  public_url?: string
+}
+
+/** A local password account managed in the database or loaded from users_file. */
+export type LocalUser = {
+  id: number
+  username: string
+  email: string
+  source: 'database' | 'file'
+  active: boolean
+  revocation_gen: number
+  created_by: string
+  created_at: string
+  updated_at: string
+  last_login_at: string | null
+}
+
+/** A single-use onboarding link as listed by /v1/admin/invites. */
+export type UserInvite = {
+  id: number
+  hint: string
+  username: string
+  email: string
+  roles: string[]
+  note: string
+  created_by: string
+  created_at: string
+  expires_at: string
+  used_at: string | null
+  used_by: string
+  status: 'pending' | 'used' | 'expired'
+}
+
+/** Metadata returned when minting a one-time password reset link. */
+export type PasswordResetInfo = {
+  id: number
+  user_id: number
+  username: string
+  hint: string
+  created_by: string
+  created_at: string
+  expires_at: string
+}
+
+export type CreatedInvite = {
+  invite: UserInvite
+  path: string
+  url: string
+  email_sent: boolean
+  email_error?: string
+}
+
+export type CreatedReset = {
+  reset: PasswordResetInfo
+  path: string
+  url: string
+  email_sent: boolean
+  email_error?: string
+}
 
 /** One server setting as the administrator's page shows it. A secret reference carries no value, only that one is set. */
 export type SettingRow = {

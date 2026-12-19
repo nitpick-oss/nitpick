@@ -31,6 +31,7 @@ type Component struct {
 	roles     *server.RoleMap
 	resolved  *settings.Resolved
 	system    *System
+	users     *UserAdminConfig
 }
 
 // NewComponent returns the component. known is every role a component declares and
@@ -70,6 +71,14 @@ func (c *Component) Routes() []server.Route {
 		{Pattern: "GET /v1/admin/tokens", Need: RoleAdmin, Handler: h(c.tokenList)},
 		{Pattern: "POST /v1/admin/tokens", Need: RoleAdmin, Handler: h(c.tokenCreate)},
 		{Pattern: "DELETE /v1/admin/tokens/{id}", Need: RoleAdmin, Handler: h(c.tokenRevoke)},
+		{Pattern: "GET /v1/admin/users", Need: RoleAdmin, Handler: h(c.userList)},
+		{Pattern: "PATCH /v1/admin/users/{id}", Need: RoleAdmin, Handler: h(c.userUpdate)},
+		{Pattern: "DELETE /v1/admin/users/{id}", Need: RoleAdmin, Handler: h(c.userDelete)},
+		{Pattern: "POST /v1/admin/users/{id}/revoke-sessions", Need: RoleAdmin, Handler: h(c.userRevokeSessions)},
+		{Pattern: "POST /v1/admin/users/{id}/reset", Need: RoleAdmin, Handler: h(c.userReset)},
+		{Pattern: "GET /v1/admin/invites", Need: RoleAdmin, Handler: h(c.inviteList)},
+		{Pattern: "POST /v1/admin/invites", Need: RoleAdmin, Handler: h(c.inviteCreate)},
+		{Pattern: "DELETE /v1/admin/invites/{id}", Need: RoleAdmin, Handler: h(c.inviteRevoke)},
 	}
 }
 
@@ -275,7 +284,17 @@ func (c *Component) options(w http.ResponseWriter, _ *http.Request) {
 	for _, role := range c.known {
 		roles = append(roles, string(role))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"providers": providers, "roles": roles, "token_roles": c.store.TokenRoles()})
+	out := map[string]any{
+		"providers":   providers,
+		"roles":       roles,
+		"token_roles": c.store.TokenRoles(),
+	}
+	if c.users != nil {
+		out["local_users_enabled"] = c.users.LocalEnabled
+		out["smtp_configured"] = c.users.Mailer != nil
+		out["public_url"] = c.users.PublicURL
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // effective says what roles an identity would hold now, from the rules and the

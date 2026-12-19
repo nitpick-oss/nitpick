@@ -43,6 +43,7 @@ The server stays behind TLS because session cookies require `Secure` outside
 startup, and secrets are always loaded from `*_file` paths rather than inline strings.
 
 ```yaml
+public_url: https://nitpick.example.com
 components: [notary, insights, access, device]
 
 session:
@@ -51,7 +52,13 @@ session:
 
 auth:
   password:
-    users_file: /etc/nitpick/users
+    users_file: /etc/nitpick/users  # optional break-glass admin file
+    database: true                  # enable database-backed local accounts and invites
+  oauth2:
+    preset: github
+    client_id: Iv1.example
+    client_secret_file: /etc/nitpick/github-client-secret
+    redirect_url: https://nitpick.example.com/auth/oauth2/callback
   oidc:
     issuer: https://accounts.example.com
     client_id: nitpick
@@ -60,6 +67,16 @@ auth:
     groups_claim: groups
     directory_claim: sub
     label: Company SSO
+
+# Optional outbound SMTP for emailing invite and password-reset links.
+# Requires public_url so emailed links never trust the request Host header.
+mail:
+  host: smtp.example.com
+  port: 587
+  username: noreply@example.com
+  password_file: /etc/nitpick/smtp-password
+  from: "nitpick <noreply@example.com>"
+  tls: starttls                     # starttls (default) | tls | none
 
 roles:
   - { role: admin, provider: oidc, group: platform }
@@ -71,10 +88,24 @@ roles:
 
 | Provider | Key settings | Security notes |
 |---|---|---|
-| **Password** | `users_file` (`user:$argon2id$...:g1,g2`) | Generate hashes via `printf %s "$PW" \| nitpick-server -hash-password`. Locks after 5 user / 20 IP failures in 15m (`auth.trust_forwarded_for: true` behind proxy). |
+| **Password** | `users_file` (`user:$argon2id$...:g1,g2`), `database: true` | Generate file hashes via `printf %s "$PW" \| nitpick-server -hash-password`. Enable `database: true` for admin-managed accounts, single-use invites, and password resets while keeping `users_file` as break-glass admin. Locks after 5 user / 20 IP failures in 15m (`auth.trust_forwarded_for: true` behind proxy). |
 | **OIDC** | `issuer`, `client_id`, `client_secret_file`, `redirect_url`, `groups_claim`, `directory_claim` | Auth code + PKCE, nonce/state cookie binding. Fails closed if IdP omits groups due to overage (e.g., Entra ID). |
 | **SAML 2.0** | `idp_metadata_file`, `entity_id`, `acs_url`, `key_file`, `cert_file`, `groups_attribute`, `directory_attribute` | SP metadata at `/auth/saml/metadata`; rejects IdP-initiated responses, XML signature wrapping, and assertion replay. |
 | **OAuth 2.0** | `preset: github \| gitlab` (plus optional `base_url`), or explicit `auth_url`/`token_url`/`user_url`/`groups_url` | PKCE + HTTPS-only; immutable numeric subject (`github#<id>`); exact group matching only (no wildcards). |
+
+### Inviting users and managing local accounts
+
+Admins can invite users from **Users** under **Administration** (`/ui/admin/users`) or from the CLI:
+
+```bash
+nitpick-server invite -database-url "$NITPICK_DATABASE_URL" \
+  -public-url https://nitpick.example.com -role insights -email teammate@example.com
+```
+
+- Single-use invite links (`/auth/invite/<token>`) store only a SHA-256 hash and expire after 7 days by default (1-90 days).
+- Leave the invite username blank so invitees can either create a local password account (when `auth.password.database: true`) or click **Accept with GitHub / OIDC** to bind the pre-assigned roles to their SSO identity automatically. Set a username to lock the invite to a local password account.
+- If `mail` and `public_url` are configured, the admin UI can email invite and password-reset links over SMTP in addition to showing a copyable link.
+- Disabling, deleting, revoking sessions, or resetting the password of a database-backed local user invalidates active sessions on the next request across all replicas. Accounts defined in `users_file` stay read-only so operators cannot be locked out by database state.
 
 Signing in alone grants no permissions; roles are recomputed on every request from
 `roles`, dynamic `bindings`, and SCIM directory membership (see [Access &

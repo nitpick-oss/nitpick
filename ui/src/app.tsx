@@ -16,6 +16,7 @@ const AdminAudit = lazy(() => import('@/pages/admin/audit'))
 const AdminSettings = lazy(() => import('@/pages/admin/settings'))
 const AdminSystem = lazy(() => import('@/pages/admin/system'))
 const AdminTokens = lazy(() => import('@/pages/admin/tokens'))
+const AdminUsers = lazy(() => import('@/pages/admin/users'))
 const Device = lazy(() => import('@/pages/device'))
 const GatewayBudgets = lazy(() => import('@/pages/gateway/budgets'))
 const GatewayModels = lazy(() => import('@/pages/gateway/models'))
@@ -90,6 +91,7 @@ export function App() {
                   <>
                     <Route path="admin" element={<Navigate to="/admin/access" replace />} />
                     <Route path="admin/access" element={<AdminAccess />} />
+                    <Route path="admin/users" element={<AdminUsers />} />
                     <Route path="admin/tokens" element={<AdminTokens />} />
                     <Route path="admin/audit" element={<AdminAudit />} />
                     <Route path="admin/settings" element={<AdminSettings />} />
