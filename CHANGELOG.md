@@ -1,5 +1,21 @@
 # Changelog
 
+## [3.21.0](https://github.com/nitpick-oss/nitpick/compare/v3.20.0...v3.21.0) (2026-12-19)
+
+
+### Features
+
+* **bundle:** extend untouched caller tracing to Rust, Java, Kotlin, Ruby, C/C++ ([#586](https://github.com/nitpick-oss/nitpick/issues/586)) ([7cc6803](https://github.com/nitpick-oss/nitpick/commit/7cc680331c2d92c4bce8747da3f95dd15becf7f3))
+* **converse:** add deterministic reply output guard and extended injection cases ([#585](https://github.com/nitpick-oss/nitpick/issues/585)) ([af91fdc](https://github.com/nitpick-oss/nitpick/commit/af91fdce68106e8d7616944fb337d011b05be160))
+* **learnings:** add operator-owned auto-learnings sync and hub revocation ([#590](https://github.com/nitpick-oss/nitpick/issues/590)) ([6897dc3](https://github.com/nitpick-oss/nitpick/commit/6897dc38dac0bf32ef94aa1460311385d4e90cd5))
+* **review:** add opt-in walkthrough diagram and issue thread command ([#587](https://github.com/nitpick-oss/nitpick/issues/587)) ([d7489e8](https://github.com/nitpick-oss/nitpick/commit/d7489e86977e349fe294ad1b924743f8dedec353))
+
+
+### Fixes
+
+* **autofix:** never retry or escalate declined findings and verify completeness ([#584](https://github.com/nitpick-oss/nitpick/issues/584)) ([31e093e](https://github.com/nitpick-oss/nitpick/commit/31e093ef949dfafaf6294c7a0bd257e4018452a4))
+* **review:** trim context, cap depth, and cache splits on batch halving ([#583](https://github.com/nitpick-oss/nitpick/issues/583)) ([687a24c](https://github.com/nitpick-oss/nitpick/commit/687a24c42fb1d23ceb468c9b9e5afa73e16a8a79))
+
 ## [3.20.0](https://github.com/nitpick-oss/nitpick/compare/v3.19.0...v3.20.0) (2026-12-19)
 
 
