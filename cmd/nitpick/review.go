@@ -870,11 +870,12 @@ func selectProvider(f *reviewFlags, repo string) (vcs.Provider, vcs.Ref, error) 
 func remoteProvider(repo, kind, detectedForge string) (vcs.Provider, error) {
 	selected := strings.ToLower(strings.TrimSpace(kind))
 	if selected == "" || selected == "auto" {
-		if detectedForge != "" {
+		switch {
+		case detectedForge != "":
 			selected = detectedForge
-		} else if os.Getenv("GITLAB_CI") == "true" && os.Getenv("GITHUB_ACTIONS") != "true" {
+		case os.Getenv("GITLAB_CI") == "true" && os.Getenv("GITHUB_ACTIONS") != "true":
 			selected = "gitlab"
-		} else {
+		default:
 			selected = "github"
 		}
 	}
