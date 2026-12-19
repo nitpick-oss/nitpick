@@ -46,6 +46,16 @@ const (
 	// callees and every hunk without triggering multi-minute reasoning spirals.
 	deepSweepMaxTurns = 8
 
+	// compactSweepShardFiles, compactSweepMaxShards, compactSweepMaxTurns,
+	// compactForcedMaxTokens, and compactForcedOffMaxTokens bound the parallel
+	// microscope wave and forced submissions under everyday `nitpick review` so
+	// every shard finishes cleanly in one parallel wave without reasoning spirals.
+	compactSweepShardFiles    = 2
+	compactSweepMaxShards     = 3
+	compactSweepMaxTurns      = 5
+	compactForcedMaxTokens    = 16384
+	compactForcedOffMaxTokens = 8192
+
 	// deepMaxConcurrency bounds simultaneous agent LLM calls per batch across
 	// whole-PR telescope and per-file microscope agents.
 	deepMaxConcurrency = 8
@@ -307,10 +317,11 @@ func (n *deepNotes) stages() []StageStatus {
 
 // deepJob is one agent invocation scheduled in deepReviewBatch's parallel wave.
 type deepJob struct {
-	name     string
-	system   string
-	userBody string
-	maxTurns int
+	name      string
+	system    string
+	userBody  string
+	maxTurns  int
+	reasoning config.ReasoningLevel
 }
 
 // deepReviewBatch reviews one batch with every configured whole-PR agent and,
@@ -341,8 +352,18 @@ func (e *Engine) deepReviewBatch(ctx context.Context, client *llm.Client, msgs [
 		e.deepNotes.ranWithoutTools("agents could not be built")
 		return Result{}, deepOutcome{degraded: true}
 	}
+	// Under CompactDeep with CoverageSweep, partition multi-file batches across
+	// compact sweep shards instead of duplicating the entire diff in a whole-PR
+	// general pass, and skip sweep on tiny batches (<= compactSweepShardFiles)
+	// that general already covers without attention dilution.
+	compactPartition := e.CompactDeep && e.Config.Review.Deep.CoverageSweep && len(b.Entries) > compactSweepShardFiles
+	runSweep := e.Config.Review.Deep.CoverageSweep && len(b.Entries) > 0 && (!e.CompactDeep || compactPartition)
+
 	jobs := make([]deepJob, 0, len(agents)+deepSweepMaxShards)
 	for _, agent := range agents {
+		if compactPartition && agent.name == config.DeepAgentGeneral {
+			continue
+		}
 		if agent.name == config.DeepAgentSecurity && !hasSec {
 			e.log().Info("skipping deep-review security agent for batch with no security-relevant files")
 			continue
@@ -358,21 +379,32 @@ func (e *Engine) deepReviewBatch(ctx context.Context, client *llm.Client, msgs [
 			maxTurns: e.Config.Review.Deep.MaxTurns,
 		})
 	}
-	if len(jobs) == 0 {
-		return Result{}, deepOutcome{reviewed: true}
-	}
 	userAt := slices.IndexFunc(msgs, func(m llms.Message) bool { return m.Role == llms.RoleUser })
 
 	degraded := false
-	if e.Config.Review.Deep.CoverageSweep && len(b.Entries) > 0 {
+	if runSweep {
 		sweepJobs, err := e.deepMicroscopeJobs(client, prContext, b, trailing, tools.canSearch())
 		if err != nil {
 			e.log().Warn("deep-review microscope prompt unavailable; running whole-PR agents only", "error", err)
 			e.deepNotes.agentFailed("sweep", err)
 			degraded = true
+			if compactPartition {
+				for _, agent := range agents {
+					if agent.name == config.DeepAgentGeneral {
+						jobs = append(jobs, deepJob{
+							name:     agent.name,
+							system:   agent.system,
+							maxTurns: e.Config.Review.Deep.MaxTurns,
+						})
+					}
+				}
+			}
 		} else {
 			jobs = append(jobs, sweepJobs...)
 		}
+	}
+	if len(jobs) == 0 {
+		return Result{}, deepOutcome{reviewed: true}
 	}
 
 	results := make([]Result, len(jobs))
@@ -395,7 +427,7 @@ func (e *Engine) deepReviewBatch(ctx context.Context, client *llm.Client, msgs [
 			if userAt >= 0 && job.userBody != "" {
 				convo[userAt].Content = job.userBody
 			}
-			results[i], errs[i] = e.runDeepAgent(ctx, client, job.name, convo, classes, tools, job.maxTurns)
+			results[i], errs[i] = e.runDeepAgent(ctx, client, job.name, convo, classes, tools, job.maxTurns, job.reasoning)
 		}()
 	}
 	wg.Wait()
@@ -533,11 +565,24 @@ func (e *Engine) deepMicroscopeJobs(
 	if err != nil {
 		return nil, err
 	}
-	sweepTurns := min(e.Config.Review.Deep.MaxTurns, deepSweepMaxTurns)
+	maxSweepTurns := deepSweepMaxTurns
+	if e.CompactDeep {
+		maxSweepTurns = compactSweepMaxTurns
+	}
+	sweepTurns := min(e.Config.Review.Deep.MaxTurns, maxSweepTurns)
 	sweepSystem := sweepPrompt + deepToolNote(sweepTurns, canSearch)
-	shards := shardForMicroscope(b, deepSweepShardFiles, deepSweepSoloLines, deepSweepMaxShards)
+	var shards []bundle.Batch
+	if e.CompactDeep {
+		shards = shardForMicroscope(b, compactSweepShardFiles, 0, compactSweepMaxShards)
+	} else {
+		shards = shardForMicroscope(b, deepSweepShardFiles, deepSweepSoloLines, deepSweepMaxShards)
+	}
 	allPaths := b.Paths()
 
+	var sweepReasoning config.ReasoningLevel
+	if e.CompactDeep {
+		sweepReasoning = compactSweepReasoning(e.Config.Review.Deep.Reasoning)
+	}
 	jobs := make([]deepJob, 0, len(shards))
 	for i, shard := range shards {
 		name := "sweep"
@@ -545,13 +590,24 @@ func (e *Engine) deepMicroscopeJobs(
 			name = fmt.Sprintf("sweep-%d", i+1)
 		}
 		jobs = append(jobs, deepJob{
-			name:     name,
-			system:   sweepSystem,
-			userBody: e.deepSweepUserBody(prContext, shard, allPaths, trailing),
-			maxTurns: sweepTurns,
+			name:      name,
+			system:    sweepSystem,
+			userBody:  e.deepSweepUserBody(prContext, shard, allPaths, trailing),
+			maxTurns:  sweepTurns,
+			reasoning: sweepReasoning,
 		})
 	}
 	return jobs, nil
+}
+
+// compactSweepReasoning picks the reasoning effort for compact microscope
+// shards: low when the configured level is higher, without ever upgrading an
+// operator's explicit off or low setting.
+func compactSweepReasoning(configured config.ReasoningLevel) config.ReasoningLevel {
+	if configured == config.ReasoningOff || configured == config.ReasoningLow {
+		return configured
+	}
+	return config.ReasoningLow
 }
 
 // deepSweepUserBody builds the user message for one per-file microscope shard,
@@ -637,7 +693,7 @@ func publishableClasses(classes []string, level config.NitpickLevel, slop bool) 
 // An agent that stops calling tools, runs out of turns, or whose later turn
 // fails is asked to submit over the transcript it has, because what it read is
 // in that transcript. Only a first turn that fails outright fails the agent.
-func (e *Engine) runDeepAgent(ctx context.Context, client *llm.Client, name string, msgs []llms.Message, classes []string, tools *repoTools, maxTurns int) (Result, error) {
+func (e *Engine) runDeepAgent(ctx context.Context, client *llm.Client, name string, msgs []llms.Message, classes []string, tools *repoTools, maxTurns int, reasoning config.ReasoningLevel) (Result, error) {
 	ctx = llm.WithCallRole(ctx, "deep_agent")
 	allowed := publishableClasses(classes, e.Config.Persona.Nitpick, e.Config.Review.Slop)
 	schema, err := findingsSchemaFor(allowed, e.Config.Review.MinSeverity)
@@ -648,28 +704,18 @@ func (e *Engine) runDeepAgent(ctx context.Context, client *llm.Client, name stri
 	if maxTurns <= 0 {
 		maxTurns = deep.MaxTurns
 	}
+	if reasoning == "" {
+		reasoning = deep.Reasoning
+	}
 	temperature := deep.Temperature
 	offered := llms.WithTools(deepTools(tools.canSearch(), schema))
-	opts := client.CallOptionsWith(&temperature, deep.Reasoning)
+	opts := client.CallOptionsWith(&temperature, reasoning)
 	if deep.MaxTokens > 0 {
 		opts = append(opts, llms.WithMaxTokens(deep.MaxTokens))
 	}
 	opts = append(opts, offered, llms.WithToolChoiceAuto())
-	// The forced submission's ladder: the configured reasoning with room to
-	// finish, then low effort, then none. Each step down is taken only when the
-	// one before ran out of output budget.
 	submit := llms.WithToolChoiceTool(submitFindings)
-	forcedCap := deepForcedMaxTokens
-	if deep.MaxTokens > 0 {
-		forcedCap = deep.MaxTokens
-	}
-	room := llms.WithMaxTokens(forcedCap)
-	noThinking := append(client.CallOptionsWith(&temperature, config.ReasoningOff), offered, submit, room)
-	ladder := []forcedRung{
-		{opts: append(slices.Clone(opts), submit, room)},
-		{opts: append(client.CallOptionsWith(&temperature, config.ReasoningLow), offered, submit, room), low: true},
-		{opts: noThinking, off: true},
-	}
+	ladder := forcedSubmissionLadder(client, temperature, reasoning, offered, submit, deep.MaxTokens, e.CompactDeep)
 
 	var run agentRun
 	finish := func(r Result) (Result, error) {
@@ -800,6 +846,41 @@ type forcedRung struct {
 	low, off bool
 }
 
+// forcedSubmissionLadder builds the descending reasoning steps for a forced
+// submit_findings call without repeating a reasoning level that the agent
+// already runs at. Compact mode bounds the reasoning step so an out-of-turns
+// agent cannot spend 65k tokens spiraling before stepping down to no reasoning.
+func forcedSubmissionLadder(client *llm.Client, temperature float64, reasoning config.ReasoningLevel, offered, submit llms.CallOption, maxTokens int, compact bool) []forcedRung {
+	fullCap := deepForcedMaxTokens
+	if maxTokens > 0 {
+		fullCap = maxTokens
+	}
+	firstCap := fullCap
+	offCap := fullCap
+	if compact && maxTokens == 0 {
+		firstCap = compactForcedMaxTokens
+		if reasoning == config.ReasoningOff {
+			offCap = compactForcedOffMaxTokens
+		}
+	}
+	rungFor := func(level config.ReasoningLevel, capTokens int, low, off bool) forcedRung {
+		return forcedRung{
+			opts: append(client.CallOptionsWith(&temperature, level), offered, submit, llms.WithMaxTokens(capTokens)),
+			low:  low,
+			off:  off,
+		}
+	}
+	if reasoning == config.ReasoningOff {
+		return []forcedRung{rungFor(config.ReasoningOff, offCap, false, true)}
+	}
+	ladder := []forcedRung{rungFor(reasoning, firstCap, false, false)}
+	if !compact && reasoning != config.ReasoningLow {
+		ladder = append(ladder, rungFor(config.ReasoningLow, fullCap, true, false))
+	}
+	ladder = append(ladder, rungFor(config.ReasoningOff, offCap, false, true))
+	return ladder
+}
+
 // forceSubmission makes the model call submit_findings over the transcript. A
 // reply cut at the output cap, empty or mid-answer, steps down the ladder; a
 // reply in prose gets one more request at the same step. The agent is given up
@@ -815,7 +896,11 @@ func (e *Engine) forceSubmission(ctx context.Context, client *llm.Client, msgs [
 	nudged := false
 	for step := 0; step < len(ladder); {
 		rung := ladder[step]
-		resp, err := e.generateDeep(ctx, client, convo, rung.opts, deepForcedTimeout)
+		reqMsgs := convo
+		if rung.off {
+			reqMsgs = stripMessageReasoning(convo)
+		}
+		resp, err := e.generateDeep(ctx, client, reqMsgs, rung.opts, deepForcedTimeout)
 		if err != nil {
 			return Result{}, fmt.Errorf("forced submission: %w", err)
 		}
@@ -868,6 +953,17 @@ func (e *Engine) forceSubmission(ctx context.Context, client *llm.Client, msgs [
 		}
 	}
 	return Result{}, last
+}
+
+// stripMessageReasoning returns a shallow copy of msgs with assistant
+// Reasoning traces cleared so a reasoning-off fallback call does not stay
+// trapped in thinking mode on models that key off prior reasoning_content.
+func stripMessageReasoning(msgs []llms.Message) []llms.Message {
+	out := slices.Clone(msgs)
+	for i := range out {
+		out[i].Reasoning = nil
+	}
+	return out
 }
 
 // parseSubmission reads the arguments of a submit_findings call, rejecting

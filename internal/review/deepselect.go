@@ -69,8 +69,9 @@ const (
 
 	// deepCritiqueMaxTurns and deepCritiqueToolBytes bound the tool-assisted
 	// verification lookups the critique may run before submitting grades.
-	deepCritiqueMaxTurns  = 5
-	deepCritiqueToolBytes = 60_000
+	deepCritiqueMaxTurns    = 5
+	compactCritiqueMaxTurns = 4
+	deepCritiqueToolBytes   = 60_000
 
 	submitGrades = "submit_grades"
 )
@@ -431,7 +432,7 @@ func deepEditorialKeeps(g critiqueGrade, f Finding, multiAgent bool) (bool, stri
 	corrob := corroborationsOf(f)
 
 	if imp == "low" {
-		if multiAgent && ev == "proven" && corrob >= 2 && conf >= deepConsensusConfidence {
+		if ev == "proven" && ((multiAgent && corrob >= 2 && conf >= deepConsensusConfidence) || (!multiAgent && conf >= 0.90)) {
 			return true, ""
 		}
 		return false, fmt.Sprintf("graded %s with low impact (%s)", ev, oneLine(g.Reason))
@@ -496,12 +497,13 @@ func (e *Engine) deepCritique(ctx context.Context, findings []Finding, plan *bun
 	submitOnly := llms.WithTools([]llms.Tool{gradeTool})
 	choiceSubmit := llms.WithToolChoiceTool(submitGrades)
 
+	critiqueLevel := e.critiqueReasoning()
 	var loopOpts []llms.CallOption
 	if canLookup {
 		offered := append(lookupTools(tools.canSearch()), gradeTool)
-		loopOpts = append(client.CallOptionsWith(&zero, e.Config.Review.Deep.Reasoning), llms.WithTools(offered), llms.WithToolChoiceAuto())
+		loopOpts = append(client.CallOptionsWith(&zero, critiqueLevel), llms.WithTools(offered), llms.WithToolChoiceAuto())
 	} else {
-		loopOpts = append(client.CallOptionsWith(&zero, e.Config.Review.Deep.Reasoning), submitOnly, choiceSubmit)
+		loopOpts = append(client.CallOptionsWith(&zero, critiqueLevel), submitOnly, choiceSubmit)
 	}
 	msgs := []llms.Message{
 		{Role: llms.RoleSystem, Content: system},
@@ -528,6 +530,9 @@ func (e *Engine) deepCritique(ctx context.Context, findings []Finding, plan *bun
 	maxTurns := 1
 	if canLookup {
 		maxTurns = deepCritiqueMaxTurns
+		if e.CompactDeep {
+			maxTurns = compactCritiqueMaxTurns
+		}
 	}
 
 	for turns < maxTurns {
@@ -594,6 +599,9 @@ func (e *Engine) deepCritique(ctx context.Context, findings []Finding, plan *bun
 			}
 			shown := bound(result)
 			toolBytes += len(shown)
+			if i == len(resp.ToolCalls)-1 && maxTurns >= 3 && turns == maxTurns-1 {
+				shown += "\n[Note: 1 turn remains. Call " + submitGrades + " on your next turn with one grade for every draft comment.]"
+			}
 			msgs = append(msgs, llms.Message{Role: llms.RoleTool, ToolCallID: call.ID, Content: shown})
 		}
 	}
@@ -605,7 +613,7 @@ func (e *Engine) deepCritique(ctx context.Context, findings []Finding, plan *bun
 			Role:    llms.RoleUser,
 			Content: "Your lookups are complete. Call " + submitGrades + " now with one grade for every draft comment.",
 		})
-		forceOpts := append(client.CallOptionsWith(&zero, e.Config.Review.Deep.Reasoning), submitOnly, choiceSubmit)
+		forceOpts := append(client.CallOptionsWith(&zero, critiqueLevel), submitOnly, choiceSubmit)
 		resp, callErr := e.generateDeep(ctx, client, forceMsgs, forceOpts, deepCallTimeout)
 		lastResp, lastErr = resp, callErr
 		if callErr == nil {
@@ -618,7 +626,7 @@ func (e *Engine) deepCritique(ctx context.Context, findings []Finding, plan *bun
 		}
 	}
 
-	timedOut := errors.Is(lastErr, context.DeadlineExceeded) && ctx.Err() == nil && e.Config.Review.Deep.Reasoning != config.ReasoningOff
+	timedOut := errors.Is(lastErr, context.DeadlineExceeded) && ctx.Err() == nil && critiqueLevel != config.ReasoningOff
 	if timedOut || (lastErr == nil && (!ok || !hasUsableGrades(grades, len(findings)))) {
 		// A critique that timed out or gave no usable grades is asked once more
 		// without reasoning: a reasoning model can spend the call timeout or
@@ -630,7 +638,7 @@ func (e *Engine) deepCritique(ctx context.Context, findings []Finding, plan *bun
 				"finish", lastResp.FinishReason, "tool_calls", len(lastResp.ToolCalls), "reasoning_tokens", lastResp.Usage.ReasoningTokens)
 		}
 		retryOpts := append(client.CallOptionsWith(&zero, config.ReasoningOff), submitOnly, choiceSubmit)
-		resp, callErr := e.generateDeep(ctx, client, msgs, retryOpts, deepCallTimeout)
+		resp, callErr := e.generateDeep(ctx, client, stripMessageReasoning(msgs), retryOpts, deepCallTimeout)
 		lastResp, lastErr = resp, callErr
 		if callErr == nil {
 			totalUsage.PromptTokens += resp.Usage.PromptTokens
@@ -655,13 +663,56 @@ func (e *Engine) deepCritique(ctx context.Context, findings []Finding, plan *bun
 	return applyGradesFor(findings, grades, e.isDeepMultiAgent())
 }
 
+// critiqueReasoning returns the reasoning level for deepCritique. Under
+// everyday CompactDeep review, exploration agents run with reasoning off for
+// fast low-cost repo scanning while critique keeps medium reasoning for
+// verification, precision, and duplicate consolidation, unless the operator
+// explicitly set review.deep.reasoning or models.*.reasoning.
+func (e *Engine) critiqueReasoning() config.ReasoningLevel {
+	level := e.Config.Review.Deep.Reasoning
+	if !e.CompactDeep {
+		return level
+	}
+	if level != config.ReasoningOff && level != config.ReasoningLow {
+		return level
+	}
+	if e.Config.HasExplicit("review.deep.reasoning") ||
+		e.Config.HasExplicit("models.review.reasoning") ||
+		e.Config.HasExplicit("models.default.reasoning") {
+		return level
+	}
+	return config.ReasoningMedium
+}
+
 // normalizeGradeNumbers converts 1-based grade numbering (1..n with no 0
 // entry) to 0-based numbering and clears duplicate_of <= 0 so a model writing
 // duplicate_of: 0 to mean "distinct" never merges unrelated comments into
-// finding 0.
+// finding 0. When a model emits exactly n grades with malformed numbering
+// (duplicate indices or mixed 0/1-based out-of-range numbers), it falls back
+// to positional 0..n-1 alignment so grades are not shifted onto the wrong
+// findings.
 func normalizeGradeNumbers(grades []critiqueGrade, n int) []critiqueGrade {
 	if len(grades) == 0 || n <= 0 {
 		return grades
+	}
+	if len(grades) == n && needsPositionalFallback(grades, n) {
+		out := make([]critiqueGrade, len(grades))
+		for i, g := range grades {
+			g.Number = i
+			if g.DuplicateOf != nil {
+				if *g.DuplicateOf >= 1 && *g.DuplicateOf <= n && *g.DuplicateOf != i+1 {
+					d := *g.DuplicateOf - 1
+					g.DuplicateOf = &d
+				} else {
+					g.DuplicateOf = nil
+				}
+			} else if target, ok := inferProseDuplicate(g.Reason, i+1, n); ok {
+				d := target - 1
+				g.DuplicateOf = &d
+			}
+			out[i] = g
+		}
+		return out
 	}
 	allOneBased := true
 	hasOne := false
@@ -699,6 +750,29 @@ func normalizeGradeNumbers(grades []critiqueGrade, n int) []critiqueGrade {
 		out[i] = g
 	}
 	return out
+}
+
+// needsPositionalFallback reports whether a full-length grade slice uses
+// malformed numbering (duplicate indices or out-of-range mixed 0/1-based
+// indices) rather than a clean bijection onto 0..n-1 or 1..n.
+func needsPositionalFallback(grades []critiqueGrade, n int) bool {
+	seenZero := make([]bool, n)
+	validZero := true
+	seenOne := make([]bool, n)
+	validOne := true
+	for _, g := range grades {
+		if g.Number < 0 || g.Number >= n || seenZero[g.Number] {
+			validZero = false
+		} else {
+			seenZero[g.Number] = true
+		}
+		if g.Number < 1 || g.Number > n || seenOne[g.Number-1] {
+			validOne = false
+		} else {
+			seenOne[g.Number-1] = true
+		}
+	}
+	return !validZero && !validOne
 }
 
 // proseDuplicateRef recovers a 1-based duplicate target when the critique

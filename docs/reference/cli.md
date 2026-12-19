@@ -20,7 +20,7 @@ from "could not run" (2). Use `-dry-run` with
 
 | You want to… | Start with |
 | --- | --- |
-| Review the change you are about to commit (general agent, up to 6 repository-reading turns) | [`review`](#review) |
+| Review the change you are about to commit (partitioned sweep shards plus security, reasoning off, up to 5 turns, medium-reasoning critique) | [`review`](#review) |
 | Review a change where maximum recall and a dedicated security agent matter (general and security agents, up to 10 turns) | [`deep-review`](#deep-review) |
 | Get a quick first pass on changed diffs (~4 s median, top ten findings). Not an approval path | [`fast-review`](#fast-review) |
 | Assess a whole repository or a focused directory | [`full-review`](#full-review) or [`repo-score`](#repo-score) |
@@ -146,11 +146,14 @@ The normal change review. With no `-base`, it reviews uncommitted changes; with
 `-pr`, it fetches the pull request and can publish its findings to GitHub.
 
 It reads each pull request whole, up to 60 files or 120,000 tokens
-(`review.whole_pull_request`), with a general agent that can read files and
-search the repository over up to six turns before filing findings. What it files
-passes a confidence floor, a low-priority cap, and a critique that grades each
-finding against the code it cites. Explicit settings under `review.deep` (such
-as `agents`, `max_turns`, or `reasoning`) and explicit batch limits in
+(`review.whole_pull_request`), running a compact parallel wave with reasoning
+off over up to five turns: up to three balanced per-file sweep shards plus the
+security agent on batches of three or more files, or general plus security on
+smaller batches. Draft findings at or above the `0.70` confidence floor pass a
+medium-reasoning, tool-backed critique (up to four turns) that verifies claims,
+consolidates duplicates, and applies the low-priority cap. Explicit settings
+under `review.deep` (such as `agents`, `max_turns`, `coverage_sweep`,
+`confidence_floor`, or `reasoning`) and explicit batch limits in
 `review.max_files_per_request` or `review.token_budget_per_request` are kept;
 set `review.whole_pull_request: false` to keep the built-in batch limits.
 Without a local git checkout at the reviewed commit, remote pull request reviews

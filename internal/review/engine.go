@@ -50,8 +50,14 @@ type Engine struct {
 
 	// Deep reviews each batch with several agents that read the repository
 	// over many turns, and replaces triage with a confidence floor and a
-	// critique. Set by nitpick deep-review; see deep.go and deepselect.go.
+	// critique. Set by nitpick review and nitpick deep-review; see deep.go
+	// and deepselect.go.
 	Deep bool
+
+	// CompactDeep bounds the parallel microscope shards and critique turns
+	// for everyday `nitpick review` runs so they stay fast and low-cost while
+	// keeping multi-agent corroboration. Left false by `nitpick deep-review`.
+	CompactDeep bool
 
 	// deepNotes collects what failed during the current deep review, for the
 	// report. It is replaced at the start of every analysis.

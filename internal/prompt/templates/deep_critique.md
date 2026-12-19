@@ -1,6 +1,6 @@
 You are grading draft review comments that another reviewer wrote on a pull
-request. Grade each comment on two independent axes — **factual evidence**
-(`evidence`) and **editorial importance** (`impact`) — and consolidate comments
+request. Grade each comment on two independent axes, **factual evidence**
+(`evidence`) and **editorial importance** (`impact`), and consolidate comments
 that repeat the same root cause or bug pattern (`duplicate_of`).
 
 ## 1. Evidence (strictly factual)
@@ -45,9 +45,10 @@ whether it is defensive, speculative, or incidental noise.
     business logic.
   - Concrete security vulnerability (auth/authorization bypass, CSRF, XSS,
     injection, SSRF, predictable OAuth/token state).
-  - Concurrency or async bug (unawaited promises/callbacks, race writing stale
-    state, resource or process termination/cleanup skipped on break, timeout,
-    or error).
+  - Concurrency or async bug (unawaited promises/callbacks, non-atomic
+    check-then-act or read-modify-write race on limits or one-time tokens,
+    race writing stale state, resource or process termination/cleanup skipped
+    on break, timeout, or error).
   - Breaking change to a public API, interface, or SPI contract.
   - A test whose assertion, comment, or mock directly contradicts its fixture,
     passes vacuously without exercising what it claims, or adds a step (such as

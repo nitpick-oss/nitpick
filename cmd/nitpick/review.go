@@ -10,7 +10,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -64,15 +63,22 @@ func runReview(ctx context.Context, args []string) error {
 	return scopedReview(ctx, "review", args, applyReviewScope, configureReview)
 }
 
-// defaultReviewMaxTurns is the measured turn cap for nitpick review: one
-// general agent, six turns, medium reasoning. Explicit review.deep settings in
-// the configuration override it. See docs/findings.md.
-const defaultReviewMaxTurns = 6
+// defaultReviewMaxTurns and defaultReviewConfidenceFloor are the measured
+// defaults for everyday nitpick review: partitioned fast exploration with
+// reasoning off over up to five turns, a 0.70 confidence floor, and
+// medium-reasoning critique. Explicit review.deep settings override them.
+// See docs/findings.md.
+const (
+	defaultReviewMaxTurns        = 5
+	defaultReviewConfidenceFloor = 0.70
+)
 
-// applyReviewScope configures nitpick review as the single-agent, six-turn
-// multi-turn reviewer unless the engineering profile is selected. Explicit
-// operator settings under review.deep, review.critique, models.*.reasoning,
-// models.*.temperature, or review batch limits are kept.
+// applyReviewScope configures nitpick review as the compact multi-agent
+// reviewer (partitioned up-to-3-shard sweep + security with reasoning off,
+// five turns, 0.70 confidence floor, medium-reasoning critique) unless the
+// engineering profile is selected. Explicit operator settings under
+// review.deep, review.critique, models.*.reasoning, models.*.temperature, or
+// review batch limits are kept.
 func applyReviewScope(cfg *config.Config) {
 	// The engineering profile packs its design tasks by the configured request
 	// limits and validates them under its own expert pipeline, so it keeps its
@@ -82,14 +88,11 @@ func applyReviewScope(cfg *config.Config) {
 	}
 	applyDeepReviewScope(cfg)
 	builtin := config.Defaults().Review.Deep
-	if !cfg.HasExplicit("review.deep.agents") && slices.Equal(cfg.Review.Deep.Agents, builtin.Agents) {
-		cfg.Review.Deep.Agents = []string{config.DeepAgentGeneral}
-	}
 	if !cfg.HasExplicit("review.deep.max_turns") && cfg.Review.Deep.MaxTurns == builtin.MaxTurns {
 		cfg.Review.Deep.MaxTurns = defaultReviewMaxTurns
 	}
-	if !cfg.HasExplicit("review.deep.coverage_sweep") && cfg.Review.Deep.CoverageSweep == builtin.CoverageSweep {
-		cfg.Review.Deep.CoverageSweep = false
+	if !cfg.HasExplicit("review.deep.confidence_floor") && cfg.Review.Deep.ConfidenceFloor == builtin.ConfidenceFloor {
+		cfg.Review.Deep.ConfidenceFloor = defaultReviewConfidenceFloor
 	}
 	// Honor an explicit review.critique: false from operators who disabled
 	// critique before review switched to the multi-turn engine, unless they
@@ -98,13 +101,16 @@ func applyReviewScope(cfg *config.Config) {
 		cfg.Review.Deep.Critique = false
 	}
 	// Honor explicit model reasoning or temperature overrides when review.deep
-	// did not specify its own, so an operator who explicitly set reasoning: off
-	// or temperature: 0 on their model is not silently overridden.
+	// did not specify its own; otherwise run the parallel exploration agents
+	// with reasoning off while deepCritique keeps medium reasoning for precision.
 	if !cfg.HasExplicit("review.deep.reasoning") {
-		if cfg.HasExplicit("models.review.reasoning") && cfg.Models.Review != nil && cfg.Models.Review.Reasoning != "" {
+		switch {
+		case cfg.HasExplicit("models.review.reasoning") && cfg.Models.Review != nil && cfg.Models.Review.Reasoning != "":
 			cfg.Review.Deep.Reasoning = cfg.Models.Review.Reasoning
-		} else if cfg.HasExplicit("models.default.reasoning") && cfg.Models.Default.Reasoning != "" {
+		case cfg.HasExplicit("models.default.reasoning") && cfg.Models.Default.Reasoning != "":
 			cfg.Review.Deep.Reasoning = cfg.Models.Default.Reasoning
+		case cfg.Review.Deep.Reasoning == builtin.Reasoning:
+			cfg.Review.Deep.Reasoning = config.ReasoningOff
 		}
 	}
 	if !cfg.HasExplicit("review.deep.temperature") {
@@ -131,10 +137,12 @@ func configureReview(engine *review.Engine) {
 	explicitEngineering := isExplicitEngineering(engine.Policy)
 	engineering := explicitEngineering || (engine.Config != nil && engine.Config.Practices.Profile == "engineering")
 	engine.Deep = !engineering
+	engine.CompactDeep = !engineering
 	engine.Policy = reviewScoped{inner: engine.Policy, explicitEngineering: explicitEngineering}
 	engine.OnPolicy = func(e *review.Engine, policy *config.Config) error {
 		acceptedEngineering := explicitEngineering || (policy != nil && policy.Practices.Profile == "engineering")
 		e.Deep = !acceptedEngineering
+		e.CompactDeep = !acceptedEngineering
 		return nil
 	}
 }
@@ -232,7 +240,7 @@ func reviewWithScope(ctx context.Context, name string, args []string, scope func
 		case "deep-review":
 			fmt.Fprintln(os.Stderr, "Usage: nitpick deep-review [flags]\n\nReviews each pull request whole with a general and a security agent over up to ten turns, then withholds findings below a confidence floor or that a critique finds unsupported. Configured under review.deep.\n\nFlags:")
 		default:
-			fmt.Fprintln(os.Stderr, "Usage: nitpick review [flags]\n\nReviews the working tree by default with an agent that reads the repository over up to six turns, then filters and critiques its findings. Configured under review.deep.\n\nFlags:")
+			fmt.Fprintln(os.Stderr, "Usage: nitpick review [flags]\n\nReviews the working tree by default with parallel repository-reading agents (partitioned sweep + security, five turns, reasoning off) followed by a medium-reasoning critique. Configured under review.deep.\n\nFlags:")
 		}
 		fs.PrintDefaults()
 	}

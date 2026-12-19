@@ -814,6 +814,61 @@ func TestApplyGradesForPreservesDistinctBugsOnSameLineAfterCritique(t *testing.T
 	}
 }
 
+func TestNormalizeGradeNumbersRecoversMalformedNumberingWithoutBreakingValidPermutations(t *testing.T) {
+	t.Run("duplicate grade numbers fall back to positional alignment", func(t *testing.T) {
+		fs := apart([]Finding{
+			finding("Test cleanup removes wrong alias", "warning", 0.85),
+			finding("remove() re-fetches from delegate", "info", 0.70),
+		})
+		grades := []critiqueGrade{
+			{Number: 1, Evidence: "proven", Impact: "high", Reason: "cleanup uses literal alias"},
+			{Number: 1, Evidence: "proven", Impact: "low", Reason: "extra backend query in remove"},
+		}
+		kept, withheld, _ := applyGradesFor(fs, grades, false)
+		if got := keptTitles(kept); !slices.Equal(got, []string{"Test cleanup removes wrong alias"}) {
+			t.Errorf("kept = %v, want first finding kept under positional fallback", got)
+		}
+		if len(withheld) != 1 || !strings.Contains(withheld[0].Reason, "extra backend query") {
+			t.Errorf("withheld = %+v, want second finding withheld with its own reason", withheld)
+		}
+	})
+
+	t.Run("mixed 0-based and out-of-range numbers fall back to positional alignment", func(t *testing.T) {
+		fs := apart([]Finding{
+			finding("f1", "warning", 0.80),
+			finding("f2", "warning", 0.80),
+			finding("f3", "warning", 0.80),
+		})
+		grades := []critiqueGrade{
+			{Number: 0, Evidence: "proven", Impact: "high", Reason: "r1"},
+			{Number: 2, Evidence: "unsupported", Impact: "low", Reason: "r2"},
+			{Number: 3, Evidence: "proven", Impact: "high", Reason: "r3"},
+		}
+		kept, withheld, _ := applyGradesFor(fs, grades, false)
+		if got := keptTitles(kept); !slices.Equal(got, []string{"f1", "f3"}) {
+			t.Errorf("kept = %v, want f1 and f3", got)
+		}
+		if len(withheld) != 1 || withheld[0].Finding.Title != "f2" {
+			t.Errorf("withheld = %+v, want f2", withheld)
+		}
+	})
+
+	t.Run("valid out-of-order 1-based permutation keeps explicit numbers", func(t *testing.T) {
+		fs := apart([]Finding{
+			finding("first", "warning", 0.80),
+			finding("second", "warning", 0.80),
+		})
+		grades := []critiqueGrade{
+			{Number: 2, Evidence: "proven", Impact: "high", Reason: "keep second"},
+			{Number: 1, Evidence: "unsupported", Impact: "low", Reason: "drop first"},
+		}
+		kept, _, _ := applyGradesFor(fs, grades, false)
+		if got := keptTitles(kept); !slices.Equal(got, []string{"second"}) {
+			t.Errorf("kept = %v, want only second", got)
+		}
+	})
+}
+
 func TestParseGradesFallsBackToContentJSONWhenNoToolCalls(t *testing.T) {
 	cases := []struct {
 		name    string

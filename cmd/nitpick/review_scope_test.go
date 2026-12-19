@@ -25,19 +25,26 @@ func critiqueOf(cfg *config.Config) string {
 	return "off"
 }
 
-// review runs the measured middle-ground multi-turn scope: one general agent,
-// six turns, medium reasoning, receipt summary, and whole-PR limits.
-func TestReviewScopeSelectsGeneralAgentAndSixTurnsByDefault(t *testing.T) {
+// review runs the measured compact multi-agent scope: partitioned sweep plus
+// security, five turns, reasoning off for exploration, 0.70 confidence floor,
+// medium-reasoning critique, receipt summary, and whole-PR limits.
+func TestReviewScopeSelectsCompactMultiAgentDefaults(t *testing.T) {
 	cfg := config.Defaults()
 	applyReviewScope(cfg)
-	if !slices.Equal(cfg.Review.Deep.Agents, []string{config.DeepAgentGeneral}) {
-		t.Errorf("review.deep.agents = %v, want [%s]", cfg.Review.Deep.Agents, config.DeepAgentGeneral)
+	if !slices.Equal(cfg.Review.Deep.Agents, []string{config.DeepAgentGeneral, config.DeepAgentSecurity}) {
+		t.Errorf("review.deep.agents = %v, want [%s %s]", cfg.Review.Deep.Agents, config.DeepAgentGeneral, config.DeepAgentSecurity)
 	}
-	if cfg.Review.Deep.MaxTurns != 6 {
-		t.Errorf("review.deep.max_turns = %d, want 6", cfg.Review.Deep.MaxTurns)
+	if cfg.Review.Deep.MaxTurns != 5 {
+		t.Errorf("review.deep.max_turns = %d, want 5", cfg.Review.Deep.MaxTurns)
 	}
-	if cfg.Review.Deep.Reasoning != config.ReasoningMedium {
-		t.Errorf("review.deep.reasoning = %q, want medium", cfg.Review.Deep.Reasoning)
+	if cfg.Review.Deep.Reasoning != config.ReasoningOff {
+		t.Errorf("review.deep.reasoning = %q, want off", cfg.Review.Deep.Reasoning)
+	}
+	if !cfg.Review.Deep.CoverageSweep {
+		t.Error("review.deep.coverage_sweep = false, want true")
+	}
+	if cfg.Review.Deep.ConfidenceFloor != 0.70 {
+		t.Errorf("review.deep.confidence_floor = %v, want 0.70", cfg.Review.Deep.ConfidenceFloor)
 	}
 	if !cfg.Review.Deep.Critique {
 		t.Error("review.deep.critique = false, want true")
@@ -186,9 +193,9 @@ func TestReviewScopeSurvivesAPolicyResolvedForOnePullRequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Review.MaxFilesPerRequest != 60 || !slices.Equal(got.Review.Deep.Agents, []string{config.DeepAgentGeneral}) || got.Review.Deep.MaxTurns != 6 || got.Review.Deep.CoverageSweep {
-		t.Errorf("resolved policy lost the review scope: %d files, agents=%v, turns=%d, sweep=%v",
-			got.Review.MaxFilesPerRequest, got.Review.Deep.Agents, got.Review.Deep.MaxTurns, got.Review.Deep.CoverageSweep)
+	if got.Review.MaxFilesPerRequest != 60 || !slices.Equal(got.Review.Deep.Agents, []string{config.DeepAgentGeneral, config.DeepAgentSecurity}) || got.Review.Deep.MaxTurns != 5 || !got.Review.Deep.CoverageSweep || got.Review.Deep.Reasoning != config.ReasoningOff || got.Review.Deep.ConfidenceFloor != 0.70 {
+		t.Errorf("resolved policy lost the review scope: %d files, agents=%v, turns=%d, sweep=%v, reasoning=%q",
+			got.Review.MaxFilesPerRequest, got.Review.Deep.Agents, got.Review.Deep.MaxTurns, got.Review.Deep.CoverageSweep, got.Review.Deep.Reasoning)
 	}
 	if base.Review.MaxFilesPerRequest != config.Defaults().Review.MaxFilesPerRequest || len(base.Review.Deep.Agents) != 2 || base.Review.Deep.MaxTurns != config.Defaults().Review.Deep.MaxTurns || !base.Review.Deep.CoverageSweep {
 		t.Error("scoping changed the policy it was resolved from")
@@ -211,7 +218,7 @@ func TestTheReviewCommandEnablesDeepModeAndWrapsItsPolicyResolver(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Review.MaxFilesPerRequest != 60 || got.Review.Deep.MaxTurns != 6 || !slices.Equal(got.Review.Deep.Agents, []string{config.DeepAgentGeneral}) {
+	if got.Review.MaxFilesPerRequest != 60 || got.Review.Deep.MaxTurns != 5 || !slices.Equal(got.Review.Deep.Agents, []string{config.DeepAgentGeneral, config.DeepAgentSecurity}) {
 		t.Errorf("resolved policy = %d files, agents=%v, turns=%d; want review scope",
 			got.Review.MaxFilesPerRequest, got.Review.Deep.Agents, got.Review.Deep.MaxTurns)
 	}
@@ -247,8 +254,8 @@ func TestRunReviewAndRunDeepReviewSelectDistinctTiers(t *testing.T) {
 	if revName != "review" || !revDeep || deepName != "deep-review" || !deepDeep {
 		t.Fatalf("tiers: review=(%q, deep=%v) deep-review=(%q, deep=%v)", revName, revDeep, deepName, deepDeep)
 	}
-	if !slices.Equal(revCfg.Review.Deep.Agents, []string{config.DeepAgentGeneral}) || revCfg.Review.Deep.MaxTurns != 6 || revCfg.Review.Deep.CoverageSweep {
-		t.Errorf("review tier = agents=%v turns=%d sweep=%v; want [general] 6 false", revCfg.Review.Deep.Agents, revCfg.Review.Deep.MaxTurns, revCfg.Review.Deep.CoverageSweep)
+	if !slices.Equal(revCfg.Review.Deep.Agents, []string{config.DeepAgentGeneral, config.DeepAgentSecurity}) || revCfg.Review.Deep.MaxTurns != 5 || !revCfg.Review.Deep.CoverageSweep || revCfg.Review.Deep.Reasoning != config.ReasoningOff || revCfg.Review.Deep.ConfidenceFloor != 0.70 {
+		t.Errorf("review tier = agents=%v turns=%d sweep=%v reasoning=%q floor=%v; want [general security] 5 true off 0.70", revCfg.Review.Deep.Agents, revCfg.Review.Deep.MaxTurns, revCfg.Review.Deep.CoverageSweep, revCfg.Review.Deep.Reasoning, revCfg.Review.Deep.ConfidenceFloor)
 	}
 	if !slices.Equal(deepCfg.Review.Deep.Agents, []string{config.DeepAgentGeneral, config.DeepAgentSecurity}) || deepCfg.Review.Deep.MaxTurns != 10 || !deepCfg.Review.Deep.CoverageSweep {
 		t.Errorf("deep-review tier = agents=%v turns=%d sweep=%v; want [general security] 10 true", deepCfg.Review.Deep.Agents, deepCfg.Review.Deep.MaxTurns, deepCfg.Review.Deep.CoverageSweep)
@@ -407,7 +414,7 @@ func TestResolvedPolicyEnforcesEngineeringIntegrityInAllDirections(t *testing.T)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got.Review.MaxFilesPerRequest != 60 || got.Review.Deep.MaxTurns != 6 || !slices.Equal(got.Review.Deep.Agents, []string{config.DeepAgentGeneral}) {
+		if got.Review.MaxFilesPerRequest != 60 || got.Review.Deep.MaxTurns != 5 || !slices.Equal(got.Review.Deep.Agents, []string{config.DeepAgentGeneral, config.DeepAgentSecurity}) {
 			t.Errorf("untrusted checkout prevented scoping of plain base policy: files=%d agents=%v turns=%d",
 				got.Review.MaxFilesPerRequest, got.Review.Deep.Agents, got.Review.Deep.MaxTurns)
 		}

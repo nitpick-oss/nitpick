@@ -1231,3 +1231,141 @@ func TestUnsetMaxTokensStillGrantsRoomOnEveryForcedSubmissionRung(t *testing.T) 
 		t.Errorf("forced max tokens per rung = %v, want %v", reviewer.forcedMaxTokens, want)
 	}
 }
+
+func TestForcedSubmissionLadderSkipsDuplicateLowReasoningRung(t *testing.T) {
+	fs := confident(twoFindings(), 0.9)
+	reviewer := &deepLLM{
+		general:  []llms.Response{lookup("app.go")},
+		security: []llms.Response{submit(t, nil)},
+		forcedReplies: []llms.Response{
+			{FinishReason: llms.FinishReasonLength},
+			submit(t, fs[:1]),
+		},
+		grades: gradeAll(t, "proven"),
+	}
+	e, _ := deepEngine(t, reviewer, appRepo(t))
+	e.Config.Review.Deep.Reasoning = config.ReasoningLow
+	e.Config.Review.Deep.CoverageSweep = false
+
+	report, err := e.Review(context.Background(), vcs.Ref{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reviewer.forcedEffort) != 2 {
+		t.Fatalf("forced calls = %d (efforts=%v, off=%v), want 2 steps (low then off without repeating low)",
+			len(reviewer.forcedEffort), reviewer.forcedEffort, reviewer.forcedOff)
+	}
+	if reviewer.forcedEffort[0] != llms.ReasoningEffort(config.ReasoningLow) || reviewer.forcedOff[0] {
+		t.Errorf("first step effort=%q off=%v, want low", reviewer.forcedEffort[0], reviewer.forcedOff[0])
+	}
+	if !reviewer.forcedOff[1] {
+		t.Error("second step still reasons, want reasoning off directly after low")
+	}
+	if len(report.Findings) != 1 {
+		t.Errorf("findings = %v, want 1", titles(report))
+	}
+}
+
+func TestCompactDeepBoundsForcedSubmissionTokensAndStepsStraightToOff(t *testing.T) {
+	fs := confident(twoFindings(), 0.9)
+	reviewer := &deepLLM{
+		general:  []llms.Response{lookup("app.go")},
+		security: []llms.Response{submit(t, nil)},
+		forcedReplies: []llms.Response{
+			{FinishReason: llms.FinishReasonLength},
+			submit(t, fs[:1]),
+		},
+		grades: gradeAll(t, "proven"),
+	}
+	e, _ := deepEngine(t, reviewer, appRepo(t))
+	e.CompactDeep = true
+	e.Config.Review.Deep.Agents = []string{config.DeepAgentGeneral}
+	e.Config.Review.Deep.Reasoning = config.ReasoningMedium
+	e.Config.Review.Deep.CoverageSweep = false
+
+	if _, err := e.Review(context.Background(), vcs.Ref{}); err != nil {
+		t.Fatal(err)
+	}
+	wantTokens := []int{compactForcedMaxTokens, deepForcedMaxTokens}
+	if !slices.Equal(reviewer.forcedMaxTokens, wantTokens) {
+		t.Errorf("compact forced max tokens = %v, want %v", reviewer.forcedMaxTokens, wantTokens)
+	}
+	if len(reviewer.forcedOff) != 2 || reviewer.forcedOff[0] || !reviewer.forcedOff[1] {
+		t.Errorf("compact forced off flags = %v, want [false true]", reviewer.forcedOff)
+	}
+}
+
+func TestCompactDeepReasoningOffCapsForcedSubmissionOutput(t *testing.T) {
+	fs := confident(twoFindings(), 0.9)
+	reviewer := &deepLLM{
+		general:       []llms.Response{lookup("app.go")},
+		forcedReplies: []llms.Response{submit(t, fs[:1])},
+		grades:        gradeAll(t, "proven"),
+	}
+	e, _ := deepEngine(t, reviewer, appRepo(t))
+	e.CompactDeep = true
+	e.Config.Review.Deep.Agents = []string{config.DeepAgentGeneral}
+	e.Config.Review.Deep.Reasoning = config.ReasoningOff
+	e.Config.Review.Deep.CoverageSweep = false
+
+	if _, err := e.Review(context.Background(), vcs.Ref{}); err != nil {
+		t.Fatal(err)
+	}
+	wantTokens := []int{compactForcedOffMaxTokens}
+	if !slices.Equal(reviewer.forcedMaxTokens, wantTokens) {
+		t.Errorf("compact reasoning-off forced max tokens = %v, want %v", reviewer.forcedMaxTokens, wantTokens)
+	}
+}
+
+func TestCritiqueReasoningUsesMediumInCompactModeUnlessExplicit(t *testing.T) {
+	cfg := config.Defaults()
+	cfg.Review.Deep.Reasoning = config.ReasoningOff
+	e := &Engine{Config: cfg, CompactDeep: true}
+	if got := e.critiqueReasoning(); got != config.ReasoningMedium {
+		t.Errorf("default CompactDeep critiqueReasoning = %q, want medium", got)
+	}
+
+	eFull := &Engine{Config: cfg, CompactDeep: false}
+	if got := eFull.critiqueReasoning(); got != config.ReasoningOff {
+		t.Errorf("non-compact critiqueReasoning = %q, want off", got)
+	}
+
+	cfgHigh := config.Defaults()
+	cfgHigh.Review.Deep.Reasoning = config.ReasoningHigh
+	eHigh := &Engine{Config: cfgHigh, CompactDeep: true}
+	if got := eHigh.critiqueReasoning(); got != config.ReasoningHigh {
+		t.Errorf("CompactDeep with high reasoning = %q, want high", got)
+	}
+}
+
+func TestStripMessageReasoningClearsPriorTracesWithoutMutatingInput(t *testing.T) {
+	orig := []llms.Message{
+		{Role: llms.RoleUser, Content: "diff"},
+		{Role: llms.RoleAssistant, Content: "checking", Reasoning: &llms.ReasoningContent{Content: "thought"}},
+	}
+	stripped := stripMessageReasoning(orig)
+	if stripped[1].Reasoning != nil {
+		t.Fatalf("stripped reasoning = %+v, want nil", stripped[1].Reasoning)
+	}
+	if orig[1].Reasoning == nil {
+		t.Fatal("stripMessageReasoning mutated the input slice")
+	}
+}
+
+func TestCompactSweepReasoningDropsHigherEffortWithoutUpgradingOff(t *testing.T) {
+	cases := []struct {
+		in   config.ReasoningLevel
+		want config.ReasoningLevel
+	}{
+		{config.ReasoningHigh, config.ReasoningLow},
+		{config.ReasoningMedium, config.ReasoningLow},
+		{config.ReasoningLow, config.ReasoningLow},
+		{config.ReasoningOff, config.ReasoningOff},
+		{"", config.ReasoningLow},
+	}
+	for _, tc := range cases {
+		if got := compactSweepReasoning(tc.in); got != tc.want {
+			t.Errorf("compactSweepReasoning(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}

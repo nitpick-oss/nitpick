@@ -4334,3 +4334,44 @@ Five iterations were measured, including one negative experiment kept on record:
 What this measurement changes: `dev5` cuts `deep-review` comment volume roughly in half (71–76 -> 31–34 candidates on Dev; 90–97 -> 44–47 on Blind Holdout #2) and delivers an identical **+14.7 Terra F1** / **+14.6 Sol F1** lift over `v3.15.0` on unseen PRs, with strictly positive 95% intervals on both judges. On Dev, `nitpick-deep` now leads `mira 0.11.1` on precision (+8.4 Terra / +2.7 Sol pts), recall (+14.3 / +12.4 pts), and F1 (+12.0 / +8.1 pts) at once. The tradeoff is explicit: recall moves from 74.3% to 60.0% on Dev and from 69.2% to 61.5% on Blind Holdout #2 in exchange for nearly doubling Martian precision (36.4% -> 67.7% Terra on Dev, 20.0% -> 36.4% Terra on Holdout #2).
 
 
+
+## Default `nitpick review` speed, cost, and accuracy overhaul vs Mira 0.11.1 (2026-12-18)
+
+Goal: make everyday `nitpick review` faster, cheaper in tokens, and more accurate than `mira 0.11.1` (Dev median 74.5 s, mean 73.9 s, mean 238,281 tokens/PR, 51.6% Terra / 50.8% Sol F1) without changing `nitpick deep-review` (`dev5`). Every Dev and Blind Holdout #2 comparison below ran against `deepseek/deepseek-flash-latest` (`nitpick` via `https://np.dziat.com/v1`, `mira 0.11.1 --no-walkthrough` direct via OpenRouter), judged 3 passes each on `openai/gpt-6.1-terra` and `openai/gpt-6.2-sol` (0 judge errors).
+
+### Iterations on Dev (10 PRs, 35 golden comments)
+
+1. **Bug fixes carried into all runs**:
+   - Fixed malformed critique grade numbering (`needsPositionalFallback` in `internal/review/deepselect.go`) where duplicate or mixed 0/1-based indices shifted grades onto neighboring findings.
+   - Deduplicated the forced-submission ladder (`forcedSubmissionLadder` in `internal/review/deep.go`) so a `low` or `off` agent never repeats its own reasoning rung on `finish=length`, and stripped prior assistant `Reasoning` traces (`stripMessageReasoning`) before any `reasoning: off` fallback call in both `forceSubmission` and `deepCritique`.
+   - Added a 1-turn-left nudge in `deepCritique` to avoid redundant forced-grade turns.
+2. **Mixed-model diagnostic catch (R1 through R5 initial runs)**:
+   - Eight of the ten local benchmark checkouts lacked a repo `.nitpick.yaml` and fell back to the user config (`z-ai/glm-flash-latest`), which ignores `reasoning: off`. Those runs still isolated two structural signals: running `deepCritique` at `medium` reasoning lifted precision over `low` (+5.6 Terra pts), and dropping `security` sacrificed auth, CSRF, and race-condition recall. All subsequent apples-to-apples comparisons pinned `deepseek/deepseek-flash-latest` explicitly via `-config`.
+3. **Apples-to-apples DeepSeek runs on Dev**:
+   - **R5-DS** (`general` + `security` + 4 compact `sweep` shards at `reasoning: off`, 5-6 turns; `critique` at `medium`, 4 turns): 10/10 complete, **57.3 s** median / **67.6 s** mean, **264,309** mean tokens/PR, **51.6% Terra / 51.4% Sol F1** (`49.1% / 48.7%` P, `54.3%` R). Fast exploration lifted recall +8.6 pts above Mira, but 6 `off` agents drafted 25.5 findings/PR, saturating critique (81.6k tokens/PR) and creating false `general`+`sweep` corroborations.
+   - **R6-DS** (`general` + `security` at `reasoning: low`, 6 turns, no sweep; aborted after 7 PRs): `reasoning: low` on `deepseek/deepseek-flash-latest` still burned 25k-70k reasoning tokens/PR (83 s to 383 s/PR), ruling out `low` reasoning for everyday exploration.
+   - **R7-DS** (`general` + `security` at `reasoning: off`, 6 turns, no sweep; `critique` at `medium`, 4 turns): 10/10 complete, **45.3 s** median / **53.8 s** mean, **72,423** mean tokens/PR, **~74% precision**, **28.6% recall** (~41% F1). Fast and precise, but removing `sweep` caused whole-PR attention dilution (0 findings on 3 multi-file PRs).
+   - **R8-DS (shipped)**: under `CompactDeep`, batches with more than 2 files partition across up to 3 balanced `sweep` shards plus `security` (`reasoning: off`, 5 turns) and skip the redundant whole-PR `general` pass; batches of 1-2 files run `general` plus `security` without `sweep`. Default `review` sets `confidence_floor: 0.70` and runs `deepCritique` at `medium` reasoning (up to 4 turns).
+
+### Dev slice (10 PRs, 35 golden comments, 3-pass mean)
+
+| Tool | Terra F1 (P / R) | Sol F1 (P / R) | Median / Mean time | Median / Mean tokens | Median cost / PR |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `nitpick review` (`v3.15.0`) | 51.5% (54.8 / 48.6) | 52.5% (54.6 / 50.5) | 109.6 s / 136.0 s | n/a | $0.0112 |
+| `mira 0.11.1` (fresh) | 51.6% (59.3 / 45.7) | 50.8% (57.1 / 45.7) | 74.5 s / 73.9 s | 240,092 / 238,281 | n/a |
+| `nitpick review` (`R5-DS`, reverted) | 51.6% (49.1 / 54.3) | 51.4% (48.7 / 54.3) | 57.3 s / 67.6 s | 270,240 / 264,309 | n/a |
+| `nitpick review` (`R7-DS`, reverted) | ~41% (~74 / 28.6) | 41.4% (74.1 / 28.6) | 45.3 s / 53.8 s | 75,765 / 72,423 | n/a |
+| **`nitpick review` (`R8-DS`, shipped)** | **56.7% (68.0 / 48.6)** | **56.7% (68.0 / 48.6)** | **37.7 s / 48.3 s** | **150,414 / 164,893** | **$0.0153** |
+
+Paired 10,000-resample bootstrap on Dev (`R8-DS` minus `mira 0.11.1`, seed 1): Terra F1 **+5.1 pts** (`-12.6..+19.1`, ahead 75.3%; P `+8.7`, R `+2.9`), Sol F1 **+5.9 pts** (`-12.0..+19.6`, ahead 77.9%; P `+10.9`, R `+2.9`), with zero 0%-recall PRs (10/10 PRs matched at least one golden comment).
+
+### Blind Holdout #2 head-to-head (10 unseen PRs, 26 golden comments, 3-pass mean)
+
+| Tool | Terra F1 (P / R) | Sol F1 (P / R) | Median / Mean time | Median / Mean tokens | Median cost / PR |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `mira 0.11.1` (fresh) | 42.2% (36.4 / 50.0) | 41.3% (35.1 / 50.0) | 64.8 s / 63.7 s | 299,752 / 287,572 | n/a |
+| **`nitpick review` (`R8-DS`, shipped)** | **40.0% (37.9 / 42.3)** | **40.0% (37.9 / 42.3)** | **63.7 s / 115.5 s** | **241,056 / 301,037** | **$0.0209** |
+
+Combined across all 20 shared PRs (10 Dev + 10 Blind Holdout #2, 61 golden comments): `nitpick review` (`R8-DS`) scored **48.7% Terra F1 / 48.7% Sol F1** (`51.9%` P, `45.9%` R) vs `mira 0.11.1`'s **46.9% Terra F1 / 46.0% Sol F1** (`46.3% / 44.6%` P, `47.5%` R), paired bootstrap gap **+1.8 Terra F1** (ahead 63.3%) and **+2.7 Sol F1** (ahead 68.7%), at **46.8 s** median latency (vs 64.8-74.5 s) and **193,343** median tokens/PR (vs 240k-300k).
+
+Two tail-latency outliers on Blind Holdout #2 (`calcom#8330` at 417 s and `keycloak#37038` at 314 s) traced to pure fallback-cap bugs rather than prompts or thresholds: a `reasoning: off` forced submission with a 65,536-token cap looped on malformed JSON for 6m28s before succeeding in 7 s, and `deepCritique`'s `reasoning: off` retry sent prior `medium` reasoning traces verbatim. Both were fixed (`compactForcedOffMaxTokens = 8192` when the agent runs with `reasoning: off`, and `stripMessageReasoning(msgs)` on `deepCritique`'s fallback retry) without altering any editorial rules or re-fitting to Holdout #2.

@@ -332,10 +332,11 @@ func TestMCPReviewPostsLocalRepoFromGitOriginToInsightsServer(t *testing.T) {
 	}
 }
 
-// MCP review uses the same default multi-turn single-agent review engine as
-// the CLI: it invokes submit_findings (once, general agent) and submit_grades
-// (critique) without calling triage, and populates a non-empty summary receipt.
-func TestMCPReviewUsesDefaultSingleAgentDeepEngineAndPopulatesSummary(t *testing.T) {
+// MCP review uses the same default compact multi-agent review engine as the
+// CLI: on a 1-file diff it invokes submit_findings for general and security
+// (without sweep) and submit_grades for critique without calling triage, and
+// populates a non-empty summary receipt.
+func TestMCPReviewUsesDefaultCompactDeepEngineAndPopulatesSummary(t *testing.T) {
 	model := newFakeModel(t)
 	repo := gitRepo(t, model)
 	t.Setenv("NITPICK_NO_USER_CONFIG", "1")
@@ -353,8 +354,8 @@ func TestMCPReviewUsesDefaultSingleAgentDeepEngineAndPopulatesSummary(t *testing
 	if res.IsError {
 		t.Fatalf("MCP review returned error: %s", textOf(res))
 	}
-	if got := model.callsMatching(`"submit_findings"`); got != 1 {
-		t.Errorf("submit_findings calls = %d, want 1 (general agent only)", got)
+	if got := model.callsMatching(`"submit_findings"`); got != 2 {
+		t.Errorf("submit_findings calls = %d, want 2 (general and security on 1-file diff)", got)
 	}
 	if got := model.callsMatching(`"submit_grades"`); got != 1 {
 		t.Errorf("submit_grades calls = %d, want 1 (deep critique)", got)
