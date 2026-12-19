@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.18.0](https://github.com/nitpick-oss/nitpick/compare/v3.17.0...v3.18.0) (2026-12-19)
+
+
+### Features
+
+* **oidc:** support GitHub Actions OIDC across gateway, insights, and notary ([#575](https://github.com/nitpick-oss/nitpick/issues/575)) ([907ba12](https://github.com/nitpick-oss/nitpick/commit/907ba120b7c47facf3969f6221f8c0b71e9ee824))
+
 ## [3.17.0](https://github.com/nitpick-oss/nitpick/compare/v3.16.0...v3.17.0) (2026-12-19)
 
 
