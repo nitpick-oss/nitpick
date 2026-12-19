@@ -1652,6 +1652,11 @@ DeniedPaths are globs that no automatic fix may change, added to the built-in li
 boolean, default `false`.
 Enabled lets `nitpick autofix` run.
 
+### `review.autofix.escalate_to_agent`
+
+boolean, default `false`.
+EscalateToAgent falls back from the fast fix model to the three-role agentic pipeline when findings fail checks or the critic, while never escalating findings the fix model explicitly declined.
+
 ### `review.autofix.fix_partial`
 
 boolean, default `false`.
@@ -1696,6 +1701,11 @@ RequireChecks refuses to propose a change that the checks did not pass, or that 
 
 boolean, default `false`.
 UseModel lets the models.fix model handle a finding that carries no suggestion to apply.
+
+### `review.autofix.verify_completeness`
+
+boolean, default `false`.
+VerifyCompleteness runs the fix critic on non-agentic model fixes after checks pass so symptom-only or partial fixes are sent back for another attempt or rejected instead of proposed.
 
 ### `review.budget.completion_ratio`
 

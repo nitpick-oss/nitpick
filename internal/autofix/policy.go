@@ -65,6 +65,13 @@ type Policy struct {
 	// has not seen how it was made, must accept it before it is proposed. It needs UseModel
 	// and does nothing without Deps.Roles.
 	Agentic bool
+	// VerifyCompleteness runs Deps.Roles.Critic after checks pass on a non-agentic model
+	// fix so partial or symptom-only patches are sent back or rejected.
+	VerifyCompleteness bool
+	// EscalateToAgent hands non-declined findings that exhausted tryModel to the agentic
+	// pipeline when Deps.Roles is complete. Findings the model explicitly declined are
+	// never escalated.
+	EscalateToAgent bool
 	// MaxRounds is how many times the implementer and critic go round before the findings
 	// are left unfixed. Zero means 2. At most 4.
 	MaxRounds int

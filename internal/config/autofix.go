@@ -34,6 +34,17 @@ type Autofix struct {
 	// checks printed after a failure. Zero means 2. At most 5.
 	MaxAttempts int `yaml:"max_attempts"`
 
+	// VerifyCompleteness runs the fix critic on non-agentic model fixes after checks
+	// pass so symptom-only or partial fixes are sent back for another attempt or
+	// rejected instead of proposed. Needs use_model.
+	VerifyCompleteness bool `yaml:"verify_completeness"`
+
+	// EscalateToAgent falls back from the fast fix model to the three-role agentic
+	// pipeline when findings fail checks or the critic, while never escalating findings
+	// the fix model explicitly declined. Needs use_model and cannot be combined with
+	// agentic (which already runs the agentic pipeline directly).
+	EscalateToAgent bool `yaml:"escalate_to_agent"`
+
 	// Agentic sends a finding that carries no suggestion through three roles that do not
 	// share a conversation, in place of the fix model alone. A reviewer reads the
 	// repository and judges whether the finding is real and what a correct fix must
@@ -106,6 +117,15 @@ func (a Autofix) validate() []error {
 	}
 	if a.Agentic && !a.UseModel {
 		errs = append(errs, fmt.Errorf("review.autofix.agentic needs review.autofix.use_model: the agent is a fix model that can read the repository"))
+	}
+	if a.VerifyCompleteness && !a.UseModel {
+		errs = append(errs, fmt.Errorf("review.autofix.verify_completeness needs review.autofix.use_model"))
+	}
+	if a.EscalateToAgent && !a.UseModel {
+		errs = append(errs, fmt.Errorf("review.autofix.escalate_to_agent needs review.autofix.use_model"))
+	}
+	if a.EscalateToAgent && a.Agentic {
+		errs = append(errs, fmt.Errorf("review.autofix.escalate_to_agent cannot be combined with review.autofix.agentic"))
 	}
 	if a.AgentRounds < 0 || a.AgentRounds > 4 {
 		errs = append(errs, fmt.Errorf("review.autofix.agent_rounds must be from 0 to 4, got %d", a.AgentRounds))

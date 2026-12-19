@@ -476,3 +476,202 @@ func keys(m map[string]string) []string {
 	sort.Strings(out)
 	return out
 }
+
+func TestDeclinedFindingAlongsideFailingSiblingIsNotRetried(t *testing.T) {
+	calls := 0
+	w := &world{
+		files: map[string]string{"wrong.go": "package p\n", "bug.go": "package p\n\nvar x = 0\n"},
+		verdicts: []Verdict{
+			{Ran: true, Passed: false, Detail: "FAIL TestBug"},
+			{Ran: true, Passed: true},
+		},
+		model: func(r fix.Request) (fix.Result, error) {
+			calls++
+			if calls == 1 {
+				return fix.Result{
+					Skipped: map[string]string{"wrong.go": "already guarded"},
+					Edits:   map[string]string{"bug.go": "package p\n\nvar x = 1\n"},
+				}, nil
+			}
+			for _, f := range r.Findings {
+				if f.Path == "wrong.go" {
+					t.Errorf("attempt %d re-asked about already declined wrong.go", calls)
+				}
+			}
+			return fix.Result{Edits: map[string]string{"bug.go": "package p\n\nvar x = 2\n"}}, nil
+		},
+	}
+
+	rep := run(t, w, Policy{UseModel: true, MaxAttempts: 3}, plain("wrong.go", 1), plain("bug.go", 1))
+	if rep.Outcome != Proposed {
+		t.Fatalf("outcome = %s (%s), want proposed", rep.Outcome, rep.Why)
+	}
+	if calls != 2 || w.verifies != 2 {
+		t.Fatalf("calls=%d verifies=%d, want 2 and 2", calls, w.verifies)
+	}
+	if len(rep.Fixed) != 1 || rep.Fixed[0].Candidate.Finding.Path != "bug.go" {
+		t.Errorf("fixed = %+v, want only bug.go", rep.Fixed)
+	}
+	if len(rep.Unfixed) != 1 || rep.Unfixed[0].Candidate.Finding.Path != "wrong.go" || !strings.Contains(rep.Unfixed[0].Reason, "already guarded") {
+		t.Errorf("unfixed = %+v, want wrong.go with decline reason", rep.Unfixed)
+	}
+}
+
+func TestDeclinedFindingSkipsVerifyAndNeverEscalatesToAgent(t *testing.T) {
+	agentReviewCalls := 0
+	w := &world{
+		files:    map[string]string{"wrong.go": "package p\n"},
+		verdicts: []Verdict{{Ran: true, Passed: false, Detail: "pre-existing failure"}},
+		model: func(fix.Request) (fix.Result, error) {
+			return fix.Result{Skipped: map[string]string{"wrong.go": "the code already checks this"}}, nil
+		},
+	}
+	d := w.deps()
+	d.Roles = &Roles{
+		Review: func(context.Context, fix.Request) (fix.Diagnosis, error) {
+			agentReviewCalls++
+			return fix.Diagnosis{}, nil
+		},
+		Implement: func(context.Context, fix.Request) (fix.Result, error) { return fix.Result{}, nil },
+		Critic:    func(context.Context, fix.CritiqueRequest) (fix.Critique, error) { return fix.Critique{}, nil },
+	}
+
+	rep, err := Run(context.Background(), Policy{UseModel: true, EscalateToAgent: true, MaxAttempts: 3}, []Candidate{plain("wrong.go", 1)}, nil, d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Outcome != NothingFixable || len(rep.Edits) != 0 {
+		t.Fatalf("report = %+v, want nothing fixable and zero edits", rep)
+	}
+	if w.verifies != 0 {
+		t.Errorf("verify called %d times on empty declined edits, want 0", w.verifies)
+	}
+	if agentReviewCalls != 0 {
+		t.Errorf("agent escalated %d times after model decline, want 0", agentReviewCalls)
+	}
+}
+
+func TestNonDeclinedFailureEscalatesToAgentWithoutDeclinedSibling(t *testing.T) {
+	var escalatedPaths []string
+	agentFix := "package p\n\nvar x = 2\n"
+	w := &world{
+		files: map[string]string{"wrong.go": "package p\n", "hard.go": "package p\n\nvar x = 0\n"},
+		model: func(fix.Request) (fix.Result, error) {
+			return fix.Result{
+				Skipped: map[string]string{"wrong.go": "false positive"},
+				Edits:   map[string]string{"hard.go": "package p\n\nvar x = 1\n"},
+			}, nil
+		},
+	}
+	d := w.deps()
+	d.Verify = func(_ context.Context, edits map[string]string) (Verdict, error) {
+		return Verdict{Ran: true, Passed: edits["hard.go"] == agentFix, Detail: "FAIL TestHard"}, nil
+	}
+	d.Roles = &Roles{
+		Review: func(_ context.Context, r fix.Request) (fix.Diagnosis, error) {
+			for _, f := range r.Findings {
+				escalatedPaths = append(escalatedPaths, f.Path)
+			}
+			return fix.Diagnosis{Judgements: []fix.Judgement{{Index: 1, Verdict: fix.Confirmed, Reason: "confirmed"}}}, nil
+		},
+		Implement: func(_ context.Context, r fix.Request) (fix.Result, error) {
+			return fix.Result{
+				Edits: map[string]string{"hard.go": agentFix},
+				Seen:  map[string]string{"hard.go": r.Files["hard.go"]},
+			}, nil
+		},
+		Critic: func(context.Context, fix.CritiqueRequest) (fix.Critique, error) {
+			return fix.Critique{Verdict: fix.Accept, Reason: "complete fix"}, nil
+		},
+	}
+
+	rep, err := Run(context.Background(), Policy{UseModel: true, EscalateToAgent: true, MaxAttempts: 1}, []Candidate{plain("wrong.go", 1), plain("hard.go", 1)}, nil, d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Outcome != Proposed || rep.Edits["hard.go"] != agentFix {
+		t.Fatalf("report = %+v, want agent fix for hard.go", rep)
+	}
+	if len(escalatedPaths) != 1 || escalatedPaths[0] != "hard.go" {
+		t.Errorf("escalated paths = %v, want only [hard.go]", escalatedPaths)
+	}
+	if len(rep.Unfixed) != 1 || rep.Unfixed[0].Candidate.Finding.Path != "wrong.go" {
+		t.Errorf("unfixed = %+v, want wrong.go preserved with decline reason", rep.Unfixed)
+	}
+}
+
+func TestVerifyCompletenessCatchesPassingPartialFixAndRetries(t *testing.T) {
+	criticCalls := 0
+	var secondFeedback string
+	partial := "package p\n\nvar x = 1\n"
+	complete := "package p\n\nvar x = 2\n"
+	w := &world{
+		files: map[string]string{"a.go": "package p\n\nvar x = 0\n"},
+		model: func(r fix.Request) (fix.Result, error) {
+			if r.Feedback == "" {
+				return fix.Result{Edits: map[string]string{"a.go": partial}}, nil
+			}
+			secondFeedback = r.Feedback
+			return fix.Result{Edits: map[string]string{"a.go": complete}}, nil
+		},
+	}
+	d := w.deps()
+	d.Roles = &Roles{
+		Critic: func(_ context.Context, cr fix.CritiqueRequest) (fix.Critique, error) {
+			criticCalls++
+			if cr.Changed["a.go"] == partial {
+				return fix.Critique{
+					Verdict: fix.Revise,
+					Reason:  "only patched one call site",
+					Issues:  []fix.Issue{{Problem: "second branch still panics", Action: "handle nil in second branch"}},
+				}, nil
+			}
+			return fix.Critique{Verdict: fix.Accept, Reason: "covers all branches"}, nil
+		},
+	}
+
+	rep, err := Run(context.Background(), Policy{UseModel: true, VerifyCompleteness: true, MaxAttempts: 2}, []Candidate{plain("a.go", 1)}, nil, d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Outcome != Proposed || rep.Edits["a.go"] != complete {
+		t.Fatalf("report = %+v, want complete fix after critic retry", rep)
+	}
+	if criticCalls != 2 {
+		t.Errorf("criticCalls = %d, want 2", criticCalls)
+	}
+	if !strings.Contains(secondFeedback, "handle nil in second branch") {
+		t.Errorf("second attempt did not receive critic feedback: %q", secondFeedback)
+	}
+}
+
+func TestVerifyCompletenessRejectsPassingSymptomPatch(t *testing.T) {
+	modelCalls := 0
+	w := &world{
+		files: map[string]string{"a.go": "package p\n\nvar x = 0\n"},
+		model: func(fix.Request) (fix.Result, error) {
+			modelCalls++
+			return fix.Result{Edits: map[string]string{"a.go": "package p\n\nvar x = 1\n"}}, nil
+		},
+	}
+	d := w.deps()
+	d.Roles = &Roles{
+		Critic: func(context.Context, fix.CritiqueRequest) (fix.Critique, error) {
+			return fix.Critique{Verdict: fix.Reject, Reason: "swallows the error instead of fixing the root cause"}, nil
+		},
+	}
+
+	rep, err := Run(context.Background(), Policy{UseModel: true, VerifyCompleteness: true, MaxAttempts: 3}, []Candidate{plain("a.go", 1)}, nil, d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Outcome != NothingFixable || len(rep.Edits) != 0 {
+		t.Fatalf("report = %+v, want nothing fixable and zero edits", rep)
+	}
+	if modelCalls != 1 {
+		t.Errorf("modelCalls = %d, want 1 (rejected fix must not retry)", modelCalls)
+	}
+	if len(rep.Unfixed) != 1 || !strings.Contains(rep.Unfixed[0].Reason, "swallows the error") {
+		t.Errorf("unfixed = %+v, want critic rejection reason", rep.Unfixed)
+	}
+}

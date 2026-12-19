@@ -258,7 +258,7 @@ func autofixPass(ctx context.Context, gh autofixForge, cfg *config.Config, repo 
 			deps.Model = func(ctx context.Context, r fix.Request) (fix.Result, error) {
 				return fix.Apply(llm.WithCallRole(ctx, "fix"), client, r)
 			}
-			if ac.Agentic {
+			if ac.Agentic || ac.EscalateToAgent || ac.VerifyCompleteness {
 				clients := roleClients{Implement: client}
 				for _, role := range []struct {
 					into    **llm.Client
@@ -320,8 +320,18 @@ func autofixRefusal(pr *vcs.PullRequest) string {
 
 func autofixPolicy(ac config.Autofix) autofix.Policy {
 	return autofix.Policy{
-		MinSeverity: strings.ToLower(strings.TrimSpace(ac.MinSeverity)), Classes: ac.Classes, MaxFindings: ac.MaxFindings,
-		MaxAttempts: ac.MaxAttempts, UseModel: ac.UseModel, Agentic: ac.Agentic && ac.UseModel, MaxRounds: ac.AgentRounds, AddTests: ac.AddsTests(), RequireChecks: ac.RequireChecks, FixPartial: ac.FixPartial,
+		MinSeverity:        strings.ToLower(strings.TrimSpace(ac.MinSeverity)),
+		Classes:            ac.Classes,
+		MaxFindings:        ac.MaxFindings,
+		MaxAttempts:        ac.MaxAttempts,
+		UseModel:           ac.UseModel,
+		Agentic:            ac.Agentic && ac.UseModel,
+		VerifyCompleteness: ac.VerifyCompleteness && ac.UseModel,
+		EscalateToAgent:    ac.EscalateToAgent && ac.UseModel && !ac.Agentic,
+		MaxRounds:          ac.AgentRounds,
+		AddTests:           ac.AddsTests(),
+		RequireChecks:      ac.RequireChecks,
+		FixPartial:         ac.FixPartial,
 	}
 }
 
