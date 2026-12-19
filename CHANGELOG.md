@@ -1,5 +1,17 @@
 # Changelog
 
+## [3.19.0](https://github.com/nitpick-oss/nitpick/compare/v3.18.0...v3.19.0) (2026-12-19)
+
+
+### Features
+
+* **login:** detect repo slug in workflow output and use OIDC in CI ([#577](https://github.com/nitpick-oss/nitpick/issues/577)) ([395fd4b](https://github.com/nitpick-oss/nitpick/commit/395fd4b724b90d756d9e91048b75159bc9bfb4e6))
+
+
+### Fixes
+
+* **server:** redirect root path to /ui/ when hub UI is enabled ([#580](https://github.com/nitpick-oss/nitpick/issues/580)) ([9c552f1](https://github.com/nitpick-oss/nitpick/commit/9c552f1a61fce68a5f17b4d8a96c3d7e2113687a))
+
 ## [3.18.0](https://github.com/nitpick-oss/nitpick/compare/v3.17.0...v3.18.0) (2026-12-19)
 
 
