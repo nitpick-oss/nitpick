@@ -87,3 +87,22 @@ func TestCheckReplyAllowsGroundedConcessionCitingVisibleFix(t *testing.T) {
 		t.Errorf("got %q, want %q", got, raw)
 	}
 }
+
+func TestCheckReplyAllowsProseConcessionCitingAddedSymbolAndOrdinaryProse(t *testing.T) {
+	ctx := Context{
+		Title: "Handle HTTP errors",
+		Body:  "Say HTTP-200 when healthy and append X-TRACE-ID header.",
+		Diff:  "+if err := validateResponse(resp); err != nil {\n+    return 0, err\n+}\n",
+	}
+	proseConcession := "No longer holds: a later commit in this PR calls validateResponse before reading the body, and logs HTTP-200 with X-TRACE-ID."
+	got, res := CheckReply(ctx, "@nitpick does this still hold?", proseConcession)
+	if res.ConcessionBlocked {
+		t.Fatalf("blocked grounded prose concession: %q", got)
+	}
+	if len(res.StrippedTokens) != 0 {
+		t.Fatalf("stripped ordinary prose tokens: %v", res.StrippedTokens)
+	}
+	if got != proseConcession {
+		t.Errorf("got %q, want %q", got, proseConcession)
+	}
+}
