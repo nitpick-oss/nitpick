@@ -59,6 +59,18 @@ Every review publishes three collapsed blocks beside the summary so partial cove
 
 If ignore rules exclude every changed file, the review opens with **Nothing in this change was reviewed** instead of a clean pass message.
 
+## Pre-packed CI analyzer image
+
+To avoid installing analyzers at job startup, run the multi-arch container image `ghcr.io/nitpick-oss/nitpick-ci:<version>` (built from `deploy/docker/Dockerfile.ci`). It bundles `nitpick` as non-root UID `65532` alongside `go`, `golangci-lint`, `ruff`, `yamllint`, `pylint`, `actionlint`, `gitleaks`, `osv-scanner`, `checkmake`, `hadolint`, `shellcheck`, and `cppcheck`:
+
+```bash
+docker run --rm \
+  -v "$PWD:/workspace" \
+  -e ANTHROPIC_API_KEY \
+  ghcr.io/nitpick-oss/nitpick-ci:latest \
+  review -repo /workspace -base origin/main
+```
+
 ## Strict mode and severity caps
 
 - **`linters.mode: strict`**: turns a missing or failed enabled analyzer into a reported analyzer error in the roster and logs. Exit status still follows `review.fail_on` on published findings.

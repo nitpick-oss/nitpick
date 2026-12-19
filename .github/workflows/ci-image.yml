@@ -1,0 +1,116 @@
+---
+name: CI analyzer image
+
+# Builds and smoke-tests the pre-packed nitpick-ci analyzer image on pull
+# requests that touch it, and publishes a multi-arch image to ghcr.io on
+# semver release tags.
+# GitHub reads the key `on` as the trigger, and yamllint reads it as a boolean.
+# yamllint disable-line rule:truthy
+on:
+  pull_request:
+    paths:
+      - deploy/docker/Dockerfile.ci
+      - .github/workflows/ci-image.yml
+  push:
+    tags: ["v[0-9]*.[0-9]*.[0-9]*"]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  verify:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      # yamllint disable-line rule:line-length
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      # yamllint disable-line rule:line-length
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+
+      # yamllint disable-line rule:line-length
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
+        with:
+          context: .
+          file: deploy/docker/Dockerfile.ci
+          load: true
+          tags: nitpick-ci:pr
+
+      - name: Smoke-test bundled CLI and analyzers
+        run: |
+          docker run --rm nitpick-ci:pr version
+          docker run --rm --entrypoint /bin/sh nitpick-ci:pr -eu -c '
+            test "$(id -u)" -eq 65532
+            for bin in \
+              nitpick golangci-lint ruff yamllint pylint \
+              actionlint gitleaks osv-scanner checkmake \
+              hadolint shellcheck cppcheck go git; do
+              command -v "$bin"
+            done
+            golangci-lint --version
+            ruff --version
+            hadolint --version
+            gitleaks version
+            actionlint -version
+            osv-scanner --version
+            shellcheck --version
+          '
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v') && contains(github.ref_name, '.')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      # yamllint disable-line rule:line-length
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Version
+        id: version
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          v="${REF_NAME#v}"
+          part='(0|[1-9][0-9]*)'
+          if ! [[ "$v" =~ ^$part\.$part\.$part$ ]]; then
+            echo "not a version: $v" >&2
+            exit 1
+          fi
+          echo "value=$v" >> "$GITHUB_OUTPUT"
+
+      # yamllint disable-line rule:line-length
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1  # v4.4.0
+
+      # yamllint disable-line rule:line-length
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+
+      # yamllint disable-line rule:line-length
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Image name
+        id: image
+        env:
+          OWNER: ${{ github.repository_owner }}
+        run: echo "name=ghcr.io/${OWNER,,}/nitpick-ci" >> "$GITHUB_OUTPUT"
+
+      # yamllint disable-line rule:line-length
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
+        with:
+          context: .
+          file: deploy/docker/Dockerfile.ci
+          platforms: linux/amd64,linux/arm64
+          push: true
+          provenance: true
+          build-args: |
+            VERSION=${{ steps.version.outputs.value }}
+            COMMIT=${{ github.sha }}
+          tags: |
+            ${{ steps.image.outputs.name }}:${{ steps.version.outputs.value }}
+            ${{ steps.image.outputs.name }}:latest

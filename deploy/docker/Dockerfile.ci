@@ -1,0 +1,73 @@
+# syntax=docker/dockerfile:1
+#
+# Pre-packed CI analyzer image carrying the nitpick CLI alongside pinned static
+# analyzers so CI runners can run reviews without installing toolchains at job
+# startup. Build from the repository root:
+#   docker build -f deploy/docker/Dockerfile.ci -t nitpick-ci .
+
+FROM hadolint/hadolint:v2.12.0-alpine AS hadolint
+
+FROM golang:1.27-bookworm AS go-tools
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY tools/go.mod tools/go.sum ./tools/
+RUN go -C tools mod download
+COPY . .
+
+ARG VERSION=dev
+ARG COMMIT=unknown
+RUN CGO_ENABLED=0 go build -trimpath \
+      -ldflags "-s -w -X github.com/nitpick-oss/nitpick/internal/buildinfo.Version=${VERSION} -X github.com/nitpick-oss/nitpick/internal/buildinfo.Commit=${COMMIT}" \
+      -o /out/nitpick ./cmd/nitpick
+
+# Build Go-based analyzers with the same toolchain so golangci-lint matches the
+# Go version in the runtime stage and every module is verified via sum.golang.org.
+RUN GOBIN=/out go install -C tools github.com/golangci/golangci-lint/v2/cmd/golangci-lint && \
+    GOBIN=/out go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.7 && \
+    GOBIN=/out go install github.com/zricethezav/gitleaks/v8@v8.24.2 && \
+    GOBIN=/out go install github.com/google/osv-scanner/v2/cmd/osv-scanner@v2.0.2 && \
+    GOBIN=/out go install github.com/mrtazz/checkmake/cmd/checkmake@v0.2.2
+
+# Keep the Go toolchain in the runtime stage because golangci-lint invokes `go`
+# to load and type-check Go packages under review.
+FROM golang:1.27-bookworm
+
+# hadolint ignore=DL3008
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends \
+      ca-certificates \
+      cppcheck \
+      git \
+      python3 \
+      python3-venv \
+      shellcheck && \
+    rm -rf /var/lib/apt/lists/* && \
+    python3 -m venv /opt/nitpick-py && \
+    /opt/nitpick-py/bin/pip install --no-cache-dir --disable-pip-version-check \
+      'ruff==0.16.1' \
+      'yamllint==1.37.1' \
+      'pylint==3.3.6' && \
+    git config --system safe.directory '*' && \
+    groupadd --gid 65532 nitpick && \
+    useradd --uid 65532 --gid 65532 --home-dir /tmp --no-create-home --shell /usr/sbin/nologin nitpick && \
+    mkdir -p /workspace && \
+    chown 65532:65532 /workspace
+
+COPY --from=go-tools /out/ /usr/local/bin/
+COPY --from=hadolint /bin/hadolint /usr/local/bin/hadolint
+
+ENV PATH="/opt/nitpick-py/bin:/usr/local/bin:/usr/local/go/bin:${PATH}" \
+    HOME="/tmp" \
+    GOPATH="/tmp/go" \
+    GOCACHE="/tmp/go-cache" \
+    GOLANGCI_LINT_CACHE="/tmp/golangci-lint"
+
+USER 65532:65532
+WORKDIR /workspace
+
+HEALTHCHECK --interval=60s --timeout=10s --start-period=5s --retries=3 \
+  CMD ["nitpick", "version"]
+
+ENTRYPOINT ["nitpick"]
+CMD ["version"]
