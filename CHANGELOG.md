@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.20.0](https://github.com/nitpick-oss/nitpick/compare/v3.19.0...v3.20.0) (2026-12-19)
+
+
+### Features
+
+* **server:** add database local accounts, invites, and SMTP delivery ([#581](https://github.com/nitpick-oss/nitpick/issues/581)) ([6b435ee](https://github.com/nitpick-oss/nitpick/commit/6b435ee9308588bdeb4249705dee42f40e15f684))
+
 ## [3.19.0](https://github.com/nitpick-oss/nitpick/compare/v3.18.0...v3.19.0) (2026-12-19)
 
 
