@@ -165,10 +165,10 @@ describe('what the reviews cost', () => {
     expect(screen.getByText('This server does not report categories.')).toBeInTheDocument()
   })
 
-  it('says all four are not recorded when no review reported any, and draws no chart', async () => {
-    openWith(withUsage({ token_reviews: 0, tokens: 0, duration_reviews: 0, duration_ms: 0, scope_reviews: 0, files: 0, lines: 0 }))
+  it('says all five are not recorded when no review reported any, and draws no chart', async () => {
+    openWith(withUsage({ token_reviews: 0, tokens: 0, duration_reviews: 0, duration_ms: 0, scope_reviews: 0, files: 0, lines: 0, comment_reviews: 0, comments_posted: 0 }))
     await screen.findByText('Average review time')
-    expect(within(cost()).getAllByText('Not recorded')).toHaveLength(4)
+    expect(within(cost()).getAllByText('Not recorded')).toHaveLength(5)
     expect(screen.getByText('No review in this period reported a scope, so there is nothing to draw.')).toBeInTheDocument()
     expect(screen.getByText('No review in this period reported its tokens, so there is nothing to draw.')).toBeInTheDocument()
     expect(screen.queryByRole('img', { name: /^Tokens per/ })).not.toBeInTheDocument()
@@ -183,11 +183,19 @@ describe('what the reviews cost', () => {
   })
 
   // A reported scope of zero is a run that read nothing, and is not a missing figure.
-  it('shows a reported zero for lines and files and does not call it not recorded', async () => {
-    openWith(withUsage({ token_reviews: 12, tokens: 1, duration_reviews: 12, duration_ms: 1, scope_reviews: 12, files: 0, lines: 0 }))
+  it('shows a reported zero for lines, files, and comments and does not call it not recorded', async () => {
+    openWith(withUsage({ token_reviews: 12, tokens: 1, duration_reviews: 12, duration_ms: 1, scope_reviews: 12, files: 0, lines: 0, comment_reviews: 12, comments_posted: 0 }))
     await screen.findByText('Lines reviewed')
     expect(within(cost()).getAllByText('0')).toHaveLength(2)
+    expect(within(cost()).getByText('0.0')).toBeInTheDocument()
     expect(within(cost()).queryByText('Not recorded')).not.toBeInTheDocument()
+  })
+
+  it('shows average comments per PR over only the reviews that reported comment counts', async () => {
+    openWith(withUsage({ token_reviews: 12, tokens: 1, duration_reviews: 12, duration_ms: 1, scope_reviews: 12, files: 10, lines: 100, comment_reviews: 4, comments_posted: 10 }))
+    await screen.findByText('Average comments per PR')
+    expect(within(cost()).getByText('2.5')).toBeInTheDocument()
+    expect(within(cost()).getByText(/^From 4 of 12 reviews\./)).toBeInTheDocument()
   })
 
   // A server upgraded after the page, or a cached page in front of an older server, sends neither the
@@ -198,7 +206,7 @@ describe('what the reviews cost', () => {
     const { usage: _prior, ...priorWithout } = older.prior
     openWith({ ...older, overview: totalsWithout, prior: priorWithout, series: [{ day: '2026-12-01', through: '2026-12-01', days: 1, reviews: 3, findings: 2, errors: 0, by_severity: { error: 2 } }] })
     await screen.findByText('Average review time')
-    expect(within(cost()).getAllByText('Not recorded')).toHaveLength(4)
+    expect(within(cost()).getAllByText('Not recorded')).toHaveLength(5)
     expect(screen.getByText('No review in this period reported its tokens, so there is nothing to draw.')).toBeInTheDocument()
     expect(screen.getByText('No review in this period reported a scope, so there is nothing to draw.')).toBeInTheDocument()
   })

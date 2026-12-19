@@ -210,6 +210,8 @@ type Report struct {
 	ElapsedMS *int64       `json:"elapsed_ms,omitempty"`
 	// Scope is how many files and added lines the run read, as `-format json` prints it.
 	Scope *Scope `json:"scope,omitempty"`
+	// CommentsPosted is how many inline comments were published to a forge.
+	CommentsPosted *int `json:"comments_posted,omitempty"`
 	// Learnings is the overlay the run held, as `-format json` prints it. A report with none leaves
 	// the review's unset.
 	Learnings *Learnings `json:"learnings,omitempty"`
@@ -283,7 +285,7 @@ func (s Submission) Review(source string) Review {
 		Repo: s.Repo, Ref: s.Ref, Commit: s.Commit, At: s.At,
 		Result: s.Report.Result, Complete: s.Report.Complete, Incomplete: s.Report.IncompleteReasons, Findings: s.Report.Findings,
 		Withheld: len(entries), WithheldFindings: listed, Source: source,
-		Tokens: s.Report.Usage.tokens(), DurationMS: s.Report.ElapsedMS, Scope: s.Report.Scope, Learnings: s.Report.postedLearnings(),
+		Tokens: s.Report.Usage.tokens(), DurationMS: s.Report.ElapsedMS, Scope: s.Report.Scope, CommentsPosted: s.Report.CommentsPosted, Learnings: s.Report.postedLearnings(),
 	}
 }
 

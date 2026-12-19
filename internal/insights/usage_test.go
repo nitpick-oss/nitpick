@@ -3,6 +3,7 @@ package insights
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -351,5 +352,40 @@ func TestAnEmptyWindowAnswersNoCategoriesAsAnEmptyList(t *testing.T) {
 	body, err := json.Marshal(o)
 	if err != nil || !strings.Contains(string(body), `"by_category":[]`) {
 		t.Errorf("overview = %s, %v, want by_category as an empty list", body, err)
+	}
+}
+
+func TestCommentsPostedDistinguishesZeroFromUnreportedAndRejectsNegative(t *testing.T) {
+	zero := submitted(t, `{"result":"clean","complete":true,"findings":[],"comments_posted":0}`)
+	none := submitted(t, `{"result":"clean","complete":true,"findings":[]}`)
+	if zero.CommentsPosted == nil || *zero.CommentsPosted != 0 {
+		t.Fatalf("reported zero comments_posted = %v, want 0", zero.CommentsPosted)
+	}
+	if none.CommentsPosted != nil {
+		t.Fatalf("unreported comments_posted = %v, want nil", *none.CommentsPosted)
+	}
+
+	s := openStore(t)
+	bad := review("acme/api", t0, finding("a.go", "warning"))
+	bad.CommentsPosted = ptr(-1)
+	if _, err := s.Add(context.Background(), bad); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("negative comments_posted err = %v, want ErrInvalid", err)
+	}
+
+	r1 := review("acme/api", t0.Add(-2*time.Hour), finding("a.go", "warning"))
+	r1.Commit, r1.CommentsPosted = "c1", ptr(4)
+	r2 := review("acme/api", t0.Add(-time.Hour), finding("b.go", "warning"))
+	r2.Commit, r2.CommentsPosted = "c2", ptr(0)
+	r3 := review("acme/api", t0, finding("c.go", "warning"))
+	r3.Commit = "c3"
+	for _, r := range []Review{r1, r2, r3} {
+		if _, err := s.Add(context.Background(), r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	q := Query{Now: t0, Days: 30}
+	o := viewAt(t, s, q).Overview(q)
+	if o.Usage.CommentReviews != 2 || o.Usage.CommentsPosted != 4 {
+		t.Fatalf("usage comments = (%d over %d reviews), want (4 over 2 reviews)", o.Usage.CommentsPosted, o.Usage.CommentReviews)
 	}
 }

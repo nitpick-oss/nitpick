@@ -515,6 +515,10 @@ type Report struct {
 	Execution ExecutionSummary
 	// Elapsed measures pipeline work before the result is returned.
 	Elapsed time.Duration
+	// CommentsPosted is the number of inline review comments published to a
+	// remote forge. Nil means nothing was published to a forge (local run,
+	// dry run, or failed publish), distinguishing unreported runs from 0.
+	CommentsPosted *int
 	// FastReview identifies a bounded diff-only pass. Its receipt names the
 	// omitted stages and any files that could not be reviewed.
 	FastReview bool
@@ -3117,13 +3121,28 @@ func (e *Engine) publish(ctx context.Context, ref vcs.Ref, report *Report, files
 	// log "nothing to publish" over a review that had something to say.
 	if len(review.Comments) == 0 && review.Summary == "" && review.Event == vcs.EventComment && len(review.Progress) == 0 {
 		e.log().Info("nothing to publish")
+		if publishesToForge(e.Provider.Name()) {
+			zero := 0
+			report.CommentsPosted = &zero
+		}
 		return nil
 	}
 
 	if err := e.Provider.PublishReview(ctx, ref, review); err != nil {
 		return fmt.Errorf("%w: %w", ErrPublish, err)
 	}
+	if publishesToForge(e.Provider.Name()) {
+		n := len(review.Comments)
+		report.CommentsPosted = &n
+	}
 	return nil
+}
+
+func publishesToForge(providerName string) bool {
+	if providerName == "" || providerName == "local" || providerName == "tree" {
+		return false
+	}
+	return !strings.HasSuffix(providerName, " (dry run)") && !strings.HasSuffix(providerName, " (held)")
 }
 
 // reviewPrompt builds the system prompt for the analysis pass.

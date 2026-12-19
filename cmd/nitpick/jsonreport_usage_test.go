@@ -124,3 +124,31 @@ func TestTheOverlayTheReviewerPrintsIsWhatTheHubKeeps(t *testing.T) {
 		t.Errorf("a report with no overlay kept %+v, want none", none)
 	}
 }
+
+func TestCommentsPostedTheReviewerPrintsIsWhatTheHubKeeps(t *testing.T) {
+	keep := func(report *review.Report) *int {
+		t.Helper()
+		var out bytes.Buffer
+		if err := writeJSONReport(&out, resultClean, report); err != nil {
+			t.Fatal(err)
+		}
+		body, _ := json.Marshal(map[string]any{"repo": "acme/api", "report": json.RawMessage(out.Bytes())})
+		var sub insights.Submission
+		if err := json.Unmarshal(body, &sub); err != nil {
+			t.Fatal(err)
+		}
+		return sub.Review("ci").CommentsPosted
+	}
+
+	three := 3
+	zero := 0
+	if got := keep(&review.Report{CommentsPosted: &three}); got == nil || *got != 3 {
+		t.Errorf("comments_posted = %v, want 3", got)
+	}
+	if got := keep(&review.Report{CommentsPosted: &zero}); got == nil || *got != 0 {
+		t.Errorf("comments_posted zero = %v, want 0", got)
+	}
+	if got := keep(&review.Report{}); got != nil {
+		t.Errorf("unreported comments_posted = %v, want nil", *got)
+	}
+}

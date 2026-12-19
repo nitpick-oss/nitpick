@@ -155,6 +155,9 @@ export type Usage = {
   scope_reviews?: number
   files?: number
   lines?: number
+  /** How many reviews reported published comment counts, and the total comments posted. Absent from an older server. */
+  comment_reviews?: number
+  comments_posted?: number
 }
 
 export type Overview = {

@@ -32,7 +32,10 @@ type jsonReport struct {
 	ElapsedMS *int64 `json:"elapsed_ms,omitempty"`
 	// Scope is how many files and added lines the run read. It is absent when the run never got as
 	// far as narrowing the change, and a run that read nothing prints a scope of zero.
-	Scope                *review.Scope           `json:"scope,omitempty"`
+	Scope *review.Scope `json:"scope,omitempty"`
+	// CommentsPosted is how many inline comments were published to a forge.
+	// Absent when the run did not publish to a forge (local or dry run).
+	CommentsPosted       *int                    `json:"comments_posted,omitempty"`
 	Learnings            review.LearningsStatus  `json:"learnings"`
 	Execution            review.ExecutionSummary `json:"execution"`
 	ReusedAnalyzerStages int                     `json:"reused_analyzer_stages,omitempty"`
@@ -127,6 +130,7 @@ func writeJSONReport(w io.Writer, result actionResult, report *review.Report) er
 	if report != nil {
 		out.Usage = usageForJSON(report.ModelCalls)
 		out.Scope = report.Scope
+		out.CommentsPosted = report.CommentsPosted
 		// A report returned before the pipeline started has no duration, and its zero is not one.
 		if report.Elapsed > 0 {
 			ms := report.Elapsed.Milliseconds()

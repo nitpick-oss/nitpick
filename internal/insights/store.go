@@ -114,6 +114,8 @@ type Review struct {
 	DurationMS *int64 `json:"duration_ms,omitempty"`
 	// Scope is how many files and added lines the run read, and is nil on the same terms.
 	Scope *Scope `json:"scope,omitempty"`
+	// CommentsPosted is how many inline comments were published to a forge, nil when unreported.
+	CommentsPosted *int `json:"comments_posted,omitempty"`
 	// Learnings is nil when the run reported no overlay, which differs from an overlay of no entries.
 	Learnings *Learnings `json:"learnings,omitempty"`
 	// Truncated is how many findings past MaxFindings were dropped.
@@ -504,8 +506,8 @@ func clean(r Review) (Review, error) {
 	r.Findings = out
 	r.WithheldFindings = cleanWithheld(r.WithheldFindings)
 	r.Incomplete = cleanIncomplete(r.Incomplete, r.Complete)
-	if (r.Tokens != nil && *r.Tokens < 0) || (r.DurationMS != nil && *r.DurationMS < 0) || (r.Scope != nil && (r.Scope.Files < 0 || r.Scope.Lines < 0)) {
-		return Review{}, invalid("tokens, duration_ms and scope must not be negative")
+	if (r.Tokens != nil && *r.Tokens < 0) || (r.DurationMS != nil && *r.DurationMS < 0) || (r.Scope != nil && (r.Scope.Files < 0 || r.Scope.Lines < 0)) || (r.CommentsPosted != nil && *r.CommentsPosted < 0) {
+		return Review{}, invalid("tokens, duration_ms, scope and comments_posted must not be negative")
 	}
 	learnings, err := cleanLearnings(r.Learnings)
 	if err != nil {
@@ -626,7 +628,7 @@ func digest(r Review) string {
 	// differently, or comes from a client that now sends reasons, is the same review.
 	// Usage differs between two runs of one review, and a retry that took a second longer must not
 	// be stored twice.
-	c.ID, c.Source, c.Incomplete, c.Tokens, c.DurationMS, c.Scope, c.Learnings = "", "", nil, nil, nil, nil, nil
+	c.ID, c.Source, c.Incomplete, c.Tokens, c.DurationMS, c.Scope, c.CommentsPosted, c.Learnings = "", "", nil, nil, nil, nil, nil, nil
 	b, _ := json.Marshal(c)
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])

@@ -26,7 +26,7 @@ import type { Bucket, Hotspot, Overview as OverviewData, ReviewRow, Usage } from
 const BUCKETS: Bucket[] = ['day', 'week', 'month']
 
 /** What a server that predates the usage fields is read as saying: no review reported. */
-const NO_USAGE: Usage = { token_reviews: 0, tokens: 0, duration_reviews: 0, duration_ms: 0, scope_reviews: 0, files: 0, lines: 0 }
+const NO_USAGE: Usage = { token_reviews: 0, tokens: 0, duration_reviews: 0, duration_ms: 0, scope_reviews: 0, files: 0, lines: 0, comment_reviews: 0, comments_posted: 0 }
 
 const SEV_COLOR: Record<string, string> = { critical: 'text-sev-critical-solid', error: 'text-sev-error-solid', warning: 'text-sev-warning-solid', info: 'text-sev-info-solid', nit: 'text-sev-nit-solid' }
 
@@ -107,7 +107,7 @@ export default function Overview() {
         <StatCard label="Repositories" hint="Reviewed in the period" {...stat('repos')} />
         <StatCard label="Files with findings" hint="Distinct, per repository" {...stat('files')} />
       </section>
-      <section aria-label="What the reviews cost and took in" className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      <section aria-label="What the reviews cost and took in" className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
         <UsageCard
           label="Tokens used"
           value={usage && formatCompact(usage.tokens)}
@@ -135,6 +135,13 @@ export default function Overview() {
           reporting={usage && (usage.scope_reviews ?? 0)}
           reviews={now?.reviews}
           hint="Files with text in the diff each run took, summed"
+        />
+        <UsageCard
+          label="Average comments per PR"
+          value={usage && (usage.comment_reviews ?? 0) > 0 ? ((usage.comments_posted ?? 0) / (usage.comment_reviews ?? 1)).toFixed(1) : ''}
+          reporting={usage && (usage.comment_reviews ?? 0)}
+          reviews={now?.reviews}
+          hint="Inline comments published to a forge"
         />
       </section>
       {before?.empty && <p className="text-muted-foreground -mt-2 text-sm">No reviews came before this period, so there is nothing to compare these totals with.</p>}

@@ -338,6 +338,9 @@ type Usage struct {
 	ScopeReviews int `json:"scope_reviews"`
 	Files        int `json:"files"`
 	Lines        int `json:"lines"`
+	// CommentReviews is how many reviews reported published comment counts, and CommentsPosted is the sum.
+	CommentReviews int `json:"comment_reviews"`
+	CommentsPosted int `json:"comments_posted"`
 }
 
 // ranked lists the counts most frequent first, ties by label, so two requests over the same
@@ -398,6 +401,10 @@ func (s *View) overviewBetween(repo string, from, until time.Time) Overview {
 			o.Usage.ScopeReviews++
 			o.Usage.Files += r.Scope.Files
 			o.Usage.Lines += r.Scope.Lines
+		}
+		if r.CommentsPosted != nil {
+			o.Usage.CommentReviews++
+			o.Usage.CommentsPosted += *r.CommentsPosted
 		}
 		repos[r.Repo] = true
 		if !r.Complete {
