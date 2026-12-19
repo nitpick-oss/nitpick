@@ -98,7 +98,10 @@ func (c *relatedCollector) rustCallerWants(e *Entry) []want {
 	}
 	targets := sourcePaths(e)
 	files := c.walkFiles(root, func(name string) bool {
-		return strings.HasSuffix(name, ".rs") && !strings.HasSuffix(name, "_test.rs")
+		return strings.HasSuffix(name, ".rs") &&
+			!strings.HasSuffix(name, "_test.rs") &&
+			!strings.HasSuffix(name, "_tests.rs") &&
+			name != "tests.rs"
 	})
 
 	var wants []want
@@ -109,7 +112,22 @@ func (c *relatedCollector) rustCallerWants(e *Entry) []want {
 		if !ok {
 			continue
 		}
-		uses := c.rustUseTargets(&Entry{File: &diff.File{Path: file}, Content: content}, root)
+		lines := splitLines(content)
+		nonTestLines := make([]string, len(lines))
+		copy(nonTestLines, lines)
+		// Drop inline #[cfg(test)] blocks before import parsing and call matching
+		// so test-only imports and calls are excluded like *_test files.
+		for i := 0; i < len(lines); i++ {
+			if strings.Contains(lines[i], "#[cfg(test)]") {
+				end := braceExtent(lines, i)
+				for j := i; j < end && j < len(nonTestLines); j++ {
+					nonTestLines[j] = ""
+				}
+				i = end - 1
+			}
+		}
+		nonTestContent := strings.Join(nonTestLines, "\n")
+		uses := c.rustUseTargets(&Entry{File: &diff.File{Path: file}, Content: nonTestContent}, root)
 		locals := map[string]string{}
 		var mods []string
 		importsTarget := false
@@ -127,9 +145,8 @@ func (c *relatedCollector) rustCallerWants(e *Entry) []want {
 		if !importsTarget {
 			continue
 		}
-		lines := splitLines(content)
-		code := codeLines(lines, false)
-		constAt := regexpConstAt(lines, rustConstDef)
+		code := codeLines(nonTestLines, false)
+		constAt := regexpConstAt(nonTestLines, rustConstDef)
 		for _, s := range syms {
 			key := s.receiver + "::" + s.name
 			if attached[key] >= maxCallersPerSymbol {
@@ -137,7 +154,8 @@ func (c *relatedCollector) rustCallerWants(e *Entry) []want {
 			}
 			var alts []string
 			if s.receiver != "" {
-				if _, ok := locals[s.receiver]; ok || len(mods) > 0 {
+				recvRe := regexp.MustCompile(`\b` + regexp.QuoteMeta(s.receiver) + `\b`)
+				if _, ok := locals[s.receiver]; ok || (len(mods) > 0 && recvRe.MatchString(nonTestContent)) {
 					alts = append(alts, rustMethodCallRegexp(s.name).String())
 				}
 			} else {
@@ -276,10 +294,16 @@ func (c *relatedCollector) jvmCallerWants(e *Entry, ext string) []want {
 	root := jvmSourceRoot(e.File.Path, pkg)
 	baseName := strings.TrimSuffix(path.Base(e.File.Path), path.Ext(e.File.Path))
 	files := c.walkFiles(root, func(name string) bool {
-		if !strings.HasSuffix(name, ext) {
+		matchedExt := ""
+		switch {
+		case strings.HasSuffix(name, ext):
+			matchedExt = ext
+		case ext == ".kt" && strings.HasSuffix(name, ".kts"):
+			matchedExt = ".kts"
+		default:
 			return false
 		}
-		stem := strings.TrimSuffix(name, ext)
+		stem := strings.TrimSuffix(name, matchedExt)
 		return !strings.HasSuffix(stem, "Test") && !strings.HasSuffix(stem, "Tests")
 	})
 

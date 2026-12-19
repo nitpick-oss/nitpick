@@ -41,6 +41,40 @@ pub fn handle_list(q: &str) -> usize {
 	}
 }
 
+func TestCallersRustSkipsCfgTestAndUnreferencedMethodReceivers(t *testing.T) {
+	store := `pub struct Store;
+impl Store {
+    pub fn fetch(&self) -> usize {
+        42
+    }
+}
+pub fn helper() -> usize { 1 }
+`
+	wrongType := `use crate::store::helper;
+
+pub fn run(other: Other) -> usize {
+    let _ = helper();
+    other.fetch()
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::store::Store;
+    fn check(s: Store) { let _ = s.fetch(); }
+}
+`
+	tree := fakeTree{
+		"Cargo.toml":       "[package]\nname = \"demo\"\n",
+		"src/store.rs":     store,
+		"src/wrongtype.rs": wrongType,
+	}
+	plan := assembleCallers(t, tree, true, modifiedFile("src/store.rs", store, 4))
+	got := strings.Join(callerNames(plan), "\n")
+	if got != "" {
+		t.Errorf("unexpected Rust method callers attached for unreferenced receiver or #[cfg(test)]:\n%s", got)
+	}
+}
+
 func TestCallersJavaAttachesImportedCallerAndConstant(t *testing.T) {
 	store := `package com.acme.store;
 
