@@ -300,11 +300,12 @@ func (g *GitLab) Diff(ctx context.Context, ref Ref) ([]byte, error) {
 				}
 			}
 		}
-		if strings.TrimSpace(hdr.Get("X-Next-Page")) == "" || len(files) == 0 {
-			break
+		nextPage := strings.TrimSpace(hdr.Get("X-Next-Page"))
+		if nextPage == "" || len(files) == 0 {
+			return out.Bytes(), nil
 		}
 	}
-	return out.Bytes(), nil
+	return nil, fmt.Errorf("gitlab: merge request diffs exceeded %d pages", gitlabMaxPages)
 }
 
 // FileContent implements Provider.
@@ -320,8 +321,9 @@ func (g *GitLab) FileContent(ctx context.Context, ref Ref, filePath string) ([]b
 			rev = mr.SHA
 		}
 	}
+	cleanPath := strings.TrimLeft(filePath, "/")
 	p := fmt.Sprintf("/projects/%s/repository/files/%s/raw?ref=%s",
-		gitlabProjectID(ref), url.PathEscape(filePath), url.QueryEscape(rev))
+		gitlabProjectID(ref), url.PathEscape(cleanPath), url.QueryEscape(rev))
 	data, _, status, err := g.do(ctx, http.MethodGet, p, nil)
 	if err != nil {
 		return nil, err
@@ -386,6 +388,17 @@ func (g *GitLab) PublishReview(ctx context.Context, ref Ref, review Review) erro
 	if err != nil {
 		return err
 	}
+	wantHead := strings.TrimSpace(review.Head)
+	if wantHead == "" {
+		wantHead = strings.TrimSpace(ref.Head)
+	}
+	liveHead := mr.DiffRefs.HeadSHA
+	if liveHead == "" {
+		liveHead = mr.SHA
+	}
+	if wantHead != "" && liveHead != "" && !strings.EqualFold(liveHead, wantHead) {
+		return fmt.Errorf("gitlab: head moved from %s to %s: %w", wantHead, liveHead, ErrHeadMoved)
+	}
 	proj := gitlabProjectID(ref)
 	for _, c := range review.Comments {
 		body := stripMarkers(c.Body)
@@ -432,7 +445,11 @@ func (g *GitLab) PublishReview(ctx context.Context, ref Ref, review Review) erro
 
 	if review.Event == EventApprove {
 		p := fmt.Sprintf("/projects/%s/merge_requests/%d/approve", proj, ref.Number)
-		data, _, status, err := g.do(ctx, http.MethodPost, p, nil)
+		var approveBody any
+		if wantHead != "" {
+			approveBody = map[string]string{"sha": wantHead}
+		}
+		data, _, status, err := g.do(ctx, http.MethodPost, p, approveBody)
 		if err != nil {
 			return err
 		}
@@ -483,12 +500,15 @@ func (g *GitLab) publishSummaryNote(ctx context.Context, ref Ref, body string, s
 			return err
 		}
 		stickyBody := body + "\n" + stickyMarker
-		notesPath := fmt.Sprintf("/projects/%s/merge_requests/%d/notes?per_page=100", proj, ref.Number)
-		data, _, status, err := g.do(ctx, http.MethodGet, notesPath, nil)
-		if err != nil {
-			return err
-		}
-		if status == http.StatusOK {
+		for page := 1; page <= gitlabMaxPages; page++ {
+			notesPath := fmt.Sprintf("/projects/%s/merge_requests/%d/notes?per_page=100&page=%d", proj, ref.Number, page)
+			data, hdr, status, err := g.do(ctx, http.MethodGet, notesPath, nil)
+			if err != nil {
+				return err
+			}
+			if status != http.StatusOK {
+				return gitlabStatusErr("list merge request notes", status, data)
+			}
 			var notes []struct {
 				ID     int64  `json:"id"`
 				Body   string `json:"body"`
@@ -496,20 +516,27 @@ func (g *GitLab) publishSummaryNote(ctx context.Context, ref Ref, body string, s
 					Username string `json:"username"`
 				} `json:"author"`
 			}
-			if json.Unmarshal(data, &notes) == nil {
-				for _, n := range notes {
-					if (actor == "" || strings.EqualFold(n.Author.Username, actor)) && strings.HasSuffix(strings.TrimSpace(n.Body), stickyMarker) {
-						putPath := fmt.Sprintf("/projects/%s/merge_requests/%d/notes/%d", proj, ref.Number, n.ID)
-						pdata, _, pstatus, err := g.do(ctx, http.MethodPut, putPath, map[string]string{"body": stickyBody})
-						if err != nil {
-							return err
-						}
-						if pstatus < 200 || pstatus >= 300 {
-							return gitlabStatusErr("update sticky summary note", pstatus, pdata)
-						}
-						return nil
+			if err := json.Unmarshal(data, &notes); err != nil {
+				return fmt.Errorf("gitlab: decode notes: %w", err)
+			}
+			for _, n := range notes {
+				if strings.EqualFold(n.Author.Username, actor) && strings.HasSuffix(strings.TrimSpace(n.Body), stickyMarker) {
+					putPath := fmt.Sprintf("/projects/%s/merge_requests/%d/notes/%d", proj, ref.Number, n.ID)
+					pdata, _, pstatus, err := g.do(ctx, http.MethodPut, putPath, map[string]string{"body": stickyBody})
+					if err != nil {
+						return err
 					}
+					if pstatus < 200 || pstatus >= 300 {
+						return gitlabStatusErr("update sticky summary note", pstatus, pdata)
+					}
+					return nil
 				}
+			}
+			if strings.TrimSpace(hdr.Get("X-Next-Page")) == "" || len(notes) == 0 {
+				break
+			}
+			if page == gitlabMaxPages {
+				return fmt.Errorf("gitlab: merge request notes exceeded %d pages", gitlabMaxPages)
 			}
 		}
 		body = stickyBody
@@ -534,14 +561,19 @@ func (g *GitLab) actorUsername(ctx context.Context) (string, error) {
 		return "", err
 	}
 	if status != http.StatusOK {
-		return "", nil
+		return "", gitlabStatusErr("get authenticated user", status, data)
 	}
 	var u struct {
 		Username string `json:"username"`
 	}
-	if json.Unmarshal(data, &u) == nil {
-		g.botLogin = strings.TrimSpace(u.Username)
+	if err := json.Unmarshal(data, &u); err != nil {
+		return "", fmt.Errorf("gitlab: decode authenticated user: %w", err)
 	}
+	name := strings.TrimSpace(u.Username)
+	if name == "" {
+		return "", errors.New("gitlab: authenticated user response had empty username")
+	}
+	g.botLogin = name
 	return g.botLogin, nil
 }
 
@@ -563,15 +595,9 @@ type gitlabDiscussion struct {
 	} `json:"notes"`
 }
 
-// PriorReview implements PriorReviewer by scanning merge request discussions
-// authored by this reviewer for head, spend, round, progress, and finding markers.
-func (g *GitLab) PriorReview(ctx context.Context, ref Ref) (*PriorReview, error) {
-	actor, err := g.actorUsername(ctx)
-	if err != nil {
-		return nil, err
-	}
+func (g *GitLab) listDiscussions(ctx context.Context, ref Ref) ([]gitlabDiscussion, error) {
 	proj := gitlabProjectID(ref)
-	prior := &PriorReview{}
+	var all []gitlabDiscussion
 	for page := 1; page <= gitlabMaxPages; page++ {
 		p := fmt.Sprintf("/projects/%s/merge_requests/%d/discussions?per_page=100&page=%d", proj, ref.Number, page)
 		data, hdr, status, err := g.do(ctx, http.MethodGet, p, nil)
@@ -585,55 +611,126 @@ func (g *GitLab) PriorReview(ctx context.Context, ref Ref) (*PriorReview, error)
 		if err := json.Unmarshal(data, &discussions); err != nil {
 			return nil, fmt.Errorf("gitlab: decode discussions: %w", err)
 		}
-		for _, disc := range discussions {
-			for _, note := range disc.Notes {
-				if !strings.Contains(note.Body, g.bot) {
-					continue
-				}
-				if actor != "" && !strings.EqualFold(note.Author.Username, actor) {
-					continue
-				}
-				if head, ok := parseHead(note.Body); ok && completionPattern.MatchString(note.Body) {
-					prior.Head = head
-				}
-				if prog := parseProgress(note.Body); len(prog) > 0 {
-					prior.Progress = prog
-				}
-				if spend, ok := parseSpend(note.Body); ok {
-					prior.Spend += spend
-				}
-				if roundPattern.MatchString(note.Body) {
-					prior.Rounds++
-				}
-				if fp, cls, ok := parseFingerprint(note.Body); ok && !note.Resolved && note.Position != nil {
-					filePath := note.Position.NewPath
-					if filePath == "" {
-						filePath = note.Position.OldPath
-					}
-					line := note.Position.NewLine
-					if line == 0 {
-						line = note.Position.OldLine
-					}
-					prior.Comments = append(prior.Comments, PriorComment{
-						ID:          note.ID,
-						Path:        filePath,
-						Line:        line,
-						Fingerprint: fp,
-						Class:       cls,
-						Severity:    parseSeverity(note.Body),
-						Body:        note.Body,
-					})
-				}
-			}
-		}
+		all = append(all, discussions...)
 		if strings.TrimSpace(hdr.Get("X-Next-Page")) == "" || len(discussions) == 0 {
-			break
+			return all, nil
+		}
+	}
+	return nil, fmt.Errorf("gitlab: merge request discussions exceeded %d pages", gitlabMaxPages)
+}
+
+// PriorReview implements PriorReviewer by scanning merge request discussions
+// authored by this reviewer for head, spend, round, progress, and finding markers.
+func (g *GitLab) PriorReview(ctx context.Context, ref Ref) (*PriorReview, error) {
+	actor, err := g.actorUsername(ctx)
+	if err != nil {
+		return nil, err
+	}
+	discussions, err := g.listDiscussions(ctx, ref)
+	if err != nil {
+		return nil, err
+	}
+	prior := &PriorReview{}
+	var bestHeadID, bestProgressID int64
+	for _, disc := range discussions {
+		for _, note := range disc.Notes {
+			if !strings.Contains(note.Body, g.bot) {
+				continue
+			}
+			if !strings.EqualFold(note.Author.Username, actor) {
+				continue
+			}
+			if head, ok := parseHead(note.Body); ok && completionPattern.MatchString(note.Body) && note.ID > bestHeadID {
+				bestHeadID = note.ID
+				prior.Head = head
+			}
+			if prog := parseProgress(note.Body); len(prog) > 0 && note.ID > bestProgressID {
+				bestProgressID = note.ID
+				prior.Progress = prog
+			}
+			if spend, ok := parseSpend(note.Body); ok {
+				prior.Spend += spend
+			}
+			if roundPattern.MatchString(note.Body) {
+				prior.Rounds++
+			}
+			if fp, cls, ok := parseFingerprint(note.Body); ok && !note.Resolved && note.Position != nil {
+				filePath := note.Position.NewPath
+				if filePath == "" {
+					filePath = note.Position.OldPath
+				}
+				line := note.Position.NewLine
+				if line == 0 {
+					line = note.Position.OldLine
+				}
+				prior.Comments = append(prior.Comments, PriorComment{
+					ID:          note.ID,
+					Path:        filePath,
+					Line:        line,
+					Fingerprint: fp,
+					Class:       cls,
+					Severity:    parseSeverity(note.Body),
+					Body:        note.Body,
+				})
+			}
 		}
 	}
 	return prior, nil
 }
 
-// ChangedSince implements IncrementalDiffer using GitLab's repository compare endpoint.
+// ResolveThreads implements ThreadResolver by resolving the GitLab MR
+// discussions containing the given note IDs.
+func (g *GitLab) ResolveThreads(ctx context.Context, ref Ref, commentIDs []int64, reply string) ([]int64, error) {
+	if len(commentIDs) == 0 {
+		return nil, nil
+	}
+	want := make(map[int64]bool, len(commentIDs))
+	for _, id := range commentIDs {
+		want[id] = true
+	}
+	discussions, err := g.listDiscussions(ctx, ref)
+	if err != nil {
+		return nil, err
+	}
+	proj := gitlabProjectID(ref)
+	var resolved []int64
+	for _, disc := range discussions {
+		var matched []int64
+		for _, n := range disc.Notes {
+			if want[n.ID] {
+				matched = append(matched, n.ID)
+			}
+		}
+		if len(matched) == 0 {
+			continue
+		}
+		if msg := strings.TrimSpace(reply); msg != "" {
+			replyPath := fmt.Sprintf("/projects/%s/merge_requests/%d/discussions/%s/notes",
+				proj, ref.Number, url.PathEscape(disc.ID))
+			data, _, status, err := g.do(ctx, http.MethodPost, replyPath, map[string]string{"body": msg})
+			if err != nil {
+				return resolved, err
+			}
+			if status < 200 || status >= 300 {
+				return resolved, gitlabStatusErr("reply to discussion", status, data)
+			}
+		}
+		putPath := fmt.Sprintf("/projects/%s/merge_requests/%d/discussions/%s",
+			proj, ref.Number, url.PathEscape(disc.ID))
+		data, _, status, err := g.do(ctx, http.MethodPut, putPath, map[string]bool{"resolved": true})
+		if err != nil {
+			return resolved, err
+		}
+		if status < 200 || status >= 300 {
+			return resolved, gitlabStatusErr("resolve discussion", status, data)
+		}
+		resolved = append(resolved, matched...)
+	}
+	return resolved, nil
+}
+
+// ChangedSince implements IncrementalDiffer using GitLab's merge-base and
+// repository compare endpoints.
 func (g *GitLab) ChangedSince(ctx context.Context, ref Ref, since string) ([]string, bool, error) {
 	head := strings.TrimSpace(ref.Head)
 	if head == "" {
@@ -646,8 +743,33 @@ func (g *GitLab) ChangedSince(ctx context.Context, ref Ref, since string) ([]str
 			head = mr.SHA
 		}
 	}
+	proj := gitlabProjectID(ref)
+	// Confirm since is a direct ancestor of head so force-pushed or diverged
+	// histories fall back to a full review.
+	mbPath := fmt.Sprintf("/projects/%s/repository/merge_base?refs[]=%s&refs[]=%s",
+		proj, url.QueryEscape(since), url.QueryEscape(head))
+	mbData, _, mbStatus, err := g.do(ctx, http.MethodGet, mbPath, nil)
+	if err != nil {
+		return nil, false, err
+	}
+	if mbStatus == http.StatusNotFound || mbStatus == http.StatusBadRequest {
+		return nil, false, nil
+	}
+	if mbStatus != http.StatusOK {
+		return nil, false, gitlabStatusErr("resolve merge base", mbStatus, mbData)
+	}
+	var mb struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(mbData, &mb); err != nil {
+		return nil, false, fmt.Errorf("gitlab: decode merge base: %w", err)
+	}
+	if mb.ID == "" || !strings.HasPrefix(strings.ToLower(mb.ID), strings.ToLower(strings.TrimSpace(since))) {
+		return nil, false, nil
+	}
+
 	p := fmt.Sprintf("/projects/%s/repository/compare?from=%s&to=%s",
-		gitlabProjectID(ref), url.QueryEscape(since), url.QueryEscape(head))
+		proj, url.QueryEscape(since), url.QueryEscape(head))
 	data, _, status, err := g.do(ctx, http.MethodGet, p, nil)
 	if err != nil {
 		return nil, false, err
@@ -659,13 +781,21 @@ func (g *GitLab) ChangedSince(ctx context.Context, ref Ref, since string) ([]str
 		return nil, false, gitlabStatusErr("compare revisions", status, data)
 	}
 	var cmp struct {
-		Diffs []struct {
+		CompareTimeout bool `json:"compare_timeout"`
+		CompareSameRef bool `json:"compare_same_ref"`
+		Diffs          []struct {
 			NewPath string `json:"new_path"`
 			OldPath string `json:"old_path"`
 		} `json:"diffs"`
 	}
 	if err := json.Unmarshal(data, &cmp); err != nil {
 		return nil, false, fmt.Errorf("gitlab: decode compare: %w", err)
+	}
+	if cmp.CompareTimeout {
+		return nil, false, nil
+	}
+	if cmp.CompareSameRef {
+		return nil, true, nil
 	}
 	seen := map[string]bool{}
 	var paths []string

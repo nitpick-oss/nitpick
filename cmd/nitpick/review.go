@@ -837,7 +837,7 @@ func selectProvider(f *reviewFlags, repo string) (vcs.Provider, vcs.Ref, error) 
 	local := vcs.NewLocal(repo, textOut(f))
 	localRef := vcs.Ref{Base: f.base, Head: f.head}
 
-	ref, wantsPR, err := resolvePullRequest(f)
+	ref, detectedForge, wantsPR, err := resolvePullRequest(f)
 	if err != nil {
 		return nil, vcs.Ref{}, err
 	}
@@ -847,7 +847,7 @@ func selectProvider(f *reviewFlags, repo string) (vcs.Provider, vcs.Ref, error) 
 	// review of the wrong code.
 	if f.dryRun {
 		if wantsPR {
-			p, err := remoteProvider(repo, f.vcsProvider)
+			p, err := remoteProvider(repo, f.vcsProvider, detectedForge)
 			if err != nil {
 				return nil, vcs.Ref{}, err
 			}
@@ -860,23 +860,25 @@ func selectProvider(f *reviewFlags, repo string) (vcs.Provider, vcs.Ref, error) 
 		return local, localRef, nil
 	}
 
-	p, err := remoteProvider(repo, f.vcsProvider)
+	p, err := remoteProvider(repo, f.vcsProvider, detectedForge)
 	if err != nil {
 		return nil, vcs.Ref{}, err
 	}
 	return p, ref, nil
 }
 
-func remoteProvider(repo, kind string) (vcs.Provider, error) {
-	switch strings.ToLower(strings.TrimSpace(kind)) {
-	case "", "auto":
-		if _, ok := vcs.GitLabRefFromEnv(nil); ok {
-			return gitlabProvider()
+func remoteProvider(repo, kind, detectedForge string) (vcs.Provider, error) {
+	selected := strings.ToLower(strings.TrimSpace(kind))
+	if selected == "" || selected == "auto" {
+		if detectedForge != "" {
+			selected = detectedForge
+		} else if os.Getenv("GITLAB_CI") == "true" && os.Getenv("GITHUB_ACTIONS") != "true" {
+			selected = "gitlab"
+		} else {
+			selected = "github"
 		}
-		if os.Getenv("GITLAB_CI") == "true" && firstNonEmpty(os.Getenv("NITPICK_GITLAB_TOKEN"), os.Getenv("GITLAB_TOKEN")) != "" {
-			return gitlabProvider()
-		}
-		return githubProvider(repo)
+	}
+	switch selected {
 	case "github":
 		return githubProvider(repo)
 	case "gitlab":
@@ -1001,20 +1003,44 @@ func (d *dryRunProvider) PublishReview(_ context.Context, ref vcs.Ref, review vc
 // a local review: `-pr 42` that quietly reviews the working tree instead is
 // worse than a failure, because the output looks like a real review of the
 // wrong thing.
-func resolvePullRequest(f *reviewFlags) (vcs.Ref, bool, error) {
+func resolvePullRequest(f *reviewFlags) (vcs.Ref, string, bool, error) {
+	explicit := strings.ToLower(strings.TrimSpace(f.vcsProvider))
 	if f.pr > 0 && f.owner != "" && f.repoName != "" {
-		return vcs.Ref{Owner: f.owner, Repo: f.repoName, Number: f.pr}, true, nil
+		forge := ""
+		if explicit != "" && explicit != "auto" {
+			forge = explicit
+		}
+		return vcs.Ref{Owner: f.owner, Repo: f.repoName, Number: f.pr}, forge, true, nil
 	}
 
-	env, ok := vcs.RefFromEnv(nil)
-	if !ok {
-		env, ok = vcs.GitLabRefFromEnv(nil)
-	}
-	if ok {
-		if f.pr > 0 {
-			env.Number = f.pr
+	switch explicit {
+	case "gitlab":
+		if env, ok := vcs.GitLabRefFromEnv(nil); ok {
+			if f.pr > 0 {
+				env.Number = f.pr
+			}
+			return env, "gitlab", true, nil
 		}
-		return env, true, nil
+	case "github":
+		if env, ok := vcs.RefFromEnv(nil); ok {
+			if f.pr > 0 {
+				env.Number = f.pr
+			}
+			return env, "github", true, nil
+		}
+	default:
+		if env, ok := vcs.RefFromEnv(nil); ok {
+			if f.pr > 0 {
+				env.Number = f.pr
+			}
+			return env, "github", true, nil
+		}
+		if env, ok := vcs.GitLabRefFromEnv(nil); ok {
+			if f.pr > 0 {
+				env.Number = f.pr
+			}
+			return env, "gitlab", true, nil
+		}
 	}
 
 	// Nothing in the environment; decide whether the user asked for a pull
@@ -1030,11 +1056,11 @@ func resolvePullRequest(f *reviewFlags) (vcs.Ref, bool, error) {
 		if f.pr <= 0 {
 			missing = append(missing, "-pr")
 		}
-		return vcs.Ref{}, false, fmt.Errorf(
-			"reviewing a pull request needs %s (or run inside GitHub Actions)", strings.Join(missing, ", "))
+		return vcs.Ref{}, "", false, fmt.Errorf(
+			"reviewing a pull request needs %s (or run inside GitHub Actions or GitLab CI)", strings.Join(missing, ", "))
 	}
 
-	return vcs.Ref{}, false, nil
+	return vcs.Ref{}, "", false, nil
 }
 
 // firstNonEmpty returns the first non-empty string.

@@ -68,7 +68,7 @@ func TestResolvePullRequestIntent(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			ref, gotPR, err := resolvePullRequest(&tc.flags)
+			ref, _, gotPR, err := resolvePullRequest(&tc.flags)
 
 			if tc.wantErr {
 				if err == nil {
@@ -100,12 +100,12 @@ func TestResolvePullRequestFromActionsEnvironment(t *testing.T) {
 	t.Setenv("GITHUB_REF", "refs/pull/7/merge")
 	t.Setenv("PR_NUMBER", "")
 
-	ref, wantsPR, err := resolvePullRequest(&reviewFlags{})
+	ref, forge, wantsPR, err := resolvePullRequest(&reviewFlags{})
 	if err != nil {
 		t.Fatalf("resolvePullRequest: %v", err)
 	}
-	if !wantsPR {
-		t.Fatal("an Actions pull_request event should select the forge provider")
+	if !wantsPR || forge != "github" {
+		t.Fatalf("wantsPR=%v forge=%q, want true and github", wantsPR, forge)
 	}
 	if ref.Owner != "acme" || ref.Repo != "widgets" || ref.Number != 7 {
 		t.Errorf("ref = %+v", ref)

@@ -73,6 +73,8 @@ func TestGitLabProviderReadsMRDiffFilesPublishesStickyAndPriorReview(t *testing.
 			})
 		case r.Method == http.MethodGet && r.URL.EscapedPath() == "/api/v4/projects/acme%2Fapi/repository/files/auth.go/raw":
 			_, _ = w.Write([]byte("package auth\nfunc new() {}\n"))
+		case r.Method == http.MethodGet && r.URL.EscapedPath() == "/api/v4/projects/acme%2Fapi/repository/files/sub%2Fnested.go/raw":
+			_, _ = w.Write([]byte("package sub\n"))
 		case r.Method == http.MethodGet && r.URL.EscapedPath() == "/api/v4/projects/acme%2Fapi/repository/files/missing.go/raw":
 			http.NotFound(w, r)
 		case r.Method == http.MethodGet && r.URL.EscapedPath() == "/api/v4/projects/acme%2Fapi/repository/tree":
@@ -136,10 +138,17 @@ func TestGitLabProviderReadsMRDiffFilesPublishesStickyAndPriorReview(t *testing.
 					},
 				},
 			})
+		case r.Method == http.MethodGet && r.URL.EscapedPath() == "/api/v4/projects/acme%2Fapi/repository/merge_base":
+			_ = json.NewEncoder(w).Encode(map[string]string{"id": "aaaa1111"})
 		case r.Method == http.MethodGet && r.URL.EscapedPath() == "/api/v4/projects/acme%2Fapi/repository/compare":
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"diffs": []map[string]string{{"old_path": "auth.go", "new_path": "auth.go"}},
 			})
+		case r.Method == http.MethodPost && r.URL.EscapedPath() == "/api/v4/projects/acme%2Fapi/merge_requests/17/discussions/disc-2/notes":
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]int{"id": 999})
+		case r.Method == http.MethodPut && r.URL.EscapedPath() == "/api/v4/projects/acme%2Fapi/merge_requests/17/discussions/disc-2":
+			_ = json.NewEncoder(w).Encode(map[string]bool{"resolved": true})
 		default:
 			http.NotFound(w, r)
 		}
@@ -177,6 +186,10 @@ func TestGitLabProviderReadsMRDiffFilesPublishesStickyAndPriorReview(t *testing.
 	fc, err := gl.FileContent(ctx, ref.At("deadbeef"), "auth.go")
 	if err != nil || !strings.Contains(string(fc), "package auth") {
 		t.Fatalf("FileContent = (%q, %v)", string(fc), err)
+	}
+	nested, err := gl.FileContent(ctx, ref.At("deadbeef"), "sub/nested.go")
+	if err != nil || string(nested) != "package sub\n" {
+		t.Fatalf("nested FileContent = (%q, %v)", string(nested), err)
 	}
 	if _, err := gl.FileContent(ctx, ref.At("deadbeef"), "missing.go"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("missing file err = %v, want ErrNotFound", err)
@@ -224,5 +237,83 @@ func TestGitLabProviderReadsMRDiffFilesPublishesStickyAndPriorReview(t *testing.
 	changed, ok, err := gl.ChangedSince(ctx, ref.At("deadbeef"), "aaaa1111")
 	if err != nil || !ok || len(changed) != 1 || changed[0] != "auth.go" {
 		t.Fatalf("ChangedSince = (%v, %v, %v)", changed, ok, err)
+	}
+
+	resolved, err := gl.ResolveThreads(ctx, ref, []int64{202}, "Resolved.")
+	if err != nil || len(resolved) != 1 || resolved[0] != 202 {
+		t.Fatalf("ResolveThreads = (%v, %v)", resolved, err)
+	}
+}
+
+func TestGitLabGuardsHeadMovedActorErrorOrderingAndDivergence(t *testing.T) {
+	userStatus := http.StatusForbidden
+	mergeBaseID := "other0000"
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v4/user":
+			if userStatus != http.StatusOK {
+				http.Error(w, "forbidden", userStatus)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]string{"username": "nitpick-bot"})
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.EscapedPath(), "/merge_requests/17"):
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"iid":       17,
+				"diff_refs": map[string]string{"head_sha": "beef9999"},
+			})
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.EscapedPath(), "/merge_requests/17/discussions"):
+			// Return newer note first and older note second to verify highest-ID ordering.
+			_ = json.NewEncoder(w).Encode([]map[string]any{
+				{
+					"id": "d-new",
+					"notes": []map[string]any{{
+						"id":     500,
+						"body":   "<!-- open-nitpick head:beef9999 -->\n<!-- open-nitpick complete:beef9999 -->\n" + DefaultBotMarker,
+						"author": map[string]string{"username": "nitpick-bot"},
+					}},
+				},
+				{
+					"id": "d-old",
+					"notes": []map[string]any{{
+						"id":     100,
+						"body":   "<!-- open-nitpick head:cafe1111 -->\n<!-- open-nitpick complete:cafe1111 -->\n" + DefaultBotMarker,
+						"author": map[string]string{"username": "nitpick-bot"},
+					}},
+				},
+			})
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.EscapedPath(), "/repository/merge_base"):
+			_ = json.NewEncoder(w).Encode(map[string]string{"id": mergeBaseID})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	gl, err := NewGitLab(GitLabOptions{Token: "glpat-secret", BaseURL: ts.URL + "/api/v4"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	ref := Ref{Owner: "acme", Repo: "api", Number: 17}
+
+	if err := gl.PublishReview(ctx, ref, Review{Head: "cafe1111", Event: EventApprove}); !errors.Is(err, ErrHeadMoved) {
+		t.Fatalf("PublishReview stale head err = %v, want ErrHeadMoved", err)
+	}
+	if _, err := gl.PriorReview(ctx, ref); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("PriorReview /user 403 err = %v, want ErrForbidden", err)
+	}
+
+	userStatus = http.StatusOK
+	prior, err := gl.PriorReview(ctx, ref)
+	if err != nil {
+		t.Fatalf("PriorReview: %v", err)
+	}
+	if prior.Head != "beef9999" {
+		t.Fatalf("PriorReview.Head = %q, want beef9999 (highest note ID)", prior.Head)
+	}
+
+	_, ok, err := gl.ChangedSince(ctx, ref.At("beef9999"), "aaaa1111")
+	if err != nil || ok {
+		t.Fatalf("ChangedSince diverged = (ok=%v, err=%v), want ok=false nil", ok, err)
 	}
 }
