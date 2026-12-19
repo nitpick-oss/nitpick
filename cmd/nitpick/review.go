@@ -49,11 +49,12 @@ type reviewFlags struct {
 	insights            insightsFlags
 	gateway             gatewayFlags
 
-	// Pull request selection. When unset, these are read from the GitHub
-	// Actions environment.
-	owner    string
-	repoName string
-	pr       int
+	// Pull request selection. When unset, these are read from the CI
+	// environment (GitHub Actions or GitLab CI).
+	vcsProvider string
+	owner       string
+	repoName    string
+	pr          int
 }
 
 // scopedReview runs a review under a command's scope. It is a variable so a
@@ -205,9 +206,10 @@ func reviewWithScope(ctx context.Context, name string, args []string, scope func
 	fs.StringVar(&f.failOn, "fail-on", "", "override review.fail_on (nit, info, warning, error, critical, none)")
 	fs.IntVar(&f.maxRounds, "max-rounds", -1, "override review.max_rounds: stop calling a model once this many complete reviews are on the pull request (0 is no limit)")
 	fs.StringVar(&f.stopAt, "stop-at", "", "override review.stop_at: report the series settled when nothing at or above this severity remains")
-	fs.StringVar(&f.owner, "owner", "", "GitHub repository owner")
-	fs.StringVar(&f.repoName, "repo-name", "", "GitHub repository name")
-	fs.IntVar(&f.pr, "pr", 0, "pull request number to review and comment on")
+	fs.StringVar(&f.vcsProvider, "vcs", "auto", "forge provider: auto, github, or gitlab")
+	fs.StringVar(&f.owner, "owner", "", "repository owner or namespace")
+	fs.StringVar(&f.repoName, "repo-name", "", "repository name")
+	fs.IntVar(&f.pr, "pr", 0, "pull/merge request number to review and comment on")
 	fs.BoolVar(&f.dryRun, "dry-run", false, "print the review instead of publishing it")
 	fs.BoolVar(&f.skipDraft, "skip-draft", false, "do nothing when the pull request is a draft")
 	fs.BoolVar(&f.allowDegradedTriage, "allow-degraded-triage", false, "publish and gate on the findings when only triage or the critique failed, reporting result=degraded instead of exiting 2")
@@ -845,11 +847,11 @@ func selectProvider(f *reviewFlags, repo string) (vcs.Provider, vcs.Ref, error) 
 	// review of the wrong code.
 	if f.dryRun {
 		if wantsPR {
-			gh, err := githubProvider(repo)
+			p, err := remoteProvider(repo, f.vcsProvider)
 			if err != nil {
 				return nil, vcs.Ref{}, err
 			}
-			return &dryRunProvider{source: gh, out: textOut(f)}, ref, nil
+			return &dryRunProvider{source: p, out: textOut(f)}, ref, nil
 		}
 		return local, localRef, nil
 	}
@@ -858,11 +860,38 @@ func selectProvider(f *reviewFlags, repo string) (vcs.Provider, vcs.Ref, error) 
 		return local, localRef, nil
 	}
 
-	gh, err := githubProvider(repo)
+	p, err := remoteProvider(repo, f.vcsProvider)
 	if err != nil {
 		return nil, vcs.Ref{}, err
 	}
-	return gh, ref, nil
+	return p, ref, nil
+}
+
+func remoteProvider(repo, kind string) (vcs.Provider, error) {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "", "auto":
+		if _, ok := vcs.GitLabRefFromEnv(nil); ok {
+			return gitlabProvider()
+		}
+		if os.Getenv("GITLAB_CI") == "true" && firstNonEmpty(os.Getenv("NITPICK_GITLAB_TOKEN"), os.Getenv("GITLAB_TOKEN")) != "" {
+			return gitlabProvider()
+		}
+		return githubProvider(repo)
+	case "github":
+		return githubProvider(repo)
+	case "gitlab":
+		return gitlabProvider()
+	default:
+		return nil, fmt.Errorf("unknown -vcs provider %q (want auto, github, or gitlab)", kind)
+	}
+}
+
+func gitlabProvider() (*vcs.GitLab, error) {
+	return vcs.NewGitLab(vcs.GitLabOptions{
+		Token:    firstNonEmpty(os.Getenv("NITPICK_GITLAB_TOKEN"), os.Getenv("GITLAB_TOKEN")),
+		BaseURL:  firstNonEmpty(os.Getenv("GITLAB_API_URL"), os.Getenv("CI_API_V4_URL")),
+		BotLogin: os.Getenv("NITPICK_BOT_LOGIN"),
+	})
 }
 
 // githubProvider builds the GitHub provider from the environment. App
@@ -978,6 +1007,9 @@ func resolvePullRequest(f *reviewFlags) (vcs.Ref, bool, error) {
 	}
 
 	env, ok := vcs.RefFromEnv(nil)
+	if !ok {
+		env, ok = vcs.GitLabRefFromEnv(nil)
+	}
 	if ok {
 		if f.pr > 0 {
 			env.Number = f.pr

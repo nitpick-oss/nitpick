@@ -475,6 +475,32 @@ review:
     Passing checks confirm existing tests pass, not that a fix is complete. Always read
 the generated diff before merging.
 
+## GitLab CI
+
+`nitpick review` auto-detects GitLab Merge Request pipelines via `CI_PROJECT_PATH`,
+`CI_MERGE_REQUEST_IID`, `CI_MERGE_REQUEST_DIFF_BASE_SHA`, `CI_COMMIT_SHA`, and
+`CI_API_V4_URL` (or pass `-vcs gitlab -owner group/subgroup -repo-name project -pr 42`).
+
+Provide a GitLab project or group access token with `api` scope in `NITPICK_GITLAB_TOKEN`
+(or `GITLAB_TOKEN`), plus `NITPICK_BOT_LOGIN` set to that token's bot username for
+incremental review reuse and sticky summaries:
+
+```yaml
+nitpick-review:
+  stage: test
+  image: golang:1.25
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+  variables:
+    GIT_DEPTH: "0"
+  script:
+    - curl -fsSL https://nitpick.dev/install.sh | sh
+    - nitpick review -skip-draft
+```
+
+Fork merge requests (`source_project_id != target_project_id`) follow the same untrusted
+policy rules as GitHub forks: `.nitpick.yaml` is always read from the target base commit.
+
 ## Any other CI
 
 Run the CLI directly in GitLab CI, Buildkite, Jenkins, or CircleCI with `GITHUB_TOKEN`
