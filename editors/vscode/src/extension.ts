@@ -110,13 +110,31 @@ export function activate(context: vscode.ExtensionContext): void {
       statusBar.text = "$(checklist) nitpick";
       statusBar.tooltip = "Run nitpick review on the working tree";
     }),
-    vscode.workspace.onDidSaveTextDocument((doc) => {
-      if (doc.uri.scheme !== "file") {
+    vscode.workspace.onDidSaveTextDocument(async (doc) => {
+      if (doc.uri.scheme !== "file" || activeController) {
+        return;
+      }
+      const folder = vscode.workspace.getWorkspaceFolder(doc.uri);
+      if (!folder) {
         return;
       }
       const cfg = vscode.workspace.getConfiguration("nitpick", doc.uri);
-      if (cfg.get<boolean>("runSlopOnSave", false)) {
-        void execute("slop", [doc.uri.fsPath]);
+      if (!cfg.get<boolean>("runSlopOnSave", false)) {
+        return;
+      }
+      const binaryPath = cfg.get<string>("binaryPath", "nitpick").trim() || "nitpick";
+      const configPath = cfg.get<string>("configPath", "").trim();
+      try {
+        const result = await runNitpick(binaryPath, "slop", {
+          repoRoot: folder.uri.fsPath,
+          configPath: configPath || undefined,
+          targetPaths: [doc.uri.fsPath],
+        });
+        store.replaceForFile(folder.uri.fsPath, doc.uri, result.summary.findings);
+        tree.refresh();
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        output.appendLine(`[nitpick] on-save slop check failed: ${msg}`);
       }
     }),
   );
