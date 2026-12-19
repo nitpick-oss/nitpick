@@ -584,7 +584,8 @@ func assemble(ctx context.Context, o *options, log *slog.Logger) (server.Config,
 		if built.password != nil {
 			onReset = built.password.ClearAccountLimit
 		}
-		onboarding = users.NewOnboardingService(userStore, cfg.localUsersEnabled(), grantRoles, onReset)
+		onboarding = users.NewOnboardingService(userStore, cfg.localUsersEnabled(), grantRoles, onReset).
+			WithPasswordResetMail(mailer, cfg.publicURL())
 	}
 	return server.Config{
 		ForgeURL:   o.forgeURL,

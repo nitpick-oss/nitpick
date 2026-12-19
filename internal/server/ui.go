@@ -31,38 +31,41 @@ type providerEntry struct {
 
 // pageData is what the login, onboarding, and shell templates are executed with.
 type pageData struct {
-	CSS, JS, Theme, Logo string // the built files, by their hashed names
-	Forge                string // the forge the pages link to
-	Session              string // the shell's session JSON
-	Message              string
-	Providers            []providerEntry
-	HasCredentials       bool
-	HasRedirect          bool
-	CSRF                 string
-	Next                 string
-	NextQuery            string
-	Token                string
-	InviteValid          bool
-	ResetValid           bool
-	LocalEnabled         bool
-	LockedUsername       bool
-	Username             string
-	Roles                []string
-	ExpiresAt            string
-	SignedIn             bool
-	SignedInName         string
-	SignedInProvider     string
+	CSS, JS, Theme, Logo  string // the built files, by their hashed names
+	Forge                 string // the forge the pages link to
+	Session               string // the shell's session JSON
+	Message               string
+	Providers             []providerEntry
+	HasCredentials        bool
+	HasRedirect           bool
+	CSRF                  string
+	Next                  string
+	NextQuery             string
+	Token                 string
+	InviteValid           bool
+	ResetValid            bool
+	ForgotPasswordEnabled bool
+	ResetRequested        bool
+	LocalEnabled          bool
+	LockedUsername        bool
+	Username              string
+	Roles                 []string
+	ExpiresAt             string
+	SignedIn              bool
+	SignedInName          string
+	SignedInProvider      string
 }
 
 // SessionInfo is what the web app is told about whoever is signed in. It is the
 // whole of what the page knows about them: the roles decide what the app offers,
 // and the API routes enforce them again on every request.
 type SessionInfo struct {
-	Name       string   `json:"name"`
-	Provider   string   `json:"provider"`
-	Roles      []Role   `json:"roles"`
-	Components []string `json:"components"`
-	CSRF       string   `json:"csrf"`
+	Name              string   `json:"name"`
+	Provider          string   `json:"provider"`
+	Roles             []Role   `json:"roles"`
+	Components        []string `json:"components"`
+	CSRF              string   `json:"csrf"`
+	CanChangePassword bool     `json:"can_change_password,omitempty"`
 	// Links is never null, so the app can read its length without a check.
 	Links []Link `json:"links"`
 }
@@ -85,7 +88,7 @@ func (s *Server) mountUI() error {
 
 	ids := map[string]bool{}
 	for _, p := range s.providers {
-		if p.ID() == "" || ids[p.ID()] || strings.ContainsAny(p.ID(), "/ ?#") || p.ID() == "login" || p.ID() == "logout" || p.ID() == "invite" || p.ID() == "reset" {
+		if p.ID() == "" || ids[p.ID()] || strings.ContainsAny(p.ID(), "/ ?#") || p.ID() == "login" || p.ID() == "logout" || p.ID() == "invite" || p.ID() == "reset" || p.ID() == "forgot-password" {
 			return fmt.Errorf("provider id %q is empty, reserved or repeated", p.ID())
 		}
 		ids[p.ID()] = true
@@ -181,6 +184,9 @@ func (s *Server) renderLogin(w http.ResponseWriter, r *http.Request, status int,
 		}
 		data.Providers = append(data.Providers, providerEntry{ID: p.ID(), Label: p.Label(), Credentials: creds})
 	}
+	if svc := s.selfService(); svc != nil && data.HasCredentials && svc.CanRequestPasswordReset() {
+		data.ForgotPasswordEnabled = true
+	}
 	s.write(w, "login.html", status, data)
 }
 
@@ -210,7 +216,19 @@ func (s *Server) shell(w http.ResponseWriter, r *http.Request) {
 	if _, secret, ok := s.sessions.Lookup(r); ok {
 		csrf = s.csrf.Token(secret)
 	}
-	info := SessionInfo{Name: id.Display(), Provider: id.Provider, Roles: id.Roles, Components: s.componentNames(), CSRF: csrf, Links: s.links(id)}
+	canChange := false
+	if svc := s.selfService(); svc != nil {
+		canChange = svc.CanChangePassword(r.Context(), id)
+	}
+	info := SessionInfo{
+		Name:              id.Display(),
+		Provider:          id.Provider,
+		Roles:             id.Roles,
+		Components:        s.componentNames(),
+		CSRF:              csrf,
+		CanChangePassword: canChange,
+		Links:             s.links(id),
+	}
 	if info.Roles == nil {
 		info.Roles = []Role{}
 	}

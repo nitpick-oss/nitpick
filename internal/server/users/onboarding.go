@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"gorm.io/gorm"
 
 	"github.com/nitpick-oss/nitpick/internal/sem"
 	"github.com/nitpick-oss/nitpick/internal/server"
 	"github.com/nitpick-oss/nitpick/internal/server/auth"
+	"github.com/nitpick-oss/nitpick/internal/server/mail"
 )
 
 const maxConcurrentOnboardingHashes = 4
@@ -24,6 +26,8 @@ type OnboardingService struct {
 	localEnabled    bool
 	grantRoles      RoleGrantFunc
 	onPasswordReset func(ctx context.Context, username string)
+	mailer          mail.Sender
+	publicURL       string
 	hashing         chan struct{}
 }
 
@@ -36,6 +40,14 @@ func NewOnboardingService(store *Store, localEnabled bool, grantRoles RoleGrantF
 		onPasswordReset: onPasswordReset,
 		hashing:         make(chan struct{}, maxConcurrentOnboardingHashes),
 	}
+}
+
+// WithPasswordResetMail configures SMTP delivery and the server's public URL so
+// the self-service forgot-password flow can email single-use reset links.
+func (o *OnboardingService) WithPasswordResetMail(mailer mail.Sender, publicURL string) *OnboardingService {
+	o.mailer = mailer
+	o.publicURL = strings.TrimRight(strings.TrimSpace(publicURL), "/")
+	return o
 }
 
 // LocalAccountsEnabled implements server.Onboarding.
@@ -153,6 +165,85 @@ func (o *OnboardingService) RedeemReset(ctx context.Context, token, password str
 	return server.Identity{Provider: "password", Subject: user.Username, Name: user.Username}, nil
 }
 
+// CanChangePassword implements server.PasswordSelfService. Only active
+// database-backed local password accounts can change their password in the UI;
+// SSO identities and static-config accounts return false.
+func (o *OnboardingService) CanChangePassword(ctx context.Context, id server.Identity) bool {
+	if !o.localEnabled || id.Provider != "password" || strings.TrimSpace(id.Subject) == "" {
+		return false
+	}
+	ok, err := o.store.HasActiveLocalUser(ctx, id.Subject)
+	return err == nil && ok
+}
+
+// ChangePassword implements server.PasswordSelfService. It verifies the current
+// password, validates and hashes the new password, updates the database record
+// (incrementing revocation_gen to end other sessions), and clears login lockouts.
+func (o *OnboardingService) ChangePassword(ctx context.Context, id server.Identity, currentPassword, newPassword string) (server.Identity, error) {
+	if !o.localEnabled || id.Provider != "password" {
+		return server.Identity{}, fmt.Errorf("%w: password changes are only available for local database accounts", server.ErrOnboardingInvalid)
+	}
+	if err := ValidatePassword(newPassword); err != nil {
+		return server.Identity{}, mapOnboardingErr(err)
+	}
+	release, err := sem.Acquire(ctx, o.hashing)
+	if err != nil {
+		return server.Identity{}, err
+	}
+	username, ok, verr := o.store.Verify(ctx, id.Subject, currentPassword)
+	if verr != nil {
+		release()
+		return server.Identity{}, fmt.Errorf("verify current password: %w", verr)
+	}
+	if !ok {
+		release()
+		return server.Identity{}, server.ErrWrongPassword
+	}
+	hash, err := auth.HashPassword(newPassword)
+	release()
+	if err != nil {
+		return server.Identity{}, fmt.Errorf("hash password: %w", err)
+	}
+	user, err := o.store.ChangePassword(ctx, username, hash)
+	if err != nil {
+		return server.Identity{}, mapOnboardingErr(err)
+	}
+	if o.onPasswordReset != nil {
+		o.onPasswordReset(ctx, user.Username)
+	}
+	return server.Identity{Provider: "password", Subject: user.Username, Name: user.Username}, nil
+}
+
+// CanRequestPasswordReset implements server.PasswordSelfService. Self-service
+// password reset emails require database local accounts, SMTP mail, and public_url.
+func (o *OnboardingService) CanRequestPasswordReset() bool {
+	return o.localEnabled && o.mailer != nil && o.publicURL != ""
+}
+
+// RequestPasswordReset implements server.PasswordSelfService. Unknown accounts
+// and accounts without an email address return nil without revealing existence.
+func (o *OnboardingService) RequestPasswordReset(ctx context.Context, identifier string) error {
+	if !o.CanRequestPasswordReset() {
+		return nil
+	}
+	user, err := o.store.FindActiveByIdentifier(ctx, identifier)
+	if errors.Is(err, ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(user.Email) == "" {
+		return nil
+	}
+	reset, token, err := o.store.CreateReset(ctx, user.ID, 1, "self-service")
+	if err != nil {
+		return err
+	}
+	fullURL := o.publicURL + "/auth/reset/" + token
+	return o.mailer.Send(ctx, mail.ResetMessage(user.Email, user.Username, fullURL, reset.ExpiresAt))
+}
+
 func mapOnboardingErr(err error) error {
 	switch {
 	case errors.Is(err, ErrInviteUnavailable), errors.Is(err, ErrResetUnavailable):
@@ -166,4 +257,7 @@ func mapOnboardingErr(err error) error {
 	}
 }
 
-var _ server.Onboarding = (*OnboardingService)(nil)
+var (
+	_ server.Onboarding          = (*OnboardingService)(nil)
+	_ server.PasswordSelfService = (*OnboardingService)(nil)
+)

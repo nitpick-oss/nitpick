@@ -630,6 +630,13 @@ export function createMock(now = Date.now()) {
     if (method === 'POST' && /^\/v1\/insights\/auto-learnings\/[^/]+\/revoke$/.test(p)) {
       return ok({ status: 'revoked' })
     }
+    if (method === 'POST' && p === '/v1/me/password') {
+      const b = (body ?? {}) as { current_password?: string; new_password?: string }
+      if (!b.current_password || !b.new_password || b.new_password.length < 12) {
+        return bad('current password and a new password of at least 12 characters are required')
+      }
+      return ok({ status: 'ok', csrf: 'mock-csrf-rotated' })
+    }
     if (method === 'POST' && p === '/v1/device/decision') {
       const b = (body ?? {}) as { user_code?: string; approve?: boolean }
       if ((b.user_code ?? '').toUpperCase() !== MOCK_DEVICE_CODE) return { status: 404, body: { error: 'unknown_code' } }

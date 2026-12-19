@@ -463,6 +463,102 @@ func (s *Store) Verify(ctx context.Context, name, password string) (string, bool
 	return row.Username, true, nil
 }
 
+// HasActiveLocalUser reports whether an active database-backed local account
+// exists for username. Static config users are not stored here and return false.
+func (s *Store) HasActiveLocalUser(ctx context.Context, username string) (bool, error) {
+	key := strings.ToLower(strings.TrimSpace(username))
+	if key == "" {
+		return false, nil
+	}
+	var count int64
+	if err := s.db.WithContext(ctx).Model(&localUserRow{}).
+		Where("username_key = ? AND active = ?", key, true).
+		Count(&count).Error; err != nil {
+		return false, fmt.Errorf("check local user: %w", err)
+	}
+	return count > 0, nil
+}
+
+// FindActiveByIdentifier resolves an active local database user by username or
+// unique email address. Ambiguous shared email addresses return ErrNotFound so
+// a self-service reset never targets the wrong account.
+func (s *Store) FindActiveByIdentifier(ctx context.Context, identifier string) (User, error) {
+	key := strings.ToLower(strings.TrimSpace(identifier))
+	if key == "" {
+		return User{}, ErrNotFound
+	}
+	var row localUserRow
+	err := s.db.WithContext(ctx).Where("username_key = ? AND active = ?", key, true).First(&row).Error
+	if err == nil {
+		return userOf(row), nil
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return User{}, fmt.Errorf("find local user by username: %w", err)
+	}
+	if !strings.Contains(key, "@") {
+		return User{}, ErrNotFound
+	}
+	var matches []localUserRow
+	if err := s.db.WithContext(ctx).
+		Where("LOWER(email) = ? AND active = ?", key, true).
+		Limit(2).
+		Find(&matches).Error; err != nil {
+		return User{}, fmt.Errorf("find local user by email: %w", err)
+	}
+	if len(matches) != 1 || matches[0].Email == "" {
+		return User{}, ErrNotFound
+	}
+	return userOf(matches[0]), nil
+}
+
+// ChangePassword replaces the password hash of an active database-backed user,
+// increments revocation_gen to invalidate all existing sessions, and consumes
+// any pending password reset links for that account.
+func (s *Store) ChangePassword(ctx context.Context, username, newPasswordHash string) (User, error) {
+	key := strings.ToLower(strings.TrimSpace(username))
+	if key == "" {
+		return User{}, ErrNotFound
+	}
+	if !strings.HasPrefix(newPasswordHash, "$argon2id$") {
+		return User{}, fmt.Errorf("%w: password hash must be argon2id", ErrInvalid)
+	}
+	now := s.now()
+	var row localUserRow
+	err := s.db.Transact(ctx, func(tx *gorm.DB) error {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("username_key = ?", key).
+			First(&row).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrNotFound
+			}
+			return fmt.Errorf("lock local user: %w", err)
+		}
+		if !row.Active {
+			return ErrNotFound
+		}
+		row.PasswordHash = newPasswordHash
+		row.RevocationGen++
+		row.UpdatedAt = now
+		if err := tx.Model(&localUserRow{}).Where("id = ?", row.ID).Updates(map[string]any{
+			"password_hash":  row.PasswordHash,
+			"revocation_gen": row.RevocationGen,
+			"updated_at":     row.UpdatedAt,
+		}).Error; err != nil {
+			return fmt.Errorf("update local user password: %w", err)
+		}
+		if err := tx.Model(&resetRow{}).
+			Where("user_id = ? AND used_at IS NULL", row.ID).
+			Update("used_at", now).Error; err != nil {
+			return fmt.Errorf("invalidate pending resets: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return User{}, err
+	}
+	return userOf(row), nil
+}
+
 func (s *Store) touchLogin(ctx context.Context, row localUserRow) {
 	now := s.now()
 	if row.LastLoginAt != nil && now.Sub(*row.LastLoginAt) < lastLoginEvery {

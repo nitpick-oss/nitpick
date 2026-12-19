@@ -110,24 +110,30 @@ func (s *Sessions) entryFor(sess stored) (state.Entry, error) {
 // Start signs an identity in and sets the session cookie. It always issues a new
 // session ID, so an ID that was known before sign-in is never the one after it.
 func (s *Sessions) Start(ctx context.Context, w http.ResponseWriter, id Identity) error {
+	_, err := s.start(ctx, w, id)
+	return err
+}
+
+func (s *Sessions) start(ctx context.Context, w http.ResponseWriter, id Identity) ([32]byte, error) {
+	var zero [32]byte
 	token, err := newToken()
 	if err != nil {
-		return err
+		return zero, err
 	}
 	var csrf [32]byte
 	if _, err := rand.Read(csrf[:]); err != nil {
-		return err
+		return zero, err
 	}
 	now := s.st.Now()
 	e, err := s.entryFor(stored{Identity: id, Created: now, LastSeen: now, CSRF: csrf})
 	if err != nil {
-		return err
+		return zero, err
 	}
 	s.sweep(ctx, now)
 	if err := s.st.Put(ctx, sessionKey(token), e); err != nil {
-		return err
+		return zero, err
 	}
-	return SetCookie(w, &http.Cookie{
+	if err := SetCookie(w, &http.Cookie{
 		Name:     SessionCookie,
 		Value:    token,
 		Path:     "/",
@@ -135,7 +141,10 @@ func (s *Sessions) Start(ctx context.Context, w http.ResponseWriter, id Identity
 		Secure:   true,
 		SameSite: http.SameSiteLaxMode,
 		MaxAge:   int(s.cfg.Absolute / time.Second),
-	})
+	}); err != nil {
+		return zero, err
+	}
+	return csrf, nil
 }
 
 // touchEvery is how stale a session's last-seen time may get before a request

@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -29,7 +30,19 @@ var (
 	ErrOnboardingUsernameTaken = errors.New("username already exists")
 	// ErrOnboardingInvalid wraps user-correctable validation failures on invite or reset forms.
 	ErrOnboardingInvalid = errors.New("invalid input")
+	// ErrWrongPassword indicates the supplied current password did not match during a self-service password change.
+	ErrWrongPassword = errors.New("current password is incorrect")
 )
+
+// PasswordSelfService is an optional extension of Onboarding that supports
+// authenticated self-service password changes and unauthenticated forgot-password
+// reset emails.
+type PasswordSelfService interface {
+	CanChangePassword(ctx context.Context, id Identity) bool
+	ChangePassword(ctx context.Context, id Identity, currentPassword, newPassword string) (Identity, error)
+	CanRequestPasswordReset() bool
+	RequestPasswordReset(ctx context.Context, identifier string) error
+}
 
 // InviteInfo describes a valid pending invite for the server-rendered onboarding page.
 type InviteInfo struct {
@@ -71,6 +84,14 @@ func (s *Server) mountOnboarding() {
 	s.mux.HandleFunc("POST /ui/invite", s.inviteSSORedeem)
 	s.mux.HandleFunc("GET /auth/reset/{token}", s.resetPage)
 	s.mux.HandleFunc("POST /auth/reset/{token}", s.resetSubmit)
+	s.mux.HandleFunc("POST /v1/me/password", s.changePassword)
+	s.mux.HandleFunc("GET /auth/forgot-password", s.forgotPasswordPage)
+	s.mux.HandleFunc("POST /auth/forgot-password", s.forgotPasswordSubmit)
+}
+
+func (s *Server) selfService() PasswordSelfService {
+	svc, _ := s.onboarding.(PasswordSelfService)
+	return svc
 }
 
 func (s *Server) formCSRFToken(w http.ResponseWriter, r *http.Request) (string, error) {
@@ -499,4 +520,192 @@ func userMessage(err error) string {
 		return "Please check your input and try again."
 	}
 	return strings.ToUpper(msg[:1]) + msg[1:] + "."
+}
+
+const (
+	selfServiceWindow          = 15 * time.Minute
+	maxPasswordChangeFailures  = 5
+	maxForgotRequestsPerIP     = 5
+	maxForgotRequestsPerTarget = 3
+)
+
+type rateCounter struct {
+	Count int       `json:"count"`
+	Until time.Time `json:"until"`
+}
+
+func (s *Server) checkRateLimit(ctx context.Context, key string, limit int, window time.Duration, increment bool) bool {
+	if s.state == nil {
+		return true
+	}
+	now := s.state.Now()
+	var c rateCounter
+	if entry, ok, err := s.state.Get(ctx, key); err == nil && ok {
+		if err := json.Unmarshal(entry.Value, &c); err == nil && c.Until.After(now) {
+			if c.Count >= limit {
+				return false
+			}
+		} else {
+			c = rateCounter{}
+		}
+	}
+	if !increment {
+		return true
+	}
+	if !c.Until.After(now) {
+		c = rateCounter{Count: 1, Until: now.Add(window)}
+	} else {
+		c.Count++
+	}
+	if raw, err := json.Marshal(c); err == nil {
+		_ = s.state.Put(ctx, key, state.Entry{Value: raw, Expires: c.Until})
+	}
+	return true
+}
+
+func rateKey(prefix, raw string) string {
+	sum := sha256.Sum256([]byte(raw))
+	return prefix + ":" + hex.EncodeToString(sum[:])
+}
+
+func remoteHost(r *http.Request) string {
+	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
+	if err != nil {
+		return strings.TrimSpace(r.RemoteAddr)
+	}
+	return host
+}
+
+func writeJSONError(w http.ResponseWriter, status int, msg string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
+}
+
+func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("Authorization") != "" {
+		writeJSONError(w, http.StatusForbidden, "password changes require a browser session")
+		return
+	}
+	id, ok := IdentityFrom(r.Context())
+	if !ok {
+		writeJSONError(w, http.StatusUnauthorized, "sign in required")
+		return
+	}
+	svc := s.selfService()
+	if svc == nil || !svc.CanChangePassword(r.Context(), id) {
+		writeJSONError(w, http.StatusForbidden, "this account cannot change its password here")
+		return
+	}
+	failKey := rateKey("pwchange_fail", strings.ToLower(strings.TrimSpace(id.Subject)))
+	if !s.checkRateLimit(r.Context(), failKey, maxPasswordChangeFailures, selfServiceWindow, false) {
+		writeJSONError(w, http.StatusTooManyRequests, "too many incorrect password attempts; try again later")
+		return
+	}
+	var req struct {
+		CurrentPassword string `json:"current_password"`
+		NewPassword     string `json:"new_password"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid JSON payload")
+		return
+	}
+	if req.CurrentPassword == "" || req.NewPassword == "" {
+		writeJSONError(w, http.StatusBadRequest, "current password and new password are required")
+		return
+	}
+	updated, err := svc.ChangePassword(r.Context(), id, req.CurrentPassword, req.NewPassword)
+	switch {
+	case err == nil:
+		// Re-resolve access to pick up the incremented revocation generation so
+		// this session stays valid while every other session for this account ends.
+		res, rerr := s.access.resolve(r.Context(), updated, false)
+		if rerr != nil || res.Denial != denyNone {
+			s.sessions.End(w, r)
+			writeJSONError(w, http.StatusInternalServerError, "password updated, but session refresh failed; please sign in again")
+			return
+		}
+		s.sessions.drop(r.Context(), r)
+		kept := updated
+		kept.Roles = res.Identity.Roles
+		kept.DirectoryGen = res.Generation
+		secret, serr := s.sessions.start(r.Context(), w, kept)
+		if serr != nil {
+			s.log.Error("refresh session after password change", "error", serr)
+			writeJSONError(w, http.StatusInternalServerError, "password updated, but session refresh failed; please sign in again")
+			return
+		}
+		s.record(r.Context(), AuditEvent{Actor: actorOf(kept), Action: "user.password_change", Target: kept.Subject, Outcome: "ok"})
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusOK)
+		_ = json.NewEncoder(w).Encode(map[string]string{
+			"status": "ok",
+			"csrf":   s.csrf.Token(secret),
+		})
+	case errors.Is(err, ErrWrongPassword):
+		s.checkRateLimit(r.Context(), failKey, maxPasswordChangeFailures, selfServiceWindow, true)
+		s.record(r.Context(), AuditEvent{Actor: actorOf(id), Action: "user.password_change", Target: id.Subject, Outcome: "denied", Detail: "wrong current password"})
+		writeJSONError(w, http.StatusForbidden, "current password is incorrect")
+	case errors.Is(err, ErrOnboardingInvalid):
+		writeJSONError(w, http.StatusBadRequest, userMessage(err))
+	default:
+		s.log.Error("self-service password change", "error", err)
+		writeJSONError(w, http.StatusInternalServerError, "could not update password")
+	}
+}
+
+func (s *Server) forgotPasswordPage(w http.ResponseWriter, r *http.Request) {
+	svc := s.selfService()
+	if svc == nil || !svc.CanRequestPasswordReset() {
+		http.NotFound(w, r)
+		return
+	}
+	csrfTok, err := s.formCSRFToken(w, r)
+	if err != nil {
+		http.Error(w, "could not prepare the form", http.StatusInternalServerError)
+		return
+	}
+	data := s.page()
+	data.CSRF = csrfTok
+	s.write(w, "forgot_password.html", http.StatusOK, data)
+}
+
+func (s *Server) forgotPasswordSubmit(w http.ResponseWriter, r *http.Request) {
+	svc := s.selfService()
+	if svc == nil || !svc.CanRequestPasswordReset() {
+		http.NotFound(w, r)
+		return
+	}
+	if !s.verifyPublicPostCSRF(r) {
+		http.Error(w, "the request did not come from this site", http.StatusForbidden)
+		return
+	}
+	identifier := strings.TrimSpace(r.PostFormValue("identifier"))
+	ipKey := rateKey("pwreset_ip", remoteHost(r))
+	ipAllowed := s.checkRateLimit(r.Context(), ipKey, maxForgotRequestsPerIP, selfServiceWindow, true)
+	targetAllowed := false
+	if identifier != "" {
+		targetKey := rateKey("pwreset_id", strings.ToLower(identifier))
+		targetAllowed = s.checkRateLimit(r.Context(), targetKey, maxForgotRequestsPerTarget, selfServiceWindow, true)
+	}
+	if ipAllowed && targetAllowed {
+		if err := svc.RequestPasswordReset(r.Context(), identifier); err != nil {
+			s.log.Error("self-service password reset request", "error", err)
+		}
+		s.recordThrottled(r.Context(), "password-reset-request", 10*time.Second, AuditEvent{
+			Action:  "user.password_reset_request",
+			Outcome: "ok",
+		})
+	}
+	csrfTok, err := s.formCSRFToken(w, r)
+	if err != nil {
+		http.Error(w, "could not prepare the form", http.StatusInternalServerError)
+		return
+	}
+	data := s.page()
+	data.CSRF = csrfTok
+	data.ResetRequested = true
+	s.write(w, "forgot_password.html", http.StatusOK, data)
 }
