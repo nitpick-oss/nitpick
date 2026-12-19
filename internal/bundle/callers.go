@@ -96,6 +96,16 @@ func (c *relatedCollector) callerWants(e *Entry) []want {
 		return c.pyCallerWants(e)
 	case ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs":
 		return c.tsCallerWants(e)
+	case ".rs":
+		return c.rustCallerWants(e)
+	case ".java":
+		return c.jvmCallerWants(e, ".java")
+	case ".kt", ".kts":
+		return c.jvmCallerWants(e, ".kt")
+	case ".rb":
+		return c.rubyCallerWants(e)
+	case ".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx":
+		return c.cCallerWants(e)
 	}
 	return nil
 }
@@ -431,13 +441,17 @@ func callerName(line string) string {
 	if m := callerNameMethod.FindStringSubmatch(line); m != nil {
 		return m[1]
 	}
+	if m := callerNameTyped.FindStringSubmatch(line); m != nil {
+		return m[1]
+	}
 	return strings.TrimSpace(line)
 }
 
 var (
-	callerNameDef     = regexp.MustCompile(`^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:function|func|def|class)\b\s*\*?\s*(?:\([^)]*\)\s*)?([A-Za-z_$][\w$]*)`)
+	callerNameDef     = regexp.MustCompile(`^\s*(?:(?:export|default|pub(?:\([^)]*\))?|public|private|protected|internal|override|open|final|inline|suspend|async|const|unsafe)\s+)*(?:function|func|fn|fun|def|class)\b\s*\*?\s*(?:<[^>]*>\s*)?(?:\([^)]*\)\s*)?(?:self\.)?([A-Za-z_$][\w$]*)`)
 	callerNameBinding = regexp.MustCompile(`^\s*(?:export\s+)?(?:default\s+)?(?:const|let|var)\s+(?:async\s+)?(?:function\s+)?([A-Za-z_$][\w$]*)`)
 	callerNameMethod  = regexp.MustCompile(`^\s*(?:(?:public|private|protected|static|async|readonly|override|get|set)\s+)*([A-Za-z_$][\w$]*)\s*(?:<[^>]*>)?\s*(?:=\s*(?:async\s*)?)?\(`)
+	callerNameTyped   = regexp.MustCompile(`^\s*(?:(?:public|private|protected|static|final|synchronized|abstract|default|native|inline|virtual|extern|constexpr)\s+)*[A-Za-z_][\w.<>\[\]:*&?\s]*?\b([A-Za-z_]\w*)\s*\(`)
 )
 
 // indentOf returns the leading whitespace of a line.
