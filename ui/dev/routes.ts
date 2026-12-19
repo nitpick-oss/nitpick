@@ -278,6 +278,12 @@ export function createMock(now = Date.now()) {
       if (p === '/v1/insights/auto-learnings') {
         return ok({ items: [] })
       }
+      if (p === '/v1/insights/packages') {
+        return ok({ items: [], total: 0, page: 1, page_size: 25, pages: 1, ecosystems: [], repos: [] })
+      }
+      if (p === '/v1/insights/vulnerabilities') {
+        return ok({ items: [], total: 0, page: 1, page_size: 25, pages: 1, by_severity: {}, repos: [] })
+      }
       if (p === '/v1/insights/mcp') {
         return ok({
           endpoint: '/mcp',

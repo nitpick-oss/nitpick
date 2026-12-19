@@ -262,7 +262,7 @@ func (storedWithheld) TableName() string { return "insights_withheld" }
 
 // Models are the tables the insights component keeps, for the migration.
 func Models() []any {
-	return []any{&storedReview{}, &storedWithheld{}, &storedFinding{}, &storedAutoLearning{}}
+	return []any{&storedReview{}, &storedWithheld{}, &storedFinding{}, &storedAutoLearning{}, &storedRepoPackage{}, &storedRepoVulnerability{}}
 }
 
 // Store holds reviews in a SQL database that any number of servers may write.

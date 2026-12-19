@@ -133,6 +133,9 @@ func (c *Component) Routes() []server.Route {
 		{Pattern: "GET /v1/insights/auto-learnings", Handler: h(c.listAutoLearnings)},
 		{Pattern: "POST /v1/insights/auto-learnings", Handler: h(c.syncAutoLearnings)},
 		{Pattern: "POST /v1/insights/auto-learnings/{id}/revoke", Handler: h(c.revokeAutoLearning)},
+		{Pattern: "GET /v1/insights/packages", Handler: h(c.listPackages)},
+		{Pattern: "GET /v1/insights/vulnerabilities", Handler: h(c.listVulnerabilities)},
+		{Pattern: "POST /v1/insights/inventory", Handler: h(c.syncInventory)},
 		{Pattern: "GET /v1/insights/facets", Handler: h(c.facets)},
 		{Pattern: "GET /v1/insights/findings", Handler: h(c.findings)},
 		{Pattern: "GET /v1/insights/mcp", Handler: h(c.mcpInfo)},
@@ -225,6 +228,9 @@ type Report struct {
 	// Learnings is the overlay the run held, as `-format json` prints it. A report with none leaves
 	// the review's unset.
 	Learnings *Learnings `json:"learnings,omitempty"`
+	// Packages and Vulnerabilities are optional dependency/advisory snapshots reported alongside a review.
+	Packages        []Package       `json:"packages,omitempty"`
+	Vulnerabilities []Vulnerability `json:"vulnerabilities,omitempty"`
 }
 
 // postedLearnings is the overlay the run reported, or nil when it reported none. A run with the
@@ -331,6 +337,16 @@ func (c *Component) post(w http.ResponseWriter, r *http.Request) {
 	}
 	if created && c.onReview != nil {
 		c.onReview(r.Context(), kept)
+	}
+	if sub.Report.Packages != nil || sub.Report.Vulnerabilities != nil {
+		if err := c.store.ReplaceRepoInventory(
+			r.Context(), kept.Repo, kept.ID,
+			sub.Report.Packages, sub.Report.Packages != nil,
+			sub.Report.Vulnerabilities, sub.Report.Vulnerabilities != nil,
+			kept.At,
+		); err != nil {
+			c.log.Warn("insights: update inventory from review", "repo", kept.Repo, "error", err)
+		}
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"id": kept.ID, "findings": len(kept.Findings), "truncated": kept.Truncated})
 }

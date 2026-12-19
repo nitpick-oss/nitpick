@@ -1,4 +1,4 @@
-import { BellIcon, CpuIcon, DatabaseIcon, FlameIcon, GaugeIcon, InboxIcon, PlugIcon, PlugZapIcon, ReceiptTextIcon, KeyRoundIcon, ScrollTextIcon, SlidersHorizontalIcon, ServerIcon, ShieldCheckIcon, UsersIcon, FolderGitIcon, LightbulbIcon, GitPullRequestArrowIcon, LayoutDashboardIcon, ListChecksIcon, ExternalLinkIcon } from 'lucide-react'
+import { BellIcon, CpuIcon, DatabaseIcon, FlameIcon, GaugeIcon, InboxIcon, PackageIcon, PlugIcon, PlugZapIcon, ReceiptTextIcon, KeyRoundIcon, ScrollTextIcon, SlidersHorizontalIcon, ServerIcon, ShieldAlertIcon, ShieldCheckIcon, UsersIcon, FolderGitIcon, LightbulbIcon, GitPullRequestArrowIcon, LayoutDashboardIcon, ListChecksIcon, ExternalLinkIcon } from 'lucide-react'
 import mark from '@/assets/mark.svg'
 import { matchPath, NavLink, useLocation } from 'react-router'
 import {
@@ -26,6 +26,8 @@ const insights: Item[] = [
   { to: '/insights/reviews', label: 'Reviews', icon: GitPullRequestArrowIcon },
   { to: '/insights/repos', label: 'Repositories', icon: FolderGitIcon },
   { to: '/insights/learnings', label: 'Learnings', icon: LightbulbIcon },
+  { to: '/insights/packages', label: 'Packages', icon: PackageIcon },
+  { to: '/insights/vulnerabilities', label: 'Vulnerabilities', icon: ShieldAlertIcon },
   { to: '/insights/mcp', label: 'MCP', icon: PlugIcon },
 ]
 const notary: Item[] = [{ to: '/notary', label: 'Records', icon: DatabaseIcon, end: false }]
