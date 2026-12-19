@@ -99,9 +99,9 @@ func enforceAnswerCap(ctx context.Context, gh capForge, policy *config.Config, r
 	return true, nil
 }
 
-// callsAModel is whether answering this kind spends model credit. Resolve and accept-learning
-// change the forge and nothing else, which is why a cap that bounds spend does not need to stop
-// them when it cannot be read.
+// callsAModel is whether answering this kind spends model credit. Resolve,
+// accept-learning, and issue change the forge and nothing else, which is why
+// a cap that bounds spend does not need to stop them when it cannot be read.
 func callsAModel(kind converse.Kind) bool {
 	return kind != converse.KindResolve && kind != converse.KindAcceptLearning && kind != converse.KindIssue
 }

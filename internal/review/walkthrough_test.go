@@ -60,4 +60,23 @@ func TestRenderWalkthroughEmitsTableAndOptionalMermaidDiagram(t *testing.T) {
 	if !strings.Contains(withDiagram, `"internal/auth"`) || !strings.Contains(withDiagram, `"login.go (+2/-1) · 1"`) {
 		t.Errorf("diagram missing directory/file nodes:\n%s", withDiagram)
 	}
+
+	// Pipe and backtick in a file path must be escaped inside the markdown table cell.
+	evil := &Report{
+		Plan: &bundle.Plan{
+			Batches: []bundle.Batch{{
+				Entries: []bundle.Entry{{
+					File: &diff.File{
+						Path:  "dir/a|b`c.go",
+						Kind:  diff.ChangeModified,
+						Hunks: []diff.Hunk{{Lines: []diff.Line{{Kind: diff.LineAdded, NewLine: 1, Content: "x"}}}},
+					},
+				}},
+			}},
+		},
+	}
+	got := renderWalkthrough(evil, config.Walkthrough{Enabled: true})
+	if !strings.Contains(got, `| `+"``dir/a\\|b`c.go``"+` | modified |`) {
+		t.Errorf("path pipe/backtick was not safely escaped as a code cell:\n%s", got)
+	}
 }

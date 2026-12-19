@@ -266,3 +266,17 @@ func TestLearnIsAVerbOnlyWhenItIsTheFirstWord(t *testing.T) {
 		}
 	}
 }
+
+func TestIssueRequiresSingleSpaceAfterTrigger(t *testing.T) {
+	for body, want := range map[string]Kind{
+		"@nitpick-review issue":        KindIssue,
+		"/nitpick issue track this":    KindIssue,
+		"@nitpick-review  issue":       KindAsk,
+		"@nitpick-review\tissue":       KindAsk,
+		"@nitpick-review issue? maybe": KindIssue,
+	} {
+		if got, _, ok := Command(body, "@nitpick-review"); !ok || got != want {
+			t.Errorf("%q = %q, want %q", body, got, want)
+		}
+	}
+}

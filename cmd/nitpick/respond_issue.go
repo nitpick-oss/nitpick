@@ -84,8 +84,8 @@ func issueTitleFromFinding(filePath string, line int, rootBody string) string {
 		cleaned = strings.ReplaceAll(cleaned, "**", "")
 		cleaned = strings.TrimSpace(cleaned)
 		if cleaned != "" {
-			if len(cleaned) > 100 {
-				cleaned = cleaned[:100] + "..."
+			if runes := []rune(cleaned); len(runes) > 100 {
+				cleaned = string(runes[:100]) + "..."
 			}
 			return fmt.Sprintf("nitpick: %s (%s:%d)", cleaned, filePath, line)
 		}

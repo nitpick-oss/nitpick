@@ -18,7 +18,9 @@ type Budget struct {
 	// ceiling and no estimation.
 	MaxSpend float64 `yaml:"max_spend"`
 
-	// Scope says what the ceiling covers.
+	// Scope says what the ceiling covers: "run" (default) bounds each invocation
+	// independently, and "pull_request" subtracts prior spend recorded in the
+	// sticky summary's budget-spent marker (see internal/review/budget_apply.go).
 	Scope BudgetScope `yaml:"scope"`
 
 	// Prices are the rates the estimate is computed at, in US dollars per

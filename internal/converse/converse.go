@@ -325,11 +325,11 @@ func fenceMarker(line string) string {
 // classify names what the text after a trigger asks for. Empty text is no
 // command at all.
 //
-// gap is what separates the trigger from the text. The write-capable verbs, fix
-// and apply, count only after a single space. The workflow that is allowed to write
-// is chosen by a text match that sees one space and nothing else, so a fix with a
-// different gap would be read here as a fix and sent to the workflow that may not
-// write. Read as a question instead, it is answered and writes nothing.
+// gap is what separates the trigger from the text. The write-capable verbs, fix,
+// apply, and issue, count only after a single space. The workflow that is allowed to
+// write is chosen by a text match that sees one space and nothing else, so a command
+// with a different gap would be read here as a write verb and sent to the workflow
+// that may not write. Read as a question instead, it is answered and writes nothing.
 func classify(rest, gap string) (Kind, string, bool) {
 	rest = strings.TrimSpace(rest)
 	if rest == "" {
@@ -349,6 +349,9 @@ func classify(rest, gap string) (Kind, string, bool) {
 		// the work is done.
 		return KindResolve, rest, true
 	case "issue":
+		if gap != " " {
+			return KindAsk, rest, true
+		}
 		return KindIssue, rest, true
 	case "fix", "apply":
 		if gap != " " {

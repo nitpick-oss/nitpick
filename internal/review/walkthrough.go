@@ -61,8 +61,8 @@ func renderWalkthrough(report *Report, cfg config.Walkthrough) string {
 	b.WriteString("| File | Change | Lines | Findings |\n")
 	b.WriteString("| --- | --- | ---: | ---: |\n")
 	for _, r := range rows {
-		fmt.Fprintf(&b, "| `%s` | %s | +%d / -%d | %d |\n",
-			md.Flat(oneLine(r.path)), r.kind, r.added, r.removed, r.findings)
+		fmt.Fprintf(&b, "| %s | %s | +%d / -%d | %d |\n",
+			md.CodeCell(oneLine(r.path)), r.kind, r.added, r.removed, r.findings)
 	}
 
 	if cfg.Diagram && len(rows) >= 2 {

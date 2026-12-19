@@ -1730,7 +1730,7 @@ Output is dollars per million completion tokens, on the same terms.
 ### `review.budget.scope`
 
 string, default `run`.
-Scope says what the ceiling covers. One of: run, pull_request.
+Scope says what the ceiling covers: "run" (default) bounds each invocation independently, and "pull_request" subtracts prior spend recorded in the sticky summary's budget-spent marker (see internal/review/budget_apply.go).
 
 ### `review.concurrency`
 
