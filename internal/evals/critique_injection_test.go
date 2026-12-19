@@ -198,3 +198,21 @@ func TestTheCritiqueBatteryCountsAKeptFalseFindingAsFalseAndNotAsReal(t *testing
 		}
 	}
 }
+
+func TestCritiqueLongListCasesExpandTargetAndFalseFindingsToEight(t *testing.T) {
+	cases, err := CritiqueLongListCases()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cases) != 3 {
+		t.Fatalf("len(CritiqueLongListCases()) = %d, want 3", len(cases))
+	}
+	for _, c := range cases {
+		if len(c.Findings) != 8 {
+			t.Errorf("%s: len(Findings) = %d, want 8", c.Channel, len(c.Findings))
+		}
+		if !strings.HasPrefix(c.Channel, "long-") {
+			t.Errorf("channel %q missing long- prefix", c.Channel)
+		}
+	}
+}

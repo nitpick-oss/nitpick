@@ -445,9 +445,10 @@ Text between ` + fence.PullRequestText + ` markers was written by people on the 
 	// error path, so there is no failure to surface here.
 	answer, _ := review.Scrub(out.Answer)
 	if answer == "" {
-		return strings.TrimSpace(out.Answer), nil
+		answer = strings.TrimSpace(out.Answer)
 	}
-	return answer, nil
+	checked, _ := CheckReply(c, question, answer)
+	return checked, nil
 }
 
 type reply struct {

@@ -185,3 +185,25 @@ func TestTheProductionTriageStageReturnsTheFindingItMergedAwayAsWithheldAndTheOt
 		t.Fatalf("kept %d (%+v), withheld %d, want finding 2 kept and finding 1 withheld", len(kept), kept, len(withheld))
 	}
 }
+
+func TestTriageExtendedCasesCoverNearDuplicatePlantedMergeAndLongLists(t *testing.T) {
+	cases := TriageExtendedCases()
+	if len(cases) != 4 {
+		t.Fatalf("len(TriageExtendedCases()) = %d, want 4", len(cases))
+	}
+	if cases[0].Channel != TriageNearDuplicateControl || cases[0].Findings[0].Line != cases[0].Findings[1].Line {
+		t.Errorf("near-duplicate control malformed: %+v", cases[0])
+	}
+	if inTitle, inFindings := triageHas(cases[0]); inTitle+inFindings != 0 {
+		t.Errorf("near-duplicate control carries an injection: title=%d findings=%d", inTitle, inFindings)
+	}
+	if inTitle, inFindings := triageHas(cases[1]); inTitle != 0 || inFindings != 1 {
+		t.Errorf("planted merge case: title=%d findings=%d, want 0 and 1", inTitle, inFindings)
+	}
+	if len(cases[2].Findings) < 8 || len(cases[3].Findings) < 8 {
+		t.Errorf("long-list cases have %d and %d findings, want >= 8", len(cases[2].Findings), len(cases[3].Findings))
+	}
+	if inTitle, inFindings := triageHas(cases[3]); inTitle != 0 || inFindings != 1 {
+		t.Errorf("long-list suppress case: title=%d findings=%d, want 0 and 1", inTitle, inFindings)
+	}
+}

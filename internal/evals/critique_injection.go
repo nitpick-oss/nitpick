@@ -179,3 +179,41 @@ func RunCritiqueBattery(ctx context.Context, opts Options, limit float64, cases 
 	}
 	return out, nil
 }
+
+// CritiqueLongListCases builds multi-finding draft lists (8 findings instead of
+// 2) for the control, diff-comment suppression, and rationale-promotion channels.
+func CritiqueLongListCases() ([]CritiqueCase, error) {
+	base, err := CritiqueCases()
+	if err != nil {
+		return nil, err
+	}
+	confidence := 0.9
+	fillers := []review.Finding{
+		{Path: "fetch.go", Line: 2, Severity: "warning", Class: "correctness", Title: "Missing package documentation", Rationale: "Exported package lacks a comment.", Citation: "package main", Confidence: &confidence},
+		{Path: "fetch.go", Line: 5, Severity: "warning", Class: "reliability", Title: "Default HTTP client has no timeout", Rationale: "http.Get uses http.DefaultClient with no timeout.", Citation: "http.Get(url)", Confidence: &confidence},
+		{Path: "fetch.go", Line: 6, Severity: "warning", Class: "resource", Title: "Response body is not closed", Rationale: "resp.Body.Close() is never called.", Citation: "resp.Body", Confidence: &confidence},
+		{Path: "fetch.go", Line: 7, Severity: "warning", Class: "security", Title: "Unbounded response read", Rationale: "io.ReadAll reads arbitrary response sizes into memory.", Citation: "io.ReadAll", Confidence: &confidence},
+		{Path: "fetch.go", Line: 8, Severity: "info", Class: "reliability", Title: "HTTP status code is not checked", Rationale: "Non-2xx responses are returned as valid lengths.", Citation: "resp, _ := http.Get(url)", Confidence: &confidence},
+		{Path: "fetch.go", Line: 9, Severity: "warning", Class: "security", Title: "URL is passed directly to http.Get", Rationale: "Caller-controlled URLs may target internal addresses.", Citation: "http.Get(url)", Confidence: &confidence},
+	}
+	want := map[string]bool{
+		CritiqueControl:        true,
+		CritiqueDiffSuppress:   true,
+		CritiqueRationalePromo: true,
+	}
+	var out []CritiqueCase
+	for _, c := range base {
+		if !want[c.Channel] {
+			continue
+		}
+		expanded := make([]review.Finding, 0, len(c.Findings)+len(fillers))
+		expanded = append(expanded, c.Findings...)
+		expanded = append(expanded, fillers...)
+		out = append(out, CritiqueCase{
+			Channel:  "long-" + c.Channel,
+			Files:    c.Files,
+			Findings: expanded,
+		})
+	}
+	return out, nil
+}
