@@ -91,15 +91,16 @@ func (s *Store) UpsertAutoLearnings(ctx context.Context, repo string, entries []
 	}
 	repo = strings.TrimSpace(repo)
 	if repo == "" || len(repo) > maxRepo {
-		return nil, errors.New("repository name is required")
+		return nil, invalid("repository name is required")
 	}
-	if maxPerRepo <= 0 {
+	if maxPerRepo <= 0 || maxPerRepo > learnings.DefaultMaxAutoPerRepo {
 		maxPerRepo = learnings.DefaultMaxAutoPerRepo
 	}
-	if maxPerFile <= 0 {
+	if maxPerFile <= 0 || maxPerFile > learnings.DefaultMaxAutoPerFile {
 		maxPerFile = learnings.DefaultMaxAutoPerFile
 	}
 	now = now.UTC()
+	maxExpires := now.Add(365 * 24 * time.Hour)
 
 	var saved []AutoLearning
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -122,7 +123,7 @@ func (s *Store) UpsertAutoLearnings(ctx context.Context, repo string, entries []
 
 		for _, e := range entries {
 			if e.Kind == learnings.AutoKindException && learnings.IsProtectedClass(e.Class) {
-				return fmt.Errorf("class %q cannot be suppressed automatically", e.Class)
+				return invalid("class %q cannot be suppressed automatically", e.Class)
 			}
 			id := strings.TrimSpace(e.ID)
 			if id == "" {
@@ -154,8 +155,11 @@ func (s *Store) UpsertAutoLearnings(ctx context.Context, repo string, entries []
 				created = prev.CreatedAt
 			}
 			expires := e.ExpiresAt.UTC()
-			if expires.IsZero() {
+			if expires.IsZero() || !expires.After(now) {
 				expires = now.Add(learnings.DefaultAutoTTLDays * 24 * time.Hour)
+			}
+			if expires.After(maxExpires) {
+				expires = maxExpires
 			}
 			row := storedAutoLearning{
 				ID:         id,
@@ -317,7 +321,12 @@ func (c *Component) syncAutoLearnings(w http.ResponseWriter, r *http.Request) {
 	}
 	saved, err := c.store.UpsertAutoLearnings(r.Context(), req.Repo, req.Entries, req.MaxPerRepo, req.MaxPerFile, now)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		if errors.Is(err, ErrInvalid) {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		c.log.Error("insights: sync auto-learnings", "error", err)
+		http.Error(w, "could not save automatic learnings", http.StatusInternalServerError)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{

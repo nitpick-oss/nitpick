@@ -90,10 +90,13 @@ func runLearningSync(ctx context.Context, args []string, out io.Writer) error {
 		MaxPerFile:  pol.MaxPerFile,
 	}
 
-	if *dryRun || strings.TrimSpace(*insightsURL) == "" {
+	if *dryRun {
 		enc := json.NewEncoder(out)
 		enc.SetIndent("", "  ")
 		return enc.Encode(payload)
+	}
+	if strings.TrimSpace(*insightsURL) == "" {
+		return errors.New("learn sync requires -insights (or NITPICK_INSIGHTS_URL) unless -dry-run is set")
 	}
 
 	raw, err := json.Marshal(payload)
@@ -115,7 +118,10 @@ func runLearningSync(ctx context.Context, args []string, out io.Writer) error {
 		return fmt.Errorf("post auto-learnings to %s: %w", endpoint, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return fmt.Errorf("read insights server response: %w", err)
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("insights server returned %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}

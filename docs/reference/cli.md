@@ -146,8 +146,8 @@ Evaluate merged-PR signal reports from `nitpick learn signals` and/or measured r
 conventions from `standards` against the configured evidence floors, TTL, and per-file /
 per-repository caps, then push the resulting automatic learnings and retractions to
 `nitpick-server` (`POST /v1/insights/auto-learnings`). `security` and `data-loss` classes
-are never suppressed. Runs with `-dry-run` (or without `-insights`) print the JSON payload
-without sending it.
+are never suppressed. Pass `-dry-run` to print the evaluated JSON payload without
+posting to `nitpick-server`.
 
 | Flag | Meaning |
 | --- | --- |

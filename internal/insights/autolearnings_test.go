@@ -71,6 +71,32 @@ func TestAutoLearningsStoreEnforcesProtectedClassesRetractionAndRevocation(t *te
 	if err != nil || len(resaved) != 0 {
 		t.Fatalf("re-upsert revived revoked entry: %+v err=%v", resaved, err)
 	}
+
+	// Server-side ceiling clamps excessive TTL and per-file cap from clients.
+	var excess []learnings.AutoEntry
+	for i := 0; i < learnings.DefaultMaxAutoPerFile+2; i++ {
+		excess = append(excess, learnings.AutoEntry{
+			ID:        learnings.AutoEntryID("o/r", learnings.AutoKindException, "cap.go", "style", string(rune('a'+i))),
+			Repo:      "o/r",
+			Kind:      learnings.AutoKindException,
+			Path:      "cap.go",
+			Class:     "style",
+			Title:     "Cap test",
+			Guidance:  "Capped",
+			CreatedAt: now,
+			ExpiresAt: now.Add(10 * 365 * 24 * time.Hour),
+		})
+	}
+	clamped, err := store.UpsertAutoLearnings(context.Background(), "o/r", excess, 9999, 9999, now)
+	if err != nil {
+		t.Fatalf("clamped upsert err = %v", err)
+	}
+	if len(clamped) != learnings.DefaultMaxAutoPerFile {
+		t.Fatalf("clamped len = %d, want server ceiling %d", len(clamped), learnings.DefaultMaxAutoPerFile)
+	}
+	if clamped[0].ExpiresAt.After(now.Add(365*24*time.Hour + time.Minute)) {
+		t.Fatalf("expires_at = %v, exceeded 365d server ceiling", clamped[0].ExpiresAt)
+	}
 }
 
 type autoLearnTestProvider struct{}

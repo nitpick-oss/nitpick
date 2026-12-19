@@ -7,6 +7,7 @@ import { Pagination } from '@/components/data-table/pagination'
 import { SearchInput } from '@/components/data-table/toolbar'
 import { PageHeader } from '@/components/page-header'
 import { EmptyState } from '@/components/state'
+import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -102,15 +103,19 @@ export default function Learnings() {
   const repo = list.get('repo')
   const auto = useApi<{ items: AutoLearning[] }>('/v1/insights/auto-learnings', { repo: repo || undefined, include_inactive: 1 })
   const [revoking, setRevoking] = useState<string | null>(null)
+  const [revokeError, setRevokeError] = useState<string | null>(null)
   const canRevoke = session.roles.includes('admin')
   const autoItems = (auto.data?.items ?? []).filter((a) => typeof a.status === 'string')
   const one = repo && data ? data.items.find((r) => r.repo === repo) : undefined
 
   async function revoke(id: string) {
     setRevoking(id)
+    setRevokeError(null)
     try {
       await sendJSON('POST', `/v1/insights/auto-learnings/${encodeURIComponent(id)}/revoke`, { reason: 'revoked in hub UI' })
       auto.reload()
+    } catch (err) {
+      setRevokeError(err instanceof Error ? err.message : 'Could not revoke automatic learning')
     } finally {
       setRevoking(null)
     }
@@ -193,7 +198,7 @@ export default function Learnings() {
         empty={<EmptyState title={list.q ? 'No repository matches' : 'No review in this period reported its learnings'} />}
         pager={data && ((position) => <Pagination page={data.page} pageSize={data.page_size} pages={data.pages} total={data.total} onPage={list.onPage} onPageSize={list.onPageSize} position={position} />)}
       />
-      {autoItems.length > 0 && (
+      {(autoItems.length > 0 || auto.error) && (
         <Card>
           <CardHeader>
             <CardTitle>Automatic learnings</CardTitle>
@@ -202,11 +207,20 @@ export default function Learnings() {
             </CardDescription>
           </CardHeader>
           <CardContent className="px-0">
+            {revokeError && (
+              <div className="px-4 pb-3">
+                <Alert variant="destructive">
+                  <AlertDescription>{revokeError}</AlertDescription>
+                </Alert>
+              </div>
+            )}
             <DataTable
               columns={autoColumns}
               rows={autoItems}
               rowKey={(a) => a.id}
               loading={false}
+              error={auto.error}
+              onRetry={auto.reload}
               caption="Automatic learnings"
               bare
               empty={<EmptyState title="No automatic learnings" />}

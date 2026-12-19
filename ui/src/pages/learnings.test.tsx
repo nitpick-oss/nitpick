@@ -176,6 +176,24 @@ describe('automatic learnings panel', () => {
     expect(within(table).getByText('Ignore style nits in generated client')).toBeInTheDocument()
     expect(within(table).queryByRole('button', { name: 'Revoke' })).not.toBeInTheDocument()
   })
+
+  it('shows an error alert when revoking an automatic learning fails', async () => {
+    mockSession.roles = ['insights', 'admin']
+    stubFetch({
+      'GET /v1/insights/learnings?days=30&page=1&page_size=20&sort=repo&order=asc': () => json(page([])),
+      'GET /v1/insights/auto-learnings?include_inactive=1': () => json({ items: [autoEntry] }),
+      'POST /v1/insights/auto-learnings/al-1/revoke': () => json({ error: 'server busy' }, 500),
+    })
+    render(
+      <MemoryRouter initialEntries={['/insights/learnings?days=30']}>
+        <Learnings />
+      </MemoryRouter>,
+    )
+    const table = await screen.findByRole('table', { name: 'Automatic learnings' })
+    const user = userEvent.setup()
+    await user.click(within(table).getByRole('button', { name: 'Revoke' }))
+    expect(await screen.findByRole('alert')).toBeInTheDocument()
+  })
 })
 
 describe('what the entries of a repository say about themselves', () => {
