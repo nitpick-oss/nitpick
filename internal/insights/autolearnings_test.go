@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"html"
+	"io"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/nitpick-oss/nitpick/internal/learnings"
@@ -111,7 +114,7 @@ func (autoLearnTestProvider) Mount(mux *http.ServeMux, host server.Host) {
 			Provider: "test",
 			Subject:  r.URL.Query().Get("user"),
 			Name:     r.URL.Query().Get("user"),
-		}, "/v1/me")
+		}, "/ui/")
 	})
 }
 
@@ -136,17 +139,43 @@ func TestAutoLearningsHTTPRoleGatingAndAdminRevoke(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	assets := fstest.MapFS{
+		"manifest.json":               {Data: []byte(`{"app.css":"app.0123456789ab.css","app.js":"app.0123456789ab.js","theme.js":"theme.0123456789ab.js","logo.svg":"asset.logo.0123456789ab.svg"}`)},
+		"app.0123456789ab.css":        {Data: []byte("body{}")},
+		"app.0123456789ab.js":         {Data: []byte("//")},
+		"theme.0123456789ab.js":       {Data: []byte("//")},
+		"asset.logo.0123456789ab.svg": {Data: []byte(`<svg xmlns="http://www.w3.org/2000/svg"/>`)},
+	}
 	srv, err := server.New(server.Config{
 		DB:         db,
 		Components: []server.Component{comp, stubAdminRoleComponent{}},
 		Providers:  []server.Provider{autoLearnTestProvider{}},
 		Roles:      roles,
+		Assets:     assets,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	ts := httptest.NewServer(srv)
+	ts := httptest.NewTLSServer(srv)
 	t.Cleanup(ts.Close)
+
+	doTLS := func(method, url, token, body string) (int, string) {
+		t.Helper()
+		req, err := http.NewRequestWithContext(context.Background(), method, url, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		resp, err := ts.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b)
+	}
 
 	// Sync with write token succeeds.
 	syncBody, _ := json.Marshal(autoLearningsSyncRequest{
@@ -161,28 +190,42 @@ func TestAutoLearningsHTTPRoleGatingAndAdminRevoke(t *testing.T) {
 			Provenance: learnings.AutoProvenance{Conforming: 100, Total: 100, ProbeID: "go-error-wrap"},
 		}},
 	})
-	if code, body := do(t, http.MethodPost, ts.URL+"/v1/insights/auto-learnings", "write-secret", string(syncBody)); code != http.StatusOK {
+	if code, body := doTLS(http.MethodPost, ts.URL+"/v1/insights/auto-learnings", "write-secret", string(syncBody)); code != http.StatusOK {
 		t.Fatalf("POST sync = %d: %s", code, body)
 	}
 
 	// Read-only token cannot revoke (403).
-	if code, _ := do(t, http.MethodPost, ts.URL+"/v1/insights/auto-learnings/auto_1/revoke", "read-secret", `{"reason":"nope"}`); code != http.StatusForbidden {
+	if code, _ := doTLS(http.MethodPost, ts.URL+"/v1/insights/auto-learnings/auto_1/revoke", "read-secret", `{"reason":"nope"}`); code != http.StatusForbidden {
 		t.Fatalf("read-only revoke = %d, want 403", code)
 	}
 
 	signInClient := func(user string) (*http.Client, string) {
+		t.Helper()
 		jar, _ := cookiejar.New(nil)
-		client := &http.Client{Jar: jar}
+		client := &http.Client{Transport: ts.Client().Transport, Jar: jar}
 		resp, err := client.Get(ts.URL + "/auth/test/signin?user=" + user)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer func() { _ = resp.Body.Close() }()
-		var me struct {
-			CSRF string `json:"csrf"`
-		}
-		if err := json.NewDecoder(resp.Body).Decode(&me); err != nil {
+		pageBytes, err := io.ReadAll(resp.Body)
+		if err != nil {
 			t.Fatal(err)
+		}
+		page := string(pageBytes)
+		const marker = `<meta name="nitpick-session" content="`
+		i := strings.Index(page, marker)
+		if i < 0 {
+			t.Fatalf("missing session meta tag in %q", page)
+		}
+		rest := page[i+len(marker):]
+		end := strings.Index(rest, `">`)
+		if end < 0 {
+			t.Fatalf("unterminated session meta tag in %q", page)
+		}
+		var me server.SessionInfo
+		if err := json.Unmarshal([]byte(html.UnescapeString(rest[:end])), &me); err != nil {
+			t.Fatalf("decode session meta: %v", err)
 		}
 		return client, me.CSRF
 	}
