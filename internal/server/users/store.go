@@ -403,6 +403,12 @@ func (s *Store) RevokeSessions(ctx context.Context, id uint) (User, error) {
 
 // DeleteUser removes a database-backed local user and any pending password resets.
 func (s *Store) DeleteUser(ctx context.Context, id uint) (User, error) {
+	return s.DeleteUserWith(ctx, id, nil)
+}
+
+// DeleteUserWith removes a database-backed local user, clears its password resets,
+// and runs onTx inside the same transaction so related cleanup commits atomically.
+func (s *Store) DeleteUserWith(ctx context.Context, id uint, onTx func(tx *gorm.DB, gone User) error) (User, error) {
 	var gone localUserRow
 	err := s.db.Transact(ctx, func(tx *gorm.DB) error {
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&gone, "id = ?", id).Error; err != nil {
@@ -416,6 +422,9 @@ func (s *Store) DeleteUser(ctx context.Context, id uint) (User, error) {
 		}
 		if err := tx.Delete(&localUserRow{}, "id = ?", id).Error; err != nil {
 			return fmt.Errorf("delete local user: %w", err)
+		}
+		if onTx != nil {
+			return onTx(tx, userOf(gone))
 		}
 		return nil
 	})
@@ -600,6 +609,12 @@ func (s *Store) RevokeInvite(ctx context.Context, id uint) (Invite, error) {
 // local user with the pre-hashed argon2id password. Concurrent redemptions of the
 // same token race on a row lock so only one can succeed.
 func (s *Store) RedeemInviteLocal(ctx context.Context, rawToken, chosenUsername, passwordHash string) (RedeemResult, error) {
+	return s.RedeemInviteLocalWith(ctx, rawToken, chosenUsername, passwordHash, nil)
+}
+
+// RedeemInviteLocalWith behaves like RedeemInviteLocal and invokes onTx inside
+// the same transaction so role grants roll back with the invite on failure.
+func (s *Store) RedeemInviteLocalWith(ctx context.Context, rawToken, chosenUsername, passwordHash string, onTx func(tx *gorm.DB, user User, invite Invite) error) (RedeemResult, error) {
 	if !strings.HasPrefix(rawToken, InvitePrefix) || len(rawToken) < len(InvitePrefix)+16 {
 		return RedeemResult{}, ErrInviteUnavailable
 	}
@@ -658,10 +673,16 @@ func (s *Store) RedeemInviteLocal(ctx context.Context, rawToken, chosenUsername,
 		}
 		used.UsedAt = &now
 		used.UsedBy = clip("password:"+username, 200)
-		return tx.Model(&inviteRow{}).Where("id = ?", used.ID).Updates(map[string]any{
+		if err := tx.Model(&inviteRow{}).Where("id = ?", used.ID).Updates(map[string]any{
 			"used_at": used.UsedAt,
 			"used_by": used.UsedBy,
-		}).Error
+		}).Error; err != nil {
+			return fmt.Errorf("mark invite redeemed: %w", err)
+		}
+		if onTx != nil {
+			return onTx(tx, userOf(created), inviteOf(used, now))
+		}
+		return nil
 	})
 	if err != nil {
 		return RedeemResult{}, err
@@ -672,6 +693,12 @@ func (s *Store) RedeemInviteLocal(ctx context.Context, rawToken, chosenUsername,
 // RedeemInviteSSO atomically consumes an unlocked invite for an already
 // authenticated SSO identity (for example GitHub OAuth2 or OIDC).
 func (s *Store) RedeemInviteSSO(ctx context.Context, rawToken, provider, subject string) (Invite, error) {
+	return s.RedeemInviteSSOWith(ctx, rawToken, provider, subject, nil)
+}
+
+// RedeemInviteSSOWith behaves like RedeemInviteSSO and invokes onTx inside the
+// same transaction so role grants roll back with the invite on failure.
+func (s *Store) RedeemInviteSSOWith(ctx context.Context, rawToken, provider, subject string, onTx func(tx *gorm.DB, invite Invite) error) (Invite, error) {
 	if !strings.HasPrefix(rawToken, InvitePrefix) || len(rawToken) < len(InvitePrefix)+16 {
 		return Invite{}, ErrInviteUnavailable
 	}
@@ -699,10 +726,16 @@ func (s *Store) RedeemInviteSSO(ctx context.Context, rawToken, provider, subject
 		}
 		used.UsedAt = &now
 		used.UsedBy = clip(provider+":"+subject, 200)
-		return tx.Model(&inviteRow{}).Where("id = ?", used.ID).Updates(map[string]any{
+		if err := tx.Model(&inviteRow{}).Where("id = ?", used.ID).Updates(map[string]any{
 			"used_at": used.UsedAt,
 			"used_by": used.UsedBy,
-		}).Error
+		}).Error; err != nil {
+			return fmt.Errorf("mark invite redeemed: %w", err)
+		}
+		if onTx != nil {
+			return onTx(tx, inviteOf(used, now))
+		}
+		return nil
 	})
 	if err != nil {
 		return Invite{}, err

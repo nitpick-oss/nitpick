@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 
+	"gorm.io/gorm"
+
 	"github.com/nitpick-oss/nitpick/internal/sem"
 	"github.com/nitpick-oss/nitpick/internal/server"
 	"github.com/nitpick-oss/nitpick/internal/server/auth"
@@ -12,8 +14,8 @@ import (
 
 const maxConcurrentOnboardingHashes = 4
 
-// RoleGrantFunc persists pre-assigned roles for a redeemed invite identity.
-type RoleGrantFunc func(ctx context.Context, provider, subject string, roles []string, createdBy string) error
+// RoleGrantFunc persists pre-assigned roles inside the invite redemption transaction.
+type RoleGrantFunc func(tx *gorm.DB, provider, subject string, roles []string, createdBy string) error
 
 // OnboardingService adapts Store to server.Onboarding, bounding argon2id work
 // and granting pre-assigned invite roles on redemption.
@@ -83,28 +85,34 @@ func (o *OnboardingService) RedeemInviteLocal(ctx context.Context, token, userna
 	if err != nil {
 		return server.Identity{}, fmt.Errorf("hash password: %w", err)
 	}
-	res, err := o.store.RedeemInviteLocal(ctx, token, targetName, hash)
+	res, err := o.store.RedeemInviteLocalWith(ctx, token, targetName, hash, func(tx *gorm.DB, user User, inv Invite) error {
+		if o.grantRoles == nil || len(inv.Roles) == 0 {
+			return nil
+		}
+		if err := o.grantRoles(tx, "password", user.Username, inv.Roles, inv.CreatedBy); err != nil {
+			return fmt.Errorf("grant invite roles: %w", err)
+		}
+		return nil
+	})
 	if err != nil {
 		return server.Identity{}, mapOnboardingErr(err)
-	}
-	if o.grantRoles != nil && len(res.Invite.Roles) > 0 {
-		if err := o.grantRoles(ctx, "password", res.User.Username, res.Invite.Roles, res.Invite.CreatedBy); err != nil {
-			return server.Identity{}, fmt.Errorf("grant invite roles: %w", err)
-		}
 	}
 	return server.Identity{Provider: "password", Subject: res.User.Username, Name: res.User.Username}, nil
 }
 
 // RedeemInviteSSO implements server.Onboarding.
 func (o *OnboardingService) RedeemInviteSSO(ctx context.Context, token string, id server.Identity) error {
-	inv, err := o.store.RedeemInviteSSO(ctx, token, id.Provider, id.Subject)
-	if err != nil {
-		return mapOnboardingErr(err)
-	}
-	if o.grantRoles != nil && len(inv.Roles) > 0 {
-		if err := o.grantRoles(ctx, id.Provider, id.Subject, inv.Roles, inv.CreatedBy); err != nil {
+	_, err := o.store.RedeemInviteSSOWith(ctx, token, id.Provider, id.Subject, func(tx *gorm.DB, inv Invite) error {
+		if o.grantRoles == nil || len(inv.Roles) == 0 {
+			return nil
+		}
+		if err := o.grantRoles(tx, id.Provider, id.Subject, inv.Roles, inv.CreatedBy); err != nil {
 			return fmt.Errorf("grant invite roles: %w", err)
 		}
+		return nil
+	})
+	if err != nil {
+		return mapOnboardingErr(err)
 	}
 	return nil
 }

@@ -284,13 +284,23 @@ func (s *Server) inviteSSOPage(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/auth/login?next="+url.QueryEscape("/ui/invite"), http.StatusSeeOther)
 		return
 	}
-	token, ok := s.peekInviteFlow(r)
+	token, ok, err := s.peekInviteFlow(r)
+	if err != nil {
+		s.log.Error("read invite SSO flow", "error", err)
+		http.Error(w, "could not load this invite", http.StatusServiceUnavailable)
+		return
+	}
 	if !ok {
 		s.renderSSOInviteUnavailable(w)
 		return
 	}
 	info, err := s.onboarding.LookupInvite(r.Context(), token)
 	if err != nil {
+		if !errors.Is(err, ErrOnboardingUnavailable) {
+			s.log.Error("lookup SSO invite", "error", err)
+			http.Error(w, "could not load this invite", http.StatusServiceUnavailable)
+			return
+		}
 		s.renderSSOInviteUnavailable(w)
 		return
 	}
@@ -316,12 +326,17 @@ func (s *Server) inviteSSORedeem(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "sign in required", http.StatusUnauthorized)
 		return
 	}
-	token, ok := s.takeInviteFlow(w, r)
+	token, ok, err := s.takeInviteFlow(w, r)
+	if err != nil {
+		s.log.Error("consume invite SSO flow", "error", err)
+		http.Error(w, "could not accept this invite", http.StatusServiceUnavailable)
+		return
+	}
 	if !ok {
 		s.renderSSOInviteUnavailable(w)
 		return
 	}
-	err := s.onboarding.RedeemInviteSSO(r.Context(), token, id)
+	err = s.onboarding.RedeemInviteSSO(r.Context(), token, id)
 	switch {
 	case err == nil:
 		s.record(r.Context(), AuditEvent{Actor: actorOf(id), Action: "invite.redeem", Target: "sso", Outcome: "ok"})
@@ -340,26 +355,33 @@ func (s *Server) renderSSOInviteUnavailable(w http.ResponseWriter) {
 	s.write(w, "invite_sso.html", http.StatusNotFound, data)
 }
 
-func (s *Server) peekInviteFlow(r *http.Request) (string, bool) {
+func (s *Server) peekInviteFlow(r *http.Request) (string, bool, error) {
 	c, err := r.Cookie(inviteFlowCookie)
 	if err != nil || c.Value == "" {
-		return "", false
+		return "", false, nil
 	}
 	entry, ok, err := s.state.Get(r.Context(), inviteFlowKey(c.Value))
-	if err != nil || !ok {
-		return "", false
+	if err != nil {
+		return "", false, err
+	}
+	if !ok {
+		return "", false, nil
 	}
 	var p inviteFlowPayload
 	if err := json.Unmarshal(entry.Value, &p); err != nil || p.Token == "" {
-		return "", false
+		return "", false, nil
 	}
-	return p.Token, true
+	return p.Token, true, nil
 }
 
-func (s *Server) takeInviteFlow(w http.ResponseWriter, r *http.Request) (string, bool) {
+func (s *Server) takeInviteFlow(w http.ResponseWriter, r *http.Request) (string, bool, error) {
 	c, err := r.Cookie(inviteFlowCookie)
 	if err != nil || c.Value == "" {
-		return "", false
+		return "", false, nil
+	}
+	entry, ok, err := s.state.Take(r.Context(), inviteFlowKey(c.Value))
+	if err != nil {
+		return "", false, err
 	}
 	_ = SetCookie(w, &http.Cookie{
 		Name:     inviteFlowCookie,
@@ -370,15 +392,14 @@ func (s *Server) takeInviteFlow(w http.ResponseWriter, r *http.Request) (string,
 		Secure:   true,
 		SameSite: http.SameSiteLaxMode,
 	})
-	entry, ok, err := s.state.Take(r.Context(), inviteFlowKey(c.Value))
-	if err != nil || !ok {
-		return "", false
+	if !ok {
+		return "", false, nil
 	}
 	var p inviteFlowPayload
 	if err := json.Unmarshal(entry.Value, &p); err != nil || p.Token == "" {
-		return "", false
+		return "", false, nil
 	}
-	return p.Token, true
+	return p.Token, true, nil
 }
 
 func (s *Server) resetPage(w http.ResponseWriter, r *http.Request) {

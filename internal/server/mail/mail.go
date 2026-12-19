@@ -143,6 +143,8 @@ func (s *SMTP) Send(ctx context.Context, msg Message) error {
 	if deadline, ok := ctx.Deadline(); ok {
 		_ = conn.SetDeadline(deadline)
 	}
+	stopCancel := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Now()) })
+	defer stopCancel()
 
 	client, err := smtp.NewClient(conn, s.cfg.Host)
 	if err != nil {
@@ -189,9 +191,9 @@ func (s *SMTP) Send(ctx context.Context, msg Message) error {
 	if err := wc.Close(); err != nil {
 		return fmt.Errorf("mail: finish data: %w", err)
 	}
-	if err := client.Quit(); err != nil {
-		return fmt.Errorf("mail: quit: %w", err)
-	}
+	// Once DATA is accepted by the server, a dropped connection during QUIT
+	// must not report delivery failure to the caller.
+	_ = client.Quit()
 	return nil
 }
 

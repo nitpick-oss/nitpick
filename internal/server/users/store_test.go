@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"gorm.io/gorm"
+
 	"github.com/nitpick-oss/nitpick/internal/database/databasetest"
 	"github.com/nitpick-oss/nitpick/internal/server/auth"
 )
@@ -264,6 +266,33 @@ func TestUserLifecycleDirectoryAndPasswordReset(t *testing.T) {
 		entry, err = dir.Lookup(ctx, "password", "dave")
 		if err != nil || !entry.Governed || entry.Known {
 			t.Fatalf("deleted lookup = %+v, %v, want governed & unknown", entry, err)
+		}
+	})
+}
+
+func TestInviteRedemptionRollsBackWhenRoleGrantFails(t *testing.T) {
+	hash := testHash(t, "correct-horse-battery-staple")
+	databasetest.Each(t, Models(), func(t *databasetest.Sub) {
+		ctx := context.Background()
+		s := NewStore(t.DB)
+
+		_, tok, err := s.CreateInvite(ctx, NewInviteRequest{Roles: []string{"insights"}}, "password:admin")
+		if err != nil {
+			t.Fatal(err)
+		}
+		boom := errors.New("simulated binding failure")
+		_, err = s.RedeemInviteLocalWith(ctx, tok, "frank", hash, func(*gorm.DB, User, Invite) error {
+			return boom
+		})
+		if !errors.Is(err, boom) {
+			t.Fatalf("RedeemInviteLocalWith err = %v, want boom", err)
+		}
+		// Rule 9: invite must still be redeemable and user must not exist.
+		if _, err := s.LookupInvite(ctx, tok); err != nil {
+			t.Fatalf("invite was burned after rollback: %v", err)
+		}
+		if usersList, err := s.ListUsers(ctx); err != nil || len(usersList) != 0 {
+			t.Fatalf("users after rollback = %+v, %v, want empty", usersList, err)
 		}
 	})
 }

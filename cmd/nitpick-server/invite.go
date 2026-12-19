@@ -63,6 +63,19 @@ func runInvite(ctx context.Context, args []string, stdout, stderr io.Writer) int
 		_, _ = fmt.Fprintln(stderr, "nitpick-server invite: give at least one -role (for example -role admin or -role insights)")
 		return 2
 	}
+	knownRoles := map[string]bool{
+		"admin":         true,
+		"insights":      true,
+		"authoritative": true,
+		"provisional":   true,
+		"read":          true,
+	}
+	for _, r := range roles {
+		if !knownRoles[r] {
+			_, _ = fmt.Fprintf(stderr, "nitpick-server invite: unknown role %q (known roles: admin, insights, authoritative, provisional, read)\n", r)
+			return 2
+		}
+	}
 
 	db, err := database.Open(ctx, dbURL)
 	if err != nil {

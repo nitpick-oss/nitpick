@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 
+	"gorm.io/gorm"
+
 	"github.com/nitpick-oss/nitpick/internal/server"
 	"github.com/nitpick-oss/nitpick/internal/server/mail"
 	"github.com/nitpick-oss/nitpick/internal/server/users"
@@ -171,7 +173,9 @@ func (c *Component) userDelete(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusConflict, "you cannot delete your own account")
 		return
 	}
-	gone, err := cfg.Store.DeleteUser(r.Context(), uint(id))
+	gone, err := cfg.Store.DeleteUserWith(r.Context(), uint(id), func(tx *gorm.DB, target users.User) error {
+		return c.store.DeleteUserBindingsInTx(tx, "password", target.Username)
+	})
 	if errors.Is(err, users.ErrNotFound) {
 		fail(w, http.StatusNotFound, "no such local user")
 		return
@@ -180,9 +184,6 @@ func (c *Component) userDelete(w http.ResponseWriter, r *http.Request) {
 		c.store.fail("delete local user", err)
 		fail(w, http.StatusInternalServerError, "could not delete the user")
 		return
-	}
-	if err := c.store.DeleteUserBindings(r.Context(), "password", gone.Username); err != nil {
-		c.store.fail("delete local user bindings", err)
 	}
 	c.store.Record(r.Context(), server.AuditEvent{Actor: actor(r), Action: "user.delete", Target: gone.Username, Outcome: "ok"})
 	w.WriteHeader(http.StatusNoContent)

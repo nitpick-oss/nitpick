@@ -141,15 +141,21 @@ func (s *Store) List(ctx context.Context) ([]Binding, error) {
 
 // Create adds a binding. The same binding twice is kept once and is not an error.
 func (s *Store) Create(ctx context.Context, b Binding, by string) (Binding, error) {
+	return s.CreateInTx(s.db.WithContext(ctx), b, by)
+}
+
+// CreateInTx adds a binding inside an existing database transaction so callers
+// can couple role grants atomically with invite redemption.
+func (s *Store) CreateInTx(tx *gorm.DB, b Binding, by string) (Binding, error) {
 	b.Provider, b.Kind, b.Selector, b.Role = strings.TrimSpace(b.Provider), strings.TrimSpace(b.Kind), strings.TrimSpace(b.Selector), strings.TrimSpace(b.Role)
 	if err := validate(b); err != nil {
 		return Binding{}, err
 	}
 	row := bindingRow{Provider: b.Provider, Kind: b.Kind, Selector: b.Selector, Role: b.Role, Deny: b.Deny, CreatedBy: clip(by, 200), CreatedAt: time.Now().UTC()}
-	err := s.db.WithContext(ctx).Create(&row).Error
+	err := tx.Create(&row).Error
 	if database.IsDuplicate(err) {
 		var have bindingRow
-		if err := s.db.WithContext(ctx).Where("provider = ? AND kind = ? AND selector = ? AND role = ? AND deny = ?", b.Provider, b.Kind, b.Selector, b.Role, b.Deny).First(&have).Error; err != nil {
+		if err := tx.Where("provider = ? AND kind = ? AND selector = ? AND role = ? AND deny = ?", b.Provider, b.Kind, b.Selector, b.Role, b.Deny).First(&have).Error; err != nil {
 			return Binding{}, fmt.Errorf("read the binding: %w", err)
 		}
 		row = have
@@ -168,7 +174,13 @@ func (s *Store) Delete(ctx context.Context, id uint) (Binding, error) {
 // used when deleting a local account so a future account with the same name does
 // not inherit stale grants.
 func (s *Store) DeleteUserBindings(ctx context.Context, provider, selector string) error {
-	if err := s.db.WithContext(ctx).
+	return s.DeleteUserBindingsInTx(s.db.WithContext(ctx), provider, selector)
+}
+
+// DeleteUserBindingsInTx removes every user binding for provider and selector
+// inside an existing database transaction.
+func (s *Store) DeleteUserBindingsInTx(tx *gorm.DB, provider, selector string) error {
+	if err := tx.
 		Where("provider = ? AND kind = ? AND selector = ?", provider, KindUser, selector).
 		Delete(&bindingRow{}).Error; err != nil {
 		return fmt.Errorf("delete user bindings: %w", err)

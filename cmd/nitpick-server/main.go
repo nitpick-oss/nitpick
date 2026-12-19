@@ -21,6 +21,8 @@ import (
 	"syscall"
 	"time"
 
+	"gorm.io/gorm"
+
 	"github.com/nitpick-oss/nitpick/internal/database"
 	"github.com/nitpick-oss/nitpick/internal/insights"
 	"github.com/nitpick-oss/nitpick/internal/notary"
@@ -542,9 +544,9 @@ func assemble(ctx context.Context, o *options, log *slog.Logger) (server.Config,
 	}
 	var onboarding server.Onboarding
 	if len(providers) > 0 {
-		grantRoles := func(ctx context.Context, provider, subject string, grantList []string, createdBy string) error {
+		grantRoles := func(tx *gorm.DB, provider, subject string, grantList []string, createdBy string) error {
 			for _, role := range grantList {
-				if _, err := acc.Create(ctx, access.Binding{
+				if _, err := acc.CreateInTx(tx, access.Binding{
 					Provider: provider,
 					Kind:     access.KindUser,
 					Selector: subject,
