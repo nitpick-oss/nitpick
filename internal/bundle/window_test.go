@@ -939,3 +939,49 @@ func TestWindowFloorStaysClearOfTheDiffsOwnContext(t *testing.T) {
 			minContextLines, differContext, 2*minContextLines+1)
 	}
 }
+
+func TestNarrowEntryTrimsWindowedContentToHalfHunksOnly(t *testing.T) {
+	var body strings.Builder
+	for i := 1; i <= 1000; i++ {
+		fmt.Fprintf(&body, "func line_%04d() int { return %d }\n", i, i)
+	}
+	full := &diff.File{
+		Path: "big.go",
+		Kind: diff.ChangeModified,
+		Hunks: []diff.Hunk{
+			{NewStart: 100, NewLines: 1, Lines: []diff.Line{{Kind: diff.LineAdded, NewLine: 100, Content: "func line_0100() int { return 100 }"}}},
+			{NewStart: 900, NewLines: 1, Lines: []diff.Line{{Kind: diff.LineAdded, NewLine: 900, Content: "func line_0900() int { return 900 }"}}},
+		},
+	}
+	w := newWindower(body.String(), full)
+	windowed, _, elided := w.render(40)
+	if !elided {
+		t.Fatal("fixture must be windowed")
+	}
+
+	leftFile := *full
+	leftFile.Hunks = full.Hunks[:1]
+	entry := Entry{File: &leftFile, Content: windowed, Truncated: true, ContextLines: 40}
+	NarrowEntry(&entry, 0)
+
+	if !entry.Truncated || entry.ContextLines != 40 {
+		t.Fatalf("Truncated=%v ContextLines=%d, want true and 40", entry.Truncated, entry.ContextLines)
+	}
+	if !strings.Contains(entry.Content, "line_0100") {
+		t.Error("narrowed left half dropped its own hunk line")
+	}
+	if strings.Contains(entry.Content, "line_0900") {
+		t.Error("narrowed left half still includes the right half's hunk region")
+	}
+
+	NarrowEntry(&entry, 10)
+	if entry.ContextLines != 10 {
+		t.Fatalf("ContextLines=%d after explicit narrowing, want 10", entry.ContextLines)
+	}
+	if strings.Contains(entry.Content, "line_0130") {
+		t.Error("explicit 10-line narrowing kept line 130 outside the 10-line window")
+	}
+	if !strings.Contains(entry.Content, "line_0105") {
+		t.Error("explicit 10-line narrowing dropped line 105 inside the 10-line window")
+	}
+}

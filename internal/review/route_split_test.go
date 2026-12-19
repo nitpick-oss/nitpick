@@ -401,3 +401,281 @@ func (m *refusesLargeSingleHunk) Stream(context.Context, []llms.Message, ...llms
 }
 func (m *refusesLargeSingleHunk) Provider() llms.Provider { return "scripted" }
 func (m *refusesLargeSingleHunk) Model() string           { return "scripted" }
+
+func TestHalvingLargeWindowedSingleFileShrinksTokensProportionally(t *testing.T) {
+	const totalLines = 4000
+	var fileBody strings.Builder
+	for i := 1; i <= totalLines; i++ {
+		fmt.Fprintf(&fileBody, "const value_%04d = %d // padding text to make each source line realistic length\n", i, i)
+	}
+	hunkLines := []int{200, 600, 1000, 1400, 1800, 2200, 2600, 3000, 3400, 3800}
+	var hunks []diff.Hunk
+	for _, ln := range hunkLines {
+		hunks = append(hunks, diff.Hunk{
+			OldStart: ln, OldLines: 1, NewStart: ln, NewLines: 1,
+			Lines: []diff.Line{{Kind: diff.LineAdded, NewLine: ln, Content: fmt.Sprintf("const value_%04d = %d", ln, ln)}},
+		})
+	}
+	f := &diff.File{Path: "big.cpp", Kind: diff.ChangeModified, Hunks: hunks}
+	entry := bundle.Entry{File: f, Content: fileBody.String(), Truncated: false}
+	bundle.NarrowEntry(&entry, 150)
+	if !entry.Truncated {
+		t.Fatal("fixture must start as a windowed entry")
+	}
+	estimator := llms.DefaultTokenEstimator()
+	entry.Tokens = estimator.EstimateTokens(bundle.Render(entry))
+	parent := bundle.Batch{Entries: []bundle.Entry{entry}, Tokens: entry.Tokens}
+
+	left, right := halves(parent)
+	limit := parent.Tokens * maxSplitTokenRatioPct / 100
+	if left.Tokens > limit || right.Tokens > limit {
+		t.Fatalf("split did not shrink proportionally: parent=%d left=%d right=%d (limit=%d)",
+			parent.Tokens, left.Tokens, right.Tokens, limit)
+	}
+	if strings.Contains(left.Entries[0].Content, "value_3800") {
+		t.Error("left half duplicated context from right half's hunks")
+	}
+	if strings.Contains(right.Entries[0].Content, "value_0200") {
+		t.Error("right half duplicated context from left half's hunks")
+	}
+}
+
+func TestSplitChildrenDisableReasoningAndRespectMaxDepth(t *testing.T) {
+	var hunks []diff.Hunk
+	for i := range 32 {
+		ln := i*50 + 10
+		hunks = append(hunks, diff.Hunk{
+			NewStart: ln, NewLines: 1,
+			Lines: []diff.Line{{Kind: diff.LineAdded, NewLine: ln, Content: fmt.Sprintf("var k_%d = %d", i, i)}},
+		})
+	}
+	f := &diff.File{Path: "deep.go", Kind: diff.ChangeModified, Hunks: hunks}
+	entry := bundle.Entry{File: f, Tokens: 1000}
+	batch := bundle.Batch{Entries: []bundle.Entry{entry}, Tokens: 1000}
+
+	recorder := &alwaysLengthCapLLM{}
+	e := newEngine(t, &scriptedLLM{}, &stubProvider{}, func(c *config.Config) {
+		c.Review.TokenBudgetPerRequest = 1_000_000
+	})
+	c := llm.NewClientForTest(recorder, e.Config.Models.Default)
+	e.Roles.Review = c
+
+	_, err := e.reviewHalves(context.Background(), c, "", batch)
+	if err == nil {
+		t.Fatal("expected error when every split child fails")
+	}
+	if recorder.calls == 0 {
+		t.Fatal("expected split child calls")
+	}
+	if recorder.reasoningNotOff > 0 {
+		t.Errorf("split children sent %d calls without reasoning disabled", recorder.reasoningNotOff)
+	}
+	// With 32 hunks and maxSplitDepth=4, recursion halts at depth 4 (distinct
+	// split sizes 16, 8, 4, 2 hunks) rather than descending to 1-hunk leaves.
+	if len(recorder.uniqueBodies) != maxSplitDepth {
+		t.Errorf("distinct split requests = %d, want %d (maxSplitDepth)", len(recorder.uniqueBodies), maxSplitDepth)
+	}
+}
+
+type alwaysLengthCapLLM struct {
+	mu              sync.Mutex
+	calls           int
+	reasoningNotOff int
+	uniqueBodies    map[string]bool
+}
+
+func (m *alwaysLengthCapLLM) GenerateContent(_ context.Context, msgs []llms.Message, opts ...llms.CallOption) (*llms.Response, error) {
+	applied := llms.ApplyOptions(opts...)
+	var body string
+	for _, msg := range msgs {
+		if msg.Role == llms.RoleUser {
+			body = msg.Content
+		}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.calls++
+	if m.uniqueBodies == nil {
+		m.uniqueBodies = map[string]bool{}
+	}
+	m.uniqueBodies[body] = true
+	if applied.Reasoning == nil || applied.Reasoning.Enabled == nil || *applied.Reasoning.Enabled {
+		m.reasoningNotOff++
+	}
+	return &llms.Response{Content: "", FinishReason: llms.FinishReasonLength}, nil
+}
+
+func (m *alwaysLengthCapLLM) Stream(context.Context, []llms.Message, ...llms.CallOption) (<-chan llms.StreamChunk, error) {
+	return nil, nil
+}
+func (m *alwaysLengthCapLLM) Provider() llms.Provider { return "scripted" }
+func (m *alwaysLengthCapLLM) Model() string           { return "scripted" }
+
+const twoFileWithHunksDiff = `diff --git a/ok.go b/ok.go
+--- a/ok.go
++++ b/ok.go
+@@ -0,0 +1,2 @@
++package app
++var OK = 1
+diff --git a/big.go b/big.go
+--- a/big.go
++++ b/big.go
+@@ -1,2 +1,3 @@
+ package app
++var A = 1
+ var X = 0
+@@ -40,2 +41,3 @@
+ var Y = 0
++var B = 1
+ var Z = 0
+`
+
+func TestNotaryResumeReusesRecordedSplitDecisionAndSkipsFailedParent(t *testing.T) {
+	// Run 1: ok.go succeeds; big.go parent fails at length cap, left half
+	// succeeds, right half fails on run 1 so progress captures the parent's
+	// split decision plus the left leaf.
+	run1 := &resumableSplitLLM{failRight: true}
+	provider1 := &incrementalProvider{stubProvider: stubProvider{diff: twoFileWithHunksDiff}, head: "abc123"}
+	e1 := newEngine(t, &scriptedLLM{}, provider1, func(c *config.Config) {
+		c.Review.MaxFilesPerRequest = 1
+		c.Review.TokenBudgetPerRequest = 1_000_000
+		c.Review.Incremental = true
+	})
+	e1.Resume = true
+	e1.Roles.Review = llm.NewClientForTest(run1, e1.Config.Models.Default)
+
+	rep1, err := e1.Review(context.Background(), vcs.Ref{})
+	if err != nil {
+		t.Fatalf("run1: %v", err)
+	}
+	if run1.parentCalls == 0 {
+		t.Fatal("run1 never attempted parent batch")
+	}
+	if len(rep1.Progress) == 0 {
+		t.Fatal("run1 produced no progress snapshot")
+	}
+
+	// Run 2: resume with the saved progress snapshot; parent must not be called
+	// again, left leaf is reused from cache, and only right leaf runs live.
+	run2 := &resumableSplitLLM{failRight: false}
+	provider2 := &incrementalProvider{
+		stubProvider: stubProvider{diff: twoFileWithHunksDiff},
+		head:         "abc123",
+		prior:        &vcs.PriorReview{Progress: rep1.Progress},
+	}
+	e2 := newEngine(t, &scriptedLLM{}, provider2, func(c *config.Config) {
+		c.Review.MaxFilesPerRequest = 1
+		c.Review.TokenBudgetPerRequest = 1_000_000
+		c.Review.Incremental = true
+	})
+	e2.Resume = true
+	e2.Roles.Review = llm.NewClientForTest(run2, e2.Config.Models.Default)
+
+	rep2, err := e2.Review(context.Background(), vcs.Ref{})
+	if err != nil {
+		t.Fatalf("run2: %v", err)
+	}
+	if len(rep2.Incomplete) != 0 {
+		t.Fatalf("run2 incomplete = %v, want 0", rep2.Incomplete)
+	}
+	if run2.parentCalls != 0 {
+		t.Errorf("resumed run called failed parent %d times, want 0", run2.parentCalls)
+	}
+	if run2.leftCalls != 0 {
+		t.Errorf("resumed run re-executed cached left half %d times, want 0", run2.leftCalls)
+	}
+	if run2.rightCalls != 1 {
+		t.Errorf("resumed run right half calls = %d, want 1", run2.rightCalls)
+	}
+}
+
+type resumableSplitLLM struct {
+	mu          sync.Mutex
+	failRight   bool
+	parentCalls int
+	leftCalls   int
+	rightCalls  int
+}
+
+func (m *resumableSplitLLM) GenerateContent(_ context.Context, msgs []llms.Message, _ ...llms.CallOption) (*llms.Response, error) {
+	var b strings.Builder
+	for _, msg := range msgs {
+		b.WriteString(msg.Content)
+	}
+	text := b.String()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if strings.Contains(text, "triaging findings") {
+		return &llms.Response{Content: `{"summary":"","verdicts":[],"dropped":[]}`}, nil
+	}
+	hasA := strings.Contains(text, "var A")
+	hasB := strings.Contains(text, "var B")
+	if !hasA && !hasB {
+		return &llms.Response{Content: `{"findings":[]}`}, nil
+	}
+	if hasA && hasB {
+		m.parentCalls++
+		return &llms.Response{Content: "", FinishReason: llms.FinishReasonLength}, nil
+	}
+	if hasA {
+		m.leftCalls++
+		return &llms.Response{Content: `{"findings":[]}`}, nil
+	}
+	m.rightCalls++
+	if m.failRight {
+		return &llms.Response{Content: "", FinishReason: llms.FinishReasonLength}, nil
+	}
+	return &llms.Response{Content: `{"findings":[]}`}, nil
+}
+
+func (m *resumableSplitLLM) Stream(context.Context, []llms.Message, ...llms.CallOption) (<-chan llms.StreamChunk, error) {
+	return nil, nil
+}
+func (m *resumableSplitLLM) Provider() llms.Provider { return "scripted" }
+func (m *resumableSplitLLM) Model() string           { return "scripted" }
+
+func TestNotarySessionResumesRecordedSplitWithoutRepeatingParent(t *testing.T) {
+	store := fileStore(t)
+
+	run1 := &resumableSplitLLM{failRight: true}
+	e1 := newEngine(t, &scriptedLLM{}, &stubProvider{diff: twoFileWithHunksDiff}, func(c *config.Config) {
+		c.Review.MaxFilesPerRequest = 1
+		c.Review.TokenBudgetPerRequest = 1_000_000
+	})
+	e1.Notary = store
+	e1.NotarySource = "ci"
+	e1.Roles.Review = llm.NewClientForTest(run1, e1.Config.Models.Default)
+
+	if _, err := e1.Review(context.Background(), vcs.Ref{}); err != nil {
+		t.Fatalf("run1: %v", err)
+	}
+	if run1.parentCalls == 0 {
+		t.Fatal("run1 never attempted parent batch")
+	}
+
+	run2 := &resumableSplitLLM{failRight: false}
+	e2 := newEngine(t, &scriptedLLM{}, &stubProvider{diff: twoFileWithHunksDiff}, func(c *config.Config) {
+		c.Review.MaxFilesPerRequest = 1
+		c.Review.TokenBudgetPerRequest = 1_000_000
+	})
+	e2.Notary = store
+	e2.NotarySource = "ci"
+	e2.Roles.Review = llm.NewClientForTest(run2, e2.Config.Models.Default)
+
+	rep2, err := e2.Review(context.Background(), vcs.Ref{})
+	if err != nil {
+		t.Fatalf("run2: %v", err)
+	}
+	if len(rep2.Incomplete) != 0 {
+		t.Fatalf("run2 incomplete = %v, want 0", rep2.Incomplete)
+	}
+	if run2.parentCalls != 0 {
+		t.Errorf("notary-resumed run called failed parent %d times, want 0", run2.parentCalls)
+	}
+	if run2.leftCalls != 0 {
+		t.Errorf("notary-resumed run re-executed cached left half %d times, want 0", run2.leftCalls)
+	}
+	if run2.rightCalls != 1 {
+		t.Errorf("notary-resumed run right half calls = %d, want 1", run2.rightCalls)
+	}
+}

@@ -198,37 +198,43 @@ func (e *Engine) reviewWith(ctx context.Context, r reviewers, prContext string, 
 			base, err := e.reviewPromptFor(c)
 			if err == nil {
 				var out []Finding
-				out, err = e.analyzeBatchWith(ctx, c, base, prContext, b, false)
+				if dec, ok := e.loadSplitDecision(c, base, prContext, b); ok && dec.Split && splittable(b) {
+					e.log().Info("reusing prior split decision; skipping failed parent batch",
+						"model", c.String(), "files", b.Paths())
+					out, err = e.reviewHalvesDepth(ctx, c, base, prContext, b, 0, dec.NoReasoning)
+				} else {
+					out, err = e.analyzeBatchWith(ctx, c, base, prContext, b, false)
 
-				// A model that ran away or could not return the schema is not
-				// answered by asking it again, so the batch escalates to a
-				// different one once. Only these failures: a timeout or a
-				// refused credential is none of a second model's business.
-				if fb := c.Fallback(); err != nil && fb != nil && llm.ShouldEscalate(err) {
-					e.log().Warn("primary exhausted; escalating to the fallback model",
-						"from", c.String(), "to", fb.String(), "files", b.Paths(), "error", err)
+					// A model that ran away or could not return the schema is not
+					// answered by asking it again, so the batch escalates to a
+					// different one once. Only these failures: a timeout or a
+					// refused credential is none of a second model's business.
+					if fb := c.Fallback(); err != nil && fb != nil && llm.ShouldEscalate(err) {
+						e.log().Warn("primary exhausted; escalating to the fallback model",
+							"from", c.String(), "to", fb.String(), "files", b.Paths(), "error", err)
 
-					blamed = fb
-					if base, err = e.reviewPromptFor(fb); err == nil {
-						out, err = e.analyzeBatchWith(ctx, fb, base, prContext, b, false)
-						if err == nil {
-							mu.Lock()
-							escalations = append(escalations, Escalation{
-								Files: b.Paths(), From: c.String(), To: fb.String(),
-							})
-							mu.Unlock()
+						blamed = fb
+						if base, err = e.reviewPromptFor(fb); err == nil {
+							out, err = e.analyzeBatchWith(ctx, fb, base, prContext, b, false)
+							if err == nil {
+								mu.Lock()
+								escalations = append(escalations, Escalation{
+									Files: b.Paths(), From: c.String(), To: fb.String(),
+								})
+								mu.Unlock()
+							}
 						}
 					}
-				}
 
-				// Nothing left to ask but the same model with less to read. A
-				// batch whose answer never fit (empty at the output cap, or a
-				// stall) is usually too much input for this model, and a
-				// second identical request does not change that. Halves do.
-				if err != nil && llm.ShouldEscalate(err) && splittable(b) {
-					var split []Finding
-					if split, err = e.reviewHalves(ctx, c, prContext, b); err == nil {
-						out, blamed = split, c
+					// Nothing left to ask but the same model with less to read. A
+					// batch whose answer never fit (empty at the output cap, or a
+					// stall) is usually too much input for this model, and a
+					// second identical request does not change that. Halves do.
+					if err != nil && llm.ShouldEscalate(err) && splittable(b) {
+						var split []Finding
+						if split, err = e.reviewHalves(ctx, c, prContext, b); err == nil {
+							out, blamed = split, c
+						}
 					}
 				}
 

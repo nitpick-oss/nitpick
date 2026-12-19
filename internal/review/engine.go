@@ -2273,6 +2273,10 @@ func fencedDiff(rendered string) string {
 // analyzeBatchWith reviews a batch with one client, under the prompt built
 // for it.
 func (e *Engine) analyzeBatchWith(ctx context.Context, client *llm.Client, base, prContext string, b bundle.Batch, style bool) ([]Finding, error) {
+	return e.analyzeBatchWithOptions(ctx, client, base, prContext, b, style, false)
+}
+
+func (e *Engine) analyzeBatchWithOptions(ctx context.Context, client *llm.Client, base, prContext string, b bundle.Batch, style, noReasoning bool) ([]Finding, error) {
 	ctx = llm.WithCallRole(ctx, "review")
 	bounded := e.Config.Review.GenerationLookups && !e.Deep && !e.FastReview && !style
 	if bounded {
@@ -2410,7 +2414,11 @@ func (e *Engine) analyzeBatchWith(ctx context.Context, client *llm.Client, base,
 			if bounded {
 				result, generationLookups, err = e.boundedGeneration(ctx, client, msgs, rawSchema, e.lookups)
 			} else {
-				result, err = llm.Extract[Result](callCtx, client, msgs, schema)
+				extractOpts := []llms.CallOption{schema}
+				if noReasoning {
+					extractOpts = append(extractOpts, client.SplitRetryOptions()...)
+				}
+				result, err = llm.Extract[Result](callCtx, client, msgs, extractOpts...)
 			}
 			if err != nil {
 				return nil, err

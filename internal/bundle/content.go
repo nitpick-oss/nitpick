@@ -286,6 +286,139 @@ func (w windower) render(contextLines int) (text string, srcBytes int, elided bo
 	return b.String(), srcBytes, true
 }
 
+// NarrowEntry trims an entry's attached file content so it keeps only context
+// around e.File's current hunks at contextLines width. When contextLines is
+// zero or negative, an already-windowed entry keeps its existing ContextLines
+// width while a whole-file entry narrows to a bounded window around its hunks.
+func NarrowEntry(e *Entry, contextLines int) {
+	if e == nil || e.Content == "" || e.File == nil || len(e.File.Hunks) == 0 {
+		return
+	}
+	if !e.Truncated {
+		w := newWindower(e.Content, e.File)
+		width := contextLines
+		if width <= 0 {
+			c := w.ceiling()
+			if c < 0 {
+				return
+			}
+			width = min(max(minContextLines, c/2), 120)
+		}
+		text, _, elided := w.render(width)
+		if elided {
+			e.Content = text
+			e.Truncated = true
+			e.ContextLines = width
+		}
+		return
+	}
+
+	width := contextLines
+	if width <= 0 {
+		width = e.ContextLines
+	}
+	if width < minContextLines {
+		width = minContextLines
+	}
+	narrowed, ok := narrowWindowedContent(e.Content, e.File, width)
+	if !ok {
+		return
+	}
+	e.Content = narrowed
+	e.Truncated = true
+	e.ContextLines = width
+}
+
+// narrowWindowedContent re-filters an already line-numbered window (from
+// windower.render) so only lines within contextLines of f's hunks remain.
+func narrowWindowedContent(content string, f *diff.File, contextLines int) (string, bool) {
+	anchors := anchorLines(f)
+	if len(anchors) == 0 {
+		return "", false
+	}
+	slices.Sort(anchors)
+	anchors = slices.Compact(anchors)
+	anchors = slices.DeleteFunc(anchors, func(ln int) bool { return ln < 1 })
+	if len(anchors) == 0 {
+		return "", false
+	}
+
+	var kept []numberedLine
+	maxSeen := 0
+	hadTrailingElision := strings.HasSuffix(content, elisionMarker)
+	for _, raw := range splitLines(content) {
+		if raw+"\n" == elisionMarker {
+			continue
+		}
+		ln, text, ok := parseNumberedLine(raw)
+		if !ok {
+			return "", false
+		}
+		if ln > maxSeen {
+			maxSeen = ln
+		}
+		if withinAnchors(ln, anchors, contextLines) {
+			kept = append(kept, numberedLine{num: ln, text: text})
+		}
+	}
+	if len(kept) == 0 {
+		return "", false
+	}
+
+	var b strings.Builder
+	for i, line := range kept {
+		if i == 0 && line.num > 1 {
+			b.WriteString(elisionMarker)
+		} else if i > 0 && line.num > kept[i-1].num+1 {
+			b.WriteString(elisionMarker)
+		}
+		fmt.Fprintf(&b, "%6d  %s\n", line.num, line.text)
+	}
+	if hadTrailingElision || kept[len(kept)-1].num < maxSeen {
+		b.WriteString(elisionMarker)
+	}
+	return b.String(), true
+}
+
+type numberedLine struct {
+	num  int
+	text string
+}
+
+// parseNumberedLine parses a single line formatted by windower.render ("%6d  %s").
+func parseNumberedLine(raw string) (int, string, bool) {
+	trimmed := strings.TrimLeft(raw, " ")
+	i := 0
+	for i < len(trimmed) && trimmed[i] >= '0' && trimmed[i] <= '9' {
+		i++
+	}
+	if i == 0 || !strings.HasPrefix(trimmed[i:], "  ") {
+		return 0, "", false
+	}
+	ln := 0
+	for j := 0; j < i; j++ {
+		ln = ln*10 + int(trimmed[j]-'0')
+	}
+	if ln <= 0 {
+		return 0, "", false
+	}
+	return ln, trimmed[i+2:], true
+}
+
+func withinAnchors(ln int, anchors []int, width int) bool {
+	idx, found := slices.BinarySearch(anchors, ln)
+	if found {
+		return true
+	}
+	if idx > 0 && ln-anchors[idx-1] <= width {
+		return true
+	}
+	if idx < len(anchors) && anchors[idx]-ln <= width {
+		return true
+	}
+	return false
+}
+
 // splitLines splits content into lines without a trailing empty element.
 func splitLines(content string) []string {
 	if content == "" {

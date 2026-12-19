@@ -282,6 +282,53 @@ func (n *notarySession) Record(ctx context.Context, key string, resp *llms.Respo
 	n.put(ctx)
 }
 
+const splitDecisionPrefix = "split:"
+
+// lookupSplit reads a recorded batch-split decision from a resumed notary
+// record so a retry skips straight to the split children without repeating
+// the failing parent request.
+func (n *notarySession) lookupSplit(key string) (splitDecision, bool) {
+	if n == nil || key == "" {
+		return splitDecision{}, false
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if !n.armed || n.status.Mode == NotaryUnreachable {
+		return splitDecision{}, false
+	}
+	raw, ok := n.rec.Answers[splitDecisionPrefix+key]
+	if !ok {
+		return splitDecision{}, false
+	}
+	var dec splitDecision
+	if json.Unmarshal([]byte(raw), &dec) != nil {
+		return splitDecision{}, false
+	}
+	return dec, true
+}
+
+// recordSplit persists a batch-split decision on the notary record so an
+// interrupted review can resume directly at the split children.
+func (n *notarySession) recordSplit(ctx context.Context, key string, dec splitDecision) {
+	if n == nil || key == "" {
+		return
+	}
+	raw, err := json.Marshal(dec)
+	if err != nil {
+		return
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if !n.armed || n.status.Mode == NotaryUnreachable {
+		return
+	}
+	if n.rec.Answers == nil {
+		n.rec.Answers = map[string]string{}
+	}
+	n.rec.Answers[splitDecisionPrefix+key] = string(raw)
+	n.put(ctx)
+}
+
 // put writes the record as it stands. Callers hold the lock.
 func (n *notarySession) put(ctx context.Context) {
 	if !n.writable {

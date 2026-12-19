@@ -1260,3 +1260,26 @@ func (c *Client) NoReasoningOptions() []llms.CallOption {
 	}
 	return opts
 }
+
+// SplitRetryOptions returns call options for a split child batch whose parent
+// already failed to answer whole. Disabling reasoning upfront avoids burning a
+// full completion cap on thinking tokens before retrying each child, while
+// respecting models known to require reasoning by dropping to low effort.
+func (c *Client) SplitRetryOptions() []llms.CallOption {
+	if c == nil {
+		return nil
+	}
+	if c.reasoningMandatory.Load() {
+		opts := []llms.CallOption{llms.WithReasoningEffort(llms.ReasoningEffortLow)}
+		if strings.EqualFold(strings.TrimSpace(c.Spec.Provider), "openrouter") {
+			opts = append(opts, llms.WithExtraBodyParam("reasoning", map[string]any{"effort": "low"}))
+		}
+		return opts
+	}
+	off := false
+	opts := []llms.CallOption{llms.WithReasoning(llms.ReasoningConfig{Enabled: &off})}
+	if strings.EqualFold(strings.TrimSpace(c.Spec.Provider), "openrouter") {
+		opts = append(opts, llms.WithExtraBodyParam("reasoning", map[string]any{"enabled": false}))
+	}
+	return opts
+}
