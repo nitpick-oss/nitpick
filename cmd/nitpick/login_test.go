@@ -482,6 +482,36 @@ func TestAWorkflowThatAlreadyExistsIsNeverChangedUnlessForced(t *testing.T) {
 	}
 }
 
+func TestLoginWorkflowDetectsGitRemoteAndMentionsIDTokenPermission(t *testing.T) {
+	r, repo := newRig(t), t.TempDir()
+	git(t, repo, "init", "-q")
+	git(t, repo, "remote", "add", "origin", "git@github.com:acme/widget.git")
+	path := filepath.Join(repo, ".github", "workflows", "nitpick.yml")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("name: existing\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := r.env.workflow([]string{"-repo", repo, "-url", "https://np.example.com", "-oidc-audience", "np.example.com", "-gateway"}); err != nil {
+		t.Fatal(err)
+	}
+	out := r.out.String()
+	for _, want := range []string{
+		"permissions: id-token: write",
+		`"notary:provisional:repo:acme/widget:*"`,
+		`"insights:write:repo:acme/widget:*"`,
+		`"gateway:use:repo:acme/widget:*"`,
+		"-oidc-allow='gateway:use:repo:acme/widget:*'",
+		"gh api repos/acme/widget/actions/oidc/customization/sub",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("workflow output missing %q:\n%s", want, out)
+		}
+	}
+}
+
 func TestStdoutWritesNothingAndTheServerComesFromConfigurationWhenNotGiven(t *testing.T) {
 	r, repo := newRig(t), t.TempDir()
 	if err := config.SetServerURL(r.config, "https://np.example.com"); err != nil {

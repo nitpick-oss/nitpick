@@ -11,10 +11,9 @@ on:
 permissions:
   contents: read
   pull-requests: write
-  # The job proves who it is to the notary with GitHub's identity token, so no
-  # notary secret is stored. np.dziat.com accepts it for this repository only: a
-  # push to main may overwrite a finished record, any other run may record and
-  # replay.
+  # The job proves who it is to np.dziat.com with GitHub's OIDC identity token,
+  # authenticating gateway, notary, and insights with zero stored server or LLM
+  # secrets. np.dziat.com accepts this repository's immutable subject only.
   id-token: write
 
 concurrency:
@@ -85,16 +84,12 @@ jobs:
           NITPICK_APP_PRIVATE_KEY: ${{ secrets.NITPICK_APP_PRIVATE_KEY }}
           NITPICK_BOT_LOGIN: ${{ steps.app.outputs.app-slug && format('{0}[bot]', steps.app.outputs.app-slug) || 'github-actions[bot]' }}
           # Runner-owned models apply after policy resolution, so a pull
-          # request cannot select the service that reviews it.
-          NITPICK_REVIEW_PROVIDER: openrouter
-          NITPICK_REVIEW_MODEL: z-ai/glm-5.3-flash
+          # request cannot select the service that reviews it. Model calls go
+          # through np.dziat.com's gateway via GitHub Actions OIDC (no API key
+          # or insights secret needed).
+          NITPICK_REVIEW_PROVIDER: nitpick
+          NITPICK_REVIEW_MODEL: z-ai/glm-flash-latest
           NITPICK_TRIAGE_MODEL: qwen/qwen3.8-27b
-          OPENROUTER_API_KEY: >-
-            ${{ secrets.OPENROUTER_API_KEY || secrets.LLM_API_KEY }}
-          # A write token for np.dziat.com, made on the hub's Tokens page. With
-          # no secret the review runs and reports nowhere: -insights with an
-          # empty credential is an error, so the flag is passed only when set.
-          NITPICK_INSIGHTS_TOKEN: ${{ secrets.NITPICK_INSIGHTS_TOKEN }}
           # Trace export to Langfuse. The exporter is switched on by the secret
           # being present, because a pull request from a fork gets no secrets
           # and an exporter with no keys stops the review at startup.
@@ -104,15 +99,12 @@ jobs:
           LANGFUSE_SECRET_KEY: ${{ secrets.LANGFUSE_SECRET_KEY }}
         run: |
           args=(-skip-draft -fail-on none)
-          if [ -n "$NITPICK_INSIGHTS_TOKEN" ]; then
-            args+=(-insights https://np.dziat.com)
-          fi
-          # With the notary a rerun replays the answers already paid for, and
-          # without it every push asks the model again. A pull request from a
-          # fork is given no identity token, so it reviews without the notary
-          # and still posts.
+          # Authenticate gateway, notary, and insights via GitHub Actions OIDC.
+          # A pull request from a fork is excluded at the job level above, so
+          # ACTIONS_ID_TOKEN_REQUEST_URL is present on every eligible run here.
           if [ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
-            args+=(-notary https://np.dziat.com)
-            args+=(-notary-oidc-audience np.dziat.com)
+            args+=(-gateway https://np.dziat.com -gateway-oidc-audience np.dziat.com)
+            args+=(-notary https://np.dziat.com -notary-oidc-audience np.dziat.com)
+            args+=(-insights https://np.dziat.com -insights-oidc-audience np.dziat.com)
           fi
           go run ./cmd/nitpick review "${args[@]}"

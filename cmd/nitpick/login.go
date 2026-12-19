@@ -291,7 +291,11 @@ func (e *loginEnv) workflow(args []string) error {
 	}
 	path := filepath.Join(*repo, ".github", "workflows", "nitpick.yml")
 	if _, err := os.Stat(path); err == nil && !*force {
-		e.printf("%s already exists, so it was not changed.\nAdd these lines to its nitpick step's `with:` block:\n\n%s\n", path, login.Snippet(opts))
+		e.printf("%s already exists, so it was not changed.\nAdd these lines to its nitpick step's `with:` block:\n\n%s", path, login.Snippet(opts))
+		if opts.OIDCAudience != "" {
+			e.printf("\nEnsure the workflow grants `permissions: id-token: write` so GitHub Actions can mint OIDC tokens.\n")
+		}
+		e.printf("\n")
 	} else {
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			return err
@@ -314,15 +318,29 @@ func (e *loginEnv) workflow(args []string) error {
 		e.printf("\nMake the server tokens on %s/ui/admin/tokens: insights with role write, and\nnotary with role authoritative (or provisional, which cannot replace a finished record).\n", server)
 		e.printf("The tokens nitpick login gave this machine are yours alone: do not copy them into a secret.\n")
 	} else {
-		e.printf("\nConfigure nitpick-server to trust this repository's OIDC tokens (audience %s):\n", opts.OIDCAudience)
-		e.printf("  oidc:\n    audience: %s\n    allow:\n", opts.OIDCAudience)
-		e.printf("      - \"notary:provisional:repo:OWNER/REPO:*\"\n")
-		e.printf("      - \"insights:write:repo:OWNER/REPO:*\"\n")
-		if opts.Gateway {
-			e.printf("      - \"gateway:use:repo:OWNER/REPO:*\"\n")
+		repoSlug := gitRemoteRepo(*repo)
+		if repoSlug == "" {
+			repoSlug = "OWNER/REPO"
 		}
-		e.printf("\nReplace OWNER/REPO with the subject your repository signs with; check with:\n  gh api repos/OWNER/REPO/actions/oidc/customization/sub\n" +
-			"A rule on the plain name matches nothing if the repository uses an immutable subject prefix, and the server refuses without saying so.\n")
+		rules := []string{
+			fmt.Sprintf("notary:provisional:repo:%s:*", repoSlug),
+			fmt.Sprintf("insights:write:repo:%s:*", repoSlug),
+		}
+		if opts.Gateway {
+			rules = append(rules, fmt.Sprintf("gateway:use:repo:%s:*", repoSlug))
+		}
+		e.printf("\nConfigure nitpick-server to trust this repository's OIDC tokens (audience %s):\n\n", opts.OIDCAudience)
+		e.printf("In server.yaml (or Helm oidc.allow):\n")
+		e.printf("  oidc:\n    audience: %s\n    allow:\n", opts.OIDCAudience)
+		for _, r := range rules {
+			e.printf("      - %q\n", r)
+		}
+		e.printf("\nOr as nitpick-server flags:\n  -oidc-audience=%s", opts.OIDCAudience)
+		for _, r := range rules {
+			e.printf(" \\\n  -oidc-allow='%s'", r)
+		}
+		e.printf("\n\nCheck whether the repository uses an immutable subject prefix:\n  gh api repos/%s/actions/oidc/customization/sub\n"+
+			"A rule on the plain name matches nothing if the repository uses an immutable subject prefix, and the server refuses without saying so.\n", repoSlug)
 	}
 	return nil
 }
