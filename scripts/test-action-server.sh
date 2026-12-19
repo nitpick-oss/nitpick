@@ -16,7 +16,7 @@ run() {
   local out status
   out="$(
     # Clear everything the action sets, so a case names what it needs.
-    while IFS= read -r v; do unset "$v"; done < <(compgen -v | grep -E '^(NITPICK_IN_|NITPICK_NOTARY_TOKEN$|NITPICK_INSIGHTS_TOKEN$|NITPICK_OBSERVABILITY_|LANGFUSE_|IS_FORK$|NITPICK_COMMAND$)')
+    while IFS= read -r v; do unset "$v"; done < <(compgen -v | grep -E '^(NITPICK_IN_|NITPICK_NOTARY_TOKEN$|NITPICK_INSIGHTS_TOKEN$|NITPICK_GATEWAY_TOKEN$|NITPICK_OBSERVABILITY_|LANGFUSE_|IS_FORK$|NITPICK_COMMAND$)')
     for kv in "$@"; do export "${kv?}"; done
     # shellcheck source=/dev/null
     . "$here/action-server.sh"
@@ -25,7 +25,8 @@ run() {
     if [ "$s1" -eq 0 ]; then action_observability_env; s1=$?; fi
     echo "status:$s1"
     echo "flags:${server_flags[*]-}"
-    echo "env:NOTARY_TOKEN=${NITPICK_NOTARY_TOKEN-} INSIGHTS_TOKEN=${NITPICK_INSIGHTS_TOKEN-} EXPORTER=${NITPICK_OBSERVABILITY_EXPORTER-} ENDPOINT=${NITPICK_OBSERVABILITY_ENDPOINT-} LF_SECRET=${LANGFUSE_SECRET_KEY-}"
+    echo "gateway:${gateway_flags[*]-}"
+    echo "env:NOTARY_TOKEN=${NITPICK_NOTARY_TOKEN-} INSIGHTS_TOKEN=${NITPICK_INSIGHTS_TOKEN-} GATEWAY_TOKEN=${NITPICK_GATEWAY_TOKEN-} EXPORTER=${NITPICK_OBSERVABILITY_EXPORTER-} ENDPOINT=${NITPICK_OBSERVABILITY_ENDPOINT-} LF_SECRET=${LANGFUSE_SECRET_KEY-}"
   )"
   status="$(printf '%s\n' "$out" | sed -n 's/^status://p' | tail -1)"
   if [ "$status" != "$want_status" ]; then
@@ -49,14 +50,14 @@ absent() {
   shift 2
   local out
   out="$(
-    while IFS= read -r v; do unset "$v"; done < <(compgen -v | grep -E '^(NITPICK_IN_|NITPICK_NOTARY_TOKEN$|NITPICK_INSIGHTS_TOKEN$|NITPICK_OBSERVABILITY_|LANGFUSE_|IS_FORK$|NITPICK_COMMAND$)')
+    while IFS= read -r v; do unset "$v"; done < <(compgen -v | grep -E '^(NITPICK_IN_|NITPICK_NOTARY_TOKEN$|NITPICK_INSIGHTS_TOKEN$|NITPICK_GATEWAY_TOKEN$|NITPICK_OBSERVABILITY_|LANGFUSE_|IS_FORK$|NITPICK_COMMAND$)')
     for kv in "$@"; do export "${kv?}"; done
     # shellcheck source=/dev/null
     . "$here/action-server.sh"
     action_server_flags
     action_observability_env
     echo "flags:${server_flags[*]-}"
-    env | grep -E '^(NITPICK_NOTARY_TOKEN|NITPICK_INSIGHTS_TOKEN|NITPICK_OBSERVABILITY_|LANGFUSE_)' || true
+    env | grep -E '^(NITPICK_NOTARY_TOKEN|NITPICK_INSIGHTS_TOKEN|NITPICK_GATEWAY_TOKEN|NITPICK_OBSERVABILITY_|LANGFUSE_)' || true
   )"
   if printf '%s\n' "$out" | grep -qF -- "$unwanted"; then
     echo "FAIL $label: output contains: $unwanted"
@@ -89,14 +90,37 @@ absent "a fork with no token gets no notary flag" "-notary https" NITPICK_IN_NOT
 
 # Insights.
 run "insights url and token" 0 "flags:-insights https://np.example" NITPICK_IN_INSIGHTS_URL=https://np.example NITPICK_IN_INSIGHTS_TOKEN=npt_i
+run "insights url with oidc audience" 0 "-insights https://np.example -insights-oidc-audience np" NITPICK_IN_INSIGHTS_URL=https://np.example NITPICK_IN_INSIGHTS_OIDC_AUDIENCE=np
+run "insights oidc audience without url" 2 "insights-oidc-audience input needs insights-url" NITPICK_IN_INSIGHTS_OIDC_AUDIENCE=np
 run "insights repo passes through" 0 "-insights-repo o/r" NITPICK_IN_INSIGHTS_URL=https://np.example NITPICK_IN_INSIGHTS_TOKEN=x NITPICK_IN_INSIGHTS_REPO=o/r
 run "insights url without a token" 2 "needs insights-token" NITPICK_IN_INSIGHTS_URL=https://np.example
 run "insights repo without a url" 2 "insights-repo input needs insights-url" NITPICK_IN_INSIGHTS_REPO=o/r
 run "a fork with no insights token skips reporting" 0 "not reporting" NITPICK_IN_INSIGHTS_URL=https://np.example IS_FORK=true
+run "a fork with insights oidc skips reporting" 0 "not reporting" NITPICK_IN_INSIGHTS_URL=https://np.example NITPICK_IN_INSIGHTS_OIDC_AUDIENCE=np IS_FORK=true
+absent "a fork with insights oidc gets no insights flag" "-insights https" NITPICK_IN_INSIGHTS_URL=https://np.example NITPICK_IN_INSIGHTS_OIDC_AUDIENCE=np IS_FORK=true
+
+# Unified zero-secret inputs.
+run "unified server-url and oidc-audience wires notary and insights" 0 "flags:-notary https://np.example -notary-oidc-audience np -insights https://np.example -insights-oidc-audience np" NITPICK_IN_SERVER_URL=https://np.example NITPICK_IN_OIDC_AUDIENCE=np
+absent "unified server-url without gateway does not add gateway flag" "-gateway" NITPICK_IN_SERVER_URL=https://np.example NITPICK_IN_OIDC_AUDIENCE=np
+run "unified zero-secret server-url with gateway true wires all three" 0 "flags:-gateway https://np.example -gateway-oidc-audience np -notary https://np.example -notary-oidc-audience np -insights https://np.example -insights-oidc-audience np" NITPICK_IN_SERVER_URL=https://np.example NITPICK_IN_OIDC_AUDIENCE=np NITPICK_IN_GATEWAY=true
+run "component-specific audience overrides unified oidc-audience" 0 "-gateway-oidc-audience gw-aud" NITPICK_IN_SERVER_URL=https://np.example NITPICK_IN_OIDC_AUDIENCE=np NITPICK_IN_GATEWAY=true NITPICK_IN_GATEWAY_OIDC_AUDIENCE=gw-aud
+run "gateway token reaches environment and suppresses oidc audience" 0 "GATEWAY_TOKEN=npt_g" NITPICK_IN_GATEWAY_URL=https://np.example NITPICK_IN_GATEWAY_TOKEN=npt_g NITPICK_IN_GATEWAY_OIDC_AUDIENCE=np
+absent "gateway token suppresses gateway oidc flag" "-gateway-oidc-audience" NITPICK_IN_GATEWAY_URL=https://np.example NITPICK_IN_GATEWAY_TOKEN=npt_g NITPICK_IN_GATEWAY_OIDC_AUDIENCE=np
+run "gateway true without server or gateway url is refused" 2 "gateway: true needs server-url or gateway-url" NITPICK_IN_GATEWAY=true
+run "gateway non-boolean is refused" 2 "gateway must be true or false" NITPICK_IN_GATEWAY=maybe
+run "gateway without credential is refused" 2 "gateway needs gateway-token, gateway-oidc-audience, or oidc-audience" NITPICK_IN_GATEWAY_URL=https://np.example
+run "gateway oidc audience without url is refused" 2 "gateway-oidc-audience input needs gateway-url" NITPICK_IN_GATEWAY_OIDC_AUDIENCE=np
+run "orphan oidc-audience without any server url is refused" 2 "oidc-audience input needs server-url" NITPICK_IN_OIDC_AUDIENCE=np
+run "invalid server-url is refused" 2 "server-url must be an http or https URL" NITPICK_IN_SERVER_URL=np.example NITPICK_IN_OIDC_AUDIENCE=np
+run "a fork with unified oidc and gateway skips all server credentials" 0 "running without the gateway" NITPICK_IN_SERVER_URL=https://np.example NITPICK_IN_OIDC_AUDIENCE=np NITPICK_IN_GATEWAY=true IS_FORK=true
+absent "a fork with unified oidc gets no gateway flag" "-gateway https" NITPICK_IN_SERVER_URL=https://np.example NITPICK_IN_OIDC_AUDIENCE=np NITPICK_IN_GATEWAY=true IS_FORK=true
 
 # Other commands.
 run "respond ignores the flags with a warning" 0 "ignored for respond" NITPICK_COMMAND=respond NITPICK_IN_NOTARY_URL=https://np.example NITPICK_IN_NOTARY_TOKEN=x
 absent "respond gets no notary flag" "-notary https" NITPICK_COMMAND=respond NITPICK_IN_NOTARY_URL=https://np.example NITPICK_IN_NOTARY_TOKEN=x
+run "respond keeps gateway flags for zero-secret OIDC" 0 "gateway:-gateway https://np.example -gateway-oidc-audience np" NITPICK_COMMAND=respond NITPICK_IN_SERVER_URL=https://np.example NITPICK_IN_OIDC_AUDIENCE=np NITPICK_IN_GATEWAY=true
+run "respond refuses oidc-audience without gateway with actionable message" 2 "for respond the oidc-audience input needs gateway-url or server-url with gateway: true" NITPICK_COMMAND=respond NITPICK_IN_SERVER_URL=https://np.example NITPICK_IN_OIDC_AUDIENCE=np
+run "autofix keeps gateway flags for zero-secret OIDC" 0 "gateway:-gateway https://np.example -gateway-oidc-audience np" NITPICK_COMMAND=autofix NITPICK_IN_SERVER_URL=https://np.example NITPICK_IN_OIDC_AUDIENCE=np NITPICK_IN_GATEWAY=true
 
 # Observability.
 run "otlp needs an endpoint" 2 "needs observability-endpoint" NITPICK_IN_OBS_EXPORTER=otlp

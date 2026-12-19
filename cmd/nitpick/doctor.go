@@ -100,6 +100,7 @@ func (e *doctorEnv) run(ctx context.Context, args []string) error {
 		configPath string
 		format     string
 		probe      bool
+		gwFlags    gatewayFlags
 	)
 
 	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
@@ -108,9 +109,10 @@ func (e *doctorEnv) run(ctx context.Context, args []string) error {
 	fs.StringVar(&configPath, "config", "", "path to .nitpick.yaml")
 	fs.StringVar(&format, "format", "text", "output format: text or json")
 	fs.BoolVar(&probe, "probe", false, "send a 1-token test call to the resolved review model")
+	gwFlags.register(fs)
 	fs.Usage = func() {
 		_, _ = fmt.Fprintln(fs.Output(), "Usage: nitpick doctor [flags]\n\n"+
-			"Checks configuration, server reachability, sign-in tokens, gateway budgets and models,\n"+
+			"Checks configuration, server reachability, sign-in or OIDC credentials, gateway budgets and models,\n"+
 			"provider credentials, and observability setup. Pass -probe to send a 1-token test call\n"+
 			"to the resolved review model.\n\nFlags:")
 		fs.PrintDefaults()
@@ -122,8 +124,11 @@ func (e *doctorEnv) run(ctx context.Context, args []string) error {
 	if format != "text" && format != "json" {
 		return fmt.Errorf("unknown format %q; use text or json", format)
 	}
+	if gwFlags.url == "" && gwFlags.oidcAudience != "" {
+		return errors.New("-gateway-oidc-audience needs -gateway")
+	}
 
-	report := e.diagnose(ctx, repo, configPath, probe)
+	report := e.diagnose(ctx, repo, configPath, gwFlags, probe)
 	if err := e.render(report, format, probe); err != nil {
 		return err
 	}
@@ -134,7 +139,7 @@ func (e *doctorEnv) run(ctx context.Context, args []string) error {
 	return nil
 }
 
-func (e *doctorEnv) diagnose(ctx context.Context, repo, configPath string, probe bool) doctorReport {
+func (e *doctorEnv) diagnose(ctx context.Context, repo, configPath string, gwFlags gatewayFlags, probe bool) doctorReport {
 	var checks []doctorCheck
 
 	root, err := filepath.Abs(repo)
@@ -156,6 +161,24 @@ func (e *doctorEnv) diagnose(ctx context.Context, repo, configPath string, probe
 			Fix:    "fix the configuration error or run `nitpick explain-config`",
 		})
 		return doctorReport{OK: false, Checks: checks}
+	}
+
+	if gwFlags.url != "" {
+		normalized, normErr := config.NormalizeServerURL(gwFlags.url)
+		if normErr != nil {
+			checks = append(checks, doctorCheck{
+				Name:   "server",
+				Status: doctorFail,
+				Detail: fmt.Sprintf("invalid -gateway URL: %v", normErr),
+				Fix:    "pass an https:// URL (or http://localhost for local testing)",
+			})
+			return doctorReport{OK: false, Checks: checks}
+		}
+		gwFlags.url = normalized
+		cfgCopy := *cfg
+		cfgCopy.Server.URL = normalized
+		cfgCopy.Server.Gateway = true
+		cfg = &cfgCopy
 	}
 
 	reviewSpec := cfg.Models.ResolveModel(config.RoleReview)
@@ -186,7 +209,7 @@ func (e *doctorEnv) diagnose(ctx context.Context, repo, configPath string, probe
 
 	checks = append(checks, e.checkServer(ctx, cfg))
 
-	creds, loginCheck, hasLogin := e.checkLogin(ctx, cfg, needsGateway)
+	creds, loginCheck, hasLogin := e.checkAuth(ctx, cfg, gwFlags, needsGateway)
 	checks = append(checks, loginCheck)
 
 	gatewayReady := false
@@ -210,6 +233,50 @@ func (e *doctorEnv) diagnose(ctx context.Context, repo, configPath string, probe
 		OK:     countStatus(checks, doctorFail) == 0,
 		Checks: checks,
 	}
+}
+
+func (e *doctorEnv) checkAuth(ctx context.Context, cfg *config.Config, gwFlags gatewayFlags, needsGateway bool) (login.Credentials, doctorCheck, bool) {
+	if gwFlags.url == "" {
+		return e.checkLogin(ctx, cfg, needsGateway)
+	}
+	route, _, err := gwFlags.routeWithEnv(e.getenv)
+	if err != nil {
+		return login.Credentials{}, doctorCheck{
+			Name:   "login",
+			Status: doctorFail,
+			Detail: err.Error(),
+			Fix:    fmt.Sprintf("set %s or pass -gateway-oidc-audience <audience>", EnvGatewayToken),
+		}, false
+	}
+	if route.Token != "" {
+		return login.Credentials{Server: route.Server, Gateway: route.Token}, doctorCheck{
+			Name:   "login",
+			Status: doctorOK,
+			Detail: fmt.Sprintf("using %s for %s", EnvGatewayToken, route.Server),
+		}, true
+	}
+	if e.getenv("ACTIONS_ID_TOKEN_REQUEST_URL") == "" || e.getenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN") == "" {
+		return login.Credentials{}, doctorCheck{
+			Name:   "login",
+			Status: doctorFail,
+			Detail: fmt.Sprintf("GitHub Actions OIDC environment is absent for audience %q", gwFlags.oidcAudience),
+			Fix:    "add `permissions: id-token: write` in GitHub Actions (not available on fork PRs)",
+		}, false
+	}
+	tok, err := route.TokenSource(ctx)
+	if err != nil {
+		return login.Credentials{}, doctorCheck{
+			Name:   "login",
+			Status: doctorFail,
+			Detail: fmt.Sprintf("failed to mint GitHub OIDC token for audience %q: %v", gwFlags.oidcAudience, err),
+			Fix:    "confirm `permissions: id-token: write` and GitHub OIDC endpoint connectivity",
+		}, false
+	}
+	return login.Credentials{Server: route.Server, Gateway: tok}, doctorCheck{
+		Name:   "login",
+		Status: doctorOK,
+		Detail: fmt.Sprintf("minted GitHub Actions OIDC token for %s (audience %s)", route.Server, gwFlags.oidcAudience),
+	}, true
 }
 
 func (e *doctorEnv) checkServer(ctx context.Context, cfg *config.Config) doctorCheck {

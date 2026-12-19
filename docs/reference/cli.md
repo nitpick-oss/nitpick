@@ -194,8 +194,11 @@ review and deep-review](../usage.md#choosing-between-fast-review-review-and-deep
 | `-fresh` | Clear the notary's record for these inputs and review again. The cleared record is kept as history. Needs `-notary`. |
 | `-clear-by` | Name kept in the record's history when `-fresh` clears it. Defaults to the token's name. |
 | `-require-notary` | Label a review UNOFFICIAL and do not post it unless a notary kept its record. The findings still print, and the gate still applies. |
-| `-insights` | URL of a `nitpick-server` with the [insights](../insights.md) component. After the review is published and printed, the report is posted so the server can show findings and hotspots over time. The credential is read from `NITPICK_INSIGHTS_TOKEN`. A failed post is a warning and does not change the exit status. |
+| `-insights` | URL of a `nitpick-server` with the [insights](../insights.md) component. After the review is published and printed, the report is posted so the server can show findings and hotspots over time. The credential is read from `NITPICK_INSIGHTS_TOKEN`, or pass `-insights-oidc-audience`. A failed post is a warning and does not change the exit status. |
+| `-insights-oidc-audience` | Authenticate to the insights server with a GitHub Actions identity token minted for this audience, instead of `NITPICK_INSIGHTS_TOKEN`. The job needs `permissions: id-token: write`. Needs `-insights`. |
 | `-insights-repo` | Repository name to report under, such as `acme/api`. Defaults to the pull request's, `GITHUB_REPOSITORY`, the local git remote (`origin`, then `upstream`), or the repository directory name. Needs `-insights`. |
+| `-gateway` | URL of a `nitpick-server` with the [model gateway](../server.md#model-gateway) enabled. Routes model requests through the server using `NITPICK_GATEWAY_TOKEN` or `-gateway-oidc-audience`, overriding any local `nitpick login` sign-in. |
+| `-gateway-oidc-audience` | Authenticate to the model gateway with a GitHub Actions identity token minted for this audience, instead of `NITPICK_GATEWAY_TOKEN`. The job needs `permissions: id-token: write`. Needs `-gateway`. |
 | `-log-format` | Log format: `text` (default) or `json`. |
 | `-v` | Print verbose logs. |
 
@@ -423,6 +426,8 @@ See [Fixing findings automatically](../ci.md#fixing-findings-automatically).
 | `-event` | Event payload; the default comes from GitHub Actions. A `pull_request` event, or a `workflow_run` event for one pull request, names the pull request. |
 | `-owner`, `-repo`, `-repo-name` | GitHub and checkout coordinates. |
 | `-pr` | The pull request. The default is the one the event names. |
+| `-gateway` | URL of a `nitpick-server` with the model gateway enabled (credential in `NITPICK_GATEWAY_TOKEN` or `-gateway-oidc-audience`). |
+| `-gateway-oidc-audience` | Authenticate to the model gateway with a GitHub Actions identity token for this audience instead of `NITPICK_GATEWAY_TOKEN`. Needs `-gateway`. |
 | `-log-format` | Log format: `text` (default) or `json`. |
 | `-v` | Print verbose logs. |
 
@@ -443,6 +448,8 @@ and is intended for `issue_comment` and `pull_request_review_comment` workflows.
 | `-event`, `-event-name` | Event payload and event name; defaults come from GitHub Actions. |
 | `-mention` | Reviewer mention to recognize. |
 | `-owner`, `-repo`, `-repo-name` | GitHub and checkout coordinates. |
+| `-gateway` | URL of a `nitpick-server` with the model gateway enabled (credential in `NITPICK_GATEWAY_TOKEN` or `-gateway-oidc-audience`). |
+| `-gateway-oidc-audience` | Authenticate to the model gateway with a GitHub Actions identity token for this audience instead of `NITPICK_GATEWAY_TOKEN`. Needs `-gateway`. |
 | `-log-format` | Log format: `text` (default) or `json`. |
 | `-v` | Print verbose logs. |
 
@@ -598,18 +605,19 @@ server in your configuration.
 ### `login workflow`
 
 Writes `.github/workflows/nitpick.yml` that runs the Action against the same
-server, with the `notary-*` and `insights-*` inputs set, and lists the
-repository secrets to create. It never changes a workflow that already exists:
-it prints the lines to add to your nitpick step instead, unless you pass
-`-force`. The tokens `login` gave this machine are yours alone and are not for a
-repository secret: make CI tokens on the server's Tokens page, or use
-`-oidc-audience` to authenticate with the job's own identity.
+server and lists any repository secrets to create. It never changes a workflow
+that already exists: it prints the lines to add to your nitpick step instead,
+unless you pass `-force`. The tokens `login` gave this machine are yours alone
+and are not for a repository secret: make CI tokens on the server's Tokens
+page, or pass `-oidc-audience` and `-gateway` for a zero-secret GitHub Actions
+OIDC workflow.
 
 | flag | meaning |
 | --- | --- |
 | `-repo` | the repository to write in (default `.`) |
 | `-url` | the server the workflow uses (default: the one in your configuration) |
-| `-oidc-audience` | authenticate the notary with the job's identity token for this audience, not a stored token |
+| `-oidc-audience` | authenticate to the server (notary, insights, and gateway) with the job's GitHub Actions identity token for this audience |
+| `-gateway` | route model requests through the server's LLM gateway instead of a repository `LLM_API_KEY` secret |
 | `-force` | replace an existing `nitpick.yml` |
 | `-stdout` | print the workflow and write nothing |
 
@@ -749,6 +757,8 @@ when any check fails.
 | `-config` | path to `.nitpick.yaml` |
 | `-format` | output format: `text` or `json` (default `text`) |
 | `-probe` | send a 1-token test call to the resolved review model |
+| `-gateway` | URL of a `nitpick-server` with the model gateway enabled (credential in `NITPICK_GATEWAY_TOKEN` or `-gateway-oidc-audience`) |
+| `-gateway-oidc-audience` | authenticate to the model gateway with a GitHub Actions identity token for this audience instead of `NITPICK_GATEWAY_TOKEN`; needs `-gateway` |
 
 ## `providers`
 

@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nitpick-oss/nitpick/internal/server"
 )
@@ -44,29 +46,61 @@ type caller struct {
 	Subject string
 }
 
+// maxGatewaySubjectLen matches the Subject column width on gateway budget and
+// ledger tables so long OIDC subject claims never fail database inserts.
+const maxGatewaySubjectLen = 200
+
+// oidcSubject maps a verified OIDC sub claim to a deterministic gateway caller
+// subject bounded to maxGatewaySubjectLen bytes of valid UTF-8.
+func oidcSubject(sub string) string {
+	const prefix = "oidc:"
+	full := prefix + sub
+	if len(full) <= maxGatewaySubjectLen {
+		return full
+	}
+	sum := sha256.Sum256([]byte(sub))
+	digest := hex.EncodeToString(sum[:16])
+	keep := maxGatewaySubjectLen - len(prefix) - 1 - len(digest)
+	head := sub[:keep]
+	// Step back across any partial trailing UTF-8 sequence so the truncated
+	// prefix stays valid UTF-8 for strict MySQL/Postgres text columns.
+	for len(head) > 0 && !utf8.ValidString(head) {
+		head = head[:len(head)-1]
+	}
+	return prefix + head + "#" + digest
+}
+
 // authenticate reads the bearer token. When the token source cannot answer, the request is
 // refused: a token that might be good is not let in. The source looks a token up by its hash.
 func (c *Component) authenticate(r *http.Request) (caller, int, string) {
 	secret, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if !ok || secret == "" || c.tokens == nil {
+	if !ok || secret == "" || (c.tokens == nil && c.oidc == nil) {
 		return caller{}, http.StatusUnauthorized, "send the token you signed in with, as a Bearer token"
 	}
-	sum := sha256.Sum256([]byte(secret))
-	tok, found, err := c.tokens.LookupToken(r.Context(), "gateway", sum)
-	if err != nil {
-		c.store.fail("look up a gateway token", err)
-		return caller{}, http.StatusServiceUnavailable, "the gateway could not check your token"
+	if c.tokens != nil {
+		sum := sha256.Sum256([]byte(secret))
+		tok, found, err := c.tokens.LookupToken(r.Context(), "gateway", sum)
+		if err != nil {
+			c.store.fail("look up a gateway token", err)
+			return caller{}, http.StatusServiceUnavailable, "the gateway could not check your token"
+		}
+		if found {
+			if subtle.ConstantTimeCompare([]byte(tok.Role), []byte(RoleUse)) != 1 {
+				return caller{}, http.StatusForbidden, "that token may not use the gateway"
+			}
+			if tok.Owner == "" {
+				return caller{}, http.StatusForbidden, "that token has no owner to count its spend against"
+			}
+			return caller{TokenID: tok.ID, Subject: tok.Owner}, 0, ""
+		}
 	}
-	if !found {
-		return caller{}, http.StatusUnauthorized, "that token is not known here, or it has expired"
+	if c.oidc != nil {
+		if sub, role, valid := c.oidc.Authenticate(r.Context(), "gateway", secret); valid &&
+			subtle.ConstantTimeCompare([]byte(role), []byte(RoleUse)) == 1 {
+			return caller{TokenID: 0, Subject: oidcSubject(sub)}, 0, ""
+		}
 	}
-	if subtle.ConstantTimeCompare([]byte(tok.Role), []byte(RoleUse)) != 1 {
-		return caller{}, http.StatusForbidden, "that token may not use the gateway"
-	}
-	if tok.Owner == "" {
-		return caller{}, http.StatusForbidden, "that token has no owner to count its spend against"
-	}
-	return caller{TokenID: tok.ID, Subject: tok.Owner}, 0, ""
+	return caller{}, http.StatusUnauthorized, "that token is not known here, or it has expired"
 }
 
 // openAIError writes an error in the shape an OpenAI-compatible client reads. The SDK classifies

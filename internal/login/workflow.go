@@ -7,26 +7,41 @@ import (
 
 // WorkflowOptions say what the generated workflow talks to.
 type WorkflowOptions struct {
-	// Server is written into both the notary and the insights inputs, so the two cannot
-	// point at different servers.
+	// Server is written into the server inputs so every component points at the
+	// same nitpick-server deployment.
 	Server string
-	// OIDCAudience, when set, authenticates the notary with the job's own identity token
-	// for this audience instead of a stored token. The server must be set to accept it.
+	// OIDCAudience, when set, authenticates the workflow to notary, insights,
+	// and (when Gateway is true) the LLM gateway with the job's GitHub Actions
+	// identity token instead of stored static tokens.
 	OIDCAudience string
+	// Gateway routes model requests through nitpick-server's LLM gateway, so
+	// the repository needs no LLM_API_KEY secret.
+	Gateway bool
 }
 
 // serverInputs are the Action inputs that point a run at the server, as the lines of a
-// `with:` block at the given indentation. The notary credential is the only part that
-// differs between the two ways of authenticating.
+// `with:` block at the given indentation.
 func serverInputs(o WorkflowOptions, indent string) string {
 	var b strings.Builder
 	line := func(format string, a ...any) { b.WriteString(indent + fmt.Sprintf(format, a...) + "\n") }
-	line("notary-url: %s", o.Server)
 	if o.OIDCAudience != "" {
-		line("notary-oidc-audience: %s", o.OIDCAudience)
-	} else {
-		line("notary-token: ${{ secrets.NITPICK_NOTARY_TOKEN }}")
+		line("server-url: %s", o.Server)
+		line("oidc-audience: %s", o.OIDCAudience)
+		if o.Gateway {
+			line("gateway: true")
+		}
+		return b.String()
 	}
+	if o.Gateway {
+		line("server-url: %s", o.Server)
+		line("notary-token: ${{ secrets.NITPICK_NOTARY_TOKEN }}")
+		line("insights-token: ${{ secrets.NITPICK_INSIGHTS_TOKEN }}")
+		line("gateway: true")
+		line("gateway-token: ${{ secrets.NITPICK_GATEWAY_TOKEN }}")
+		return b.String()
+	}
+	line("notary-url: %s", o.Server)
+	line("notary-token: ${{ secrets.NITPICK_NOTARY_TOKEN }}")
 	line("insights-url: %s", o.Server)
 	line("insights-token: ${{ secrets.NITPICK_INSIGHTS_TOKEN }}")
 	return b.String()
@@ -41,7 +56,11 @@ func Snippet(o WorkflowOptions) string { return serverInputs(o, "          ") }
 func Workflow(o WorkflowOptions) string {
 	perms := "  contents: read\n  pull-requests: write\n"
 	if o.OIDCAudience != "" {
-		perms += "  id-token: write       # for notary-oidc-audience\n"
+		perms += "  id-token: write       # for OIDC authentication to nitpick-server\n"
+	}
+	apiKeyLine := "          # The model comes from .nitpick.yaml, or set provider and model here.\n"
+	if !o.Gateway {
+		apiKeyLine += "          api-key: ${{ secrets.LLM_API_KEY }}\n"
 	}
 	return `name: Review
 on:
@@ -62,22 +81,26 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0        # the reviewer needs history to diff against base
-      - uses: nitpick-oss/nitpick@v1
+      - uses: nitpick-oss/nitpick@v3
         with:
-          # The model comes from .nitpick.yaml, or set provider and model here.
-          api-key: ${{ secrets.LLM_API_KEY }}
-          fail-on: none
+` + apiKeyLine + `          fail-on: none
           dry-run: true         # inspect the job summary, then remove this line
           skip-drafts: true
 ` + serverInputs(o, "          ")
 }
 
 // Secrets are the repository secrets the workflow reads, for a person to be told what to
-// create. The notary token is not one when the job authenticates with its identity.
+// create. With both OIDCAudience and Gateway set, the workflow needs zero secrets.
 func Secrets(o WorkflowOptions) []string {
-	out := []string{"LLM_API_KEY"}
-	if o.OIDCAudience == "" {
-		out = append(out, "NITPICK_NOTARY_TOKEN")
+	var out []string
+	if !o.Gateway {
+		out = append(out, "LLM_API_KEY")
 	}
-	return append(out, "NITPICK_INSIGHTS_TOKEN")
+	if o.OIDCAudience == "" {
+		out = append(out, "NITPICK_NOTARY_TOKEN", "NITPICK_INSIGHTS_TOKEN")
+		if o.Gateway {
+			out = append(out, "NITPICK_GATEWAY_TOKEN")
+		}
+	}
+	return out
 }

@@ -120,13 +120,13 @@ func (t *scimTokens) Set(v string) error {
 	return nil
 }
 
-type oidcRules []notary.OIDCRule
+type oidcRules []server.OIDCRule
 
 func (o *oidcRules) String() string { return fmt.Sprint(len(*o)) }
 
-// Set parses role:subject-pattern.
+// Set parses component:role:subject-pattern or notary role:subject-pattern.
 func (o *oidcRules) Set(v string) error {
-	r, err := notary.ParseOIDCRule(v)
+	r, err := server.ParseOIDCRule(v)
 	if err != nil {
 		return err
 	}
@@ -167,7 +167,7 @@ func parseFlags(args []string, stderr io.Writer) (*options, *flag.FlagSet, error
 	fs.StringVar(&o.oidcAudience, "oidc-audience", "", "accept GitHub Actions identity tokens minted for this audience")
 	fs.StringVar(&o.oidcIssuer, "oidc-issuer", notary.GitHubIssuer, "issuer the identity tokens must name")
 	fs.StringVar(&o.oidcJWKS, "oidc-jwks-url", "", "where the issuer publishes its keys (default: issuer/.well-known/jwks)")
-	fs.Var(&o.rules, "oidc-allow", "role:subject-pattern, first match wins, * matches any run (repeatable)")
+	fs.Var(&o.rules, "oidc-allow", "component:role:subject-pattern (notary|insights|gateway) or notary role:subject-pattern; first match per component wins, * matches any run (repeatable)")
 	fs.StringVar(&o.forgeURL, "forge-url", os.Getenv("NITPICK_FORGE_URL"), "where the UI's pull request links point, such as https://github.example.com for a GitHub Enterprise server (default https://github.com, or $NITPICK_FORGE_URL)")
 	fs.StringVar(&o.config, "config", os.Getenv("NITPICK_SERVER_CONFIG"), "configuration file: components, sign-in providers and roles (default $NITPICK_SERVER_CONFIG)")
 	return o, fs, nil
@@ -329,16 +329,17 @@ func assemble(ctx context.Context, o *options, log *slog.Logger) (server.Config,
 	if err != nil {
 		return zero, nil, err
 	}
-	if (o.oidcAudience == "") != (len(o.rules) == 0) {
-		return zero, nil, errors.New("-oidc-audience and -oidc-allow go together; a token no rule matches is refused")
+	enabled := map[string]bool{}
+	for _, name := range cfg.components() {
+		enabled[name] = true
+	}
+	oidcAuth, err := resolveWorkloadOIDC(cfg, o, enabled)
+	if err != nil {
+		return zero, nil, err
 	}
 	db, err := database.Open(ctx, o.databaseURL)
 	if err != nil {
 		return zero, nil, err
-	}
-	enabled := map[string]bool{}
-	for _, name := range cfg.components() {
-		enabled[name] = true
 	}
 	var models []any
 	models = append(models, notary.Models()...)
@@ -397,12 +398,17 @@ func assemble(ctx context.Context, o *options, log *slog.Logger) (server.Config,
 		// knownComponents refuses any other name before this point.
 		if name == "insights" {
 			// An administrator who can sign in can make a token, so the component is
-			// reachable without a flag when the access component is on.
-			reachable := (cfg.grantsRole(string(insights.RoleView)) || enabled["access"]) && len(providers) > 0
+			// reachable without a flag when the access component is on, or when OIDC
+			// rules target insights.
+			hasInsightsOIDC := oidcAuth.HasComponent("insights")
+			reachable := ((cfg.grantsRole(string(insights.RoleView)) || enabled["access"]) && len(providers) > 0) || hasInsightsOIDC
 			c, err := buildInsights(o, db, reachable, log)
 			if err != nil {
 				closeStore()
 				return zero, nil, err
+			}
+			if hasInsightsOIDC {
+				c.WithOIDC(oidcAuth)
 			}
 			components = append(components, c.WithTokens(acc))
 			continue
@@ -425,6 +431,9 @@ func assemble(ctx context.Context, o *options, log *slog.Logger) (server.Config,
 				closeStore()
 				return zero, nil, err
 			}
+			if oidcAuth.HasComponent("gateway") {
+				c.WithOIDC(oidcAuth)
+			}
 			closeDB := closeStore
 			closeStore = func() {
 				flush()
@@ -438,14 +447,15 @@ func assemble(ctx context.Context, o *options, log *slog.Logger) (server.Config,
 		}
 		// A notary no machine can write to and no person can open is not a
 		// notary that was meant to be started.
-		if len(o.tokens) == 0 && o.oidcAudience == "" && len(providers) == 0 {
+		hasNotaryOIDC := oidcAuth.HasComponent("notary")
+		if len(o.tokens) == 0 && !hasNotaryOIDC && len(providers) == 0 {
 			closeStore()
 			return zero, nil, errors.New("give at least one -token or an -oidc-audience with -oidc-allow, or configure a sign-in")
 		}
 		store := notary.NewDBStore(db)
 		c := notary.NewComponent(store, o.tokens, o.allowClear).WithTokens(acc)
-		if o.oidcAudience != "" {
-			c.WithOIDC(&notary.OIDC{Issuer: o.oidcIssuer, Audience: o.oidcAudience, Allow: o.rules, JWKSURL: o.oidcJWKS})
+		if hasNotaryOIDC {
+			c.WithOIDC(&notary.OIDC{Authorizer: oidcAuth})
 		}
 		components = append(components, c)
 	}
@@ -585,12 +595,40 @@ func provisionable(enabled map[string]bool) map[string][]string {
 	return out
 }
 
-// buildInsights builds the insights component over the database. It is refused
-// unless something can reach it: an insights token, or a role rule that gives the
-// insights role to someone who can sign in.
-func buildInsights(o *options, db *database.DB, roleGrantsView bool, log *slog.Logger) (*insights.Component, error) {
-	if len(o.insightsTokens) == 0 && !roleGrantsView {
-		return nil, errors.New("insights: give at least one -insights-token, or turn on the access component and a sign-in so an administrator can make one, or a role rule that grants the insights role to someone who can sign in")
+// resolveWorkloadOIDC builds the shared workload OIDC authorizer from either
+// command-line flags or server.yaml. Setting both is refused so neither source
+// can silently override the other.
+func resolveWorkloadOIDC(cfg *fileConfig, o *options, enabled map[string]bool) (*server.OIDCAuthorizer, error) {
+	cliSet := o.oidcAudience != "" || len(o.rules) > 0 || o.oidcJWKS != "" ||
+		(o.oidcIssuer != "" && o.oidcIssuer != notary.GitHubIssuer)
+	if cfg.OIDC != nil && cliSet {
+		return nil, errors.New("oidc is configured in both the configuration file and command-line flags; set it in one place")
+	}
+	if (o.oidcAudience == "") != (len(o.rules) == 0) {
+		return nil, errors.New("-oidc-audience and -oidc-allow go together; a token no rule matches is refused")
+	}
+	if o.oidcAudience != "" {
+		for _, r := range o.rules {
+			if !enabled[r.Component] {
+				return nil, fmt.Errorf("-oidc-allow: component %q is not in components", r.Component)
+			}
+		}
+		issuer := o.oidcIssuer
+		if issuer == "" {
+			issuer = notary.GitHubIssuer
+		}
+		verifier := server.NewOIDCVerifier(issuer, o.oidcAudience, o.oidcJWKS, nil)
+		return server.NewOIDCAuthorizer(verifier, o.rules), nil
+	}
+	return cfg.workloadOIDC()
+}
+
+// buildInsights builds the insights component over the database. It fails at
+// startup unless a static token, an insights OIDC rule, or a browser sign-in
+// can reach the component.
+func buildInsights(o *options, db *database.DB, reachable bool, log *slog.Logger) (*insights.Component, error) {
+	if len(o.insightsTokens) == 0 && !reachable {
+		return nil, errors.New("insights: give at least one -insights-token, an insights OIDC rule, turn on the access component and a sign-in so an administrator can make one, or a role rule that grants the insights role to someone who can sign in")
 	}
 	return insights.NewComponent(insights.NewStore(db), o.insightsTokens, log), nil
 }

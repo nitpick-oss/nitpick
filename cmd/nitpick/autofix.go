@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/nitpick-oss/nitpick/internal/autofix"
 	"github.com/nitpick-oss/nitpick/internal/config"
@@ -56,6 +57,7 @@ func runAutofix(ctx context.Context, args []string) error {
 	fs.BoolVar(&dry, "dry-run", false, "work out the fix and say what would be proposed, and write nothing")
 	fs.BoolVar(&f.verbose, "v", false, "verbose logging")
 	fs.StringVar(&f.logFormat, "log-format", "text", "log format: text or json")
+	f.gateway.register(fs)
 	fs.Usage = func() {
 		fmt.Fprintln(os.Stderr, "Usage: nitpick autofix [flags]\n\nFixes the findings a review published on a pull request, without being asked, when\nreview.autofix.enabled is set in the base configuration. It applies the exact replacement a\nfinding carries, asks the fix model for the rest when review.autofix.use_model is set,\nchecks the result, and opens a draft pull request only if the checks pass.\n\nFlags:")
 		fs.PrintDefaults()
@@ -79,7 +81,12 @@ func runAutofix(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	return autofixPass(ctx, gh, cfg, repo, ref, dry, newLogger(f.verbose, f.logFormat), os.Stdout)
+	log := newLogger(f.verbose, f.logFormat)
+	ctx, err = gatewayContextWithFlags(ctx, cfg, f.gateway, log, openStore(), time.Now())
+	if err != nil {
+		return err
+	}
+	return autofixPass(ctx, gh, cfg, repo, ref, dry, log, os.Stdout)
 }
 
 // autofixRef names the pull request: the -pr flag, or the one the event is about.

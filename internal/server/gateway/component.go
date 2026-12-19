@@ -30,6 +30,7 @@ const maxBody = 16 << 10
 type Component struct {
 	store  *Store
 	tokens server.TokenSource
+	oidc   *server.OIDCAuthorizer
 	tracer telemetry.Tracer
 }
 
@@ -38,6 +39,13 @@ type Component struct {
 // administrator-only deployment wants.
 func NewComponent(store *Store, tokens server.TokenSource) *Component {
 	return &Component{store: store, tokens: tokens}
+}
+
+// WithOIDC enables workload OIDC authentication on caller gateway routes and
+// returns the component.
+func (c *Component) WithOIDC(auth *server.OIDCAuthorizer) *Component {
+	c.oidc = auth
+	return c
 }
 
 // Name implements server.Component.

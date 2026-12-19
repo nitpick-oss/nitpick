@@ -182,6 +182,19 @@ type fileConfig struct {
 		// for themselves, such as an email or a login. Unset refuses one.
 		AllowMutableKey bool `yaml:"allow_mutable_key"`
 	} `yaml:"scim"`
+
+	// OIDC accepts workload identity tokens (such as GitHub Actions OIDC JWTs)
+	// for notary, insights, and gateway routes without static secrets.
+	OIDC *fileWorkloadOIDC `yaml:"oidc"`
+}
+
+// fileWorkloadOIDC configures keyless workload authentication (for example
+// GitHub Actions OIDC) in server.yaml as an alternative to -oidc-* flags.
+type fileWorkloadOIDC struct {
+	Audience string   `yaml:"audience"`
+	Issuer   string   `yaml:"issuer"`
+	JWKSURL  string   `yaml:"jwks_url"`
+	Allow    []string `yaml:"allow"`
 }
 
 // fileOIDC is the file's oidc section. Its keys are settings of the same names in
@@ -288,7 +301,52 @@ func (c *fileConfig) check() error {
 	if d := c.Audit.Retention; d != nil && *d < 0 {
 		return errors.New("audit: retention must not be negative")
 	}
+	if err := c.checkWorkloadOIDC(); err != nil {
+		return err
+	}
 	return c.checkSCIM(seen)
+}
+
+func (c *fileConfig) checkWorkloadOIDC() error {
+	if c.OIDC == nil {
+		return nil
+	}
+	if (c.OIDC.Audience == "") != (len(c.OIDC.Allow) == 0) {
+		return errors.New("oidc: audience and allow go together; a token no rule matches is refused")
+	}
+	if c.OIDC.Audience == "" {
+		return errors.New("oidc: audience and at least one allow rule are required")
+	}
+	for i, raw := range c.OIDC.Allow {
+		rule, err := server.ParseOIDCRule(raw)
+		if err != nil {
+			return fmt.Errorf("oidc: allow[%d]: %w", i, err)
+		}
+		if !c.enabled(rule.Component) {
+			return fmt.Errorf("oidc: allow[%d]: component %q is not in components", i, rule.Component)
+		}
+	}
+	return nil
+}
+
+func (c *fileConfig) workloadOIDC() (*server.OIDCAuthorizer, error) {
+	if c.OIDC == nil {
+		return nil, nil
+	}
+	issuer := c.OIDC.Issuer
+	if issuer == "" {
+		issuer = server.GitHubOIDCIssuer
+	}
+	rules := make([]server.OIDCRule, 0, len(c.OIDC.Allow))
+	for i, raw := range c.OIDC.Allow {
+		rule, err := server.ParseOIDCRule(raw)
+		if err != nil {
+			return nil, fmt.Errorf("oidc: allow[%d]: %w", i, err)
+		}
+		rules = append(rules, rule)
+	}
+	verifier := server.NewOIDCVerifier(issuer, c.OIDC.Audience, c.OIDC.JWKSURL, nil)
+	return server.NewOIDCAuthorizer(verifier, rules), nil
 }
 
 // checkIDP refuses idp settings for a component that is off, and an idp that is on

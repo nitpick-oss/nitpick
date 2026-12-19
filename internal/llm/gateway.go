@@ -20,13 +20,16 @@ import (
 const ProviderNitpick = "nitpick"
 
 // GatewayRoute is where model requests go when the server's gateway carries them: the address
-// the person signed in to and the token that sign-in made. It rides in the context, because
-// that is the one thing every model builder is already given.
+// the person signed in to and either a static token or a dynamic token source (such as GitHub
+// Actions OIDC). It rides in the context, because that is the one thing every model builder is
+// already given.
 type GatewayRoute struct {
 	// Server is the normalized address of the server, such as https://np.example.com.
 	Server string
-	// Token is the gateway token the sign-in made.
+	// Token is the static gateway token the sign-in made.
 	Token string
+	// TokenSource mints a bearer token for each request when Token is empty.
+	TokenSource func(context.Context) (string, error)
 }
 
 type gatewayKey struct{}
@@ -38,7 +41,7 @@ func WithGateway(ctx context.Context, r GatewayRoute) context.Context {
 
 func gatewayFrom(ctx context.Context) (GatewayRoute, bool) {
 	r, ok := ctx.Value(gatewayKey{}).(GatewayRoute)
-	return r, ok && r.Server != "" && r.Token != ""
+	return r, ok && r.Server != "" && (r.Token != "" || r.TokenSource != nil)
 }
 
 // Endpoint is the gateway's base address on the server.
@@ -86,11 +89,34 @@ func routeFor(ctx context.Context, spec config.ModelSpec) (GatewayRoute, bool, e
 	return route, true, nil
 }
 
+// gatewayTokenSourceSentinel satisfies the SDK's non-empty APIKey requirement
+// when a dynamic TokenSource supplies the real Authorization header per request.
+const gatewayTokenSourceSentinel = "oidc-token-source"
+
+type bearerRoundTripper struct {
+	base   http.RoundTripper
+	source func(context.Context) (string, error)
+}
+
+func (t *bearerRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	tok, err := t.source(req.Context())
+	if err != nil {
+		return nil, err
+	}
+	clone := req.Clone(req.Context())
+	clone.Header.Set("Authorization", "Bearer "+tok)
+	base := t.base
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	return base.RoundTrip(clone)
+}
+
 // gatewayConfig is the SDK configuration for a routed spec. The credential is the sign-in's
-// token and nothing else: the keystore and the environment are not consulted, so a key made
-// for one vendor is never sent to the server.
+// token or OIDC token source and nothing else: the keystore and the environment are not
+// consulted, so a key made for one vendor is never sent to the server.
 func gatewayConfig(spec config.ModelSpec, r GatewayRoute) llms.Config {
-	return llms.Config{
+	cfg := llms.Config{
 		Model:   GatewayAlias(spec.Provider, spec.Model),
 		BaseURL: r.Endpoint(),
 		APIKey:  r.Token,
@@ -101,6 +127,14 @@ func gatewayConfig(spec config.ModelSpec, r GatewayRoute) llms.Config {
 		AllowPrivateIPs: true,
 		AllowHTTP:       plainHTTPToLoopback(r.Server),
 	}
+	if cfg.APIKey == "" && r.TokenSource != nil {
+		cfg.APIKey = gatewayTokenSourceSentinel
+		cfg.HTTPClient = &http.Client{
+			Timeout:   spec.Timeout,
+			Transport: &bearerRoundTripper{source: r.TokenSource},
+		}
+	}
+	return cfg
 }
 
 func init() { llms.RegisterProvider(ProviderNitpick, newNitpick) }

@@ -153,6 +153,45 @@ inputs:
     description: Additional flags passed verbatim to review, fast-review and deep-review.
     required: false
 
+  server-url:
+    description: >-
+      Unified nitpick-server base URL (for example https://np.example.com) for
+      notary, insights, and (when gateway is true) the LLM gateway. Specific
+      notary-url, insights-url, or gateway-url inputs override this value.
+    required: false
+  oidc-audience:
+    description: >-
+      Unified GitHub Actions OIDC audience for keyless authentication to
+      nitpick-server (notary, insights, and gateway). The job needs
+      permissions: id-token: write. Not available to pull requests from a fork.
+      Specific *-oidc-audience inputs override this value; static tokens take
+      precedence when set.
+    required: false
+  gateway:
+    description: >-
+      Route model requests through nitpick-server's LLM gateway instead of
+      passing a repository api-key secret. Uses gateway-url or server-url with
+      oidc-audience, gateway-oidc-audience, or gateway-token.
+    required: false
+    default: "false"
+  gateway-url:
+    description: >-
+      Explicit nitpick-server URL for the LLM gateway. Defaults to server-url
+      when gateway is true.
+    required: false
+  gateway-token:
+    description: >-
+      Static gateway token secret (alternative to oidc-audience or
+      gateway-oidc-audience). Pass a secret; never a literal. Exported as
+      NITPICK_GATEWAY_TOKEN only when set.
+    required: false
+  gateway-oidc-audience:
+    description: >-
+      Authenticate to the LLM gateway with the job's GitHub identity token for
+      this audience instead of gateway-token. Defaults to oidc-audience when
+      gateway is enabled. Needs permissions: id-token: write.
+    required: false
+
   notary-url:
     description: >-
       Notary to replay recorded reviews from and record this one to, for
@@ -198,13 +237,20 @@ inputs:
   insights-url:
     description: >-
       nitpick-server URL to report this review's findings to, so it can track
-      where bugs concentrate over time. Needs insights-token. A failure to
-      report is a warning and never fails the review. See docs/insights.md.
+      where bugs concentrate over time. Needs insights-token or
+      insights-oidc-audience (or oidc-audience). A failure to report is a
+      warning and never fails the review. See docs/insights.md.
     required: false
   insights-token:
     description: >-
       Write token for the insights component. Pass a secret; never a literal.
       A pull request from a fork has no secrets: the run then reports nothing.
+    required: false
+  insights-oidc-audience:
+    description: >-
+      Authenticate to insights with the job's GitHub identity token for this
+      audience instead of insights-token. Defaults to oidc-audience when
+      server-url or insights-url is set. Needs permissions: id-token: write.
     required: false
   insights-repo:
     description: >-
@@ -564,6 +610,12 @@ runs:
         # the variables internal/config reads. A separate prefix, so an empty
         # input cannot overwrite a variable the job already set.
         ACTION_PATH: ${{ github.action_path }}
+        NITPICK_IN_SERVER_URL: ${{ inputs.server-url }}
+        NITPICK_IN_OIDC_AUDIENCE: ${{ inputs.oidc-audience }}
+        NITPICK_IN_GATEWAY: ${{ inputs.gateway }}
+        NITPICK_IN_GATEWAY_URL: ${{ inputs.gateway-url }}
+        NITPICK_IN_GATEWAY_TOKEN: ${{ inputs.gateway-token }}
+        NITPICK_IN_GATEWAY_OIDC_AUDIENCE: ${{ inputs.gateway-oidc-audience }}
         NITPICK_IN_NOTARY_URL: ${{ inputs.notary-url }}
         NITPICK_IN_NOTARY_TOKEN: ${{ inputs.notary-token }}
         NITPICK_IN_NOTARY_OIDC_AUDIENCE: ${{ inputs.notary-oidc-audience }}
@@ -572,6 +624,7 @@ runs:
         NITPICK_IN_CLEAR_BY: ${{ inputs.clear-by }}
         NITPICK_IN_INSIGHTS_URL: ${{ inputs.insights-url }}
         NITPICK_IN_INSIGHTS_TOKEN: ${{ inputs.insights-token }}
+        NITPICK_IN_INSIGHTS_OIDC_AUDIENCE: ${{ inputs.insights-oidc-audience }}
         NITPICK_IN_INSIGHTS_REPO: ${{ inputs.insights-repo }}
         NITPICK_IN_OBS_EXPORTER: ${{ inputs.observability-exporter }}
         NITPICK_IN_OBS_ENDPOINT: ${{ inputs.observability-endpoint }}
@@ -642,6 +695,7 @@ runs:
           if [ -n "$NITPICK_CONFIG" ] && [ -f "$GITHUB_WORKSPACE/$NITPICK_CONFIG" ]; then
             respond+=(-config "$NITPICK_CONFIG")
           fi
+          respond+=(${gateway_flags+"${gateway_flags[@]}"})
           nitpick respond "${respond[@]}"
           status=$?
           set -e
@@ -670,6 +724,7 @@ runs:
           if [ "$NITPICK_DRY_RUN" = "true" ]; then
             fix+=(-dry-run)
           fi
+          fix+=(${gateway_flags+"${gateway_flags[@]}"})
           set +e
           nitpick autofix "${fix[@]}"
           status=$?

@@ -191,14 +191,21 @@ incremental reuse.
 | `analyzers` | empty | Comma-separated analyzer names or `auto` to install tools for changed languages. |
 | `command` | `review` | `review`, `fast-review`, `deep-review`, `respond`, or `autofix`. |
 | `args` | none | Extra CLI flags passed to `review`, `fast-review`, or `deep-review`. |
-| `notary-url` | none | Notary server URL for replay and attestation (`review`, `fast-review`, `deep-review`). |
-| `notary-token` | none | Notary token secret (alternative to `notary-oidc-audience`). |
-| `notary-oidc-audience` | none | OIDC audience for keyless notary auth (needs `permissions: id-token: write`). |
+| `server-url` | none | Unified `nitpick-server` base URL for notary, insights, and (with `gateway: true`) the LLM gateway. Overridden by component-specific `*-url` inputs. |
+| `oidc-audience` | none | Unified GitHub Actions OIDC audience for keyless auth to notary, insights, and gateway (needs `permissions: id-token: write`). Overridden by `*-oidc-audience` inputs; static tokens take precedence when set. |
+| `gateway` | `false` | Set `true` to route model calls through `nitpick-server`'s LLM gateway so the repository needs no `api-key` secret. Applies to `review`, `fast-review`, `deep-review`, `respond`, and `autofix`. |
+| `gateway-url` | `server-url` | Explicit `nitpick-server` URL for the LLM gateway (defaults to `server-url` when `gateway: true`). |
+| `gateway-token` | none | Static gateway token secret (alternative to `oidc-audience` / `gateway-oidc-audience`). |
+| `gateway-oidc-audience` | `oidc-audience` | OIDC audience for keyless LLM gateway auth only (needs `permissions: id-token: write`). |
+| `notary-url` | `server-url` | Notary server URL for replay and attestation (`review`, `fast-review`, `deep-review`). |
+| `notary-token` | none | Notary token secret (alternative to `notary-oidc-audience` / `oidc-audience`). |
+| `notary-oidc-audience` | `oidc-audience` | OIDC audience for keyless notary auth (needs `permissions: id-token: write`). |
 | `require-notary` | `false` | Mark reviews `UNOFFICIAL` and withhold posting unless recorded by a notary. |
 | `fresh` | `false` | Clear existing notary record for these inputs and re-run models. |
 | `clear-by` | token name | Actor recorded in notary history when `fresh: true` clears a record. |
-| `insights-url` | none | `nitpick-server` URL for reporting review findings and spend. |
-| `insights-token` | none | Write token secret for insights. |
+| `insights-url` | `server-url` | `nitpick-server` URL for reporting review findings and spend. |
+| `insights-token` | none | Write token secret for insights (alternative to `insights-oidc-audience` / `oidc-audience`). |
+| `insights-oidc-audience` | `oidc-audience` | OIDC audience for keyless insights auth (needs `permissions: id-token: write`). |
 | `insights-repo` | PR repository | Repository identifier reported to insights. |
 | `observability-exporter` | none | `otlp` or `langfuse`. |
 | `observability-endpoint` | none | Collector base URL for `otlp` (posts to `<endpoint>/v1/traces`). |
@@ -209,10 +216,79 @@ incremental reuse.
 | `observability-sample-ratio` | `1` | Fraction of runs exported (`0` to `1`). |
 | `observability-service-name` | `nitpick` | Value for OpenTelemetry `service.name`. |
 
+### Zero-secret GitHub Actions OIDC (recommended)
+
+Connect a repository to a [nitpick server](server.md) with **zero repository secrets**.
+GitHub Actions mints a short-lived RS256 identity token for each job, and
+`nitpick-server` verifies it per component for the **LLM gateway**, **notary**,
+and **insights**:
+
+```yaml
+name: Review
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+  pull-requests: write
+  id-token: write
+
+concurrency:
+  group: nitpick-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: nitpick-oss/nitpick@v3
+        with:
+          server-url: https://np.example.com
+          oidc-audience: np.example.com
+          gateway: true
+          fail-on: none
+          skip-drafts: true
+```
+
+On the server side, grant each component explicitly in `server.yaml` (or via
+`-oidc-audience` / `-oidc-allow` flags or Helm `oidc.*` values; see
+[GitHub Actions OIDC](server.md#github-actions-oidc-keyless-ci)):
+
+```yaml
+oidc:
+  audience: np.example.com
+  allow:
+    - "notary:authoritative:repo:acme/app:ref:refs/heads/main"
+    - "notary:provisional:repo:acme/app:*"
+    - "insights:write:repo:acme/app:*"
+    - "gateway:use:repo:acme/app:*"
+```
+
+1. **Generate the workflow automatically**: run
+   `nitpick login workflow -oidc-audience np.example.com -gateway` in a repo to
+   write `.github/workflows/nitpick.yml` and print the matching server rules.
+2. **Check immutable subject claims**: if your repository or organization uses
+   immutable numeric subject IDs, match the prefix shown by:
+   ```bash
+   gh api repos/acme/app/actions/oidc/customization/sub
+   ```
+3. **Validate in CI**: run `nitpick doctor -gateway https://np.example.com -gateway-oidc-audience np.example.com -probe`
+   in a workflow step to confirm `/healthz`, OIDC token minting, gateway spend
+   standing, allowed models, and a 1-token live completion.
+4. **Fork pull requests**: on `pull_request` events from forks, GitHub
+   withholds repository secrets and restricts `id-token: write`. The Action
+   logs a notice and skips server credentials automatically rather than failing
+   on a missing credential.
+
 ### The notary, insights and traces
 
-Connect CI runs to a [nitpick server](server.md) or OpenTelemetry backend to replay
-unchanged reviews and trace cost.
+You can also mix OIDC with static tokens or configure individual components
+separately (`notary-url`, `insights-url`, `gateway-url`) alongside OpenTelemetry
+or Langfuse trace export:
 
 ```yaml
 permissions:
@@ -224,10 +300,9 @@ steps:
   - uses: actions/checkout@v4
   - uses: nitpick-oss/nitpick@v3
     with:
-      notary-url: https://np.example.com
-      notary-oidc-audience: np.example.com
-      insights-url: https://np.example.com
-      insights-token: ${{ secrets.NITPICK_INSIGHTS_TOKEN }}
+      server-url: https://np.example.com
+      oidc-audience: np.example.com
+      gateway: true
       observability-exporter: langfuse
       langfuse-public-key: ${{ secrets.LANGFUSE_PUBLIC_KEY }}
       langfuse-secret-key: ${{ secrets.LANGFUSE_SECRET_KEY }}
@@ -237,13 +312,16 @@ steps:
   `fresh: true` only on manual re-runs.
 - [Insights](insights.md) records findings, latency, and model spend. Reporting errors
   warn without failing the review.
+- [Model gateway](server.md#model-gateway) centralizes provider keys and spend caps;
+  `gateway: true` works with `review`, `fast-review`, `deep-review`, `respond`, and
+  `autofix`.
 - [Observability](observability.md) exports spans to OTLP or Langfuse. Set
   `observability-capture-content: false` to omit prompt and diff text.
 
-These inputs apply to `review`, `fast-review`, and `deep-review`. On forked PRs without
-secrets, missing credentials log a notice and continue without those components.
-Generate a ready-made workflow after signing in with `nitpick login workflow` (see
-[`login`](reference/cli.md#login)).
+Notary, insights, and observability inputs apply to `review`, `fast-review`, and
+`deep-review`. On forked PRs without secrets, missing credentials log a notice and
+continue without those components. Generate a ready-made workflow after signing in
+with `nitpick login workflow` (see [`login`](reference/cli.md#login)).
 
 ### Outputs and exit codes
 

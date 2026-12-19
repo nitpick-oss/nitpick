@@ -64,8 +64,10 @@ type Component struct {
 	// source finds tokens an administrator provisioned, after the ones given at
 	// start-up. It may be nil.
 	source server.TokenSource
-	log    *slog.Logger
-	now    func() time.Time
+	// oidc authenticates workload identity tokens (for example GitHub Actions OIDC).
+	oidc *server.OIDCAuthorizer
+	log  *slog.Logger
+	now  func() time.Time
 }
 
 // Name of this component in a TokenSource, and in the configuration.
@@ -75,6 +77,13 @@ const componentName = "insights"
 // with, and returns the component.
 func (c *Component) WithTokens(src server.TokenSource) *Component {
 	c.source = src
+	return c
+}
+
+// WithOIDC enables workload OIDC authentication on the insights component and
+// returns the component.
+func (c *Component) WithOIDC(auth *server.OIDCAuthorizer) *Component {
+	c.oidc = auth
 	return c
 }
 
@@ -146,6 +155,11 @@ func (c *Component) authenticate(r *http.Request) (caller, bool) {
 				c.log.Error("insights: look up a provisioned token", "error", err)
 			} else if ok && (Role(tok.Role) == RoleWrite || Role(tok.Role) == RoleRead) {
 				who, found = caller{Name: tok.Name, Write: Role(tok.Role) == RoleWrite}, true
+			}
+		}
+		if !found && c.oidc != nil {
+			if sub, role, ok := c.oidc.Authenticate(r.Context(), componentName, secret); ok && (Role(role) == RoleWrite || Role(role) == RoleRead) {
+				who, found = caller{Name: "oidc:" + sub, Write: Role(role) == RoleWrite}, true
 			}
 		}
 		return who, found

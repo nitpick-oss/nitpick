@@ -2,6 +2,7 @@ package wire
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,13 +10,15 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strings"
+	"sync"
 	"time"
 )
 
 // GitHubOIDCToken returns a source for GitHub Actions identity tokens minted
 // for audience. It fails, rather than falling back to nothing, when the job
 // was not granted id-token: write, because a missing token silently sent as an
-// empty bearer reads as "the notary refused me".
+// empty bearer reads as "the server refused me".
 func GitHubOIDCToken(audience string) func(context.Context) (string, error) {
 	client := &http.Client{Timeout: 10 * time.Second}
 	return func(ctx context.Context) (string, error) {
@@ -51,4 +54,131 @@ func GitHubOIDCToken(audience string) func(context.Context) (string, error) {
 		}
 		return out.Value, nil
 	}
+}
+
+// CachedGitHubOIDCToken returns a GitHub Actions identity token source that
+// reuses a minted JWT across concurrent requests and refreshes it ahead of
+// expiry, avoiding repeated token requests during multi-call reviews.
+func CachedGitHubOIDCToken(audience string) func(context.Context) (string, error) {
+	return CachedTokenSource(GitHubOIDCToken(audience), time.Now)
+}
+
+const (
+	oidcMaxCacheTTL     = 2 * time.Minute
+	oidcRefreshLeadTime = time.Minute
+)
+
+// CachedTokenSource wraps source so concurrent callers share a short-lived JWT
+// and automatically mint a fresh one before it expires. Waiters honor their own
+// context cancellation while another goroutine refreshes, and errors or empty
+// tokens are never cached.
+func CachedTokenSource(source func(context.Context) (string, error), now func() time.Time) func(context.Context) (string, error) {
+	if now == nil {
+		now = time.Now
+	}
+	var (
+		mu       sync.Mutex
+		token    string
+		expires  time.Time
+		inflight chan struct{}
+		lastErr  error
+	)
+	return func(ctx context.Context) (string, error) {
+		for {
+			mu.Lock()
+			if token != "" && now().Before(expires) {
+				tok := token
+				mu.Unlock()
+				return tok, nil
+			}
+			if ch := inflight; ch != nil {
+				mu.Unlock()
+				select {
+				case <-ch:
+					mu.Lock()
+					tok, exp, err := token, expires, lastErr
+					mu.Unlock()
+					if tok != "" && now().Before(exp) {
+						return tok, nil
+					}
+					if err != nil {
+						return "", err
+					}
+					continue
+				case <-ctx.Done():
+					return "", ctx.Err()
+				}
+			}
+			ch := make(chan struct{})
+			inflight = ch
+			mu.Unlock()
+
+			fresh, err := source(ctx)
+			if err == nil && fresh == "" {
+				err = errors.New("the identity token source returned an empty token")
+			}
+
+			mu.Lock()
+			switch {
+			case err == nil:
+				token = fresh
+				expires = cacheUntil(fresh, now())
+				lastErr = nil
+			case ctx.Err() == nil:
+				// Propagate server errors to waiting callers, but do not blame
+				// waiters when only the leader cancelled its own context.
+				lastErr = err
+			default:
+				lastErr = nil
+			}
+			inflight = nil
+			close(ch)
+			mu.Unlock()
+
+			if err != nil {
+				return "", err
+			}
+			return fresh, nil
+		}
+	}
+}
+
+// cacheUntil picks a conservative refresh time from a JWT's exp claim so a
+// cached token is refreshed before the server can treat it as expired.
+func cacheUntil(jwtToken string, now time.Time) time.Time {
+	fallback := now.Add(time.Minute)
+	exp, ok := parseJWTExp(jwtToken)
+	if !ok {
+		return fallback
+	}
+	remaining := exp.Sub(now)
+	if remaining <= 0 {
+		return now
+	}
+	if remaining <= oidcRefreshLeadTime {
+		return now.Add(remaining / 2)
+	}
+	until := exp.Add(-oidcRefreshLeadTime)
+	if capTime := now.Add(oidcMaxCacheTTL); until.After(capTime) {
+		return capTime
+	}
+	return until
+}
+
+func parseJWTExp(raw string) (time.Time, bool) {
+	parts := strings.Split(raw, ".")
+	if len(parts) != 3 {
+		return time.Time{}, false
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return time.Time{}, false
+	}
+	var claims struct {
+		Exp int64 `json:"exp"`
+	}
+	if err := json.Unmarshal(payload, &claims); err != nil || claims.Exp <= 0 {
+		return time.Time{}, false
+	}
+	return time.Unix(claims.Exp, 0), true
 }

@@ -18,6 +18,7 @@ import (
 	"unicode"
 
 	"github.com/nitpick-oss/nitpick/internal/vcs"
+	"github.com/nitpick-oss/nitpick/internal/wire"
 )
 
 // EnvInsightsToken carries the credential for the insights server, so it never
@@ -27,11 +28,13 @@ const EnvInsightsToken = "NITPICK_INSIGHTS_TOKEN"
 // insightsFlags are the client side of the insights component: where the server
 // is and which repository this review is of.
 type insightsFlags struct {
-	url     string
-	repo    string
-	repoDir string
-	token   string
-	timeout time.Duration
+	url          string
+	repo         string
+	oidcAudience string
+	repoDir      string
+	token        string
+	tokenSource  func(context.Context) (string, error)
+	timeout      time.Duration
 	// stored is the token nitpick login kept, used only when useServer chose the server.
 	stored string
 }
@@ -39,14 +42,18 @@ type insightsFlags struct {
 func (i *insightsFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&i.url, "insights", "", "nitpick-server URL: report this review's findings so the server can track hotspots over time (token in "+EnvInsightsToken+")")
 	fs.StringVar(&i.repo, "insights-repo", "", "repository name to report under (default: the pull request's, GITHUB_REPOSITORY, git remote, or directory name)")
+	fs.StringVar(&i.oidcAudience, "insights-oidc-audience", "", "authenticate to the insights server with a GitHub Actions identity token for this audience instead of "+EnvInsightsToken)
 }
 
 // check refuses a combination that would do nothing and say nothing, and takes
-// the token from the environment.
+// the token from the environment or configures GitHub Actions OIDC.
 func (i *insightsFlags) check() error {
 	if i.url == "" {
 		if i.repo != "" {
 			return errors.New("-insights-repo needs -insights")
+		}
+		if i.oidcAudience != "" {
+			return errors.New("-insights-oidc-audience needs -insights")
 		}
 		return nil
 	}
@@ -57,10 +64,14 @@ func (i *insightsFlags) check() error {
 	if i.token == "" {
 		i.token = i.stored
 	}
-	if i.token == "" {
-		return fmt.Errorf("-insights needs a credential: set %s", EnvInsightsToken)
+	if i.token != "" {
+		return nil
 	}
-	return nil
+	if i.oidcAudience != "" {
+		i.tokenSource = wire.GitHubOIDCToken(i.oidcAudience)
+		return nil
+	}
+	return fmt.Errorf("-insights needs a credential: set %s or pass -insights-oidc-audience", EnvInsightsToken)
 }
 
 func (i *insightsFlags) repoName(ref vcs.Ref) string {
@@ -191,12 +202,20 @@ func (i *insightsFlags) post(ctx context.Context, report []byte, ref vcs.Ref, at
 	if err != nil {
 		return fmt.Errorf("encode the report: %w", err)
 	}
+	bearer := i.token
+	if bearer == "" && i.tokenSource != nil {
+		tok, err := i.tokenSource(ctx)
+		if err != nil {
+			return fmt.Errorf("insights: %w", err)
+		}
+		bearer = tok
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(i.url, "/")+"/v1/reviews", bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+i.token)
+	req.Header.Set("Authorization", "Bearer "+bearer)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		// The error text of net/http names the URL, which holds no secret.

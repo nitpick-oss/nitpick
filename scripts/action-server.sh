@@ -1,18 +1,20 @@
 #!/usr/bin/env bash
-# Sourced by action.yml. Turns the notary, insights and observability inputs into the flags
-# and environment `nitpick review` takes, and refuses the combinations the CLI would refuse
-# later, with a message that names the input rather than the flag.
+# Sourced by action.yml. Turns the server, gateway, notary, insights and
+# observability inputs into the flags and environment `nitpick` takes, and
+# refuses combinations the CLI would refuse later, with a message that names
+# the Action input rather than the CLI flag.
 #
 # It lives here and not inline so a test can drive it: the action's own step is
 # only reachable by running a workflow.
 #
 # Inputs arrive as NITPICK_IN_* (set by the action from its inputs). Tokens are
-# exported as NITPICK_NOTARY_TOKEN and NITPICK_INSIGHTS_TOKEN only when an input
-# supplied one, so a token a workflow already put in the job environment is not
-# overwritten by an empty input.
+# exported as NITPICK_NOTARY_TOKEN, NITPICK_INSIGHTS_TOKEN, and
+# NITPICK_GATEWAY_TOKEN only when an input supplied one, so a token a workflow
+# already put in the job environment is not overwritten by an empty input.
 #
-# Result: server_flags holds the flags to append. Status is 0, or 2 after an
-# ::error:: line on stdout.
+# Result: server_flags holds all server flags for review commands, and
+# gateway_flags holds gateway flags for respond/autofix. Status is 0, or 2
+# after an ::error:: line on stdout.
 
 _nitpick_set() {
   local v="${!1-}"
@@ -28,8 +30,74 @@ _nitpick_url_ok() {
 
 action_server_flags() {
   server_flags=()
+  gateway_flags=()
   local cmd="${NITPICK_COMMAND:-review}"
   local fork="${IS_FORK:-}"
+  local s_url="${NITPICK_IN_SERVER_URL-}"
+  local s_aud="${NITPICK_IN_OIDC_AUDIENCE-}"
+  local g_on="${NITPICK_IN_GATEWAY-}"
+
+  if [ -n "$s_url" ] && ! _nitpick_url_ok "$s_url"; then
+    echo "::error::nitpick: server-url must be an http or https URL"
+    return 2
+  fi
+  case "$g_on" in
+    "" | true | false) ;;
+    *)
+      echo "::error::nitpick: gateway must be true or false"
+      return 2
+      ;;
+  esac
+
+  # --- gateway (supported by review, fast-review, deep-review, respond, autofix) ---
+  local g_url="${NITPICK_IN_GATEWAY_URL-}"
+  local g_token="${NITPICK_IN_GATEWAY_TOKEN-}"
+  local g_aud="${NITPICK_IN_GATEWAY_OIDC_AUDIENCE-}"
+  local have_g_token=""
+  if [ -n "$g_token" ] || [ -n "${NITPICK_GATEWAY_TOKEN-}" ]; then have_g_token=1; fi
+
+  if [ -z "$g_url" ] && [ "$g_on" = "true" ]; then
+    if [ -n "$s_url" ]; then
+      g_url="$s_url"
+    else
+      echo "::error::nitpick: gateway: true needs server-url or gateway-url"
+      return 2
+    fi
+  fi
+
+  if [ -z "$g_url" ]; then
+    if [ -n "$g_token" ]; then
+      echo "::error::nitpick: the gateway-token input needs gateway-url or server-url with gateway: true"
+      return 2
+    fi
+    if [ -n "$g_aud" ]; then
+      echo "::error::nitpick: the gateway-oidc-audience input needs gateway-url or server-url with gateway: true"
+      return 2
+    fi
+  else
+    if ! _nitpick_url_ok "$g_url"; then
+      echo "::error::nitpick: gateway-url must be an http or https URL"
+      return 2
+    fi
+    local eff_g_aud="${g_aud:-$s_aud}"
+    if [ "$fork" = "true" ] && [ -z "$have_g_token" ]; then
+      echo "::notice::nitpick: pull request from a fork has no gateway credential; running without the gateway"
+    elif [ -z "$have_g_token" ] && [ -z "$eff_g_aud" ]; then
+      echo "::error::nitpick: gateway needs gateway-token, gateway-oidc-audience, or oidc-audience"
+      return 2
+    else
+      gateway_flags+=(-gateway "$g_url")
+      if [ -n "$g_token" ]; then
+        echo "::add-mask::$g_token"
+        export NITPICK_GATEWAY_TOKEN="$g_token"
+      fi
+      if [ -n "$eff_g_aud" ] && [ -z "$have_g_token" ]; then
+        gateway_flags+=(-gateway-oidc-audience "$eff_g_aud")
+      fi
+    fi
+  fi
+
+  server_flags+=(${gateway_flags+"${gateway_flags[@]}"})
 
   case "$cmd" in
     review | fast-review | deep-review) ;;
@@ -37,19 +105,28 @@ action_server_flags() {
       local name
       for name in NITPICK_IN_NOTARY_URL NITPICK_IN_NOTARY_TOKEN NITPICK_IN_NOTARY_OIDC_AUDIENCE \
         NITPICK_IN_REQUIRE_NOTARY NITPICK_IN_FRESH NITPICK_IN_CLEAR_BY \
-        NITPICK_IN_INSIGHTS_URL NITPICK_IN_INSIGHTS_TOKEN NITPICK_IN_INSIGHTS_REPO; do
+        NITPICK_IN_INSIGHTS_URL NITPICK_IN_INSIGHTS_TOKEN NITPICK_IN_INSIGHTS_OIDC_AUDIENCE NITPICK_IN_INSIGHTS_REPO; do
         if _nitpick_set "$name"; then
           echo "::warning::nitpick: the notary and insights inputs apply to review, fast-review and deep-review; ignored for $cmd"
           return 0
         fi
       done
+      if [ -n "$s_aud" ] && [ -z "$g_url" ]; then
+        echo "::error::nitpick: for $cmd the oidc-audience input needs gateway-url or server-url with gateway: true"
+        return 2
+      fi
       return 0
       ;;
   esac
 
+  if [ -n "$s_aud" ] && [ -z "$s_url" ] && [ -z "${NITPICK_IN_NOTARY_URL-}" ] && [ -z "${NITPICK_IN_INSIGHTS_URL-}" ] && [ -z "$g_url" ]; then
+    echo "::error::nitpick: the oidc-audience input needs server-url, notary-url, insights-url, or gateway-url"
+    return 2
+  fi
+
   # --- notary ---
-  local n_url="${NITPICK_IN_NOTARY_URL-}" n_token="${NITPICK_IN_NOTARY_TOKEN-}"
-  local n_aud="${NITPICK_IN_NOTARY_OIDC_AUDIENCE-}" n_clear="${NITPICK_IN_CLEAR_BY-}"
+  local n_url="${NITPICK_IN_NOTARY_URL:-$s_url}" n_token="${NITPICK_IN_NOTARY_TOKEN-}"
+  local n_aud="${NITPICK_IN_NOTARY_OIDC_AUDIENCE:-$s_aud}" n_clear="${NITPICK_IN_CLEAR_BY-}"
   local have_n_token=""
   if [ -n "$n_token" ] || [ -n "${NITPICK_NOTARY_TOKEN-}" ]; then have_n_token=1; fi
 
@@ -95,7 +172,11 @@ action_server_flags() {
   fi
 
   # --- insights ---
-  local i_url="${NITPICK_IN_INSIGHTS_URL-}" i_token="${NITPICK_IN_INSIGHTS_TOKEN-}" i_repo="${NITPICK_IN_INSIGHTS_REPO-}"
+  local i_url="${NITPICK_IN_INSIGHTS_URL:-$s_url}" i_token="${NITPICK_IN_INSIGHTS_TOKEN-}"
+  local i_aud="${NITPICK_IN_INSIGHTS_OIDC_AUDIENCE:-$s_aud}" i_repo="${NITPICK_IN_INSIGHTS_REPO-}"
+  local have_i_token=""
+  if [ -n "$i_token" ] || [ -n "${NITPICK_INSIGHTS_TOKEN-}" ]; then have_i_token=1; fi
+
   if [ -z "$i_url" ]; then
     if [ -n "$i_repo" ]; then
       echo "::error::nitpick: the insights-repo input needs insights-url"
@@ -105,24 +186,35 @@ action_server_flags() {
       echo "::error::nitpick: the insights-token input needs insights-url"
       return 2
     fi
+    if [ -n "${NITPICK_IN_INSIGHTS_OIDC_AUDIENCE-}" ]; then
+      echo "::error::nitpick: the insights-oidc-audience input needs insights-url"
+      return 2
+    fi
     return 0
   fi
   if ! _nitpick_url_ok "$i_url"; then
     echo "::error::nitpick: insights-url must be an http or https URL"
     return 2
   fi
-  if [ -z "$i_token" ] && [ -z "${NITPICK_INSIGHTS_TOKEN-}" ]; then
+  if [ -z "$have_i_token" ] && [ -z "$i_aud" ]; then
     if [ "$fork" = "true" ]; then
       echo "::notice::nitpick: pull request from a fork has no insights credential; not reporting"
       return 0
     fi
-    echo "::error::nitpick: insights-url needs insights-token"
+    echo "::error::nitpick: insights-url needs insights-token or insights-oidc-audience"
     return 2
+  fi
+  if [ "$fork" = "true" ] && [ -z "$have_i_token" ]; then
+    echo "::notice::nitpick: pull request from a fork has no insights credential; not reporting"
+    return 0
   fi
   server_flags+=(-insights "$i_url")
   if [ -n "$i_token" ]; then
     echo "::add-mask::$i_token"
     export NITPICK_INSIGHTS_TOKEN="$i_token"
+  fi
+  if [ -n "$i_aud" ] && [ -z "$have_i_token" ]; then
+    server_flags+=(-insights-oidc-audience "$i_aud")
   fi
   if [ -n "$i_repo" ]; then server_flags+=(-insights-repo "$i_repo"); fi
   return 0

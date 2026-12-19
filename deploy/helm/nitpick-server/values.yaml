@@ -44,13 +44,17 @@ scimTokens: []
 scimExistingSecret: ""
 
 # Accept GitHub Actions identity tokens instead of, or beside, static tokens.
+# Rules are scoped per component: notary:<authoritative|provisional|read>:pattern,
+# insights:<write|read>:pattern, gateway:use:pattern, or the shorthand notary
+# form <authoritative|provisional|read>:pattern. First match per component wins.
 oidc:
   audience: ""
   issuer: https://token.actions.githubusercontent.com
-  # role:subject-pattern, first match wins.
   allow: []
-  #  - "authoritative:repo:acme/app:ref:refs/heads/main"
-  #  - "provisional:repo:acme/app:*"
+  #  - "notary:authoritative:repo:acme/app:ref:refs/heads/main"
+  #  - "notary:provisional:repo:acme/app:*"
+  #  - "insights:write:repo:acme/app:*"
+  #  - "gateway:use:repo:acme/app:*"
 
 # Let provisional tokens clear a record (nitpick review -fresh).
 authorClear: false

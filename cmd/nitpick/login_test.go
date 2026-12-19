@@ -369,9 +369,19 @@ func actionInputs(t *testing.T) map[string]bool {
 
 func TestTheWorkflowItWritesIsValidAndUsesOnlyInputsTheActionHas(t *testing.T) {
 	inputs := actionInputs(t)
-	for name, args := range map[string][]string{"token": nil, "oidc": {"-oidc-audience", "np.example.com"}} {
+	cases := map[string]struct {
+		args        []string
+		wantOIDC    bool
+		wantGateway bool
+	}{
+		"token":        {args: nil},
+		"oidc":         {args: []string{"-oidc-audience", "np.example.com"}, wantOIDC: true},
+		"oidc-gateway": {args: []string{"-oidc-audience", "np.example.com", "-gateway"}, wantOIDC: true, wantGateway: true},
+		"token-gw":     {args: []string{"-gateway"}, wantGateway: true},
+	}
+	for name, tc := range cases {
 		r, repo := newRig(t), t.TempDir()
-		if err := r.env.workflow(append([]string{"-repo", repo, "-url", "https://np.example.com"}, args...)); err != nil {
+		if err := r.env.workflow(append([]string{"-repo", repo, "-url", "https://np.example.com"}, tc.args...)); err != nil {
 			t.Fatal(err)
 		}
 		raw, err := os.ReadFile(filepath.Join(repo, ".github", "workflows", "nitpick.yml"))
@@ -404,18 +414,42 @@ func TestTheWorkflowItWritesIsValidAndUsesOnlyInputsTheActionHas(t *testing.T) {
 				t.Errorf("%s: the workflow passes %q, which action.yml does not declare", name, key)
 			}
 		}
-		if with["notary-url"] != "https://np.example.com" || with["insights-url"] != "https://np.example.com" {
-			t.Errorf("%s: with = %v", name, with)
+		switch {
+		case tc.wantOIDC:
+			if with["server-url"] != "https://np.example.com" || with["oidc-audience"] != "np.example.com" {
+				t.Errorf("%s: with = %v", name, with)
+			}
+			if _, hasToken := with["notary-token"]; hasToken {
+				t.Errorf("%s: OIDC workflow should not include notary-token", name)
+			}
+			if _, hasInsightsToken := with["insights-token"]; hasInsightsToken {
+				t.Errorf("%s: OIDC workflow should not include insights-token", name)
+			}
+		case tc.wantGateway:
+			if with["server-url"] != "https://np.example.com" {
+				t.Errorf("%s: with = %v, want server-url", name, with)
+			}
+		default:
+			if with["notary-url"] != "https://np.example.com" || with["insights-url"] != "https://np.example.com" {
+				t.Errorf("%s: with = %v, want notary-url and insights-url", name, with)
+			}
 		}
-		_, hasAudience := with["notary-oidc-audience"]
-		_, hasToken := with["notary-token"]
-		if hasAudience != (name == "oidc") || hasToken == (name == "oidc") {
-			t.Errorf("%s: audience=%v token=%v", name, hasAudience, hasToken)
+		_, hasAPIKey := with["api-key"]
+		if hasAPIKey == tc.wantGateway {
+			t.Errorf("%s: api-key present=%v, wantGateway=%v", name, hasAPIKey, tc.wantGateway)
 		}
-		if (wf.Permissions["id-token"] == "write") != (name == "oidc") {
+		if tc.wantGateway && with["gateway"] != true {
+			t.Errorf("%s: gateway = %v, want true", name, with["gateway"])
+		}
+		if (wf.Permissions["id-token"] == "write") != tc.wantOIDC {
 			t.Errorf("%s: permissions = %v", name, wf.Permissions)
 		}
-		if strings.Contains(r.out.String(), "NITPICK_NOTARY_TOKEN") == (name == "oidc") {
+		if tc.wantOIDC && tc.wantGateway {
+			if !strings.Contains(r.out.String(), "No repository secrets are needed") {
+				t.Errorf("%s: expected zero-secrets message:\n%s", name, r.out.String())
+			}
+		}
+		if strings.Contains(r.out.String(), "NITPICK_NOTARY_TOKEN") == tc.wantOIDC {
 			t.Errorf("%s: the secrets listed are wrong:\n%s", name, r.out.String())
 		}
 	}

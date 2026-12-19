@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/nitpick-oss/nitpick/internal/config"
 	"github.com/nitpick-oss/nitpick/internal/converse"
@@ -122,6 +123,7 @@ func runRespond(ctx context.Context, args []string) error {
 	fs.StringVar(&f.repoName, "repo-name", "", "GitHub repository name (default: GITHUB_REPOSITORY)")
 	fs.BoolVar(&f.verbose, "v", false, "verbose logging")
 	fs.StringVar(&f.logFormat, "log-format", "text", "log format: text or json")
+	f.gateway.register(fs)
 	fs.Usage = func() {
 		fmt.Fprintln(os.Stderr, "Usage: nitpick respond [flags]\n\nAnswers a pull request comment that mentions the reviewer: \"@nitpick-review review\" resumes the review,\n\"@nitpick-review restart-review\" starts a fresh review,\n\"@nitpick-review resolve\" on a thread resolves it, anything else is a question answered in the thread.\nRuns inside GitHub Actions on issue_comment and pull_request_review_comment events.\n\nFlags:")
 		fs.PrintDefaults()
@@ -156,6 +158,10 @@ func runRespond(ctx context.Context, args []string) error {
 		mention = cfg.Review.Mention
 	}
 	log := newLogger(f.verbose, f.logFormat)
+	ctx, err = gatewayContextWithFlags(ctx, cfg, f.gateway, log, openStore(), time.Now())
+	if err != nil {
+		return err
+	}
 
 	kind, text, ok := converse.Command(ev.Body, mention)
 	if !ok {
@@ -460,6 +466,12 @@ func mentionReviewArgs(f reviewFlags, ref vcs.Ref, kind converse.Kind) []string 
 	}
 	if f.configPath != "" {
 		args = append(args, "-config", f.configPath)
+	}
+	if f.gateway.url != "" {
+		args = append(args, "-gateway", f.gateway.url)
+	}
+	if f.gateway.oidcAudience != "" {
+		args = append(args, "-gateway-oidc-audience", f.gateway.oidcAudience)
 	}
 	return args
 }

@@ -21,7 +21,7 @@ inherits = {'fast-review': 'review', 'deep-review': 'review', 'improve': 'review
 # Flags a command inherits in the docs but deliberately does not take. improve
 # never publishes, so a notary has no posted review to certify and the insights
 # server has no review to track.
-not_taken = {'improve': {'-notary', '-notary-oidc-audience', '-fresh', '-clear-by', '-require-notary', '-insights', '-insights-repo'}}
+not_taken = {'improve': {'-notary', '-notary-oidc-audience', '-fresh', '-clear-by', '-require-notary', '-insights', '-insights-repo', '-insights-oidc-audience'}}
 errors = []
 for command in sorted(commands):
     if command not in sections:

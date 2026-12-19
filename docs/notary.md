@@ -68,19 +68,29 @@ printf %s "$SECRET" | nitpick-server -hash   # sha256:<64 hex>
 
 ### GitHub Actions OIDC
 
-Authenticate GitHub Actions runners without long-lived tokens:
+Authenticate GitHub Actions runners without long-lived tokens (supports
+component-scoped rules across `notary`, `insights`, and `gateway`, as well as
+the shorthand notary-only syntax):
 
 ```bash
-nitpick-server -oidc-audience nitpick-server \
-  -oidc-allow 'authoritative:repo:acme/app:ref:refs/heads/main' \
-  -oidc-allow 'provisional:repo:acme/app:*'
+nitpick-server -oidc-audience np.example.com \
+  -oidc-allow 'notary:authoritative:repo:acme/app:ref:refs/heads/main' \
+  -oidc-allow 'notary:provisional:repo:acme/app:*'
 ```
 
-Tokens must be RS256-signed by `-oidc-issuer` (default GitHub Actions), match `-oidc-audience`, and match an `-oidc-allow` pattern (first match wins). Check whether your repository uses immutable numeric subject IDs (`repo:acme@1234/app@5678:...`) via:
+You can also place the same configuration under top-level `oidc:` in
+`server.yaml` or `oidc.*` in Helm `values.yaml`. Tokens must be RS256-signed by
+`-oidc-issuer` (default GitHub Actions), match `-oidc-audience`, and match a
+notary rule (first match wins). Check whether your repository uses immutable
+numeric subject IDs (`repo:acme@1234/app@5678:...`) via:
 
 ```bash
 gh api repos/acme/app/actions/oidc/customization/sub
 ```
+
+See [GitHub Actions OIDC (keyless CI)](server.md#github-actions-oidc-keyless-ci)
+and [Zero-secret GitHub Actions OIDC](ci.md#zero-secret-github-actions-oidc-recommended)
+for full multi-component setup.
 
 ## Deploying
 

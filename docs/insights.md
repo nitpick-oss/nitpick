@@ -30,9 +30,18 @@ Data lives in `insights_reviews`, `insights_findings`, and `insights_withheld` i
 ## Reporting reviews
 
 ```bash
+# With a static token:
 export NITPICK_INSIGHTS_TOKEN=...
 nitpick review -insights https://nitpick.example.com
+
+# Or keyless in GitHub Actions (with permissions: id-token: write):
+nitpick review -insights https://nitpick.example.com -insights-oidc-audience nitpick.example.com
 ```
+
+To accept GitHub Actions OIDC tokens on `nitpick-server`, add
+`insights:write:repo:OWNER/REPO:*` (or `insights:read:...`) to `oidc.allow` in
+`server.yaml` or `-oidc-allow` (see
+[GitHub Actions OIDC](server.md#github-actions-oidc-keyless-ci)).
 
 Pass `-insights-repo owner/repo` when running outside GitHub Actions or without a PR context. Reporting runs after review publishing; upload errors log a warning without changing the CLI exit code.
 

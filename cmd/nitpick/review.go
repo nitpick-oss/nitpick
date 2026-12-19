@@ -47,6 +47,7 @@ type reviewFlags struct {
 	full                bool
 	notary              notaryFlags
 	insights            insightsFlags
+	gateway             gatewayFlags
 
 	// Pull request selection. When unset, these are read from the GitHub
 	// Actions environment.
@@ -221,6 +222,7 @@ func reviewWithScope(ctx context.Context, name string, args []string, scope func
 		f.notary.register(fs)
 		f.insights.register(fs)
 	}
+	f.gateway.register(fs)
 	fs.StringVar(&f.format, "format", "text", "output: text prints the review, json prints the result and published findings as one JSON object")
 
 	// improve only. review generates at config.GenerationLevel whatever the
@@ -373,6 +375,9 @@ func reviewWithScope(ctx context.Context, name string, args []string, scope func
 	f.insights.repoDir = repo
 	f.insights.useServer(cfg, log)
 	if err := f.insights.check(); err != nil {
+		return err
+	}
+	if _, _, err := f.gateway.route(); err != nil {
 		return err
 	}
 	provider, ref, err := selectProvider(&f, repo)
@@ -597,9 +602,9 @@ func newEngine(ctx context.Context, f *reviewFlags, repo string, cfg *config.Con
 	// still choose what reviews it. Both are arguments rather than fields
 	// because a review without them means something other than a review.
 	//
-	// The gateway comes from cfg for the same reason: whether requests go through the server is
-	// the operator's setting, and a change's policy never carries it.
-	ctx, err := gatewayContext(ctx, cfg, log, openStore(), time.Now())
+	// The gateway comes from cfg or explicit CLI flags for the same reason: whether requests go
+	// through the server is the operator's setting, and a change's policy never carries it.
+	ctx, err := gatewayContextWithFlags(ctx, cfg, f.gateway, log, openStore(), time.Now())
 	if err != nil {
 		return nil, err
 	}

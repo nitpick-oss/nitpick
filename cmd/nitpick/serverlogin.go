@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"flag"
 	"fmt"
 	"log/slog"
 	"os"
@@ -11,7 +13,49 @@ import (
 	"github.com/nitpick-oss/nitpick/internal/config"
 	"github.com/nitpick-oss/nitpick/internal/llm"
 	"github.com/nitpick-oss/nitpick/internal/login"
+	"github.com/nitpick-oss/nitpick/internal/wire"
 )
+
+// EnvGatewayToken carries a static gateway token for CI or headless runs, so
+// it never appears in argv or a process listing.
+const EnvGatewayToken = "NITPICK_GATEWAY_TOKEN"
+
+// gatewayFlags configure an explicit gateway server route from the command line
+// (static token or GitHub Actions OIDC), overriding any local `nitpick login`
+// sign-in when set.
+type gatewayFlags struct {
+	url          string
+	oidcAudience string
+}
+
+func (g *gatewayFlags) register(fs *flag.FlagSet) {
+	fs.StringVar(&g.url, "gateway", "", "nitpick-server URL: route model requests through the server's LLM gateway (token in "+EnvGatewayToken+" or -gateway-oidc-audience)")
+	fs.StringVar(&g.oidcAudience, "gateway-oidc-audience", "", "authenticate to the gateway with a GitHub Actions identity token for this audience instead of "+EnvGatewayToken)
+}
+
+func (g *gatewayFlags) route() (llm.GatewayRoute, bool, error) {
+	return g.routeWithEnv(os.Getenv)
+}
+
+func (g *gatewayFlags) routeWithEnv(getenv func(string) string) (llm.GatewayRoute, bool, error) {
+	if g.url == "" {
+		if g.oidcAudience != "" {
+			return llm.GatewayRoute{}, false, errors.New("-gateway-oidc-audience needs -gateway")
+		}
+		return llm.GatewayRoute{}, false, nil
+	}
+	serverURL, err := config.NormalizeServerURL(g.url)
+	if err != nil {
+		return llm.GatewayRoute{}, false, fmt.Errorf("-gateway: %w", err)
+	}
+	if token := strings.TrimSpace(getenv(EnvGatewayToken)); token != "" {
+		return llm.GatewayRoute{Server: serverURL, Token: token}, true, nil
+	}
+	if g.oidcAudience != "" {
+		return llm.GatewayRoute{Server: serverURL, TokenSource: wire.CachedGitHubOIDCToken(g.oidcAudience)}, true, nil
+	}
+	return llm.GatewayRoute{}, false, fmt.Errorf("-gateway needs a credential: set %s or pass -gateway-oidc-audience", EnvGatewayToken)
+}
 
 // signedIn is what nitpick login left for the configured server, when it is usable.
 // Every way it is not usable is said once on the log with what to do, because a review
@@ -57,7 +101,7 @@ func (n *notaryFlags) useServer(cfg *config.Config, log *slog.Logger) {
 
 // useServer is the same rule for the insights report.
 func (i *insightsFlags) useServer(cfg *config.Config, log *slog.Logger) {
-	if i.url != "" || strings.TrimSpace(os.Getenv(EnvInsightsToken)) != "" {
+	if i.url != "" || i.oidcAudience != "" || strings.TrimSpace(os.Getenv(EnvInsightsToken)) != "" {
 		return
 	}
 	// The notary's check has already said, once, why a sign-in is not usable.
@@ -73,6 +117,15 @@ func (i *insightsFlags) useServer(cfg *config.Config, log *slog.Logger) {
 // requests are meant to be counted and capped, and whose sign-in has run out, would otherwise
 // spend outside the cap without a word. The error says what to run.
 func gatewayContext(ctx context.Context, cfg *config.Config, log *slog.Logger, store *login.Store, now time.Time) (context.Context, error) {
+	return gatewayContextWithFlags(ctx, cfg, gatewayFlags{}, log, store, now)
+}
+
+func gatewayContextWithFlags(ctx context.Context, cfg *config.Config, gf gatewayFlags, log *slog.Logger, store *login.Store, now time.Time) (context.Context, error) {
+	if route, ok, err := gf.route(); err != nil {
+		return ctx, err
+	} else if ok {
+		return llm.WithGateway(ctx, route), nil
+	}
 	if cfg == nil || !cfg.Server.Gateway {
 		return ctx, nil
 	}

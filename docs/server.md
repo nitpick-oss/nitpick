@@ -241,6 +241,58 @@ Exceeded caps return HTTP `402` (`budget_exceeded`) so SDK retry loops stop.
 | `GET` / `POST /v1/gateway/requests` | Request or inspect temporary budget raises |
 | `GET /v1/gateway/admin/usage` | Aggregated spend ledger by person, model, and day (never stores prompts) |
 
+## GitHub Actions OIDC (keyless CI)
+
+Accept short-lived GitHub Actions OIDC JWTs across **notary**, **insights**, and
+**gateway** so repositories need zero static secrets. Configure OIDC either in
+`server.yaml` under top-level `oidc:` or via `-oidc-audience` / `-oidc-allow`
+flags (and Helm `oidc.*` values). Setting both is refused at startup so one
+source cannot silently shadow the other.
+
+```yaml
+components: [notary, insights, access, gateway]
+oidc:
+  audience: np.example.com
+  issuer: https://token.actions.githubusercontent.com   # optional default
+  allow:
+    - "notary:authoritative:repo:acme/app:ref:refs/heads/main"
+    - "notary:provisional:repo:acme/app:*"
+    - "insights:write:repo:acme/app:*"
+    - "gateway:use:repo:acme/app:*"
+```
+
+### Rule syntax and component isolation
+
+Each rule has the form `<component>:<role>:<subject-pattern>` (`*` matches any
+run of characters including `/` and `:`). Rules are evaluated in order per
+component, first match wins, and every refusal returns a uniform HTTP `401`:
+
+| Rule syntax | Component | Roles |
+|---|---|---|
+| `notary:<role>:<pattern>` | Notary | `authoritative`, `provisional`, `read` |
+| `<role>:<pattern>` (shorthand) | Notary only | `authoritative`, `provisional`, `read` |
+| `insights:<role>:<pattern>` | Insights | `write`, `read` |
+| `gateway:use:<pattern>` | Model gateway | `use` |
+
+- **Strict isolation**: a rule grants access only to the component it names.
+  Existing shorthand notary rules (`provisional:repo:acme/app:*`) never grant
+  insights or gateway access.
+- **Startup checks**: rules naming a component that is not enabled under
+  `components` fail startup immediately.
+- **Verification**: tokens must be RS256-signed by the issuer's JWKS (cached
+  across all components with 1-minute unknown-`kid` throttling), carry a
+  non-empty `sub` and unexpired `exp`, and match both `issuer` and `audience`.
+- **Gateway spend tracking**: OIDC gateway callers are accounted and capped
+  under `oidc:<sub...>` (clamped deterministically to 200 bytes for very long
+  subjects), so `server`, `default`, and per-subject spend budgets apply
+  automatically.
+- **Immutable subjects**: check whether a repository signs with numeric IDs via
+  `gh api repos/OWNER/REPO/actions/oidc/customization/sub` and write rules
+  against the exact `sub` prefix it emits.
+
+See [Zero-secret GitHub Actions OIDC](ci.md#zero-secret-github-actions-oidc-recommended)
+for the matching workflow configuration.
+
 ## Building and deploying
 
 - **Build with embedded UI**: `make server` (runs `make ui` with Node 24 then embeds

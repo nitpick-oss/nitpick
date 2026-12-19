@@ -263,9 +263,7 @@ func TestASlowKeyFetchForAnUnknownKeyDoesNotStallTokensWhoseKeyIsCached(t *testi
 	}
 	// Make the cache stale enough that an unknown key id triggers a fetch, and
 	// make that fetch slow.
-	v.mu.Lock()
-	v.fetched = time.Now().Add(-2 * keyRefresh)
-	v.mu.Unlock()
+	v.tokenVerifier().ExpireKeyCache()
 	close(slow)
 
 	unknown := jwt.NewWithClaims(jwt.SigningMethodRS256, &jwt.RegisteredClaims{})

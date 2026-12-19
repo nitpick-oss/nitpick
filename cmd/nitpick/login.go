@@ -260,7 +260,8 @@ func (e *loginEnv) workflow(args []string) error {
 	var (
 		repo     = fs.String("repo", ".", "the repository to write .github/workflows/nitpick.yml in")
 		address  = fs.String("url", "", "the server the workflow uses (default: the one in your configuration)")
-		audience = fs.String("oidc-audience", "", "authenticate the notary with the job's identity token for this audience, not a stored token")
+		audience = fs.String("oidc-audience", "", "authenticate to the server (notary, insights, and gateway) with the job's GitHub Actions identity token for this audience")
+		gateway  = fs.Bool("gateway", false, "route model requests through the server's LLM gateway instead of a repository LLM_API_KEY secret")
 		force    = fs.Bool("force", false, "replace an existing nitpick.yml")
 		toStdout = fs.Bool("stdout", false, "print the workflow and write nothing")
 	)
@@ -278,7 +279,11 @@ func (e *loginEnv) workflow(args []string) error {
 		}
 		return err
 	}
-	opts := login.WorkflowOptions{Server: server, OIDCAudience: strings.TrimSpace(*audience)}
+	opts := login.WorkflowOptions{
+		Server:       server,
+		OIDCAudience: strings.TrimSpace(*audience),
+		Gateway:      *gateway,
+	}
 
 	if *toStdout {
 		e.printf("%s", login.Workflow(opts))
@@ -296,15 +301,28 @@ func (e *loginEnv) workflow(args []string) error {
 		}
 		e.printf("Wrote %s\n\n", path)
 	}
-	e.printf("Add these as repository secrets (Settings, Secrets and variables, Actions):\n")
-	for _, s := range login.Secrets(opts) {
-		e.printf("  %s\n", s)
+	secrets := login.Secrets(opts)
+	if len(secrets) == 0 {
+		e.printf("No repository secrets are needed: GitHub Actions OIDC authenticates notary, insights, and gateway.\n")
+	} else {
+		e.printf("Add these as repository secrets (Settings, Secrets and variables, Actions):\n")
+		for _, s := range secrets {
+			e.printf("  %s\n", s)
+		}
 	}
-	e.printf("\nMake the two server tokens on %s/ui/admin/tokens: insights with role write, and\nnotary with role authoritative (or provisional, which cannot replace a finished record).\n", server)
-	e.printf("The tokens nitpick login gave this machine are yours alone: do not copy them into a secret.\n")
-	if opts.OIDCAudience != "" {
-		e.printf("\nThe server must accept the job's identity: start it with -oidc-audience %s and an -oidc-allow rule for this repository.\n"+
-			"Write the rule with the subject your repository signs with, which gh api repos/OWNER/REPO/actions/oidc/customization/sub shows (sub_claim_prefix). A rule on the plain name matches nothing if the repository uses the immutable subject, and the server refuses without saying so.\n", opts.OIDCAudience)
+	if opts.OIDCAudience == "" {
+		e.printf("\nMake the server tokens on %s/ui/admin/tokens: insights with role write, and\nnotary with role authoritative (or provisional, which cannot replace a finished record).\n", server)
+		e.printf("The tokens nitpick login gave this machine are yours alone: do not copy them into a secret.\n")
+	} else {
+		e.printf("\nConfigure nitpick-server to trust this repository's OIDC tokens (audience %s):\n", opts.OIDCAudience)
+		e.printf("  oidc:\n    audience: %s\n    allow:\n", opts.OIDCAudience)
+		e.printf("      - \"notary:provisional:repo:OWNER/REPO:*\"\n")
+		e.printf("      - \"insights:write:repo:OWNER/REPO:*\"\n")
+		if opts.Gateway {
+			e.printf("      - \"gateway:use:repo:OWNER/REPO:*\"\n")
+		}
+		e.printf("\nReplace OWNER/REPO with the subject your repository signs with; check with:\n  gh api repos/OWNER/REPO/actions/oidc/customization/sub\n" +
+			"A rule on the plain name matches nothing if the repository uses an immutable subject prefix, and the server refuses without saying so.\n")
 	}
 	return nil
 }
