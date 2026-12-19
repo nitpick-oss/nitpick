@@ -98,7 +98,7 @@ jobs:
           LANGFUSE_PUBLIC_KEY: ${{ secrets.LANGFUSE_PUBLIC_KEY }}
           LANGFUSE_SECRET_KEY: ${{ secrets.LANGFUSE_SECRET_KEY }}
         run: |
-          args=(-skip-draft -fail-on none)
+          args=(-skip-draft -fail-on none -merge-risk)
           # Authenticate gateway, notary, and insights via GitHub Actions OIDC.
           # A pull request from a fork is excluded at the job level above, so
           # ACTIONS_ID_TOKEN_REQUEST_URL is present on every eligible run here.
