@@ -13,7 +13,7 @@ func TestInventoryStoreReplacesSnapshotsAndSanitizesAdvisoryURLs(t *testing.T) {
 	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
 	ctx := context.Background()
 
-	err := store.ReplaceRepoInventory(ctx, "acme/api", "r1",
+	gotPkgs, gotVulns, err := store.ReplaceRepoInventory(ctx, "acme/api", "r1",
 		[]Package{
 			{Ecosystem: "go", Name: "github.com/acme/sdk", Version: "v1.0.0", ManifestPath: "go.mod", Direct: true},
 			{Ecosystem: "npm", Name: "lodash", Version: "4.17.20", ManifestPath: "web/package.json", Direct: true},
@@ -24,6 +24,9 @@ func TestInventoryStoreReplacesSnapshotsAndSanitizesAdvisoryURLs(t *testing.T) {
 		}, true, now)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if gotPkgs != 2 || gotVulns != 2 {
+		t.Fatalf("ReplaceRepoInventory stored (%d, %d), want (2, 2)", gotPkgs, gotVulns)
 	}
 
 	pkgs, err := store.ListPackages(ctx, PackageQuery{Repo: "acme/api", Ecosystem: "go"})
@@ -43,7 +46,7 @@ func TestInventoryStoreReplacesSnapshotsAndSanitizesAdvisoryURLs(t *testing.T) {
 	}
 
 	// Replacing with an empty vulnerability slice clears stale advisories after remediation.
-	if err := store.ReplaceRepoInventory(ctx, "acme/api", "r2", nil, false, []Vulnerability{}, true, now.Add(time.Hour)); err != nil {
+	if _, _, err := store.ReplaceRepoInventory(ctx, "acme/api", "r2", nil, false, []Vulnerability{}, true, now.Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	vulnsAfter, err := store.ListVulnerabilities(ctx, VulnerabilityQuery{Repo: "acme/api"})

@@ -79,15 +79,14 @@ type storedRepoVulnerability struct {
 func (storedRepoVulnerability) TableName() string { return "insights_repo_vulnerabilities" }
 
 // ReplaceRepoInventory atomically replaces the latest package and vulnerability
-// snapshots for repo. Pass replacePackages/replaceVulns to allow updating one
-// independently of the other.
-func (s *Store) ReplaceRepoInventory(ctx context.Context, repo, reviewID string, packages []Package, replacePackages bool, vulns []Vulnerability, replaceVulns bool, now time.Time) error {
+// snapshots for repo and returns the counts persisted.
+func (s *Store) ReplaceRepoInventory(ctx context.Context, repo, reviewID string, packages []Package, replacePackages bool, vulns []Vulnerability, replaceVulns bool, now time.Time) (int, int, error) {
 	if err := ctx.Err(); err != nil {
-		return err
+		return 0, 0, err
 	}
 	repo = strings.TrimSpace(repo)
 	if repo == "" || len(repo) > maxRepo {
-		return invalid("repository name is required")
+		return 0, 0, invalid("repository name is required")
 	}
 	now = now.UTC()
 	reviewID = text(strings.TrimSpace(reviewID), 64)
@@ -154,7 +153,7 @@ func (s *Store) ReplaceRepoInventory(ctx context.Context, repo, reviewID string,
 		}
 	}
 
-	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if replacePackages {
 			if err := tx.Where("repo = ?", repo).Delete(&storedRepoPackage{}).Error; err != nil {
 				return fmt.Errorf("clear packages for %s: %w", repo, err)
@@ -177,6 +176,10 @@ func (s *Store) ReplaceRepoInventory(ctx context.Context, repo, reviewID string,
 		}
 		return nil
 	})
+	if err != nil {
+		return 0, 0, err
+	}
+	return len(pkgRows), len(vulnRows), nil
 }
 
 // PackageQuery filters the stored repository package inventory.
@@ -379,12 +382,13 @@ func (c *Component) syncInventory(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid JSON payload", http.StatusBadRequest)
 		return
 	}
-	if err := c.store.ReplaceRepoInventory(
+	storedPkgs, storedVulns, err := c.store.ReplaceRepoInventory(
 		r.Context(), req.Repo, req.ReviewID,
 		req.Packages, req.Packages != nil,
 		req.Vulnerabilities, req.Vulnerabilities != nil,
 		c.now(),
-	); err != nil {
+	)
+	if err != nil {
 		if errors.Is(err, ErrInvalid) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
@@ -395,8 +399,8 @@ func (c *Component) syncInventory(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"repo":            strings.TrimSpace(req.Repo),
-		"packages":        len(req.Packages),
-		"vulnerabilities": len(req.Vulnerabilities),
+		"packages":        storedPkgs,
+		"vulnerabilities": storedVulns,
 	})
 }
 

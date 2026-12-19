@@ -339,7 +339,7 @@ func (c *Component) post(w http.ResponseWriter, r *http.Request) {
 		c.onReview(r.Context(), kept)
 	}
 	if sub.Report.Packages != nil || sub.Report.Vulnerabilities != nil {
-		if err := c.store.ReplaceRepoInventory(
+		if _, _, err := c.store.ReplaceRepoInventory(
 			r.Context(), kept.Repo, kept.ID,
 			sub.Report.Packages, sub.Report.Packages != nil,
 			sub.Report.Vulnerabilities, sub.Report.Vulnerabilities != nil,

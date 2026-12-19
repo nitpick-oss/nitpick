@@ -255,6 +255,16 @@ func (c *Component) mcpServer(who caller) *mcp.Server {
 				if err != nil {
 					return nil, SubmittedOutput{}, err
 				}
+				if in.Report.Packages != nil || in.Report.Vulnerabilities != nil {
+					if _, _, invErr := c.store.ReplaceRepoInventory(
+						ctx, kept.Repo, kept.ID,
+						in.Report.Packages, in.Report.Packages != nil,
+						in.Report.Vulnerabilities, in.Report.Vulnerabilities != nil,
+						kept.At,
+					); invErr != nil {
+						c.log.Warn("insights: update inventory from mcp review", "repo", kept.Repo, "error", invErr)
+					}
+				}
 				return nil, SubmittedOutput{ID: kept.ID, Findings: len(kept.Findings), Truncated: kept.Truncated}, nil
 			})
 	}

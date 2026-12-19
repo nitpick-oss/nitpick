@@ -115,7 +115,10 @@ func ExtractDir(root string) ([]Package, error) {
 		if out[i].Name != out[j].Name {
 			return out[i].Name < out[j].Name
 		}
-		return out[i].ManifestPath < out[j].ManifestPath
+		if out[i].ManifestPath != out[j].ManifestPath {
+			return out[i].ManifestPath < out[j].ManifestPath
+		}
+		return out[i].Version < out[j].Version
 	})
 	return out, nil
 }
@@ -184,14 +187,31 @@ func parsePackageJSON(data []byte, manifest string) []Package {
 	return out
 }
 
-var reqLineRe = regexp.MustCompile(`^([A-Za-z0-9_.-]+)(?:\[[^\]]+\])?\s*(?:(==|>=|<=|~=|!=|>|<)\s*([^\s;#]+))?`)
+var (
+	reqLineRe  = regexp.MustCompile(`^([A-Za-z0-9][A-Za-z0-9_.-]*)(?:\[[^\]]+\])?\s*(?:(==|>=|<=|~=|!=|>|<)\s*([^\s;#]+))?(?:\s*(?:;.*)?)$`)
+	reqDirectR = regexp.MustCompile(`^([A-Za-z0-9][A-Za-z0-9_.-]*)(?:\[[^\]]+\])?\s*@\s*(\S+)`)
+)
 
 func parseRequirementsTxt(data []byte, manifest string) []Package {
 	var out []Package
 	sc := bufio.NewScanner(strings.NewReader(string(data)))
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
+		if idx := strings.Index(line, " #"); idx >= 0 {
+			line = strings.TrimSpace(line[:idx])
+		}
 		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "-") {
+			continue
+		}
+		// Skip bare VCS/URL/local path requirements (e.g. git+https://..., ./pkg, /abs/pkg).
+		if strings.HasPrefix(line, ".") || strings.HasPrefix(line, "/") || strings.HasPrefix(line, "\\") {
+			continue
+		}
+		if m := reqDirectR.FindStringSubmatch(line); m != nil {
+			out = append(out, Package{Ecosystem: "pypi", Name: strings.ToLower(m[1]), Version: m[2], ManifestPath: manifest, Direct: true})
+			continue
+		}
+		if strings.Contains(line, "://") || strings.Contains(line, "/") || strings.Contains(line, "\\") {
 			continue
 		}
 		if m := reqLineRe.FindStringSubmatch(line); m != nil {
@@ -206,13 +226,23 @@ func parseRequirementsTxt(data []byte, manifest string) []Package {
 }
 
 var (
-	cargoSimpleDep = regexp.MustCompile(`^([A-Za-z0-9_-]+)\s*=\s*"([^"]+)"`)
-	cargoTableDep  = regexp.MustCompile(`^([A-Za-z0-9_-]+)\s*=\s*\{[^}]*version\s*=\s*"([^"]+)"`)
+	cargoSimpleDep  = regexp.MustCompile(`^([A-Za-z0-9_-]+)\s*=\s*"([^"]+)"`)
+	cargoTableDep   = regexp.MustCompile(`^([A-Za-z0-9_-]+)\s*=\s*\{[^}]*version\s*=\s*"([^"]+)"`)
+	cargoVersionKey = regexp.MustCompile(`^version\s*=\s*"([^"]+)"`)
 )
 
 func parseCargoToml(data []byte, manifest string) []Package {
 	var out []Package
 	inDeps := false
+	subPkg := ""
+	subVersion := ""
+	flushSub := func() {
+		if subPkg != "" {
+			out = append(out, Package{Ecosystem: "cargo", Name: subPkg, Version: subVersion, ManifestPath: manifest, Direct: true})
+			subPkg = ""
+			subVersion = ""
+		}
+	}
 	sc := bufio.NewScanner(strings.NewReader(string(data)))
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
@@ -223,8 +253,21 @@ func parseCargoToml(data []byte, manifest string) []Package {
 			continue
 		}
 		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
+			flushSub()
 			sec := strings.TrimSpace(line[1 : len(line)-1])
 			inDeps = sec == "dependencies" || sec == "dev-dependencies" || sec == "build-dependencies"
+			for _, prefix := range []string{"dependencies.", "dev-dependencies.", "build-dependencies."} {
+				if rest, ok := strings.CutPrefix(sec, prefix); ok && rest != "" && !strings.Contains(rest, ".") {
+					subPkg = strings.Trim(rest, `"'`)
+					break
+				}
+			}
+			continue
+		}
+		if subPkg != "" {
+			if m := cargoVersionKey.FindStringSubmatch(line); m != nil {
+				subVersion = m[1]
+			}
 			continue
 		}
 		if !inDeps {
@@ -236,5 +279,6 @@ func parseCargoToml(data []byte, manifest string) []Package {
 			out = append(out, Package{Ecosystem: "cargo", Name: m[1], Version: m[2], ManifestPath: manifest, Direct: true})
 		}
 	}
+	flushSub()
 	return out
 }
