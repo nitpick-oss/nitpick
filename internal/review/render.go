@@ -581,6 +581,9 @@ func summaryParts(report *Report, cfg *config.Config) []summaryPart {
 
 	mustDetail(riskDetails)
 	mustDetail(walkthroughDetails)
+	if cfg != nil && cfg.Review.Walkthrough.Enabled {
+		mayDetail("walkthrough", renderWalkthrough(report, cfg.Review.Walkthrough))
+	}
 	mustDetail(linterNotice(report))
 	mustDetail(uncoveredNotice(report))
 	mustDetail(discardNotice(report))

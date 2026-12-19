@@ -248,13 +248,14 @@ migrations) rank higher.
 Tests, deletions, and prose rank lower.
 Dropped files always appear under *Files not reviewed*, while static analyzers still run
 over the full diff.
-
-!!! warning "`scope: pull_request` is not yet cumulative"
-    `scope: pull_request` validates cleanly but currently bounds each run independently
-like `scope: run`. Track progress in
-[#12](https://github.com/nitpick-oss/nitpick/issues/12).
+`scope: pull_request` reads earlier review spend markers from the pull request and
+subtracts them from the ceiling so cumulative spend across pushes stays bounded.
 
 ## Triage, validation, and PR approval
+
+- `review.walkthrough.enabled` (default `false`) appends a collapsed deterministic
+  file-by-file change table to the pull request summary; `review.walkthrough.diagram: true`
+  adds a Mermaid flowchart grouped by directory when two or more files changed.
 
 - `review.triage_no_new_claims` (default `false`) restores the original reviewer's
   title, rationale, and suggestion over triage edits and drops findings moved more than

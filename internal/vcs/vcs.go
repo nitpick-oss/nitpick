@@ -498,6 +498,17 @@ type Provider interface {
 	Name() string
 }
 
+// CreatedIssue identifies an issue opened on the forge from a review finding.
+type CreatedIssue struct {
+	Number int
+	URL    string
+}
+
+// IssueCreator is an optional Provider capability for opening tracked issues.
+type IssueCreator interface {
+	CreateIssue(ctx context.Context, ref Ref, title, body string, labels []string) (CreatedIssue, error)
+}
+
 // BaseResolver names the revision a ref's change is measured against: the
 // repository state the change under review did not author. It is separate from
 // Provider so that an implementation with no way to answer is unable to answer

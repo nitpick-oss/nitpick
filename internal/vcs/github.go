@@ -1233,6 +1233,29 @@ func (g *GitHub) CommentOnPullRequest(ctx context.Context, ref Ref, body string)
 	return nil
 }
 
+// CreateIssue opens a GitHub issue in the pull request's base repository and
+// returns its number and HTML URL.
+func (g *GitHub) CreateIssue(ctx context.Context, ref Ref, title, body string, labels []string) (CreatedIssue, error) {
+	if err := validateRef(ref); err != nil {
+		return CreatedIssue{}, err
+	}
+	req := &github.IssueRequest{
+		Title: github.Ptr(title),
+		Body:  github.Ptr(body),
+	}
+	if len(labels) > 0 {
+		req.Labels = &labels
+	}
+	issue, _, err := g.client.Issues.Create(ctx, ref.Owner, ref.Repo, req)
+	if err != nil {
+		return CreatedIssue{}, fmt.Errorf("github: create issue on %s/%s: %w", ref.Owner, ref.Repo, err)
+	}
+	return CreatedIssue{
+		Number: issue.GetNumber(),
+		URL:    issue.GetHTMLURL(),
+	}, nil
+}
+
 // ThreadComments returns a thread's comments, oldest first: the root and
 // every reply to it.
 func (g *GitHub) ThreadComments(ctx context.Context, ref Ref, rootID int64) ([]ThreadComment, error) {

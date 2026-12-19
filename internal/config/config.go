@@ -867,6 +867,10 @@ type Review struct {
 	// default in the GitHub Action; off in plain local CLI runs unless requested.
 	MergeRisk bool `yaml:"merge_risk"`
 
+	// Walkthrough appends a deterministic file-by-file change table (and optional
+	// Mermaid change diagram) to the review summary. Off by default.
+	Walkthrough Walkthrough `yaml:"walkthrough"`
+
 	// FindingIndex lists the posted inline findings, linked to their lines, at
 	// the end of the summary. On unless set to false.
 	FindingIndex *bool `yaml:"finding_index"`
@@ -981,6 +985,17 @@ const ResidualMaxSeverityDefault = SeverityInfo
 // the generated reference.
 func ResidualMaxSeverities() []string {
 	return []string{string(SeverityNit), string(SeverityInfo), string(SeverityWarning)}
+}
+
+// Walkthrough controls the optional deterministic file-by-file walkthrough and
+// Mermaid diagram appended to the pull request review summary.
+type Walkthrough struct {
+	// Enabled appends a collapsed file-by-file change summary table to the
+	// review summary.
+	Enabled bool `yaml:"enabled"`
+	// Diagram appends a Mermaid flowchart grouping changed directories and files
+	// when two or more files changed. Requires enabled.
+	Diagram bool `yaml:"diagram"`
 }
 
 // Standards controls how conventions are measured and how much evidence one
