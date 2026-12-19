@@ -551,7 +551,7 @@ func (c *relatedCollector) rubyCallerWants(e *Entry) []want {
 var (
 	cFuncDef  = regexp.MustCompile(`^(?:[A-Za-z_][\w:*&<>\s]*?\s+)?(?:([A-Za-z_]\w*)::)?([A-Za-z_]\w*)\s*\([^;]*\)\s*(?:const\s*)?(?:noexcept\s*)?(?:override\s*)?\{`)
 	cFuncDecl = regexp.MustCompile(`^(?:extern\s+)?[A-Za-z_][\w:*&<>\s]*?\b([A-Za-z_]\w*)\s*\([^;]*\)\s*;`)
-	cConstDef = regexp.MustCompile(`^\s*(?:#\s*define\s+([A-Z][A-Z0-9_]*)\b|(?:static\s+)?(?:constexpr|const)\s+[A-Za-z_][\w:*&<>\s]*?\b([A-Z][A-Z0-9_]*)\s*=)`)
+	cConstDef = regexp.MustCompile(`^\s*(?:#\s*define\s+|(?:static\s+)?(?:constexpr|const)\s+[A-Za-z_][\w:*&<>\s]*?\b)([A-Z][A-Z0-9_]*)\s*=`)
 	cExts     = []string{".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx"}
 )
 
