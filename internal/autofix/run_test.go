@@ -675,3 +675,48 @@ func TestVerifyCompletenessRejectsPassingSymptomPatch(t *testing.T) {
 		t.Errorf("unfixed = %+v, want critic rejection reason", rep.Unfixed)
 	}
 }
+
+func TestZeroEditNonDeclinedAndCriticRejectionEscalateToAgent(t *testing.T) {
+	agentFix := "package p\n\nvar x = 2\n"
+	for name, tc := range map[string]struct {
+		modelResult fix.Result
+		verify      bool
+	}{
+		"silent zero edits": {modelResult: fix.Result{}, verify: false},
+		"critic rejected":   {modelResult: fix.Result{Edits: map[string]string{"a.go": "package p\n\nvar x = 1\n"}}, verify: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			agentCalls := 0
+			w := &world{
+				files: map[string]string{"a.go": "package p\n\nvar x = 0\n"},
+				model: func(fix.Request) (fix.Result, error) { return tc.modelResult, nil },
+			}
+			d := w.deps()
+			d.Roles = &Roles{
+				Review: func(context.Context, fix.Request) (fix.Diagnosis, error) {
+					agentCalls++
+					return fix.Diagnosis{Judgements: []fix.Judgement{{Index: 1, Verdict: fix.Confirmed, Reason: "real"}}}, nil
+				},
+				Implement: func(_ context.Context, r fix.Request) (fix.Result, error) {
+					return fix.Result{Edits: map[string]string{"a.go": agentFix}, Seen: map[string]string{"a.go": r.Files["a.go"]}}, nil
+				},
+				Critic: func(_ context.Context, cr fix.CritiqueRequest) (fix.Critique, error) {
+					if cr.Changed["a.go"] == agentFix {
+						return fix.Critique{Verdict: fix.Accept, Reason: "root cause fixed"}, nil
+					}
+					return fix.Critique{Verdict: fix.Reject, Reason: "symptom patch"}, nil
+				},
+			}
+			rep, err := Run(context.Background(), Policy{UseModel: true, VerifyCompleteness: tc.verify, EscalateToAgent: true, MaxAttempts: 2}, []Candidate{plain("a.go", 1)}, nil, d)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if agentCalls != 1 {
+				t.Fatalf("agentCalls = %d, want 1", agentCalls)
+			}
+			if rep.Outcome != Proposed || rep.Edits["a.go"] != agentFix {
+				t.Fatalf("report = %+v, want agent fix proposed", rep)
+			}
+		})
+	}
+}

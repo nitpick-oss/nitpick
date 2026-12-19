@@ -123,6 +123,9 @@ func Run(ctx context.Context, p Policy, cands []Candidate, skipped []Skip, d Dep
 			return rep, err
 		}
 		if len(remaining) > 0 && p.EscalateToAgent && d.Roles.complete() {
+			if rep.Why != "" {
+				rep.trail("escalating %d non-declined finding(s) to agentic pipeline after: %s", len(remaining), rep.Why)
+			}
 			rep.Why = ""
 			remaining, passed = pipeline(ctx, p, d, remaining, original, work, fixedBy, &rep)
 		}
@@ -257,9 +260,15 @@ func tryModel(ctx context.Context, p Policy, d Deps, remaining []Candidate, orig
 		}
 		remaining = active
 
-		// Zero edits means nothing to verify or retry.
+		// Zero edits means nothing to verify or retry. Explicitly declined findings
+		// were already settled above; any remaining non-declined findings are
+		// returned for agent escalation when configured.
 		if len(by) == 0 {
 			if len(remaining) > 0 {
+				if p.EscalateToAgent && d.Roles.complete() {
+					rep.Why = "the model produced no change for it"
+					return remaining, nil, nil
+				}
 				rep.Unfixed = append(rep.Unfixed, withReasons(remaining, reasons, by)...)
 			}
 			return nil, nil, nil
@@ -315,6 +324,9 @@ func tryModel(ctx context.Context, p Policy, d Deps, remaining []Candidate, orig
 			case crit.Rejected():
 				rep.trail("attempt %d: the critic rejected the change: %s", attempt, crit.Reason)
 				rep.Why = "the critic rejected the change: " + strings.TrimSpace(crit.Reason)
+				if p.EscalateToAgent && d.Roles.complete() {
+					return remaining, nil, nil
+				}
 				rep.Unfixed = append(rep.Unfixed, itemsFor(remaining, rep.Why)...)
 				return nil, nil, nil
 			default:
