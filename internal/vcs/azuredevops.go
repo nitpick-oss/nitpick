@@ -183,7 +183,10 @@ type azurePR struct {
 	} `json:"lastMergeTargetCommit"`
 	ForkSource *struct {
 		Repository struct {
-			ID string `json:"id"`
+			ID      string `json:"id"`
+			Project struct {
+				Name string `json:"name"`
+			} `json:"project"`
 		} `json:"repository"`
 	} `json:"forkSource"`
 }
@@ -238,8 +241,8 @@ func (a *AzureDevOps) PullRequest(ctx context.Context, ref Ref) (*PullRequest, e
 
 // BaseRevision implements BaseResolver.
 func (a *AzureDevOps) BaseRevision(ctx context.Context, ref Ref) (string, error) {
-	if strings.TrimSpace(ref.Base) != "" {
-		return ref.Base, nil
+	if base := strings.TrimSpace(ref.Base); base != "" {
+		return base, nil
 	}
 	pr, err := a.fetchPR(ctx, ref)
 	if err != nil {
@@ -251,19 +254,10 @@ func (a *AzureDevOps) BaseRevision(ctx context.Context, ref Ref) (string, error)
 	return pr.LastMergeTargetCommit.CommitID, nil
 }
 
-// FileContent implements Provider.
-func (a *AzureDevOps) FileContent(ctx context.Context, ref Ref, filePath string) ([]byte, error) {
-	rev := strings.TrimSpace(ref.Head)
-	if rev == "" {
-		pr, err := a.fetchPR(ctx, ref)
-		if err != nil {
-			return nil, err
-		}
-		rev = pr.LastMergeSourceCommit.CommitID
-	}
+func (a *AzureDevOps) itemContent(ctx context.Context, project, repo, rev, filePath string) ([]byte, error) {
 	norm := "/" + strings.TrimLeft(filePath, "/")
 	p := fmt.Sprintf("/%s/_apis/git/repositories/%s/items?path=%s&versionDescriptor.version=%s&versionDescriptor.versionType=commit&includeContent=true",
-		url.PathEscape(a.projectOf(ref)), url.PathEscape(ref.Repo), url.QueryEscape(norm), url.QueryEscape(rev))
+		url.PathEscape(project), url.PathEscape(repo), url.QueryEscape(norm), url.QueryEscape(rev))
 	data, status, err := a.do(ctx, http.MethodGet, p, nil)
 	if err != nil {
 		return nil, err
@@ -272,6 +266,27 @@ func (a *AzureDevOps) FileContent(ctx context.Context, ref Ref, filePath string)
 		return nil, azureStatusErr("get item content", status, data)
 	}
 	return data, nil
+}
+
+// FileContent implements Provider.
+func (a *AzureDevOps) FileContent(ctx context.Context, ref Ref, filePath string) ([]byte, error) {
+	project := a.projectOf(ref)
+	repo := ref.Repo
+	rev := strings.TrimSpace(ref.Head)
+	if rev == "" && ref.Number > 0 {
+		pr, err := a.fetchPR(ctx, ref)
+		if err != nil {
+			return nil, err
+		}
+		rev = pr.LastMergeSourceCommit.CommitID
+		if pr.ForkSource != nil && pr.ForkSource.Repository.ID != "" {
+			repo = pr.ForkSource.Repository.ID
+			if pr.ForkSource.Repository.Project.Name != "" {
+				project = pr.ForkSource.Repository.Project.Name
+			}
+		}
+	}
+	return a.itemContent(ctx, project, repo, rev, filePath)
 }
 
 // Diff implements Provider by reading the latest pull request iteration's
@@ -306,8 +321,9 @@ func (a *AzureDevOps) Diff(ctx context.Context, ref Ref) ([]byte, error) {
 	lastIter := iters.Value[len(iters.Value)-1].ID
 
 	type changeEntry struct {
-		ChangeType string `json:"changeType"`
-		Item       struct {
+		ChangeType   string `json:"changeType"`
+		OriginalPath string `json:"originalPath"`
+		Item         struct {
 			Path          string `json:"path"`
 			GitObjectType string `json:"gitObjectType"`
 		} `json:"item"`
@@ -343,8 +359,20 @@ func (a *AzureDevOps) Diff(ctx context.Context, ref Ref) ([]byte, error) {
 	}
 
 	var out bytes.Buffer
-	baseRef := ref.At(pr.LastMergeTargetCommit.CommitID)
-	headRef := ref.At(pr.LastMergeSourceCommit.CommitID)
+	baseProject := a.projectOf(ref)
+	baseRepo := ref.Repo
+	baseRev := pr.LastMergeTargetCommit.CommitID
+
+	headProject := baseProject
+	headRepo := baseRepo
+	headRev := pr.LastMergeSourceCommit.CommitID
+	if pr.ForkSource != nil && pr.ForkSource.Repository.ID != "" {
+		headRepo = pr.ForkSource.Repository.ID
+		if pr.ForkSource.Repository.Project.Name != "" {
+			headProject = pr.ForkSource.Repository.Project.Name
+		}
+	}
+
 	for _, ce := range allEntries {
 		if strings.EqualFold(ce.Item.GitObjectType, "tree") {
 			continue
@@ -353,35 +381,39 @@ func (a *AzureDevOps) Diff(ctx context.Context, ref Ref) ([]byte, error) {
 		if filePath == "" {
 			continue
 		}
+		origPath := strings.TrimLeft(ce.OriginalPath, "/")
+		if origPath == "" {
+			origPath = filePath
+		}
 		var oldText, newText []byte
 		ct := strings.ToLower(ce.ChangeType)
-		if ct != "add" && baseRef.Head != "" {
-			b, err := a.FileContent(ctx, baseRef, filePath)
+		if ct != "add" && baseRev != "" {
+			b, err := a.itemContent(ctx, baseProject, baseRepo, baseRev, origPath)
 			if err != nil && !errors.Is(err, ErrNotFound) {
-				return nil, fmt.Errorf("azuredevops: fetch base %s: %w", filePath, err)
+				return nil, fmt.Errorf("azuredevops: fetch base %s: %w", origPath, err)
 			}
 			oldText = b
 		}
-		if ct != "delete" && headRef.Head != "" {
-			b, err := a.FileContent(ctx, headRef, filePath)
+		if ct != "delete" && headRev != "" {
+			b, err := a.itemContent(ctx, headProject, headRepo, headRev, filePath)
 			if err != nil && !errors.Is(err, ErrNotFound) {
 				return nil, fmt.Errorf("azuredevops: fetch head %s: %w", filePath, err)
 			}
 			newText = b
 		}
-		writeSyntheticUnifiedDiff(&out, filePath, ct, oldText, newText)
+		writeSyntheticUnifiedDiff(&out, origPath, filePath, ct, oldText, newText)
 	}
 	return out.Bytes(), nil
 }
 
-func writeSyntheticUnifiedDiff(out *bytes.Buffer, filePath, changeType string, oldBytes, newBytes []byte) {
+func writeSyntheticUnifiedDiff(out *bytes.Buffer, oldPath, newPath, changeType string, oldBytes, newBytes []byte) {
 	oldLines := splitDiffLines(oldBytes)
 	newLines := splitDiffLines(newBytes)
 	switch changeType {
 	case "add":
-		fmt.Fprintf(out, "diff --git a/%s b/%s\n", filePath, filePath)
+		fmt.Fprintf(out, "diff --git a/%s b/%s\n", newPath, newPath)
 		out.WriteString("new file mode 100644\n--- /dev/null\n")
-		fmt.Fprintf(out, "+++ b/%s\n", filePath)
+		fmt.Fprintf(out, "+++ b/%s\n", newPath)
 		if len(newLines) > 0 {
 			fmt.Fprintf(out, "@@ -0,0 +1,%d @@\n", len(newLines))
 			for _, l := range newLines {
@@ -391,9 +423,9 @@ func writeSyntheticUnifiedDiff(out *bytes.Buffer, filePath, changeType string, o
 			}
 		}
 	case "delete":
-		fmt.Fprintf(out, "diff --git a/%s b/%s\n", filePath, filePath)
+		fmt.Fprintf(out, "diff --git a/%s b/%s\n", oldPath, oldPath)
 		out.WriteString("deleted file mode 100644\n")
-		fmt.Fprintf(out, "--- a/%s\n+++ /dev/null\n", filePath)
+		fmt.Fprintf(out, "--- a/%s\n+++ /dev/null\n", oldPath)
 		if len(oldLines) > 0 {
 			fmt.Fprintf(out, "@@ -1,%d +0,0 @@\n", len(oldLines))
 			for _, l := range oldLines {
@@ -414,11 +446,17 @@ func writeSyntheticUnifiedDiff(out *bytes.Buffer, filePath, changeType string, o
 		}
 		oldMid := oldLines[pre : len(oldLines)-suf]
 		newMid := newLines[pre : len(newLines)-suf]
+		if len(oldMid) == 0 && len(newMid) == 0 && oldPath == newPath {
+			return
+		}
+		fmt.Fprintf(out, "diff --git a/%s b/%s\n", oldPath, newPath)
+		if oldPath != newPath {
+			fmt.Fprintf(out, "rename from %s\nrename to %s\n", oldPath, newPath)
+		}
+		fmt.Fprintf(out, "--- a/%s\n+++ b/%s\n", oldPath, newPath)
 		if len(oldMid) == 0 && len(newMid) == 0 {
 			return
 		}
-		fmt.Fprintf(out, "diff --git a/%s b/%s\n", filePath, filePath)
-		fmt.Fprintf(out, "--- a/%s\n+++ b/%s\n", filePath, filePath)
 		fmt.Fprintf(out, "@@ -%d,%d +%d,%d @@\n", pre+1, len(oldMid), pre+1, len(newMid))
 		for _, l := range oldMid {
 			out.WriteByte('-')

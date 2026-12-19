@@ -222,8 +222,8 @@ func (b *Bitbucket) PullRequest(ctx context.Context, ref Ref) (*PullRequest, err
 
 // BaseRevision implements BaseResolver.
 func (b *Bitbucket) BaseRevision(ctx context.Context, ref Ref) (string, error) {
-	if strings.TrimSpace(ref.Base) != "" {
-		return ref.Base, nil
+	if base := strings.TrimSpace(ref.Base); base != "" {
+		return base, nil
 	}
 	pr, err := b.fetchPR(ctx, ref)
 	if err != nil {
