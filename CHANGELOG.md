@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.24.1](https://github.com/nitpick-oss/nitpick/compare/v3.24.0...v3.24.1) (2026-12-20)
+
+
+### Fixes
+
+* **review:** request omitted critique grades without shifting indices ([#609](https://github.com/nitpick-oss/nitpick/issues/609)) ([60de4ea](https://github.com/nitpick-oss/nitpick/commit/60de4ea79855f2d80bfea263b03ca91df5e4c522))
+
 ## [3.24.0](https://github.com/nitpick-oss/nitpick/compare/v3.23.0...v3.24.0) (2026-12-20)
 
 
