@@ -257,6 +257,9 @@ func TestTheDeepDuplicateRule(t *testing.T) {
 		{"same line, two classes, unrelated titles",
 			at("a.go", 9, "resource", "File handle leaks on the error path", "x"),
 			at("a.go", 9, "security", "Path joins untrusted input", "y"), false},
+		{"same line, two classes, shared subject noun",
+			at("next-auth-options.ts", 144, "correctness", "Backup code comparison is case-sensitive", "strips hyphens without normalizing case"),
+			at("next-auth-options.ts", 144, "security", "Backup code consumption is not atomic", "concurrent requests can redeem the same code twice"), false},
 		{"same class two lines apart, similar text",
 			at("a.go", 10, "correctness", "Nil body closed", long),
 			at("a.go", 12, "correctness", "Close on failed request", long), true},
@@ -1113,5 +1116,29 @@ func TestDeepCritiqueMissingGradeFollowUpKeepsReasoningOffAfterTimeoutFallback(t
 		if m.Reasoning != nil {
 			t.Errorf("follow-up message retained reasoning after fallback: %+v", m)
 		}
+	}
+}
+
+func TestApplyGradesForKeepsStrongerEvidenceWhenHeuristicDedupMergesSameLine(t *testing.T) {
+	// Same line and class with >= 0.50 title overlap triggers post-critique
+	// heuristic dedup; the proven high-impact finding must survive over the
+	// earlier plausible low-impact finding rather than having its text replaced.
+	plausible := finding("Backup code lookup fails validation", "error", 0.95)
+	proven := finding("Backup code lookup fails atomicity", "warning", 0.85)
+	plausible.Path, plausible.Line, plausible.Class = "next-auth-options.ts", 144, "correctness"
+	proven.Path, proven.Line, proven.Class = "next-auth-options.ts", 144, "correctness"
+	plausible.deepAgents = []string{"general"}
+	proven.deepAgents = []string{"security"}
+
+	grades := []critiqueGrade{
+		{Number: 1, Evidence: "plausible", Impact: "low", Reason: "storage format not in diff"},
+		{Number: 2, Evidence: "proven", Impact: "high", Reason: "non-atomic read-modify-write"},
+	}
+	kept, withheld, _ := applyGradesFor([]Finding{plausible, proven}, grades, true)
+	if got := keptTitles(kept); !slices.Equal(got, []string{proven.Title}) {
+		t.Fatalf("kept = %v, want proven finding [%q]", got, proven.Title)
+	}
+	if len(withheld) != 1 || withheld[0].Finding.Title != plausible.Title {
+		t.Errorf("withheld = %+v, want plausible finding withheld as duplicate", withheld)
 	}
 }

@@ -235,7 +235,8 @@ func deepDuplicateWithThresholds(a, b Finding, lineOverlap, textThreshold float6
 		return title >= 0.8 && wordOverlap(a.Rationale, b.Rationale) >= 0.5
 	}
 	endA, endB := lastLine(a), lastLine(b)
-	if a.Line == b.Line && endA == endB && a.Class == b.Class &&
+	sameSingleLine := a.Line == b.Line && endA == endB
+	if sameSingleLine && a.Class == b.Class &&
 		(significantWordOverlap(a.Title, b.Title) >= lineOverlap ||
 			tokenOverlap(a.Title+" "+a.Rationale, b.Title+" "+b.Rationale) >= textThreshold) {
 		return true
@@ -244,7 +245,8 @@ func deepDuplicateWithThresholds(a, b Finding, lineOverlap, textThreshold float6
 		tokenOverlap(a.Title+" "+a.Rationale, b.Title+" "+b.Rationale) >= textThreshold {
 		return true
 	}
-	if a.Line <= endB && b.Line <= endA && significantWordOverlap(a.Title, b.Title) >= lineOverlap {
+	if a.Line <= endB && b.Line <= endA && (!sameSingleLine || a.Class == b.Class) &&
+		significantWordOverlap(a.Title, b.Title) >= lineOverlap {
 		return true
 	}
 	return title >= deepTitleThreshold
@@ -380,6 +382,13 @@ func evidenceRank(evidence string) int {
 	default:
 		return 0
 	}
+}
+
+func gradeOutranks(a, b critiqueGrade) bool {
+	if ea, eb := evidenceRank(a.Evidence), evidenceRank(b.Evidence); ea != eb {
+		return ea > eb
+	}
+	return impactRank(a.Impact) > impactRank(b.Impact)
 }
 
 func promoteGrade(dst *critiqueGrade, src critiqueGrade) {
@@ -1057,6 +1066,16 @@ func applyNormalizedGradesFor(findings []Finding, grades []critiqueGrade, multiA
 		if idx := slices.IndexFunc(unique, func(u candidate) bool {
 			return deepDuplicateWithThresholds(f, u.finding, deepPostCritiqueLineOverlap, deepPostCritiqueTextThreshold)
 		}); idx >= 0 {
+			if gradeOutranks(g, unique[idx].grade) {
+				absorbed := unique[idx].finding
+				absorbedGrade := unique[idx].grade
+				absorb(&f, absorbed)
+				promoteGrade(&g, absorbedGrade)
+				unique[idx] = candidate{finding: f, grade: g}
+				withheld = append(withheld, Overruled{Finding: absorbed, Expert: deepFilterExpert,
+					Reason: fmt.Sprintf("it repeats %q at %s:%d", oneLine(f.Title), f.Path, f.Line)})
+				continue
+			}
 			absorb(&unique[idx].finding, f)
 			promoteGrade(&unique[idx].grade, g)
 			withheld = append(withheld, Overruled{Finding: f, Expert: deepFilterExpert,
