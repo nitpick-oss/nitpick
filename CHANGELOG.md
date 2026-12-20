@@ -1,5 +1,14 @@
 # Changelog
 
+## [3.24.2](https://github.com/nitpick-oss/nitpick/compare/v3.24.1...v3.24.2) (2026-12-20)
+
+
+### Fixes
+
+* **releasecanary:** strip forge PR env vars in child review runs ([#614](https://github.com/nitpick-oss/nitpick/issues/614)) ([a6dc2f3](https://github.com/nitpick-oss/nitpick/commit/a6dc2f3d82801fb5c0b6543c97e0386e801061b3))
+* **releasecanary:** use server gateway endpoint path for judge calls ([#615](https://github.com/nitpick-oss/nitpick/issues/615)) ([b4435b1](https://github.com/nitpick-oss/nitpick/commit/b4435b18fca27fd341457ad58da4ba15d9360030))
+* **review:** preserve distinct classes and stronger evidence in deep dedup ([#612](https://github.com/nitpick-oss/nitpick/issues/612)) ([e9e1a77](https://github.com/nitpick-oss/nitpick/commit/e9e1a77a37cdbf0227d58bb496811d40e83d4721))
+
 ## [3.24.1](https://github.com/nitpick-oss/nitpick/compare/v3.24.0...v3.24.1) (2026-12-20)
 
 
