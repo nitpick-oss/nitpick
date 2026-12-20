@@ -47,15 +47,16 @@ type doctorReport struct {
 // doctorEnv holds the external dependencies of `nitpick doctor` so tests run
 // offline against temp directories, stub HTTP servers, and fake keystores.
 type doctorEnv struct {
-	out, errOut io.Writer
-	http        *http.Client
-	store       *login.Store
-	obsKeys     *observability.Keys
-	loadConfig  func(repo, configPath string) (*config.Config, error)
-	buildModel  func(ctx context.Context, spec config.ModelSpec) (*llm.Client, error)
-	probeDirect func(ctx context.Context, spec config.ModelSpec) (time.Duration, error)
-	getenv      func(string) string
-	now         func() time.Time
+	out, errOut     io.Writer
+	http            *http.Client
+	store           *login.Store
+	obsKeys         *observability.Keys
+	loadConfig      func(repo, configPath string) (*config.Config, error)
+	buildModel      func(ctx context.Context, spec config.ModelSpec) (*llm.Client, error)
+	probeDirect     func(ctx context.Context, spec config.ModelSpec) (time.Duration, error)
+	checkBranchRule func(ctx context.Context, owner, repo string) (branch string, required bool, err error)
+	getenv          func(string) string
+	now             func() time.Time
 }
 
 func defaultDoctorEnv() *doctorEnv {
@@ -84,6 +85,18 @@ func defaultDoctorEnv() *doctorEnv {
 				llms.WithMaxTokens(1),
 			)
 			return time.Since(started), err
+		},
+		checkBranchRule: func(ctx context.Context, owner, repo string) (string, bool, error) {
+			gh, err := githubProvider("")
+			if err != nil {
+				return "", false, err
+			}
+			branch, _, err := gh.DefaultBranchHead(ctx, owner, repo)
+			if err != nil {
+				return "", false, err
+			}
+			required, err := gh.RequiresReview(ctx, owner, repo, branch)
+			return branch, required, err
 		},
 		getenv: os.Getenv,
 		now:    time.Now,
@@ -227,11 +240,67 @@ func (e *doctorEnv) diagnose(ctx context.Context, repo, configPath string, gwFla
 
 	checks = append(checks, e.checkCredentials(ctx, cfg, needsGateway))
 	checks = append(checks, e.checkObservability(ctx, cfg))
+	checks = append(checks, e.checkLearningsBranchProtection(ctx, cfg, root))
 	checks = append(checks, e.checkProbe(ctx, cfg, creds, gatewayReady, reviewSpec, hasReview, probe))
 
 	return doctorReport{
 		OK:     countStatus(checks, doctorFail) == 0,
 		Checks: checks,
+	}
+}
+
+func (e *doctorEnv) checkLearningsBranchProtection(ctx context.Context, cfg *config.Config, root string) doctorCheck {
+	if !cfg.Review.Learnings.LearnFromReplies {
+		return doctorCheck{
+			Name:   "learnings-branch-protection",
+			Status: doctorSkip,
+			Detail: "review.learnings.learn_from_replies is off",
+		}
+	}
+	repoSlug := strings.TrimSpace(cfg.Review.Learnings.Repository)
+	if repoSlug == "" {
+		repoSlug = strings.TrimSpace(e.getenv("GITHUB_REPOSITORY"))
+	}
+	if repoSlug == "" {
+		repoSlug = gitRemoteRepo(root)
+	}
+	owner, repo, ok := strings.Cut(repoSlug, "/")
+	if !ok || owner == "" || repo == "" || strings.Contains(repo, "/") {
+		return doctorCheck{
+			Name:   "learnings-branch-protection",
+			Status: doctorWarn,
+			Detail: "could not determine GitHub owner/repo for branch-protection check",
+			Fix:    "set review.learnings.repository or run `nitpick learn check -repository owner/repo`",
+		}
+	}
+	if e.checkBranchRule == nil {
+		return doctorCheck{
+			Name:   "learnings-branch-protection",
+			Status: doctorSkip,
+			Detail: "branch-protection checker unavailable",
+		}
+	}
+	branch, required, err := e.checkBranchRule(ctx, owner, repo)
+	if err != nil {
+		return doctorCheck{
+			Name:   "learnings-branch-protection",
+			Status: doctorWarn,
+			Detail: fmt.Sprintf("could not check rulesets on %s/%s: %v", owner, repo, err),
+			Fix:    fmt.Sprintf("run `nitpick learn check -repository %s/%s` with the GitHub App credential", owner, repo),
+		}
+	}
+	if !required {
+		return doctorCheck{
+			Name:   "learnings-branch-protection",
+			Status: doctorFail,
+			Detail: fmt.Sprintf("%s/%s branch %q has no active ruleset requiring approving review; `learn accept` will refuse", owner, repo, branch),
+			Fix:    fmt.Sprintf("add a GitHub ruleset requiring pull request approvals on %s and keep the nitpick App off its bypass list", branch),
+		}
+	}
+	return doctorCheck{
+		Name:   "learnings-branch-protection",
+		Status: doctorOK,
+		Detail: fmt.Sprintf("%s/%s branch %q requires approving review (confirm the App is not on its bypass list)", owner, repo, branch),
 	}
 }
 

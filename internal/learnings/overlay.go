@@ -209,3 +209,57 @@ func (o *Overlay) Entries() []Entry {
 	}
 	return slices.Clone(o.entries)
 }
+
+// NewOverlayFromEntries merges extra entries (such as operator-owned server
+// auto-learnings) onto base without mutating base, deduplicating by ID and
+// applying wildcard defaults for empty scope fields.
+func NewOverlayFromEntries(revision string, base *Overlay, extra []Entry) *Overlay {
+	if base == nil && len(extra) == 0 {
+		return nil
+	}
+	byID := make(map[string]Entry)
+	if base != nil {
+		for _, e := range base.entries {
+			byID[e.ID] = e
+		}
+		if revision == "" {
+			revision = base.Revision
+		}
+	}
+	for _, e := range extra {
+		if strings.TrimSpace(e.ID) == "" || strings.TrimSpace(e.Title) == "" {
+			continue
+		}
+		if _, exists := byID[e.ID]; exists {
+			continue
+		}
+		if len(e.Paths) == 0 {
+			e.Paths = []string{"**"}
+		}
+		if len(e.Languages) == 0 {
+			e.Languages = []string{"any"}
+		}
+		if len(e.Classes) == 0 {
+			e.Classes = []config.Class{config.ClassCorrectness, config.ClassMaintainability, config.ClassSecurity}
+		}
+		if e.ContentHash == "" {
+			e.ContentHash = e.Hash()
+		}
+		byID[e.ID] = e
+	}
+	if len(byID) == 0 {
+		return base
+	}
+	merged := make([]Entry, 0, len(byID))
+	for _, e := range byID {
+		merged = append(merged, e)
+	}
+	slices.SortFunc(merged, func(a, b Entry) int { return strings.Compare(a.ID, b.ID) })
+	raw, _ := json.Marshal(merged)
+	sum := sha256.Sum256(raw)
+	return &Overlay{
+		Revision: revision,
+		Digest:   hex.EncodeToString(sum[:]),
+		entries:  merged,
+	}
+}

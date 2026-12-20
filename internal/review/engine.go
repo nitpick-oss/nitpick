@@ -25,6 +25,7 @@ import (
 	"github.com/nitpick-oss/nitpick/internal/fence"
 	"github.com/nitpick-oss/nitpick/internal/flow"
 	indentation "github.com/nitpick-oss/nitpick/internal/indent"
+	"github.com/nitpick-oss/nitpick/internal/learnings"
 	"github.com/nitpick-oss/nitpick/internal/llm"
 	"github.com/nitpick-oss/nitpick/internal/practices"
 	"github.com/nitpick-oss/nitpick/internal/prompt"
@@ -43,6 +44,11 @@ type Engine struct {
 	// FastReview marks a bounded first pass. It does not provide reusable
 	// coverage, resolve prior threads, or approve a pull request.
 	FastReview bool
+
+	// AutoLearnings fetches active operator-owned automatic learnings for a
+	// repository when review.learnings.mode is "auto". Nil leaves automatic
+	// learnings unread.
+	AutoLearnings func(ctx context.Context, repository string) ([]learnings.Entry, error)
 
 	// SkipTriage avoids the model triage pass. With FastReview the receipt
 	// names the omission; on its own it publishes untriaged findings silently.

@@ -75,7 +75,8 @@ func (r *learningsRun) snapshot() LearningsStatus {
 
 func (e *Engine) loadLearnings(ctx context.Context, ref vcs.Ref, pr *vcs.PullRequest) error {
 	e.learnings = &learningsRun{status: LearningsStatus{State: "disabled"}}
-	if !e.Config.Review.Learnings.Enabled {
+	autoMode := strings.EqualFold(strings.TrimSpace(e.Config.Review.Learnings.Mode), "auto")
+	if !e.Config.Review.Learnings.Enabled && !autoMode {
 		return nil
 	}
 	repository := pr.BaseRepo
@@ -93,15 +94,41 @@ func (e *Engine) loadLearnings(ctx context.Context, ref vcs.Ref, pr *vcs.PullReq
 			return fmt.Errorf("learnings base: %w", err)
 		}
 	}
-	overlay, reason, err := learnings.Load(ctx, repository, base, func(ctx context.Context, rev, path string) ([]byte, error) {
-		return e.Provider.FileContent(ctx, ref.At(rev), path)
-	})
+	var (
+		overlay *learnings.Overlay
+		reason  = "no accepted overlay"
+	)
+	if e.Config.Review.Learnings.Enabled {
+		var err error
+		overlay, reason, err = learnings.Load(ctx, repository, base, func(ctx context.Context, rev, path string) ([]byte, error) {
+			return e.Provider.FileContent(ctx, ref.At(rev), path)
+		})
+		e.learnings.overlay = overlay
+		e.learnings.status.State = reason
+		if err != nil {
+			e.learnings.status.State = "invalid overlay"
+			return err
+		}
+	}
+	if autoMode && e.AutoLearnings != nil && repository != "" {
+		autoEntries, err := e.AutoLearnings(ctx, repository)
+		switch {
+		case err != nil:
+			e.log().Warn("auto-learnings fetch failed", "repo", repository, "error", err)
+			if overlay == nil {
+				reason = "auto learnings unavailable"
+			}
+		case len(autoEntries) > 0:
+			overlay = learnings.NewOverlayFromEntries(base, overlay, autoEntries)
+			reason = "loaded"
+		case overlay == nil:
+			reason = "no active learnings"
+		}
+	} else if autoMode && overlay == nil {
+		reason = "auto learnings server not configured"
+	}
 	e.learnings.overlay = overlay
 	e.learnings.status.State = reason
-	if err != nil {
-		e.learnings.status.State = "invalid overlay"
-		return err
-	}
 	if overlay != nil {
 		e.learnings.status.Revision = overlay.Revision
 		e.learnings.status.Digest = overlay.Digest

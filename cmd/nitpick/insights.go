@@ -17,6 +17,9 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/nitpick-oss/nitpick/internal/config"
+	"github.com/nitpick-oss/nitpick/internal/insights"
+	"github.com/nitpick-oss/nitpick/internal/learnings"
 	"github.com/nitpick-oss/nitpick/internal/vcs"
 	"github.com/nitpick-oss/nitpick/internal/wire"
 )
@@ -227,4 +230,80 @@ func (i *insightsFlags) post(ctx context.Context, report []byte, ref vcs.Ref, at
 		return fmt.Errorf("insights: the server answered %d: %s", resp.StatusCode, strings.TrimSpace(string(msg)))
 	}
 	return nil
+}
+
+// fetchAutoLearnings reads active operator-owned automatic learnings for
+// repository from the insights server so review.learnings.mode: auto can apply
+// them beside the trusted-base manifest.
+func (i *insightsFlags) fetchAutoLearnings(ctx context.Context, repository string) ([]learnings.Entry, error) {
+	if strings.TrimSpace(i.url) == "" || strings.TrimSpace(repository) == "" {
+		return nil, nil
+	}
+	timeout := i.timeout
+	if timeout == 0 {
+		timeout = 10 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	bearer := i.token
+	if bearer == "" && i.tokenSource != nil {
+		tok, err := i.tokenSource(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("insights auto-learnings token: %w", err)
+		}
+		bearer = tok
+	}
+	endpoint := strings.TrimRight(i.url, "/") + "/v1/insights/auto-learnings?repo=" + url.QueryEscape(strings.TrimSpace(repository))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	if bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+bearer)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("insights auto-learnings: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return nil, fmt.Errorf("insights auto-learnings: server answered %d: %s", resp.StatusCode, strings.TrimSpace(string(msg)))
+	}
+	var payload struct {
+		Items []insights.AutoLearning `json:"items"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&payload); err != nil {
+		return nil, fmt.Errorf("insights auto-learnings: decode response: %w", err)
+	}
+	entries := make([]learnings.Entry, 0, len(payload.Items))
+	for _, al := range payload.Items {
+		if al.Status != "active" || strings.TrimSpace(al.ID) == "" || strings.TrimSpace(al.Title) == "" {
+			continue
+		}
+		var classes []config.Class
+		if cls := config.Class(strings.TrimSpace(al.Class)); cls != "" {
+			classes = []config.Class{cls}
+		}
+		var paths []string
+		if p := strings.TrimSpace(al.Path); p != "" {
+			paths = []string{p}
+		}
+		classification := "best_practice"
+		if al.Kind == "exception" {
+			classification = "false_positive"
+		}
+		entries = append(entries, learnings.Entry{
+			ID:             "auto:" + al.ID,
+			Repository:     al.Repo,
+			Title:          al.Title,
+			Body:           al.Guidance,
+			Paths:          paths,
+			Classes:        classes,
+			Classification: classification,
+			ApprovedBy:     "auto:" + al.Kind,
+		})
+	}
+	return entries, nil
 }

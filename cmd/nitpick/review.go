@@ -621,6 +621,9 @@ func newEngine(ctx context.Context, f *reviewFlags, repo string, cfg *config.Con
 		return nil, err
 	}
 	engine.Tracer = tracer
+	if f.insights.url != "" {
+		engine.AutoLearnings = f.insights.fetchAutoLearnings
+	}
 	var usage engineeringUsage
 	buildModels := engine.Models
 	engine.Models = func(policy *config.Config) (*llm.Roles, error) {

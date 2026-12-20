@@ -265,3 +265,27 @@ func TestReviewCommandPostsLocalRepoFromGitOriginWithoutInsightsRepoFlag(t *test
 		t.Fatalf("hits=%d sent=%+v, want 1 post for nocturnium/salamander with commit and findings", hits, got)
 	}
 }
+
+func TestInsightsFetchAutoLearningsReadsActiveEntriesOnly(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/insights/auto-learnings" || r.URL.Query().Get("repo") != "acme/api" {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer read-tok" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		_, _ = w.Write([]byte(`{"items":[{"id":"al-1","repo":"acme/api","kind":"best_practice","title":"Use context first","guidance":"Put ctx first.","status":"active","class":"correctness"},{"id":"al-2","repo":"acme/api","kind":"exception","title":"Revoked entry","guidance":"Old","status":"revoked"}]}`))
+	}))
+	defer srv.Close()
+
+	f := insightsFlags{url: srv.URL, token: "read-tok"}
+	entries, err := f.fetchAutoLearnings(context.Background(), "acme/api")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].ID != "auto:al-1" || entries[0].Title != "Use context first" {
+		t.Fatalf("entries = %+v, want 1 active entry", entries)
+	}
+}

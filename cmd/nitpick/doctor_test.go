@@ -266,3 +266,34 @@ func TestDoctorWarnsOnMissingObservabilityCredentialAndFailsOnDirectProviderBudg
 		t.Errorf("expected credentials failure:\n%s", out.String())
 	}
 }
+
+func TestDoctorChecksLearningsDefaultBranchProtectionRuleset(t *testing.T) {
+	cfg := config.Defaults()
+	cfg.Models.Default = config.ModelSpec{Provider: "openrouter", Model: "anthropic/claude-sonnet-4"}
+	cfg.Review.Learnings.LearnFromReplies = true
+	cfg.Review.Learnings.Repository = "acme/api"
+
+	// Rule 9: missing ruleset on default branch fails doctor.
+	env, out := newDoctorTestEnv(t, nil, cfg, false)
+	env.checkBranchRule = func(context.Context, string, string) (string, bool, error) {
+		return "main", false, nil
+	}
+	if err := env.run(context.Background(), nil); err == nil {
+		t.Fatalf("doctor passed when default branch lacked approving-review ruleset:\n%s", out.String())
+	}
+	if !strings.Contains(out.String(), "[fail] learnings-branch-protection") {
+		t.Errorf("expected learnings-branch-protection failure:\n%s", out.String())
+	}
+
+	// Active approving-review ruleset passes doctor.
+	out.Reset()
+	env.checkBranchRule = func(context.Context, string, string) (string, bool, error) {
+		return "main", true, nil
+	}
+	if err := env.run(context.Background(), nil); err != nil {
+		t.Fatalf("doctor failed despite active ruleset: %v\n%s", err, out.String())
+	}
+	if !strings.Contains(out.String(), "[ok  ] learnings-branch-protection") {
+		t.Errorf("expected learnings-branch-protection ok:\n%s", out.String())
+	}
+}
