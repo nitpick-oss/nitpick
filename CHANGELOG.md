@@ -1,5 +1,16 @@
 # Changelog
 
+## [3.22.0](https://github.com/nitpick-oss/nitpick/compare/v3.21.0...v3.22.0) (2026-12-20)
+
+
+### Features
+
+* **insights:** add Packages and Vulnerabilities inventory store and hub pages ([#594](https://github.com/nitpick-oss/nitpick/issues/594)) ([402c92b](https://github.com/nitpick-oss/nitpick/commit/402c92baad809be89554cbf5a0cc128500f54d14))
+* **insights:** add Rules policy summaries and cross-repo Relationships pages ([#595](https://github.com/nitpick-oss/nitpick/issues/595)) ([f8fbb9b](https://github.com/nitpick-oss/nitpick/commit/f8fbb9b2b383456ce3b451641f5bc2ef4daf5008))
+* **insights:** track comments_posted and show average comments per PR ([#593](https://github.com/nitpick-oss/nitpick/issues/593)) ([7dee1b1](https://github.com/nitpick-oss/nitpick/commit/7dee1b1e6c9882b7e6174ef8e469dc140a6b2e16))
+* **server:** add outbound webhooks, notifications, and admin UI ([#592](https://github.com/nitpick-oss/nitpick/issues/592)) ([a9b776f](https://github.com/nitpick-oss/nitpick/commit/a9b776fc466b131f87a7728ca76f7a367f465b16))
+* **server:** add self-service password change and forgot-password flow ([#591](https://github.com/nitpick-oss/nitpick/issues/591)) ([4ad2818](https://github.com/nitpick-oss/nitpick/commit/4ad2818575f39d9d2941b7ee7cfd4ac635dbe96c))
+
 ## [3.21.0](https://github.com/nitpick-oss/nitpick/compare/v3.20.0...v3.21.0) (2026-12-19)
 
 
