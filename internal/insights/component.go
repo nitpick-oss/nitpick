@@ -344,29 +344,33 @@ func (c *Component) post(w http.ResponseWriter, r *http.Request) {
 	if created && c.onReview != nil {
 		c.onReview(r.Context(), kept)
 	}
-	if sub.Report.Packages != nil || sub.Report.Vulnerabilities != nil {
+	c.recordReviewTelemetry(r.Context(), "review", kept, sub.Report)
+	writeJSON(w, http.StatusCreated, map[string]any{"id": kept.ID, "findings": len(kept.Findings), "truncated": kept.Truncated})
+}
+
+func (c *Component) recordReviewTelemetry(ctx context.Context, source string, kept Review, rep Report) {
+	if rep.Packages != nil || rep.Vulnerabilities != nil {
 		if _, _, err := c.store.ReplaceRepoInventory(
-			r.Context(), kept.Repo, kept.ID,
-			sub.Report.Packages, sub.Report.Packages != nil,
-			sub.Report.Vulnerabilities, sub.Report.Vulnerabilities != nil,
+			ctx, kept.Repo, kept.ID,
+			rep.Packages, rep.Packages != nil,
+			rep.Vulnerabilities, rep.Vulnerabilities != nil,
 			kept.At,
 		); err != nil {
-			c.log.Warn("insights: update inventory from review", "repo", kept.Repo, "error", err)
-		} else if sub.Report.Packages != nil {
-			if _, relErr := c.store.DeriveAndStoreRelationships(r.Context(), kept.Repo, sub.Report.Packages, kept.At); relErr != nil {
-				c.log.Warn("insights: derive relationships from review", "repo", kept.Repo, "error", relErr)
+			c.log.Warn("insights: update inventory from "+source, "repo", kept.Repo, "error", err)
+		} else if rep.Packages != nil {
+			if _, relErr := c.store.DeriveAndStoreRelationships(ctx, kept.Repo, rep.Packages, kept.At); relErr != nil {
+				c.log.Warn("insights: derive relationships from "+source, "repo", kept.Repo, "error", relErr)
 			}
 		}
 	}
-	if sub.Report.Policy != nil {
-		pol := *sub.Report.Policy
+	if rep.Policy != nil {
+		pol := *rep.Policy
 		pol.Repo = kept.Repo
 		pol.ReviewID = kept.ID
-		if _, err := c.store.UpsertRepoPolicy(r.Context(), pol, kept.At); err != nil {
-			c.log.Warn("insights: update policy from review", "repo", kept.Repo, "error", err)
+		if _, err := c.store.UpsertRepoPolicy(ctx, pol, kept.At); err != nil {
+			c.log.Warn("insights: update policy from "+source, "repo", kept.Repo, "error", err)
 		}
 	}
-	writeJSON(w, http.StatusCreated, map[string]any{"id": kept.ID, "findings": len(kept.Findings), "truncated": kept.Truncated})
 }
 
 // parseQuery reads the window and repo every read route takes.

@@ -32,8 +32,6 @@ func TestEnrichInsightsReportExtractsPackagesVulnsAndRedactedPolicy(t *testing.T
 		},
 	}
 
-	// Rule 10: when osv-scanner did not run, Vulnerabilities stays nil so the
-	// server does not wipe previously stored advisories.
 	repNoOSV := &review.Report{
 		Linters: []review.LinterStatus{{Linter: "golangci-lint", Outcome: review.LinterRan}},
 	}
@@ -87,6 +85,25 @@ func TestEnrichInsightsReportExtractsPackagesVulnsAndRedactedPolicy(t *testing.T
 	enrichInsightsReport(&outVuln, cfg, dir, repVulnOSV, nil)
 	if outVuln.Vulnerabilities == nil || len(*outVuln.Vulnerabilities) != 1 {
 		t.Fatalf("Vulnerabilities = %+v, want 1", outVuln.Vulnerabilities)
+	}
+
+	resolved := &config.Config{
+		Practices: config.Practices{Profile: "engineering"},
+		Review: config.Review{
+			Deep: config.DeepReview{Agents: []string{"general", "security"}},
+		},
+		Instructions: []config.Instruction{
+			{Prompt: strings.Repeat("é", 130)},
+		},
+	}
+	repEng := &review.Report{Policy: review.Policy{Config: resolved}}
+	outEng := buildJSONReport(resultClean, repEng)
+	enrichInsightsReport(&outEng, cfg, "", repEng, nil)
+	if outEng.Policy == nil || outEng.Policy.ReviewMode != "engineering" {
+		t.Fatalf("engineering Policy = %+v, want review_mode=engineering", outEng.Policy)
+	}
+	if len(outEng.Policy.CustomRules) != 1 || len([]rune(outEng.Policy.CustomRules[0])) != 120 {
+		t.Fatalf("rune-truncated CustomRules = %+v, want 120 runes", outEng.Policy.CustomRules)
 	}
 	v := (*outVuln.Vulnerabilities)[0]
 	if v.AdvisoryID != "GO-2026-1234" || v.Ecosystem != "go" || v.URL != "https://pkg.go.dev/vuln/GO-2026-1234" {

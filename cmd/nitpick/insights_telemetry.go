@@ -53,10 +53,17 @@ func enrichInsightsReport(out *jsonReport, cfg *config.Config, repoDir string, r
 		out.Vulnerabilities = &vulns
 	}
 
-	if cfg != nil {
-		pol := buildRedactedPolicy(cfg, report)
+	if effective := effectivePolicyConfig(cfg, report); effective != nil {
+		pol := buildRedactedPolicy(effective, report)
 		out.Policy = &pol
 	}
+}
+
+func effectivePolicyConfig(cfg *config.Config, report *review.Report) *config.Config {
+	if report != nil && report.Policy.Config != nil {
+		return report.Policy.Config
+	}
+	return cfg
 }
 
 func osvScannerRan(linters []review.LinterStatus) bool {
@@ -142,9 +149,12 @@ func inferPackageFromPath(p, title string) string {
 
 func buildRedactedPolicy(cfg *config.Config, report *review.Report) insights.RepoPolicy {
 	mode := "general"
-	if report != nil && report.FastReview {
+	switch {
+	case report != nil && report.FastReview:
 		mode = "fast"
-	} else if len(cfg.Review.Deep.Agents) > 1 {
+	case (report != nil && report.Practices != nil) || cfg.Practices.Profile == "engineering":
+		mode = "engineering"
+	case len(cfg.Review.Deep.Agents) > 1:
 		mode = "deep"
 	}
 
@@ -170,8 +180,8 @@ func buildRedactedPolicy(cfg *config.Config, report *review.Report) insights.Rep
 		if p := strings.TrimSpace(ins.Path); p != "" {
 			label = p + ": " + label
 		}
-		if len(label) > 120 {
-			label = label[:120]
+		if runes := []rune(label); len(runes) > 120 {
+			label = string(runes[:120])
 		}
 		rules = append(rules, label)
 	}

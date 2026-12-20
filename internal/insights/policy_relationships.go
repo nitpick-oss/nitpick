@@ -81,6 +81,7 @@ type storedRepoRelationship struct {
 	Ecosystem  string    `gorm:"size:40;not null;default:''"`
 	Package    string    `gorm:"size:250;not null;default:''"`
 	Version    string    `gorm:"size:120;not null;default:''"`
+	Derived    bool      `gorm:"not null;default:false"`
 	UpdatedAt  time.Time `gorm:"precision:6;not null"`
 }
 
@@ -214,19 +215,13 @@ func policyMatchesSearch(p RepoPolicy, needle string) bool {
 	return false
 }
 
-// ReplaceRepoRelationships atomically replaces outbound edges for sourceRepo
-// and returns the count persisted.
-func (s *Store) ReplaceRepoRelationships(ctx context.Context, sourceRepo string, edges []Relationship, now time.Time) (int, error) {
-	if err := ctx.Err(); err != nil {
-		return 0, err
-	}
-	sourceRepo = strings.TrimSpace(sourceRepo)
-	if sourceRepo == "" || len(sourceRepo) > maxRepo {
-		return 0, invalid("source_repo is required")
-	}
-	now = now.UTC()
+func relationshipKey(target, kind, eco, pkg string) string {
+	return strings.ToLower(target) + "\x00" + kind + "\x00" + eco + "\x00" + pkg
+}
+
+func normalizeRelationshipRows(sourceRepo string, edges []Relationship, derived bool, skip map[string]bool, now time.Time) []storedRepoRelationship {
 	seen := map[string]bool{}
-	var rows []storedRepoRelationship
+	rows := make([]storedRepoRelationship, 0, len(edges))
 	for _, e := range edges {
 		if len(rows) >= maxRepoRelationships {
 			break
@@ -242,8 +237,8 @@ func (s *Store) ReplaceRepoRelationships(ctx context.Context, sourceRepo string,
 		pkg := text(strings.TrimSpace(e.Package), 250)
 		eco := strings.ToLower(text(strings.TrimSpace(e.Ecosystem), 40))
 		ver := text(strings.TrimSpace(e.Version), 120)
-		key := strings.ToLower(target) + "\x00" + kind + "\x00" + eco + "\x00" + pkg
-		if seen[key] {
+		key := relationshipKey(target, kind, eco, pkg)
+		if seen[key] || skip[key] {
 			continue
 		}
 		seen[key] = true
@@ -254,11 +249,27 @@ func (s *Store) ReplaceRepoRelationships(ctx context.Context, sourceRepo string,
 			Ecosystem:  eco,
 			Package:    pkg,
 			Version:    ver,
+			Derived:    derived,
 			UpdatedAt:  now,
 		})
 	}
+	return rows
+}
+
+// ReplaceRepoRelationships atomically replaces operator-supplied outbound edges
+// for sourceRepo while preserving auto-derived edges.
+func (s *Store) ReplaceRepoRelationships(ctx context.Context, sourceRepo string, edges []Relationship, now time.Time) (int, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	sourceRepo = strings.TrimSpace(sourceRepo)
+	if sourceRepo == "" || len(sourceRepo) > maxRepo {
+		return 0, invalid("source_repo is required")
+	}
+	now = now.UTC()
+	rows := normalizeRelationshipRows(sourceRepo, edges, false, nil, now)
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Where("source_repo = ?", sourceRepo).Delete(&storedRepoRelationship{}).Error; err != nil {
+		if err := tx.Where("source_repo = ? AND derived = ?", sourceRepo, false).Delete(&storedRepoRelationship{}).Error; err != nil {
 			return fmt.Errorf("clear relationships for %s: %w", sourceRepo, err)
 		}
 		if len(rows) > 0 {
@@ -272,6 +283,43 @@ func (s *Store) ReplaceRepoRelationships(ctx context.Context, sourceRepo string,
 		return 0, err
 	}
 	return len(rows), nil
+}
+
+func (s *Store) replaceDerivedRelationships(ctx context.Context, sourceRepo string, edges []Relationship, now time.Time) (int, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	sourceRepo = strings.TrimSpace(sourceRepo)
+	if sourceRepo == "" || len(sourceRepo) > maxRepo {
+		return 0, invalid("source_repo is required")
+	}
+	now = now.UTC()
+	var inserted int
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var manual []storedRepoRelationship
+		if err := tx.Where("source_repo = ? AND derived = ?", sourceRepo, false).Find(&manual).Error; err != nil {
+			return fmt.Errorf("read manual relationships for %s: %w", sourceRepo, err)
+		}
+		skip := make(map[string]bool, len(manual))
+		for _, m := range manual {
+			skip[relationshipKey(m.TargetRepo, m.Kind, m.Ecosystem, m.Package)] = true
+		}
+		if err := tx.Where("source_repo = ? AND derived = ?", sourceRepo, true).Delete(&storedRepoRelationship{}).Error; err != nil {
+			return fmt.Errorf("clear derived relationships for %s: %w", sourceRepo, err)
+		}
+		rows := normalizeRelationshipRows(sourceRepo, edges, true, skip, now)
+		inserted = len(rows)
+		if len(rows) > 0 {
+			if err := tx.CreateInBatches(rows, 200).Error; err != nil {
+				return fmt.Errorf("store derived relationships for %s: %w", sourceRepo, err)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	return inserted, nil
 }
 
 // DerivePackageRelationships matches declared package names against known
@@ -352,7 +400,7 @@ func (s *Store) DeriveAndStoreRelationships(ctx context.Context, repo string, pa
 		})
 	}
 	edges := DerivePackageRelationships(repo, inputs, known, now)
-	return s.ReplaceRepoRelationships(ctx, repo, edges, now)
+	return s.replaceDerivedRelationships(ctx, repo, edges, now)
 }
 
 // ListRelationships returns cross-repository dependency nodes and edges,

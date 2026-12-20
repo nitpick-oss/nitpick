@@ -255,28 +255,7 @@ func (c *Component) mcpServer(who caller) *mcp.Server {
 				if err != nil {
 					return nil, SubmittedOutput{}, err
 				}
-				if in.Report.Packages != nil || in.Report.Vulnerabilities != nil {
-					if _, _, invErr := c.store.ReplaceRepoInventory(
-						ctx, kept.Repo, kept.ID,
-						in.Report.Packages, in.Report.Packages != nil,
-						in.Report.Vulnerabilities, in.Report.Vulnerabilities != nil,
-						kept.At,
-					); invErr != nil {
-						c.log.Warn("insights: update inventory from mcp review", "repo", kept.Repo, "error", invErr)
-					} else if in.Report.Packages != nil {
-						if _, relErr := c.store.DeriveAndStoreRelationships(ctx, kept.Repo, in.Report.Packages, kept.At); relErr != nil {
-							c.log.Warn("insights: derive relationships from mcp review", "repo", kept.Repo, "error", relErr)
-						}
-					}
-				}
-				if in.Report.Policy != nil {
-					pol := *in.Report.Policy
-					pol.Repo = kept.Repo
-					pol.ReviewID = kept.ID
-					if _, polErr := c.store.UpsertRepoPolicy(ctx, pol, kept.At); polErr != nil {
-						c.log.Warn("insights: update policy from mcp review", "repo", kept.Repo, "error", polErr)
-					}
-				}
+				c.recordReviewTelemetry(ctx, "mcp review", kept, in.Report)
 				return nil, SubmittedOutput{ID: kept.ID, Findings: len(kept.Findings), Truncated: kept.Truncated}, nil
 			})
 	}
