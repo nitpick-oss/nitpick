@@ -1,8 +1,8 @@
 package main
 
 import (
-	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -479,7 +479,7 @@ func reviewWithScope(ctx context.Context, name string, args []string, scope func
 		printRoundLimit(report)
 		actions.setOutputs(resultLimit, report)
 		actions.writeSummary(resultLimit, report, nil, ref, roundLimitNote(report.Rounds))
-		reportInsights(ctx, &f.insights, log, resultLimit, report, ref, startedAt)
+		reportInsights(ctx, &f.insights, cfg, repo, log, resultLimit, report, ref, startedAt)
 		if f.format == "json" {
 			if werr := writeJSONReport(os.Stdout, resultLimit, report); werr != nil {
 				return errors.Join(errRoundLimit, werr)
@@ -488,7 +488,7 @@ func reviewWithScope(ctx context.Context, name string, args []string, scope func
 		return errRoundLimit
 	default:
 		actions.setOutputs(resultError, report)
-		reportInsights(ctx, &f.insights, log, resultError, report, ref, startedAt)
+		reportInsights(ctx, &f.insights, cfg, repo, log, resultError, report, ref, startedAt)
 		if f.format == "json" {
 			if werr := writeJSONReport(os.Stdout, resultError, report); werr != nil {
 				return errors.Join(err, werr)
@@ -514,7 +514,7 @@ func reviewWithScope(ctx context.Context, name string, args []string, scope func
 	rendered := review.Render(report, report.Files, cfg)
 	actions.setOutputs(result, report)
 	actions.writeSummary(result, report, &rendered, ref, note)
-	reportInsights(ctx, &f.insights, log, result, report, ref, startedAt)
+	reportInsights(ctx, &f.insights, cfg, repo, log, result, report, ref, startedAt)
 	if f.format == "json" {
 		if err := writeJSONReport(os.Stdout, result, report); err != nil {
 			return err
@@ -529,16 +529,18 @@ func reviewWithScope(ctx context.Context, name string, args []string, scope func
 // warning: a data point that did not arrive must not fail a build that passed.
 // A review with no report, which is one that failed before it began, has nothing
 // to send.
-func reportInsights(ctx context.Context, f *insightsFlags, log *slog.Logger, result actionResult, report *review.Report, ref vcs.Ref, at time.Time) {
+func reportInsights(ctx context.Context, f *insightsFlags, cfg *config.Config, repoDir string, log *slog.Logger, result actionResult, report *review.Report, ref vcs.Ref, at time.Time) {
 	if f.url == "" || report == nil {
 		return
 	}
-	var buf bytes.Buffer
-	if err := writeJSONReport(&buf, result, report); err != nil {
+	out := buildJSONReport(result, report)
+	enrichInsightsReport(&out, cfg, repoDir, report, log)
+	encoded, err := json.Marshal(out)
+	if err != nil {
 		log.Warn("could not encode the report for the insights server", "error", err)
 		return
 	}
-	if err := f.post(ctx, buf.Bytes(), ref, at); err != nil {
+	if err := f.post(ctx, encoded, ref, at); err != nil {
 		log.Warn("could not report to the insights server", "error", err)
 		return
 	}

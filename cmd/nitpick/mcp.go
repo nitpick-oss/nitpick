@@ -336,11 +336,11 @@ func (t *mcpTools) review(ctx context.Context, req *mcp.CallToolRequest, in Revi
 		return nil, ReviewOut{}, fmt.Errorf("review exceeded total deadline %s: %w; inspect server logs or increase timeout_seconds", limit, ctx.Err())
 	}
 	if err != nil && (!errors.Is(err, review.ErrPublish) || report == nil) {
-		reportInsights(ctx, &f.insights, log, resultError, report, ref, startedAt)
+		reportInsights(ctx, &f.insights, cfg, f.insights.repoDir, log, resultError, report, ref, startedAt)
 		return nil, ReviewOut{}, err
 	}
 	failGate := gate(report, f.failOn, cfg)
-	reportInsights(ctx, &f.insights, log, classify(report, failGate, f.allowDegradedTriage), report, ref, startedAt)
+	reportInsights(ctx, &f.insights, cfg, f.insights.repoDir, log, classify(report, failGate, f.allowDegradedTriage), report, ref, startedAt)
 	out := reviewOut(report, failGate)
 	return textResult(reviewText(out)), out, nil
 }

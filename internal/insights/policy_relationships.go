@@ -306,6 +306,55 @@ func DerivePackageRelationships(sourceRepo string, packages []struct{ Ecosystem,
 	return out
 }
 
+// knownRepositories returns distinct repository identities seen across reviews,
+// package snapshots, and stored policies so cross-repo dependency edges can be
+// matched against every repository tracked by the hub.
+func (s *Store) knownRepositories(ctx context.Context) ([]string, error) {
+	seen := map[string]bool{}
+	collect := func(model any) error {
+		var repos []string
+		if err := s.db.WithContext(ctx).Model(model).Distinct("repo").Pluck("repo", &repos).Error; err != nil {
+			return err
+		}
+		for _, r := range repos {
+			if t := strings.TrimSpace(r); t != "" {
+				seen[t] = true
+			}
+		}
+		return nil
+	}
+	for _, m := range []any{&storedReview{}, &storedRepoPackage{}, &storedRepoPolicy{}} {
+		if err := collect(m); err != nil {
+			return nil, fmt.Errorf("list known repositories: %w", err)
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for r := range seen {
+		out = append(out, r)
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+// DeriveAndStoreRelationships derives outbound cross-repository dependency edges
+// for repo from packages against all known hub repositories and stores them.
+func (s *Store) DeriveAndStoreRelationships(ctx context.Context, repo string, packages []Package, now time.Time) (int, error) {
+	known, err := s.knownRepositories(ctx)
+	if err != nil {
+		return 0, err
+	}
+	inputs := make([]struct{ Ecosystem, Name, Version string }, 0, len(packages))
+	for _, p := range packages {
+		inputs = append(inputs, struct{ Ecosystem, Name, Version string }{
+			Ecosystem: p.Ecosystem,
+			Name:      p.Name,
+			Version:   p.Version,
+		})
+	}
+	edges := DerivePackageRelationships(repo, inputs, known, now)
+	return s.ReplaceRepoRelationships(ctx, repo, edges, now)
+}
+
 // ListRelationships returns cross-repository dependency nodes and edges,
 // optionally scoped to edges touching repo or matching search.
 func (s *Store) ListRelationships(ctx context.Context, repo, search string) (RelationshipsView, error) {

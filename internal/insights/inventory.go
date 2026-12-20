@@ -382,11 +382,12 @@ func (c *Component) syncInventory(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid JSON payload", http.StatusBadRequest)
 		return
 	}
+	now := c.now()
 	storedPkgs, storedVulns, err := c.store.ReplaceRepoInventory(
 		r.Context(), req.Repo, req.ReviewID,
 		req.Packages, req.Packages != nil,
 		req.Vulnerabilities, req.Vulnerabilities != nil,
-		c.now(),
+		now,
 	)
 	if err != nil {
 		if errors.Is(err, ErrInvalid) {
@@ -396,6 +397,11 @@ func (c *Component) syncInventory(w http.ResponseWriter, r *http.Request) {
 		c.log.Error("insights: sync inventory", "error", err)
 		http.Error(w, "could not store repository inventory", http.StatusInternalServerError)
 		return
+	}
+	if req.Packages != nil {
+		if _, relErr := c.store.DeriveAndStoreRelationships(r.Context(), req.Repo, req.Packages, now); relErr != nil {
+			c.log.Warn("insights: derive relationships from inventory sync", "repo", req.Repo, "error", relErr)
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"repo":            strings.TrimSpace(req.Repo),

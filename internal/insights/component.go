@@ -352,6 +352,10 @@ func (c *Component) post(w http.ResponseWriter, r *http.Request) {
 			kept.At,
 		); err != nil {
 			c.log.Warn("insights: update inventory from review", "repo", kept.Repo, "error", err)
+		} else if sub.Report.Packages != nil {
+			if _, relErr := c.store.DeriveAndStoreRelationships(r.Context(), kept.Repo, sub.Report.Packages, kept.At); relErr != nil {
+				c.log.Warn("insights: derive relationships from review", "repo", kept.Repo, "error", relErr)
+			}
 		}
 	}
 	if sub.Report.Policy != nil {

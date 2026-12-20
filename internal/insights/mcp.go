@@ -263,6 +263,18 @@ func (c *Component) mcpServer(who caller) *mcp.Server {
 						kept.At,
 					); invErr != nil {
 						c.log.Warn("insights: update inventory from mcp review", "repo", kept.Repo, "error", invErr)
+					} else if in.Report.Packages != nil {
+						if _, relErr := c.store.DeriveAndStoreRelationships(ctx, kept.Repo, in.Report.Packages, kept.At); relErr != nil {
+							c.log.Warn("insights: derive relationships from mcp review", "repo", kept.Repo, "error", relErr)
+						}
+					}
+				}
+				if in.Report.Policy != nil {
+					pol := *in.Report.Policy
+					pol.Repo = kept.Repo
+					pol.ReviewID = kept.ID
+					if _, polErr := c.store.UpsertRepoPolicy(ctx, pol, kept.At); polErr != nil {
+						c.log.Warn("insights: update policy from mcp review", "repo", kept.Repo, "error", polErr)
 					}
 				}
 				return nil, SubmittedOutput{ID: kept.ID, Findings: len(kept.Findings), Truncated: kept.Truncated}, nil

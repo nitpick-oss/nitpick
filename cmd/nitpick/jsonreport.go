@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 
+	"github.com/nitpick-oss/nitpick/internal/insights"
 	"github.com/nitpick-oss/nitpick/internal/review"
 )
 
@@ -43,9 +44,12 @@ type jsonReport struct {
 	// configured and when no batch ran, because a review with nothing to ask a
 	// model has no record to keep. A clean replay has a mode, so it is not
 	// mistaken for either.
-	Notary     review.NotaryStatus `json:"notary"`
-	Unofficial bool                `json:"unofficial,omitempty"`
-	MergeRisk  *review.MergeRisk   `json:"merge_risk,omitempty"`
+	Notary          review.NotaryStatus       `json:"notary"`
+	Unofficial      bool                      `json:"unofficial,omitempty"`
+	MergeRisk       *review.MergeRisk         `json:"merge_risk,omitempty"`
+	Packages        *[]insights.Package       `json:"packages,omitempty"`
+	Vulnerabilities *[]insights.Vulnerability `json:"vulnerabilities,omitempty"`
+	Policy          *insights.RepoPolicy      `json:"policy,omitempty"`
 }
 
 // jsonFinding is one published finding.
@@ -124,8 +128,7 @@ func incompleteCauses(result actionResult, report *review.Report) []review.Incom
 	return causes
 }
 
-// writeJSONReport prints a finished review as one JSON object.
-func writeJSONReport(w io.Writer, result actionResult, report *review.Report) error {
+func buildJSONReport(result actionResult, report *review.Report) jsonReport {
 	out := jsonReport{Result: string(result), FailedStages: []string{}, IncompleteReasons: []review.IncompleteCause{}, Findings: []jsonFinding{}, Withheld: []jsonWithheld{}, Usage: usageForJSON(nil)}
 	if report != nil {
 		out.Usage = usageForJSON(report.ModelCalls)
@@ -160,6 +163,12 @@ func writeJSONReport(w io.Writer, result actionResult, report *review.Report) er
 	if !out.Complete {
 		out.IncompleteReasons = incompleteCauses(result, report)
 	}
+	return out
+}
+
+// writeJSONReport prints a finished review as one JSON object.
+func writeJSONReport(w io.Writer, result actionResult, report *review.Report) error {
+	out := buildJSONReport(result, report)
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
 	if err := enc.Encode(out); err != nil {
