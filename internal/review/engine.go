@@ -65,6 +65,14 @@ type Engine struct {
 	// keeping multi-agent corroboration. Left false by `nitpick deep-review`.
 	CompactDeep bool
 
+	// SwarmPeers runs that many peer reviewers concurrently over a shared
+	// asynchronous message board instead of isolated deep-review agents.
+	SwarmPeers int
+
+	// swarmBoard coordinates peers across all batches of one swarm-review run
+	// and feeds verified/refuted peer notes into critique.
+	swarmBoard *swarmBoard
+
 	// deepNotes collects what failed during the current deep review, for the
 	// report. It is replaced at the start of every analysis.
 	deepNotes *deepNotes
@@ -2035,6 +2043,11 @@ func withholdAlreadyReported(findings []Finding, prior *vcs.PriorReview) (publis
 func (e *Engine) analyze(ctx context.Context, pr *vcs.PullRequest, plan *bundle.Plan, sem chan struct{}) ([]Finding, []string, []Escalation, error) {
 	e.assessedDesignTasks = nil
 	e.deepNotes = newDeepNotes()
+	if e.SwarmPeers > 0 {
+		e.swarmBoard = newSwarmBoard(swarmMinPostGap)
+	} else {
+		e.swarmBoard = nil
+	}
 	// Built once for the default reviewer so a prompt error surfaces before
 	// any batch runs; routed reviewers build theirs on first use.
 	if _, err := e.reviewPromptFor(e.Roles.Review); err != nil {
@@ -2408,8 +2421,12 @@ func (e *Engine) analyzeBatchWithOptions(ctx context.Context, client *llm.Client
 			// make many, bounded each and as a whole by review.deep. Under it
 			// they were cut off partway, and the fallback below inherited the
 			// expired context and failed the batch.
-			secBody, hasSec := e.deepSecurityUserBody(prContext, b, trailing.String(), body.String())
-			result, deep = e.deepReviewBatch(ctx, client, msgs, prContext, b, trailing.String(), secBody, hasSec, offeredClasses(e.Config.Review.Slop))
+			if e.SwarmPeers > 0 {
+				result, deep = e.swarmReviewBatch(ctx, client, msgs, b, offeredClasses(e.Config.Review.Slop))
+			} else {
+				secBody, hasSec := e.deepSecurityUserBody(prContext, b, trailing.String(), body.String())
+				result, deep = e.deepReviewBatch(ctx, client, msgs, prContext, b, trailing.String(), secBody, hasSec, offeredClasses(e.Config.Review.Slop))
+			}
 		}
 		if deep.fatal != nil {
 			return nil, deep.fatal

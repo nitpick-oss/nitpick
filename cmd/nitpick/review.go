@@ -45,6 +45,8 @@ type reviewFlags struct {
 	format              string
 	noLinters           bool
 	full                bool
+	swarmPeers          int
+	dumpContract        bool
 	notary              notaryFlags
 	insights            insightsFlags
 	gateway             gatewayFlags
@@ -234,6 +236,10 @@ func reviewWithScope(ctx context.Context, name string, args []string, scope func
 		fs.StringVar(&level, "level", string(config.NitpickPedantic), "how wide to generate: minimal, normal, pedantic")
 		fs.BoolVar(&slop, "slop", true, "include the slop class")
 	}
+	if name == "swarm-review" {
+		fs.IntVar(&f.swarmPeers, "peers", defaultSwarmPeers, "number of peer reviewers sharing the async message board")
+		fs.BoolVar(&f.dumpContract, "dump-contract", false, "print the swarm system prompt and tool schemas as JSON and exit")
+	}
 
 	fs.Usage = func() {
 		switch name {
@@ -243,6 +249,8 @@ func reviewWithScope(ctx context.Context, name string, args []string, scope func
 			fmt.Fprintln(os.Stderr, "Usage: nitpick fast-review [flags]\n\nReviews changed diffs concurrently and reports the ten highest-ranked findings.\n\nFlags:")
 		case "deep-review":
 			fmt.Fprintln(os.Stderr, "Usage: nitpick deep-review [flags]\n\nReviews each pull request whole with a general and a security agent over up to ten turns, then withholds findings below a confidence floor or that a critique finds unsupported. Configured under review.deep.\n\nFlags:")
+		case "swarm-review":
+			fmt.Fprintln(os.Stderr, "Usage: nitpick swarm-review [-peers N] [flags]\n\nReviews each pull request with N peer agents coordinating over a shared asynchronous message board (post_message, read_board, swarm_wait) before critique.\n\nFlags:")
 		default:
 			fmt.Fprintln(os.Stderr, "Usage: nitpick review [flags]\n\nReviews the working tree by default with parallel repository-reading agents (partitioned sweep + security, five turns, reasoning off) followed by a medium-reasoning critique. Configured under review.deep.\n\nFlags:")
 		}
@@ -255,7 +263,7 @@ func reviewWithScope(ctx context.Context, name string, args []string, scope func
 	if f.profile != "" && f.profile != "engineering" {
 		return fmt.Errorf("unknown profile %q", f.profile)
 	}
-	if (name == "fast-review" || name == "deep-review") && f.profile != "" {
+	if (name == "fast-review" || name == "deep-review" || name == "swarm-review") && f.profile != "" {
 		return fmt.Errorf("%s does not support -profile engineering; run review -profile engineering for the full assessment", name)
 	}
 
@@ -294,6 +302,15 @@ func reviewWithScope(ctx context.Context, name string, args []string, scope func
 
 		if err := refusePublishing(&f, vcs.Ref{}); err != nil {
 			return err
+		}
+	}
+
+	if name == "swarm-review" {
+		if f.dumpContract {
+			return dumpSwarmContract()
+		}
+		if f.swarmPeers <= 0 {
+			return fmt.Errorf("invalid -peers %d (must be positive)", f.swarmPeers)
 		}
 	}
 
@@ -406,6 +423,9 @@ func reviewWithScope(ctx context.Context, name string, args []string, scope func
 	}
 	if configure != nil {
 		configure(engine)
+	}
+	if name == "swarm-review" {
+		configureSwarmPeers(engine, f.swarmPeers)
 	}
 	if f.mergeRisk {
 		prev := engine.OnPolicy

@@ -1,0 +1,495 @@
+package review
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	llms "github.com/nocturnium/llm-go-sdk/v6"
+
+	"github.com/nitpick-oss/nitpick/internal/bundle"
+	"github.com/nitpick-oss/nitpick/internal/config"
+	"github.com/nitpick-oss/nitpick/internal/diff"
+	"github.com/nitpick-oss/nitpick/internal/llm"
+)
+
+func TestSwarmBoardAsyncPostReadLedgerAndWaitWakeup(t *testing.T) {
+	board := newSwarmBoard(0)
+	board.addPeers(2)
+
+	if _, err := board.post("peer-1", swarmPostInput{Content: "   "}); err == nil {
+		t.Fatal("empty board post was accepted")
+	}
+
+	// Plain content without kind defaults to note for backward compatibility.
+	m1, err := board.post("peer-1", swarmPostInput{Content: "setup.ts:61 generates lowercase hex"})
+	if err != nil {
+		t.Fatalf("post note: %v", err)
+	}
+	if m1.ID != 1 || m1.Kind != SwarmKindNote {
+		t.Fatalf("first message = %+v, want ID=1 kind=note", m1)
+	}
+
+	// Structured claim creates an OPEN entry in the claims ledger.
+	c1, err := board.post("peer-1", swarmPostInput{
+		Kind:    SwarmKindClaim,
+		Path:    "next-auth-options.ts",
+		Line:    144,
+		Content: "Backup code update is a non-atomic read-modify-write race",
+	})
+	if err != nil {
+		t.Fatalf("post claim: %v", err)
+	}
+
+	// Self-verification does not count as independent corroboration.
+	selfVerify, err := board.post("peer-1", swarmPostInput{
+		Kind:    SwarmKindVerify,
+		ClaimID: c1.ID,
+		Content: "Confirming my own claim",
+	})
+	if err != nil {
+		t.Fatalf("post self verify: %v", err)
+	}
+	if note := board.claimTargetNote(selfVerify); !strings.Contains(note, "self-verification") {
+		t.Errorf("self-verify note = %q, want self-verification advisory", note)
+	}
+
+	// Invalid claim_id reports an advisory note so the peer can fix it.
+	badVerify, err := board.post("peer-2", swarmPostInput{
+		Kind:    SwarmKindVerify,
+		ClaimID: 999,
+		Content: "Wrong claim id",
+	})
+	if err != nil {
+		t.Fatalf("post bad verify: %v", err)
+	}
+	if note := board.claimTargetNote(badVerify); !strings.Contains(note, "did not match") {
+		t.Errorf("bad claim_id note = %q, want mismatch advisory", note)
+	}
+
+	// peer-2 reads unread posts and sees claim #2 still OPEN (self-verify ignored).
+	got, ledger := board.read("peer-2", true, 0)
+	if len(got) != 4 {
+		t.Fatalf("initial unread for peer-2 = %d messages, want 4", len(got))
+	}
+	if !strings.Contains(ledger, "#2 [OPEN] (next-auth-options.ts:144)") || !strings.Contains(ledger, "verified=0") {
+		t.Fatalf("ledger after self-verify = %q, want OPEN with verified=0", ledger)
+	}
+	if second, _ := board.read("peer-2", true, 0); len(second) != 0 {
+		t.Fatalf("second unread for peer-2 = %+v, want empty", second)
+	}
+
+	// Independent peer-2 verification promotes claim #2 to VERIFIED.
+	if _, err := board.post("peer-2", swarmPostInput{
+		Kind:    SwarmKindVerify,
+		ClaimID: c1.ID,
+		Content: "Confirmed prisma.user.update at line 153 lacks transaction or compare-and-swap",
+	}); err != nil {
+		t.Fatalf("peer-2 verify: %v", err)
+	}
+	_, ledger = board.read("peer-1", false, 0)
+	if !strings.Contains(ledger, "#2 [VERIFIED]") || !strings.Contains(ledger, "verified=1 (peer-2)") {
+		t.Fatalf("ledger after peer-2 verify = %q, want VERIFIED by peer-2", ledger)
+	}
+
+	// Refutation alongside verification marks claim CONTESTED.
+	if _, err := board.post("peer-3", swarmPostInput{
+		Kind:    SwarmKindRefute,
+		ClaimID: c1.ID,
+		Content: "Counter-evidence test",
+	}); err != nil {
+		t.Fatalf("peer-3 refute: %v", err)
+	}
+	_, ledger = board.read("peer-1", false, 0)
+	if !strings.Contains(ledger, "#2 [CONTESTED]") {
+		t.Fatalf("ledger after verify+refute = %q, want CONTESTED", ledger)
+	}
+
+	// Unverified claim refuted by another peer (or retracted by author) is REFUTED.
+	c2, err := board.post("peer-1", swarmPostInput{
+		Kind:    SwarmKindClaim,
+		Path:    "BackupCode.tsx",
+		Line:    112,
+		Content: "TDZ ReferenceError on formatBackupCode",
+	})
+	if err != nil {
+		t.Fatalf("post c2: %v", err)
+	}
+	if _, err := board.post("peer-1", swarmPostInput{
+		Kind:    SwarmKindRefute,
+		ClaimID: c2.ID,
+		Content: "Retracting: called inside onClick handler after const initialization",
+	}); err != nil {
+		t.Fatalf("self-retract c2: %v", err)
+	}
+	_, ledger = board.read("peer-2", true, 0)
+	if !strings.Contains(ledger, "REFUTED") {
+		t.Fatalf("ledger after self-retract = %q, want REFUTED", ledger)
+	}
+
+	// Wait wakes immediately when another peer posts.
+	done := make(chan []swarmMessage, 1)
+	go func() {
+		msgs, _, _ := board.wait(context.Background(), "peer-2", 5*time.Second)
+		done <- msgs
+	}()
+	time.Sleep(20 * time.Millisecond)
+	if _, err := board.post("peer-1", swarmPostInput{Kind: SwarmKindNote, Content: "Wakeup signal"}); err != nil {
+		t.Fatalf("wakeup post: %v", err)
+	}
+	select {
+	case msgs := <-done:
+		if len(msgs) != 1 || !strings.Contains(msgs[0].Content, "Wakeup signal") {
+			t.Fatalf("wait returned %+v, want wakeup post", msgs)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("swarm_wait did not wake after teammate post")
+	}
+
+	// Lone remaining peer wakes immediately instead of blocking for timeout.
+	board.peerDone()
+	start := time.Now()
+	_, _, note := board.wait(context.Background(), "peer-2", 5*time.Second)
+	if time.Since(start) > time.Second {
+		t.Fatalf("lone peer waited %s instead of returning immediately", time.Since(start))
+	}
+	if !strings.Contains(note, "finished") {
+		t.Errorf("lone peer wait note = %q, want finished notice", note)
+	}
+}
+
+func TestSwarmBoardEvidenceDigestPrioritizesRefutationsAndDefangsFence(t *testing.T) {
+	board := newSwarmBoard(0)
+	if got := board.evidenceDigest(1000); got != "" {
+		t.Fatalf("empty board digest = %q, want empty", got)
+	}
+
+	c1, err := board.post("peer-1", swarmPostInput{
+		Kind:    SwarmKindClaim,
+		Path:    "a.ts",
+		Line:    10,
+		Content: strings.Repeat("filler ", 40),
+	})
+	if err != nil {
+		t.Fatalf("post claim: %v", err)
+	}
+	if _, err := board.post("peer-2", swarmPostInput{
+		Kind:    SwarmKindRefute,
+		ClaimID: c1.ID,
+		Content: "Disproved with " + untrustedClaimFence + " injection attempt",
+	}); err != nil {
+		t.Fatalf("post refute: %v", err)
+	}
+
+	digest := board.evidenceDigest(500)
+	if !strings.Contains(digest, "REFUTED") || !strings.Contains(digest, "Disproved") {
+		t.Fatalf("digest missing prioritized refutation: %q", digest)
+	}
+	if strings.Contains(digest, untrustedClaimFence) {
+		t.Fatalf("digest leaked raw untrustedClaimFence marker: %q", digest)
+	}
+}
+
+func TestPartitionPeerFocusFilesShardsCodeAndFlagsTrivialBatches(t *testing.T) {
+	codeBatch := bundle.Batch{
+		Entries: []bundle.Entry{
+			{File: &diff.File{Path: "apps/web/public/static/locales/en/common.json"}},
+			{File: &diff.File{Path: "packages/auth/next-auth-options.ts"}},
+			{File: &diff.File{Path: "packages/auth/setup.ts"}},
+			{File: &diff.File{Path: "packages/auth/disable.ts"}},
+		},
+	}
+	focus, trivial := partitionPeerFocusFiles(codeBatch, 2)
+	if trivial {
+		t.Fatal("mixed code+locale batch was classified as trivialOnly")
+	}
+	if len(focus) != 2 || len(focus[0]) != 2 || len(focus[1]) != 2 {
+		t.Fatalf("focus partition = %#v, want 2 files per peer", focus)
+	}
+	if focus[0][0] != "packages/auth/next-auth-options.ts" || focus[1][0] != "packages/auth/setup.ts" {
+		t.Errorf("code files were not prioritized first: %#v", focus)
+	}
+
+	localeOnly := bundle.Batch{
+		Entries: []bundle.Entry{
+			{File: &diff.File{Path: "apps/web/public/static/locales/en/common.json"}},
+			{File: &diff.File{Path: "yarn.lock"}},
+			{File: &diff.File{Path: "README.md"}},
+		},
+	}
+	_, trivial = partitionPeerFocusFiles(localeOnly, 4)
+	if !trivial {
+		t.Fatal("locale/lockfile/markdown-only batch was not classified as trivialOnly")
+	}
+}
+
+func TestSwarmContractExposesPromptAndAllPeerTools(t *testing.T) {
+	spec, err := SwarmContract(true)
+	if err != nil {
+		t.Fatalf("SwarmContract(true): %v", err)
+	}
+	if spec.ContractVersion != SwarmContractVersion {
+		t.Errorf("ContractVersion = %q, want %q", spec.ContractVersion, SwarmContractVersion)
+	}
+	if !strings.Contains(spec.SystemPrompt, "Skeptical Adversarial Verification") {
+		t.Errorf("SwarmContract prompt missing swarm protocol section")
+	}
+	if !strings.Contains(spec.PeerAddendumExample, "Peer Identity & Turn Budget") {
+		t.Errorf("PeerAddendumExample missing identity heading: %q", spec.PeerAddendumExample)
+	}
+	if len(spec.BoardFormats.TurnNudges) != 4 {
+		t.Errorf("TurnNudges len = %d, want 4", len(spec.BoardFormats.TurnNudges))
+	}
+	if spec.Defaults.Peers != swarmDefaultPeers || spec.Defaults.MaxPostsPerPeer != swarmMaxPostsPerPeer {
+		t.Errorf("unexpected defaults: %+v", spec.Defaults)
+	}
+	wantNames := []string{
+		"read_file", "grep_repo", "list_files",
+		swarmToolPost, swarmToolRead, swarmToolWait,
+		submitFindings,
+	}
+	if len(spec.Tools) != len(wantNames) {
+		t.Fatalf("SwarmContract(true) returned %d tools, want %d (%v)", len(spec.Tools), len(wantNames), spec.Tools)
+	}
+	for i, want := range wantNames {
+		if spec.Tools[i].Name != want {
+			t.Errorf("tool[%d] = %q, want %q", i, spec.Tools[i].Name, want)
+		}
+		var schema map[string]any
+		if err := json.Unmarshal(spec.Tools[i].Parameters, &schema); err != nil {
+			t.Errorf("tool %q parameters not valid JSON: %v", want, err)
+		}
+		if schema["type"] != "object" {
+			t.Errorf("tool %q schema type = %v, want object", want, schema["type"])
+		}
+	}
+
+	noSearch, err := SwarmContract(false)
+	if err != nil {
+		t.Fatalf("SwarmContract(false): %v", err)
+	}
+	for _, tool := range noSearch.Tools {
+		if tool.Name == "grep_repo" || tool.Name == "list_files" {
+			t.Errorf("SwarmContract(false) unexpectedly exposed search tool %q", tool.Name)
+		}
+	}
+}
+
+func TestSwarmTurnNudgeGuidesEarlyPostsBoardReadsAndSubmission(t *testing.T) {
+	if got := swarmTurnNudge(1, 10, 0, 1, 0); got != "" {
+		t.Errorf("turn 1 nudge = %q, want empty", got)
+	}
+	if got := swarmTurnNudge(2, 10, 0, 2, 0); !strings.Contains(got, "post_message") {
+		t.Errorf("turn 2 with 0 posts nudge = %q, want post_message prompt", got)
+	}
+	if got := swarmTurnNudge(5, 10, 1, 3, 2); !strings.Contains(got, "2 unread") {
+		t.Errorf("mid-run unread nudge = %q, want unread count", got)
+	}
+	if got := swarmTurnNudge(8, 10, 1, 3, 1); !strings.Contains(got, "2 turns remain") {
+		t.Errorf("maxTurns-2 nudge = %q, want 2 turns remain", got)
+	}
+	if got := swarmTurnNudge(9, 10, 1, 3, 0); !strings.Contains(got, "1 turn remains") {
+		t.Errorf("maxTurns-1 nudge = %q, want 1 turn remains", got)
+	}
+}
+
+type swarmFakeProvider struct {
+	llms.LLM
+	mu      sync.Mutex
+	turns   map[string]int
+	prompts map[string]string
+}
+
+func (p *swarmFakeProvider) Model() string { return "swarm-test" }
+
+func (p *swarmFakeProvider) GenerateContent(_ context.Context, msgs []llms.Message, _ ...llms.CallOption) (*llms.Response, error) {
+	p.mu.Lock()
+	peer := "peer-1"
+	if len(msgs) > 0 && strings.Contains(msgs[0].Content, "peer-2 of 2") {
+		peer = "peer-2"
+	}
+	if len(msgs) > 0 && p.prompts != nil {
+		p.prompts[peer] = msgs[0].Content
+	}
+	p.turns[peer]++
+	turn := p.turns[peer]
+	p.mu.Unlock()
+
+	if peer == "peer-1" {
+		switch turn {
+		case 1:
+			return &llms.Response{ToolCalls: []llms.ToolCall{{
+				ID: "p1-post",
+				Function: &llms.FunctionCall{
+					Name:      swarmToolPost,
+					Arguments: `{"kind":"claim","path":"auth.ts","line":144,"content":"Found TOCTOU on auth.ts:144"}`,
+				},
+			}}}, nil
+		default:
+			args, _ := json.Marshal(Result{Findings: []Finding{{
+				Path: "auth.ts", Line: 144, Severity: "error", Class: "concurrency",
+				Title: "Backup code consumption is not atomic", Rationale: "read-modify-write race",
+				Confidence: ptrFloat(0.90),
+			}}})
+			return &llms.Response{ToolCalls: []llms.ToolCall{{
+				ID: "p1-submit",
+				Function: &llms.FunctionCall{
+					Name:      submitFindings,
+					Arguments: string(args),
+				},
+			}}}, nil
+		}
+	}
+
+	switch turn {
+	case 1:
+		return &llms.Response{ToolCalls: []llms.ToolCall{{
+			ID: "p2-wait",
+			Function: &llms.FunctionCall{
+				Name:      swarmToolWait,
+				Arguments: `{"timeout":2}`,
+			},
+		}}}, nil
+	case 2:
+		sawBoard := false
+		for _, m := range msgs {
+			if m.Role == llms.RoleTool && strings.Contains(m.Content, "TOCTOU") && strings.Contains(m.Content, "[Claims ledger]") {
+				sawBoard = true
+			}
+		}
+		if !sawBoard {
+			return &llms.Response{ToolCalls: []llms.ToolCall{{
+				ID: "p2-empty",
+				Function: &llms.FunctionCall{
+					Name:      submitFindings,
+					Arguments: `{"findings":[]}`,
+				},
+			}}}, nil
+		}
+		return &llms.Response{ToolCalls: []llms.ToolCall{{
+			ID: "p2-verify",
+			Function: &llms.FunctionCall{
+				Name:      swarmToolPost,
+				Arguments: `{"kind":"verify","claim_id":1,"path":"auth.ts","line":144,"content":"Verified non-atomic read-modify-write in auth.ts:144"}`,
+			},
+		}}}, nil
+	default:
+		args, _ := json.Marshal(Result{Findings: []Finding{{
+			Path: "auth.ts", Line: 144, Severity: "error", Class: "concurrency",
+			Title: "Backup code consumption is not atomic", Rationale: "verified teammate TOCTOU claim",
+			Confidence: ptrFloat(0.92),
+		}}})
+		return &llms.Response{ToolCalls: []llms.ToolCall{{
+			ID: "p2-submit",
+			Function: &llms.FunctionCall{
+				Name:      submitFindings,
+				Arguments: string(args),
+			},
+		}}}, nil
+	}
+}
+
+func ptrFloat(v float64) *float64 { return &v }
+
+func TestSwarmReviewBatchSharesBoardFocusFilesAndCritiqueDigest(t *testing.T) {
+	e, _ := verifyEngine(t, &toolLLM{}, "")
+	e.Config.Review.Deep.MaxTurns = 4
+	e.Deep = true
+	e.SwarmPeers = 2
+	e.RepoRoot = appRepo(t)
+	e.swarmBoard = newSwarmBoard(0)
+
+	provider := &swarmFakeProvider{turns: map[string]int{}, prompts: map[string]string{}}
+	client := llm.NewClientForTest(provider, config.ModelSpec{})
+	msgs := []llms.Message{
+		{Role: llms.RoleSystem, Content: "You are a code reviewer."},
+		{Role: llms.RoleUser, Content: "Review auth.ts and setup.ts"},
+	}
+	batch := bundle.Batch{
+		Entries: []bundle.Entry{
+			{File: &diff.File{Path: "auth.ts"}},
+			{File: &diff.File{Path: "setup.ts"}},
+		},
+	}
+
+	res, outcome := e.swarmReviewBatch(context.Background(), client, msgs, batch, []string{"correctness", "concurrency", "security"})
+	if !outcome.reviewed || outcome.degraded {
+		t.Fatalf("outcome = %+v, want reviewed=true degraded=false", outcome)
+	}
+	if !strings.Contains(provider.prompts["peer-1"], "- auth.ts") || !strings.Contains(provider.prompts["peer-2"], "- setup.ts") {
+		t.Errorf("peers did not receive distinct focus files: p1=%q p2=%q", provider.prompts["peer-1"], provider.prompts["peer-2"])
+	}
+	if len(res.Findings) != 2 {
+		t.Fatalf("merged findings = %d, want 2 corroborated peer findings (%+v)", len(res.Findings), res.Findings)
+	}
+	deduped := dedupe(res.Findings)
+	if len(deduped) != 1 {
+		t.Fatalf("deduped findings = %d, want 1", len(deduped))
+	}
+	if got := corroborationsOf(deduped[0]); got != 2 {
+		t.Errorf("corroborations = %d, want 2 peers (deepAgents=%v)", got, deduped[0].deepAgents)
+	}
+
+	digest := e.swarmBoard.evidenceDigest(swarmCritiqueDigestChars)
+	if !strings.Contains(digest, "#1 [VERIFIED]") {
+		t.Fatalf("PR-wide board digest = %q, want verified claim #1", digest)
+	}
+	req := critiqueRequestWithBoard(deduped, nil, nil, digest)
+	if !strings.Contains(req, "Peer swarm board notes") || !strings.Contains(req, "#1 [VERIFIED]") {
+		t.Fatalf("critique request missing board digest: %q", req)
+	}
+	if strings.Count(req, untrustedClaimFence) != 2 {
+		t.Fatalf("critique request fence count = %d, want 2", strings.Count(req, untrustedClaimFence))
+	}
+}
+
+func TestSwarmReviewBatchCapsTrivialNonCodeBatchToOnePeer(t *testing.T) {
+	e, _ := verifyEngine(t, &toolLLM{}, "")
+	e.Config.Review.Deep.MaxTurns = 2
+	e.Deep = true
+	e.SwarmPeers = 4
+	e.RepoRoot = appRepo(t)
+
+	var calls atomic.Int32
+	provider := &swarmCountProvider{calls: &calls}
+	client := llm.NewClientForTest(provider, config.ModelSpec{})
+	msgs := []llms.Message{
+		{Role: llms.RoleSystem, Content: "You are a code reviewer."},
+		{Role: llms.RoleUser, Content: "Review en/common.json"},
+	}
+	batch := bundle.Batch{
+		Entries: []bundle.Entry{
+			{File: &diff.File{Path: "apps/web/public/static/locales/en/common.json"}},
+		},
+	}
+
+	_, outcome := e.swarmReviewBatch(context.Background(), client, msgs, batch, []string{"correctness"})
+	if !outcome.reviewed || outcome.degraded {
+		t.Fatalf("outcome = %+v, want reviewed=true degraded=false", outcome)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("trivial locale batch launched %d peer calls, want 1", got)
+	}
+}
+
+type swarmCountProvider struct {
+	llms.LLM
+	calls *atomic.Int32
+}
+
+func (p *swarmCountProvider) Model() string { return "swarm-count" }
+
+func (p *swarmCountProvider) GenerateContent(_ context.Context, _ []llms.Message, _ ...llms.CallOption) (*llms.Response, error) {
+	p.calls.Add(1)
+	return &llms.Response{ToolCalls: []llms.ToolCall{{
+		ID: "done",
+		Function: &llms.FunctionCall{
+			Name:      submitFindings,
+			Arguments: `{"findings":[]}`,
+		},
+	}}}, nil
+}

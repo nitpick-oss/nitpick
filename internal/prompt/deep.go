@@ -28,6 +28,10 @@ func DeepCritique() (string, error) { return raw("deep_critique") }
 // extending it, so the voice, persona and run instructions still apply.
 func DeepSweep() (string, error) { return raw("deep_sweep") }
 
+// SwarmReview returns the base prompt for peer reviewers coordinating over a
+// shared asynchronous message board in nitpick swarm-review.
+func SwarmReview() (string, error) { return raw("swarm_review") }
+
 // raw reads a template that is used as written, without Build's layers.
 func raw(name string) (string, error) {
 	data, err := templates.ReadFile("templates/" + name + ".md")

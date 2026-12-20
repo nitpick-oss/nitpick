@@ -271,6 +271,30 @@ receipt, because the prose style is written by triage, which it does not run. It
 [`review`](#review) except `-profile`: deep review rejects `-profile engineering`,
 which belongs to [`review`](#review).
 
+## `swarm-review`
+
+```sh
+nitpick swarm-review -base origin/main -peers 4 -dry-run
+nitpick swarm-review -dump-contract
+```
+
+Reviews a pull request with N concurrent peer instances of the same model
+coordinating over one shared asynchronous message board (`post_message`,
+`read_board`, `swarm_wait`) alongside the repository lookup tools (`read_file`,
+`grep_repo`, `list_files`). Each peer receives deterministic primary focus
+files while sharing structured claims (`plan`, `claim`, `verify`, `refute`,
+`note`) and a live claims ledger across the entire pull request; peer
+verifications and refutations are carried into the tool-backed critique stage
+before final deduplication and publication. See
+[Swarm review and training contract](../swarm-review.md) for the exact board
+protocol and tool schemas. It accepts the same flags as [`review`](#review)
+except `-profile` (swarm review rejects `-profile engineering`), plus:
+
+| Flag | Meaning |
+| --- | --- |
+| `-peers` | Number of concurrent peer reviewers sharing the message board (default `4`, max `16`). |
+| `-dump-contract` | Print the JSON swarm peer system prompt and tool schemas (`system_prompt`, `tools`) and exit. |
+
 ## `full-review`
 
 ```sh
