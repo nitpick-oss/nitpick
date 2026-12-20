@@ -1,5 +1,19 @@
 # Changelog
 
+## [3.24.0](https://github.com/nitpick-oss/nitpick/compare/v3.23.0...v3.24.0) (2026-12-20)
+
+
+### Features
+
+* **ci:** cross-compile analyzer image natively and release VS Code VSIX ([#604](https://github.com/nitpick-oss/nitpick/issues/604)) ([5b525b5](https://github.com/nitpick-oss/nitpick/commit/5b525b5e04df07fc21c0792dca1b3957623a2d1c))
+* **insights:** emit inventory and policy on review and auto-derive relationships ([#605](https://github.com/nitpick-oss/nitpick/issues/605)) ([c94d850](https://github.com/nitpick-oss/nitpick/commit/c94d85043a2d4b642076c7f5cf7b6dd634e40e0c))
+* **learnings:** read auto-learnings in review and check rulesets in doctor ([#606](https://github.com/nitpick-oss/nitpick/issues/606)) ([22fe2c5](https://github.com/nitpick-oss/nitpick/commit/22fe2c531397aaa02c71c01d968087512d5d1857))
+
+
+### Fixes
+
+* **converse:** reword blocked concession refusal and record [#472](https://github.com/nitpick-oss/nitpick/issues/472) evals ([#608](https://github.com/nitpick-oss/nitpick/issues/608)) ([778924f](https://github.com/nitpick-oss/nitpick/commit/778924f0a1923b2926206e0f459311b0c6c05363))
+
 ## [3.23.0](https://github.com/nitpick-oss/nitpick/compare/v3.22.0...v3.23.0) (2026-12-20)
 
 
