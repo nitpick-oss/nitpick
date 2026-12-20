@@ -206,7 +206,7 @@ func reviewWithScope(ctx context.Context, name string, args []string, scope func
 	fs.StringVar(&f.failOn, "fail-on", "", "override review.fail_on (nit, info, warning, error, critical, none)")
 	fs.IntVar(&f.maxRounds, "max-rounds", -1, "override review.max_rounds: stop calling a model once this many complete reviews are on the pull request (0 is no limit)")
 	fs.StringVar(&f.stopAt, "stop-at", "", "override review.stop_at: report the series settled when nothing at or above this severity remains")
-	fs.StringVar(&f.vcsProvider, "vcs", "auto", "forge provider: auto, github, or gitlab")
+	fs.StringVar(&f.vcsProvider, "vcs", "auto", "forge provider: auto, github, gitlab, bitbucket, or azuredevops")
 	fs.StringVar(&f.owner, "owner", "", "repository owner or namespace")
 	fs.StringVar(&f.repoName, "repo-name", "", "repository name")
 	fs.IntVar(&f.pr, "pr", 0, "pull/merge request number to review and comment on")
@@ -875,6 +875,10 @@ func remoteProvider(repo, kind, detectedForge string) (vcs.Provider, error) {
 			selected = detectedForge
 		case os.Getenv("GITLAB_CI") == "true" && os.Getenv("GITHUB_ACTIONS") != "true":
 			selected = "gitlab"
+		case os.Getenv("BITBUCKET_BUILD_NUMBER") != "" && os.Getenv("GITHUB_ACTIONS") != "true":
+			selected = "bitbucket"
+		case os.Getenv("TF_BUILD") == "True" && os.Getenv("GITHUB_ACTIONS") != "true":
+			selected = "azuredevops"
 		default:
 			selected = "github"
 		}
@@ -884,8 +888,12 @@ func remoteProvider(repo, kind, detectedForge string) (vcs.Provider, error) {
 		return githubProvider(repo)
 	case "gitlab":
 		return gitlabProvider()
+	case "bitbucket":
+		return bitbucketProvider()
+	case "azuredevops":
+		return azureDevOpsProvider()
 	default:
-		return nil, fmt.Errorf("unknown -vcs provider %q (want auto, github, or gitlab)", kind)
+		return nil, fmt.Errorf("unknown -vcs provider %q (want auto, github, gitlab, bitbucket, or azuredevops)", kind)
 	}
 }
 
@@ -894,6 +902,33 @@ func gitlabProvider() (*vcs.GitLab, error) {
 		Token:    firstNonEmpty(os.Getenv("NITPICK_GITLAB_TOKEN"), os.Getenv("GITLAB_TOKEN")),
 		BaseURL:  firstNonEmpty(os.Getenv("GITLAB_API_URL"), os.Getenv("CI_API_V4_URL")),
 		BotLogin: os.Getenv("NITPICK_BOT_LOGIN"),
+	})
+}
+
+func bitbucketProvider() (*vcs.Bitbucket, error) {
+	return vcs.NewBitbucket(vcs.BitbucketOptions{
+		Token:       os.Getenv("NITPICK_BITBUCKET_TOKEN"),
+		Username:    os.Getenv("NITPICK_BITBUCKET_USERNAME"),
+		AppPassword: os.Getenv("NITPICK_BITBUCKET_APP_PASSWORD"),
+		BaseURL:     os.Getenv("NITPICK_BITBUCKET_API_URL"),
+	})
+}
+
+func azureDevOpsProvider() (*vcs.AzureDevOps, error) {
+	pat := os.Getenv("NITPICK_AZURE_DEVOPS_TOKEN")
+	oauth := os.Getenv("SYSTEM_ACCESSTOKEN")
+	tok := pat
+	bearer := false
+	if strings.TrimSpace(tok) == "" && strings.TrimSpace(oauth) != "" {
+		tok = oauth
+		bearer = true
+	}
+	return vcs.NewAzureDevOps(vcs.AzureDevOpsOptions{
+		Token:      tok,
+		Bearer:     bearer,
+		BaseURL:    firstNonEmpty(os.Getenv("NITPICK_AZURE_DEVOPS_URL"), os.Getenv("SYSTEM_TEAMFOUNDATIONCOLLECTIONURI")),
+		Project:    firstNonEmpty(os.Getenv("NITPICK_AZURE_DEVOPS_PROJECT"), os.Getenv("SYSTEM_TEAMPROJECT")),
+		ReviewerID: os.Getenv("NITPICK_AZURE_DEVOPS_REVIEWER_ID"),
 	})
 }
 
@@ -1022,6 +1057,20 @@ func resolvePullRequest(f *reviewFlags) (vcs.Ref, string, bool, error) {
 			}
 			return env, "gitlab", true, nil
 		}
+	case "bitbucket":
+		if env, ok := vcs.BitbucketRefFromEnv(nil); ok {
+			if f.pr > 0 {
+				env.Number = f.pr
+			}
+			return env, "bitbucket", true, nil
+		}
+	case "azuredevops":
+		if env, ok := vcs.AzureDevOpsRefFromEnv(nil); ok {
+			if f.pr > 0 {
+				env.Number = f.pr
+			}
+			return env, "azuredevops", true, nil
+		}
 	case "github":
 		if env, ok := vcs.RefFromEnv(nil); ok {
 			if f.pr > 0 {
@@ -1042,6 +1091,18 @@ func resolvePullRequest(f *reviewFlags) (vcs.Ref, string, bool, error) {
 			}
 			return env, "gitlab", true, nil
 		}
+		if env, ok := vcs.BitbucketRefFromEnv(nil); ok {
+			if f.pr > 0 {
+				env.Number = f.pr
+			}
+			return env, "bitbucket", true, nil
+		}
+		if env, ok := vcs.AzureDevOpsRefFromEnv(nil); ok {
+			if f.pr > 0 {
+				env.Number = f.pr
+			}
+			return env, "azuredevops", true, nil
+		}
 	}
 
 	// Nothing in the environment; decide whether the user asked for a pull
@@ -1058,7 +1119,7 @@ func resolvePullRequest(f *reviewFlags) (vcs.Ref, string, bool, error) {
 			missing = append(missing, "-pr")
 		}
 		return vcs.Ref{}, "", false, fmt.Errorf(
-			"reviewing a pull request needs %s (or run inside GitHub Actions or GitLab CI)", strings.Join(missing, ", "))
+			"reviewing a pull request needs %s (or run inside a supported CI pipeline)", strings.Join(missing, ", "))
 	}
 
 	return vcs.Ref{}, "", false, nil
