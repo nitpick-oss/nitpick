@@ -498,6 +498,8 @@ func (e *Engine) deepCritique(ctx context.Context, findings []Finding, plan *bun
 	choiceSubmit := llms.WithToolChoiceTool(submitGrades)
 
 	critiqueLevel := e.critiqueReasoning()
+	activeLevel := critiqueLevel
+	stripReasoning := false
 	var loopOpts []llms.CallOption
 	if canLookup {
 		offered := append(lookupTools(tools.canSearch()), gradeTool)
@@ -512,10 +514,10 @@ func (e *Engine) deepCritique(ctx context.Context, findings []Finding, plan *bun
 
 	key := e.stageKeyFor("critique", client, system, msgs[1].Content, findingPaths(findings), loopOpts...)
 	if grades, reused := loadStageChecked[[]critiqueGrade](e.progress, key, rankStage, func(grades []critiqueGrade) bool {
-		return hasUsableGrades(grades, len(findings))
+		return hasUsableNormalizedGrades(grades, len(findings))
 	}); reused {
 		e.log().Info("reusing completed deep-review critique", "findings", len(findings))
-		return applyGradesFor(findings, grades, e.isDeepMultiAgent())
+		return applyNormalizedGradesFor(findings, grades, e.isDeepMultiAgent())
 	}
 
 	var grades []critiqueGrade
@@ -547,7 +549,7 @@ func (e *Engine) deepCritique(ctx context.Context, findings []Finding, plan *bun
 		totalUsage.ReasoningTokens += resp.Usage.ReasoningTokens
 
 		if g, parsed := parseGrades(resp); parsed {
-			g = normalizeGradeNumbers(g, len(findings))
+			g = normalizeModelGrades(g, len(findings))
 			grades, ok = g, true
 			break
 		}
@@ -608,7 +610,7 @@ func (e *Engine) deepCritique(ctx context.Context, findings []Finding, plan *bun
 
 	// If the critique ran lookups without calling submit_grades yet, force a
 	// final submission over the gathered evidence before considering fallback.
-	if lastErr == nil && (!ok || !hasUsableGrades(grades, len(findings))) && lookups > 0 {
+	if lastErr == nil && (!ok || !hasUsableNormalizedGrades(grades, len(findings))) && lookups > 0 {
 		forceMsgs := append(slices.Clone(msgs), llms.Message{
 			Role:    llms.RoleUser,
 			Content: "Your lookups are complete. Call " + submitGrades + " now with one grade for every draft comment.",
@@ -621,13 +623,13 @@ func (e *Engine) deepCritique(ctx context.Context, findings []Finding, plan *bun
 			totalUsage.CompletionTokens += resp.Usage.CompletionTokens
 			totalUsage.ReasoningTokens += resp.Usage.ReasoningTokens
 			grades, ok = parseGrades(resp)
-			grades = normalizeGradeNumbers(grades, len(findings))
+			grades = normalizeModelGrades(grades, len(findings))
 			msgs = forceMsgs
 		}
 	}
 
 	timedOut := errors.Is(lastErr, context.DeadlineExceeded) && ctx.Err() == nil && critiqueLevel != config.ReasoningOff
-	if timedOut || (lastErr == nil && (!ok || !hasUsableGrades(grades, len(findings)))) {
+	if timedOut || (lastErr == nil && (!ok || !hasUsableNormalizedGrades(grades, len(findings)))) {
 		// A critique that timed out or gave no usable grades is asked once more
 		// without reasoning: a reasoning model can spend the call timeout or
 		// the whole output cap thinking without calling submit_grades.
@@ -637,6 +639,8 @@ func (e *Engine) deepCritique(ctx context.Context, findings []Finding, plan *bun
 			e.log().Warn("the critique gave no usable grades; asking again without reasoning",
 				"finish", lastResp.FinishReason, "tool_calls", len(lastResp.ToolCalls), "reasoning_tokens", lastResp.Usage.ReasoningTokens)
 		}
+		activeLevel = config.ReasoningOff
+		stripReasoning = true
 		retryOpts := append(client.CallOptionsWith(&zero, config.ReasoningOff), submitOnly, choiceSubmit)
 		resp, callErr := e.generateDeep(ctx, client, stripMessageReasoning(msgs), retryOpts, deepCallTimeout)
 		lastResp, lastErr = resp, callErr
@@ -645,7 +649,24 @@ func (e *Engine) deepCritique(ctx context.Context, findings []Finding, plan *bun
 			totalUsage.CompletionTokens += resp.Usage.CompletionTokens
 			totalUsage.ReasoningTokens += resp.Usage.ReasoningTokens
 			grades, ok = parseGrades(resp)
-			grades = normalizeGradeNumbers(grades, len(findings))
+			grades = normalizeModelGrades(grades, len(findings))
+		}
+	}
+	if lastErr == nil && ok && hasUsableNormalizedGrades(grades, len(findings)) && ctx.Err() == nil {
+		if missing := missingGradeNumbers(grades, len(findings)); len(missing) > 0 {
+			e.log().Warn("the critique left findings ungraded; requesting missing grades",
+				"missing", len(missing), "findings", len(findings))
+			followMsgs := appendMissingGradesFollowUp(msgs, lastResp, missing, len(findings), stripReasoning)
+			followOpts := append(client.CallOptionsWith(&zero, activeLevel), submitOnly, choiceSubmit)
+			resp, callErr := e.generateDeep(ctx, client, followMsgs, followOpts, deepCallTimeout)
+			if callErr == nil {
+				totalUsage.PromptTokens += resp.Usage.PromptTokens
+				totalUsage.CompletionTokens += resp.Usage.CompletionTokens
+				totalUsage.ReasoningTokens += resp.Usage.ReasoningTokens
+				if extra, extraOK := parseGrades(resp); extraOK {
+					grades = mergeMissingGrades(grades, extra, missing, len(findings))
+				}
+			}
 		}
 	}
 	if lastErr != nil {
@@ -655,12 +676,12 @@ func (e *Engine) deepCritique(ctx context.Context, findings []Finding, plan *bun
 	e.log().Info("deep-review critique answered", "findings", len(findings), "turns", turns, "lookups", lookups,
 		"prompt_tokens", totalUsage.PromptTokens, "completion_tokens", totalUsage.CompletionTokens,
 		"reasoning_tokens", totalUsage.ReasoningTokens)
-	if !ok || !hasUsableGrades(grades, len(findings)) {
+	if !ok || !hasUsableNormalizedGrades(grades, len(findings)) {
 		e.log().Warn("the critique returned no usable grades; keeping every finding", "findings", len(findings))
 		return findings, nil, &StageStatus{Stage: "critique", Reason: "no grades"}
 	}
 	saveStage(e.progress, key, rankStage, grades)
-	return applyGradesFor(findings, grades, e.isDeepMultiAgent())
+	return applyNormalizedGradesFor(findings, grades, e.isDeepMultiAgent())
 }
 
 // critiqueReasoning returns the reasoning level for deepCritique. Under
@@ -797,13 +818,174 @@ func inferProseDuplicate(reason string, selfOneBased, n int) (int, bool) {
 	return 0, false
 }
 
+// normalizeModelGrades converts raw model grades (prompted 1-based [1]..[N])
+// into 0-based indices exactly once. Unlike normalizeGradeNumbers, it converts
+// any partial 1..n reply (such as [2] alone or [2],[3] with [1] omitted) unless
+// the reply explicitly contains index 0, so a subsequent call cannot double-shift
+// a normalized slice.
+func normalizeModelGrades(grades []critiqueGrade, n int) []critiqueGrade {
+	if len(grades) == 0 || n <= 0 {
+		return grades
+	}
+	if len(grades) == n && needsPositionalFallback(grades, n) {
+		return normalizeGradeNumbers(grades, n)
+	}
+	allOneBased := true
+	for _, g := range grades {
+		if g.Number < 1 || g.Number > n {
+			allOneBased = false
+			break
+		}
+	}
+	if !allOneBased {
+		return grades
+	}
+	out := make([]critiqueGrade, len(grades))
+	for i, g := range grades {
+		selfOneBased := g.Number
+		g.Number--
+		if g.DuplicateOf != nil {
+			if *g.DuplicateOf >= 1 && *g.DuplicateOf <= n && *g.DuplicateOf != selfOneBased {
+				d := *g.DuplicateOf - 1
+				g.DuplicateOf = &d
+			} else {
+				g.DuplicateOf = nil
+			}
+		} else if target, ok := inferProseDuplicate(g.Reason, selfOneBased, n); ok {
+			d := target - 1
+			g.DuplicateOf = &d
+		}
+		out[i] = g
+	}
+	return out
+}
+
 func hasUsableGrades(grades []critiqueGrade, n int) bool {
-	for _, g := range normalizeGradeNumbers(grades, n) {
+	return hasUsableNormalizedGrades(normalizeGradeNumbers(grades, n), n)
+}
+
+func hasUsableNormalizedGrades(grades []critiqueGrade, n int) bool {
+	for _, g := range grades {
 		if g.Number >= 0 && g.Number < n {
 			return true
 		}
 	}
 	return false
+}
+
+// appendMissingGradesFollowUp appends the assistant's partial submission and a
+// properly role-structured prompt requesting only the omitted 1-based comments.
+func appendMissingGradesFollowUp(msgs []llms.Message, lastResp *llms.Response, missing []int, total int, stripReasoning bool) []llms.Message {
+	base := slices.Clone(msgs)
+	if stripReasoning {
+		base = stripMessageReasoning(base)
+	}
+	instruction := fmt.Sprintf(
+		"Your previous submission omitted grades for draft comment(s) %s. Call %s now with one grade for each omitted comment, using its original comment number.",
+		formatNumberList(missing), submitGrades,
+	)
+	if lastResp == nil {
+		return append(base, llms.Message{Role: llms.RoleUser, Content: instruction})
+	}
+	reasoning := lastResp.Reasoning
+	if stripReasoning {
+		reasoning = nil
+	}
+	if len(lastResp.ToolCalls) > 0 {
+		base = append(base, llms.Message{
+			Role:      llms.RoleAssistant,
+			Content:   lastResp.Content,
+			ToolCalls: lastResp.ToolCalls,
+			Reasoning: reasoning,
+		})
+		for _, call := range lastResp.ToolCalls {
+			content := "ignored"
+			if call.Function != nil && call.Function.Name == submitGrades {
+				content = fmt.Sprintf(
+					"Recorded grades for %d of %d draft comments; draft comment(s) %s were omitted. Call %s now with one grade for each omitted comment, using its original comment number.",
+					total-len(missing), total, formatNumberList(missing), submitGrades,
+				)
+			}
+			base = append(base, llms.Message{
+				Role:       llms.RoleTool,
+				ToolCallID: call.ID,
+				Content:    content,
+			})
+		}
+		return base
+	}
+	if strings.TrimSpace(lastResp.Content) != "" {
+		base = append(base, llms.Message{
+			Role:      llms.RoleAssistant,
+			Content:   lastResp.Content,
+			Reasoning: reasoning,
+		})
+	}
+	return append(base, llms.Message{Role: llms.RoleUser, Content: instruction})
+}
+
+// missingGradeNumbers returns the sorted 1-based comment numbers in 1..n that
+// have no entry in the already 0-based normalized grades slice.
+func missingGradeNumbers(grades []critiqueGrade, n int) []int {
+	if n <= 0 {
+		return nil
+	}
+	seen := make([]bool, n)
+	for _, g := range grades {
+		if g.Number >= 0 && g.Number < n {
+			seen[g.Number] = true
+		}
+	}
+	var missing []int
+	for i, ok := range seen {
+		if !ok {
+			missing = append(missing, i+1)
+		}
+	}
+	return missing
+}
+
+// mergeMissingGrades adds raw 1-based follow-up grades whose numbers match
+// missing entries onto an already 0-based base without re-normalizing base.
+func mergeMissingGrades(base, extra []critiqueGrade, missing []int, n int) []critiqueGrade {
+	if len(extra) == 0 || len(missing) == 0 {
+		return base
+	}
+	want := make(map[int]bool, len(missing))
+	for _, num := range missing {
+		want[num] = true
+	}
+	out := slices.Clone(base)
+	added := make(map[int]bool, len(missing))
+	for _, g := range extra {
+		if !want[g.Number] || added[g.Number] {
+			continue
+		}
+		selfOneBased := g.Number
+		g.Number--
+		if g.DuplicateOf != nil {
+			if *g.DuplicateOf >= 1 && *g.DuplicateOf <= n && *g.DuplicateOf != selfOneBased {
+				d := *g.DuplicateOf - 1
+				g.DuplicateOf = &d
+			} else {
+				g.DuplicateOf = nil
+			}
+		} else if target, ok := inferProseDuplicate(g.Reason, selfOneBased, n); ok {
+			d := target - 1
+			g.DuplicateOf = &d
+		}
+		out = append(out, g)
+		added[selfOneBased] = true
+	}
+	return out
+}
+
+func formatNumberList(nums []int) string {
+	parts := make([]string, len(nums))
+	for i, n := range nums {
+		parts[i] = fmt.Sprintf("[%d]", n)
+	}
+	return strings.Join(parts, ", ")
 }
 
 // applyGrades keeps or withholds each finding by its grade under single-agent
@@ -816,7 +998,10 @@ func applyGrades(findings []Finding, grades []critiqueGrade) ([]Finding, []Overr
 // checks, duplicate consolidation (merging corroborating agents and strongest
 // grades onto the canonical finding), and the editorial impact gate.
 func applyGradesFor(findings []Finding, grades []critiqueGrade, multiAgent bool) ([]Finding, []Overruled, *StageStatus) {
-	grades = normalizeGradeNumbers(grades, len(findings))
+	return applyNormalizedGradesFor(findings, normalizeGradeNumbers(grades, len(findings)), multiAgent)
+}
+
+func applyNormalizedGradesFor(findings []Finding, grades []critiqueGrade, multiAgent bool) ([]Finding, []Overruled, *StageStatus) {
 	byNumber := make(map[int]critiqueGrade, len(grades))
 	for _, g := range grades {
 		if g.Number >= 0 && g.Number < len(findings) {
