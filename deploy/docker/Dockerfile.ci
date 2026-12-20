@@ -7,7 +7,7 @@
 
 FROM hadolint/hadolint:v2.12.0-alpine AS hadolint
 
-FROM golang:1.27-bookworm AS go-tools
+FROM --platform=$BUILDPLATFORM golang:1.27-bookworm AS go-tools
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
@@ -15,19 +15,28 @@ COPY tools/go.mod tools/go.sum ./tools/
 RUN go -C tools mod download
 COPY . .
 
+ARG TARGETOS=linux
+ARG TARGETARCH
 ARG VERSION=dev
 ARG COMMIT=unknown
-RUN CGO_ENABLED=0 go build -trimpath \
+RUN mkdir -p /out && \
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath \
       -ldflags "-s -w -X github.com/nitpick-oss/nitpick/internal/buildinfo.Version=${VERSION} -X github.com/nitpick-oss/nitpick/internal/buildinfo.Commit=${COMMIT}" \
       -o /out/nitpick ./cmd/nitpick
 
-# Build Go-based analyzers with the same toolchain so golangci-lint matches the
-# Go version in the runtime stage and every module is verified via sum.golang.org.
-RUN GOBIN=/out go -C tools install github.com/golangci/golangci-lint/v2/cmd/golangci-lint && \
-    GOBIN=/out go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.7 && \
-    GOBIN=/out go install github.com/zricethezav/gitleaks/v8@v8.24.2 && \
-    GOBIN=/out go install github.com/google/osv-scanner/v2/cmd/osv-scanner@v2.0.2 && \
-    GOBIN=/out go install github.com/mrtazz/checkmake/cmd/checkmake@v0.2.2
+# Cross-compile Go-based analyzers natively on BUILDPLATFORM so multi-arch
+# release builds avoid QEMU emulation while keeping Go toolchain parity.
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go -C tools build -trimpath \
+      -o /out/golangci-lint github.com/golangci/golangci-lint/v2/cmd/golangci-lint && \
+    GOPATH=/tmp/go-tools CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
+      go install -trimpath github.com/rhysd/actionlint/cmd/actionlint@v1.7.7 && \
+    GOPATH=/tmp/go-tools CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
+      go install -trimpath github.com/zricethezav/gitleaks/v8@v8.24.2 && \
+    GOPATH=/tmp/go-tools CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
+      go install -trimpath github.com/google/osv-scanner/v2/cmd/osv-scanner@v2.0.2 && \
+    GOPATH=/tmp/go-tools CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
+      go install -trimpath github.com/mrtazz/checkmake/cmd/checkmake@v0.2.2 && \
+    find /tmp/go-tools/bin -type f -exec cp {} /out/ \;
 
 # Keep the Go toolchain in the runtime stage because golangci-lint invokes `go`
 # to load and type-check Go packages under review.

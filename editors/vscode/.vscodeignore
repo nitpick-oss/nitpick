@@ -1,0 +1,8 @@
+.gitignore
+node_modules/**
+src/**
+tsconfig*.json
+vitest.config.ts
+package-lock.json
+*.vsix
+*.map
