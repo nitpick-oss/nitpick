@@ -1,0 +1,56 @@
+name: Release canary
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      modes:
+        description: Comma-separated review modes (review,deep-review)
+        required: false
+        default: review,deep-review
+
+permissions: {}
+
+concurrency:
+  group: release-canary-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  canary:
+    name: Martian release canary
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    # Runs automatically only on Release Please PRs (or manual dispatch),
+    # keeping routine feature PRs fast and bounded in LLM spend.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' &&
+       github.event.pull_request.head.repo.full_name == github.repository &&
+       startsWith(github.head_ref, 'release-please--'))
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      # yamllint disable-line rule:line-length
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      # yamllint disable-line rule:line-length
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Build nitpick binary
+        run: go build -o "$RUNNER_TEMP/nitpick" ./cmd/nitpick
+
+      - name: Run Martian release canary
+        env:
+          MODES: ${{ inputs.modes || 'review,deep-review' }}
+        run: |
+          go run ./cmd/releasecanary \
+            -nitpick "$RUNNER_TEMP/nitpick" \
+            -modes "$MODES" \
+            -gateway https://np.dziat.com \
+            -gateway-oidc-audience np.dziat.com \
+            -model deepseek/deepseek-flash-latest \
+            -summary-file "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,41 @@
+[
+  {
+    "slug": "calcom__cal.com__8087",
+    "owner": "calcom",
+    "repo": "cal.com",
+    "number": 8087,
+    "base_sha": "ba9688a04a8398c9a8332ee7061bfae2f2efd524",
+    "head_sha": "820d7fa87e0c824c5dee8082a33efadb1a2566f7",
+    "golden": [
+      "Consider adding try-catch around the await to handle import failures gracefully",
+      "The code uses forEach with async callbacks, which causes asynchronous operations (e.g., calendar/video event deletions, payment refunds) to run concurrently without being awaited. This 'fire-and-forget' behavior leads to unhandled promise rejections, race conditions, and incomplete cleanup, as surrounding try-catch blocks cannot properly handle errors from these unawaited promises. Replace forEach with for...of loops or Promise.all() with map() to ensure proper sequential execution and error handling."
+    ]
+  },
+  {
+    "slug": "getsentry__sentry__67876",
+    "owner": "getsentry",
+    "repo": "sentry",
+    "number": 67876,
+    "base_sha": "344aa102e7818606e29426ebe69d5a680d8727c6",
+    "head_sha": "bb75657fc8f13923c1d7983f422290908a1e7310",
+    "golden": [
+      "Null reference if github_authenticated_user state is missing",
+      "OAuth state uses pipeline.signature (static) instead of a per-request random value",
+      "The code attempts to access integration.metadata[sender][login] without checking for the existence of the sender key. This causes a KeyError for integrations where the sender metadata was not set during creation"
+    ]
+  },
+  {
+    "slug": "keycloak__keycloak__33832",
+    "owner": "keycloak",
+    "repo": "keycloak",
+    "number": 33832,
+    "base_sha": "10aca5552314d6e5c9226f3c6d0107861c38c693",
+    "head_sha": "79d11c4890cc4792e3dc3535af59e4e5f7a2739d",
+    "golden": [
+      "Returns wrong provider (default keystore instead of BouncyCastle)",
+      "Dead code exists where ASN1Encoder instances are created and written to, but their results are immediately discarded. The actual encoding is performed by new ASN1Encoder instances created in the subsequent return statement, rendering the earlier operations useless.",
+      "When length starts at -1 from indefinite-length encoding, the arithmetic 'length = length - bytes.length' will behave unexpectedly, potentially leading to incorrect processing of encoded data.",
+      "Abstract order() method on CryptoProvider may break backward compatibility with existing implementations"
+    ]
+  }
+]
