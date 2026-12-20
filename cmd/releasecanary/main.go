@@ -429,6 +429,41 @@ func resultStatus(r PRResult) string {
 	}
 }
 
+var strippedChildEnvVars = map[string]bool{
+	"GITHUB_ACTIONS":                   true,
+	"GITHUB_REPOSITORY":                true,
+	"GITHUB_REF":                       true,
+	"GITHUB_HEAD_REF":                  true,
+	"GITHUB_BASE_REF":                  true,
+	"GITHUB_EVENT_NAME":                true,
+	"GITHUB_EVENT_PATH":                true,
+	"GITHUB_SHA":                       true,
+	"GITHUB_TOKEN":                     true,
+	"NITPICK_GITHUB_TOKEN":             true,
+	"GITLAB_CI":                        true,
+	"CI_MERGE_REQUEST_IID":             true,
+	"CI_PROJECT_PATH":                  true,
+	"BITBUCKET_BUILD_NUMBER":           true,
+	"BITBUCKET_PR_ID":                  true,
+	"TF_BUILD":                         true,
+	"SYSTEM_PULLREQUEST_PULLREQUESTID": true,
+}
+
+// childEnv strips CI forge PR auto-detection variables so nitpick reviews the
+// local Martian checkout instead of the hosting workflow's pull request, while
+// keeping Actions OIDC variables intact for gateway authentication.
+func childEnv(base []string) []string {
+	out := make([]string, 0, len(base)+1)
+	for _, kv := range base {
+		k, _, ok := strings.Cut(kv, "=")
+		if ok && strippedChildEnvVars[k] {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return append(out, "CI=1")
+}
+
 func runOnePR(ctx context.Context, opts options, mode, cfgPath string, pr PRCase, repoDir, judgeBaseURL string, tokenFn func(context.Context) (string, error)) PRResult {
 	res := PRResult{
 		Mode:   mode,
@@ -455,7 +490,7 @@ func runOnePR(ctx context.Context, opts options, mode, cfgPath string, pr PRCase
 
 	start := time.Now()
 	cmd := exec.CommandContext(runCtx, opts.nitpickBin, args...)
-	cmd.Env = append(os.Environ(), "CI=1")
+	cmd.Env = childEnv(os.Environ())
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

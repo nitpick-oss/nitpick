@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nitpick-oss/nitpick/internal/vcs"
 )
 
 func TestEmbeddedCanaryCorpusContainsValidPinnedMartianPRs(t *testing.T) {
@@ -131,5 +133,38 @@ func TestJudgePRParsesFencedJSONAndRejectsEmptyJudgeOutput(t *testing.T) {
 
 	if _, err := parseJudgeMatches(`{"matches":[]}`, 2); err == nil {
 		t.Error("empty matches list was accepted instead of failing")
+	}
+}
+
+func TestChildEnvStripsForgePRVarsAndPreservesOIDCAuth(t *testing.T) {
+	raw := []string{
+		"PATH=/usr/bin",
+		"GITHUB_ACTIONS=true",
+		"GITHUB_REPOSITORY=nitpick-oss/nitpick",
+		"GITHUB_REF=refs/pull/613/merge",
+		"GITHUB_EVENT_PATH=/tmp/event.json",
+		"GITHUB_TOKEN=ghs_secret",
+		"ACTIONS_ID_TOKEN_REQUEST_URL=https://oidc.example/token",
+		"ACTIONS_ID_TOKEN_REQUEST_TOKEN=oidc-req-secret",
+	}
+	got := childEnv(raw)
+	env := make(map[string]string, len(got))
+	for _, kv := range got {
+		k, v, ok := strings.Cut(kv, "=")
+		if ok {
+			env[k] = v
+		}
+	}
+	if ref, ok := vcs.RefFromEnv(func(k string) string { return env[k] }); ok {
+		t.Fatalf("vcs.RefFromEnv unexpectedly detected PR %+v from childEnv", ref)
+	}
+	if env["GITHUB_TOKEN"] != "" || env["GITHUB_ACTIONS"] != "" {
+		t.Errorf("GitHub workflow vars leaked into childEnv: token=%q actions=%q", env["GITHUB_TOKEN"], env["GITHUB_ACTIONS"])
+	}
+	if env["ACTIONS_ID_TOKEN_REQUEST_URL"] != "https://oidc.example/token" || env["ACTIONS_ID_TOKEN_REQUEST_TOKEN"] != "oidc-req-secret" {
+		t.Errorf("Actions OIDC vars were not preserved: url=%q token=%q", env["ACTIONS_ID_TOKEN_REQUEST_URL"], env["ACTIONS_ID_TOKEN_REQUEST_TOKEN"])
+	}
+	if env["CI"] != "1" {
+		t.Errorf("CI = %q, want 1", env["CI"])
 	}
 }
