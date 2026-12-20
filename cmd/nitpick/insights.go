@@ -290,7 +290,7 @@ func (i *insightsFlags) fetchAutoLearnings(ctx context.Context, repository strin
 		if p := strings.TrimSpace(al.Path); p != "" {
 			paths = []string{p}
 		}
-		classification := "best_practice"
+		classification := "convention"
 		if al.Kind == "exception" {
 			classification = "false_positive"
 		}

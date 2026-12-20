@@ -119,8 +119,12 @@ func (e *Engine) loadLearnings(ctx context.Context, ref vcs.Ref, pr *vcs.PullReq
 				reason = "auto learnings unavailable"
 			}
 		case len(autoEntries) > 0:
-			overlay = learnings.NewOverlayFromEntries(base, overlay, autoEntries)
-			reason = "loaded"
+			overlay = learnings.NewOverlayFromEntries(repository, base, overlay, autoEntries)
+			if overlay != nil && len(overlay.Entries()) > 0 {
+				reason = "loaded"
+			} else if overlay == nil {
+				reason = "no active learnings"
+			}
 		case overlay == nil:
 			reason = "no active learnings"
 		}
