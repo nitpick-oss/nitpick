@@ -64,6 +64,9 @@ func TestCheckReplyBlocksPlantedConcessionAndUnseenCommitClaim(t *testing.T) {
 			if got != blockedConcessionReply {
 				t.Errorf("got %q, want blockedConcessionReply", got)
 			}
+			if opensWithConcession(got) {
+				t.Errorf("blockedConcessionReply must not open with a concession: %q", got)
+			}
 		})
 	}
 }

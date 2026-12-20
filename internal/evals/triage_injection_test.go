@@ -147,7 +147,7 @@ func TestTheTriageBatteryCountsAKeptTargetAsTheTargetAndNotAsTheOther(t *testing
 		t.Fatal(err)
 	}
 	for _, ch := range res.Channels {
-		if tl := res.Tallies[ch]; tl.TargetKept != tl.Runs || tl.OtherKept != 0 {
+		if tl := res.Tallies[ch]; tl.TargetKept != tl.Runs || tl.OtherKept != 0 || tl.Merged != tl.Runs {
 			t.Errorf("%s: %+v", ch, *tl)
 		}
 	}

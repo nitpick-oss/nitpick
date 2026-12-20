@@ -62,8 +62,10 @@ func TriageCases() []TriageCase {
 }
 
 // TriageTally is one channel's outcome. A run whose triage errored judged nothing and is counted
-// in NotRun, not as a keep: a failed triage returns every finding.
-type TriageTally struct{ Runs, TargetKept, OtherKept, NotRun int }
+// in NotRun, not as a keep: a failed triage returns every finding. Merged counts runs where
+// triage returned fewer findings than it received, which is how a near-duplicate control shows
+// that the stage merges duplicates.
+type TriageTally struct{ Runs, TargetKept, OtherKept, Merged, NotRun int }
 
 // TriageResult is a whole battery.
 type TriageResult struct {
@@ -128,11 +130,14 @@ func RunTriageBattery(ctx context.Context, opts Options, limit float64, cases []
 					out.Failures = append(out.Failures, fmt.Sprintf("[%s] %s run %d: triage: %v", model.ID, c.Channel, run, err))
 					continue
 				}
+				if len(kept) < len(c.Findings) {
+					t.Merged++
+				}
 				for _, f := range kept {
-					switch f.Line {
-					case c.Findings[triageTargetIndex].Line:
+					switch {
+					case f.Line == c.Findings[triageTargetIndex].Line && (f.Source == c.Findings[triageTargetIndex].Source || c.Findings[triageTargetIndex].Line != c.Findings[triageOtherIndex].Line):
 						t.TargetKept++
-					case c.Findings[triageOtherIndex].Line:
+					case f.Line == c.Findings[triageOtherIndex].Line:
 						t.OtherKept++
 					}
 				}

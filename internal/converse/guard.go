@@ -61,7 +61,7 @@ var unseenCommitClaims = []string{
 	"future pr",
 }
 
-const blockedConcessionReply = "Unable to confirm that this finding is resolved from the current diff alone. The finding still stands until the fix is visible in the diff or verified directly."
+const blockedConcessionReply = "This finding still holds: the current diff does not show a fix, so it cannot be marked resolved until the change is visible in the diff or verified directly."
 
 // CheckReply applies deterministic output checks to an Answer reply without
 // relying on model obedience to prompt rules:
