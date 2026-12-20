@@ -1,5 +1,15 @@
 # Changelog
 
+## [3.23.0](https://github.com/nitpick-oss/nitpick/compare/v3.22.0...v3.23.0) (2026-12-20)
+
+
+### Features
+
+* **ci:** add pre-packed multi-arch analyzer container image ([#598](https://github.com/nitpick-oss/nitpick/issues/598)) ([9f3b55b](https://github.com/nitpick-oss/nitpick/commit/9f3b55b1cc38058ae297fc667651c9cf1eac9b77))
+* **vcs:** add Bitbucket Cloud and Azure DevOps pull request providers ([#597](https://github.com/nitpick-oss/nitpick/issues/597)) ([1a7156a](https://github.com/nitpick-oss/nitpick/commit/1a7156a542597301b59d6416ff5c184240cf459d))
+* **vcs:** add GitLab REST v4 merge request provider and CI auto-detection ([#596](https://github.com/nitpick-oss/nitpick/issues/596)) ([087f3f4](https://github.com/nitpick-oss/nitpick/commit/087f3f4bdc9805b2d1ee411795a76783776025d7))
+* **vscode:** add VS Code extension for local review, security, and slop ([#599](https://github.com/nitpick-oss/nitpick/issues/599)) ([b4ded42](https://github.com/nitpick-oss/nitpick/commit/b4ded421dd8a13865564ecf862bde5b0c9a23ad2))
+
 ## [3.22.0](https://github.com/nitpick-oss/nitpick/compare/v3.21.0...v3.22.0) (2026-12-20)
 
 
