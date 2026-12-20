@@ -21,6 +21,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nitpick-oss/nitpick/internal/llm"
 	"github.com/nitpick-oss/nitpick/internal/wire"
 )
 
@@ -301,7 +302,7 @@ func writeCanaryConfig(path string, opts options) error {
 
 func buildJudgeAuth(opts options) (func(context.Context) (string, error), string, error) {
 	if opts.gateway != "" {
-		base := strings.TrimRight(opts.gateway, "/") + "/v1"
+		base := llm.GatewayRoute{Server: strings.TrimRight(opts.gateway, "/")}.Endpoint()
 		if tok := strings.TrimSpace(os.Getenv("NITPICK_GATEWAY_TOKEN")); tok != "" {
 			return func(context.Context) (string, error) { return tok, nil }, base, nil
 		}

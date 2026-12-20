@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nitpick-oss/nitpick/internal/llm"
 	"github.com/nitpick-oss/nitpick/internal/vcs"
 )
 
@@ -166,5 +167,22 @@ func TestChildEnvStripsForgePRVarsAndPreservesOIDCAuth(t *testing.T) {
 	}
 	if env["CI"] != "1" {
 		t.Errorf("CI = %q, want 1", env["CI"])
+	}
+}
+
+func TestBuildJudgeAuthUsesServerGatewayEndpointPath(t *testing.T) {
+	tokenFn, baseURL, err := buildJudgeAuth(options{
+		gateway:     "https://np.dziat.com/",
+		gatewayOIDC: "np.dziat.com",
+	})
+	if err != nil {
+		t.Fatalf("buildJudgeAuth: %v", err)
+	}
+	if tokenFn == nil {
+		t.Fatal("buildJudgeAuth returned nil tokenFn")
+	}
+	want := llm.GatewayRoute{Server: "https://np.dziat.com"}.Endpoint()
+	if baseURL != want {
+		t.Fatalf("baseURL = %q, want %q", baseURL, want)
 	}
 }
