@@ -57,14 +57,37 @@ func redactSpans(text string) [][]int {
 	spans = append(spans, vendorKey.FindAllStringIndex(text, -1)...)
 	spans = append(spans, captureSpans(awsSecretLabeled, text)...)
 	spans = append(spans, captureSpans(apiKeyLabeled, text)...)
+	spans = append(spans, highEntropySpans(text)...)
+	return mergeSpans(spans)
+}
+
+func highEntropySpans(text string) [][]int {
+	var spans [][]int
 	for _, loc := range highEntropy.FindAllStringIndex(text, -1) {
 		token := text[loc[0]:loc[1]]
-		if token == redacted || !looksHighEntropy(token) {
+		if token == redacted {
 			continue
 		}
-		spans = append(spans, loc)
+		if strings.ContainsRune(token, '/') {
+			if !looksPathLike(token) && looksHighEntropy(token) {
+				spans = append(spans, loc)
+				continue
+			}
+			// Path-like runs can still embed a real credential in one segment.
+			off := 0
+			for _, seg := range strings.Split(token, "/") {
+				if looksHighEntropy(seg) {
+					spans = append(spans, []int{loc[0] + off, loc[0] + off + len(seg)})
+				}
+				off += len(seg) + 1
+			}
+			continue
+		}
+		if looksHighEntropy(token) {
+			spans = append(spans, loc)
+		}
 	}
-	return mergeSpans(spans)
+	return spans
 }
 
 func captureSpans(re *regexp.Regexp, text string) [][]int {
@@ -77,15 +100,52 @@ func captureSpans(re *regexp.Regexp, text string) [][]int {
 	return spans
 }
 
-func looksHighEntropy(s string) bool {
-	if len(s) < 32 {
+func looksPathLike(s string) bool {
+	if !strings.ContainsRune(s, '/') || strings.ContainsAny(s, "+=") {
 		return false
 	}
-	// Pure hex clears only one or two character classes (digits + a–f), so the
-	// mixed-class rule below would leave 128-bit (and longer) hex secrets in
-	// findings. Treat hex as its own shape.
-	if isHexToken(s) {
+	if strings.ContainsAny(s, "-_") {
 		return true
+	}
+	segs := strings.Split(s, "/")
+	nonEmpty, lowerWords := 0, 0
+	hasDigit := false
+	for _, seg := range segs {
+		if seg == "" {
+			continue
+		}
+		nonEmpty++
+		if isLowerWord(seg) {
+			lowerWords++
+		}
+		if !hasDigit && strings.ContainsAny(seg, "0123456789") {
+			hasDigit = true
+		}
+	}
+	return lowerWords >= 2 || (nonEmpty >= 2 && !hasDigit)
+}
+
+func isLowerWord(s string) bool {
+	if len(s) < 2 {
+		return false
+	}
+	for _, r := range s {
+		if r < 'a' || r > 'z' {
+			return false
+		}
+	}
+	return true
+}
+
+func looksHighEntropy(s string) bool {
+	if len(s) < 32 || s == redacted {
+		return false
+	}
+	// Pure hex clears only one or two character classes (digits + a-f), so the
+	// mixed-class rule below would leave 128-bit (and longer) hex secrets in
+	// findings. Treat hex as its own shape while rejecting degenerate all-zero runs.
+	if isHexToken(s) {
+		return shannonEntropy(s) >= 2.5
 	}
 	classes := charClasses(s)
 	// Dual-class runs (e.g. lowercase + digits with g/z) are common unlabeled
@@ -93,12 +153,13 @@ func looksHighEntropy(s string) bool {
 	if classes >= 2 {
 		return true
 	}
-	// Single-class lowercase alphabet soup still leaks when it is random-looking.
-	return classes == 1 && shannonEntropy(s) >= 3.5
+	// Single-class lowercase alphabet soup still leaks when it is random-looking,
+	// but kebab-case and snake_case words separated by '-' or '_' are identifiers.
+	return classes == 1 && !strings.ContainsAny(s, "-_") && shannonEntropy(s) >= 3.5
 }
 
 func charClasses(s string) int {
-	var lower, upper, digit, other bool
+	var lower, upper, digit, base64Punct bool
 	for _, r := range s {
 		switch {
 		case r >= 'a' && r <= 'z':
@@ -107,12 +168,12 @@ func charClasses(s string) int {
 			upper = true
 		case r >= '0' && r <= '9':
 			digit = true
-		default:
-			other = true
+		case r == '+' || r == '/' || r == '=':
+			base64Punct = true
 		}
 	}
 	n := 0
-	for _, ok := range []bool{lower, upper, digit, other} {
+	for _, ok := range []bool{lower, upper, digit, base64Punct} {
 		if ok {
 			n++
 		}

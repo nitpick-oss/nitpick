@@ -132,3 +132,60 @@ func TestSecretsScrubsOverlongAWSSecretSuffix(t *testing.T) {
 		t.Fatalf("over-length aws secret suffix survived: %q", out)
 	}
 }
+
+func TestSecretsPreservesModulePathsAndIdentifiers(t *testing.T) {
+	// Mutation: count punctuation (-, _, /) as a secret character class or skip
+	// path-shape checks and every 32+ char module path or identifier turns into
+	// github.REDACTED / REDACTED.
+	cases := []string{
+		"github.com/jdziat/go-agent-harnesses/core@v0.0.0",
+		"github.com/jdziat/go-agent-harnesses/harnesses/autopilot",
+		"github.com/Azure/azure-sdk-for-go/sdk/azcore",
+		"github.com/aws/aws-sdk-go-v2/service/s3",
+		"github.com/MyOrg/SomePackage/SubPackage",
+		"@acme/design-system-component-library",
+		"@acme/very-long-design-system-component-library",
+		"packages/features/bookings/lib/handleCancelBooking.ts",
+		"enable_two_factor_authentication_modal",
+		"my-very-long-kubernetes-deployment-name",
+		"MAX_CONCURRENT_REQUESTS_PER_WORKER_POOL",
+	}
+	for _, in := range cases {
+		if got := Secrets(in); got != in {
+			t.Errorf("Secrets(%q) = %q, want unchanged", in, got)
+		}
+	}
+}
+
+func TestSecretsScrubsBase64SecretContainingSlashes(t *testing.T) {
+	// Mutation: treat every slash-containing run as a benign path and an
+	// unlabeled base64 secret with embedded slashes ships unredacted.
+	raw, err := base64.StdEncoding.DecodeString("OXhLMi9tUDRxUjgrc1QxdlczZVovYUI3Y0Q5ZUYxZ0gzaUo1a0w3PQ==")
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret := string(raw)
+	out := Secrets("credential " + secret)
+	if strings.Contains(out, secret) {
+		t.Fatalf("base64 secret with slashes survived: %q", out)
+	}
+	if !strings.Contains(out, "REDACTED") {
+		t.Fatalf("expected REDACTED marker, got %q", out)
+	}
+}
+
+func TestSecretsScrubsHighEntropySegmentInsidePath(t *testing.T) {
+	// Mutation: drop per-segment scanning on path-like runs and a credential
+	// placed in a URL path segment leaks intact.
+	raw, err := base64.StdEncoding.DecodeString("WGg3a1AybU45cVI0c1Q2dVY4d1kwekExYkMzZEU1Zkc3aEo5a0w=")
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret := string(raw)
+	in := "https://example.com/api/v1/" + secret
+	got := Secrets(in)
+	want := "https://example.com/api/v1/REDACTED"
+	if got != want {
+		t.Fatalf("Secrets(%q) = %q, want %q", in, got, want)
+	}
+}

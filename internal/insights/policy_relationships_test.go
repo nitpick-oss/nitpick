@@ -107,3 +107,42 @@ func TestReviewIngestionPopulatesPackagesPolicyAndDerivedRelationships(t *testin
 		t.Fatalf("GET rules = %d: %s", code, body)
 	}
 }
+
+func TestRelationshipsPreserveLongGoModulePackageNames(t *testing.T) {
+	// Mutation: redact slash/hyphenated Go module paths >=32 chars after the
+	// dot and stored packages/relationships corrupt into github.REDACTED.
+	store := openStore(t)
+	ctx := context.Background()
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+
+	const mod = "github.com/jdziat/go-agent-harnesses/core"
+	if _, _, err := store.ReplaceRepoInventory(ctx, "jdziat/consumer", "rev-1", []Package{{
+		Ecosystem: "go", Name: mod, Version: "v0.0.0", ManifestPath: "go.mod", Direct: true,
+	}}, true, nil, false, now); err != nil {
+		t.Fatal(err)
+	}
+	page, err := store.ListPackages(ctx, PackageQuery{Repo: "jdziat/consumer"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Items) != 1 || page.Items[0].Name != mod {
+		t.Fatalf("stored package = %+v, want %q", page.Items, mod)
+	}
+
+	if _, err := store.ReplaceRepoRelationships(ctx, "jdziat/consumer", []Relationship{{
+		TargetRepo: "jdziat/go-agent-harnesses",
+		Kind:       "package_dependency",
+		Ecosystem:  "go",
+		Package:    mod,
+		Version:    "v0.0.0",
+	}}, now); err != nil {
+		t.Fatal(err)
+	}
+	view, err := store.ListRelationships(ctx, "jdziat/consumer", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(view.Edges) != 1 || view.Edges[0].Package != mod {
+		t.Fatalf("stored relationship = %+v, want package %q", view.Edges, mod)
+	}
+}
