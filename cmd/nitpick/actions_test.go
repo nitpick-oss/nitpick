@@ -41,16 +41,25 @@ func TestActionsOutputsAndSummaryAreWrittenByTheCLI(t *testing.T) {
 
 	summary, _ := os.ReadFile(a.summary)
 	s := string(summary)
-	for _, want := range []string{"## nitpick", "Result: **findings**", "3 files reviewed", "Adds a retry path.",
+	for _, want := range []string{
+		`<h3 align="center">nitpick</h3>`,
+		"| Result | Files | Findings | Merge Risk | Analyzers |",
+		"| 🚨 Findings | `3` | 1 error, 1 nit (+1 prior) | `27 / 100` (Moderate Risk) | `golangci-lint` |",
+		"### Summary", "Adds a retry path.",
 		"risk-moderate.svg", "**Merge Risk Score:** `27 / 100`", "<summary><strong>Risk Details</strong>",
 		"| Error findings | `+26` |",
-		"| error | [`a.go:4`](https://github.com/o/r/pull/7/files) | Ignored error \\| from Get |", "golangci-lint — ran", "already posted"} {
+		"### Findings (2)",
+		"| Severity | Location | Category | Finding |",
+		"| 🟠 Error | [`a.go:4`](https://github.com/o/r/pull/7/files) | — | Ignored error \\| from Get |",
+		"<summary><strong>Already Reported (1)</strong>",
+		"| `golangci-lint` | ✅ ran | isolated |",
+	} {
 		if !strings.Contains(s, want) {
 			t.Errorf("summary lacks %q:\n%s", want, s)
 		}
 	}
 	// The error row sorts above the nit row whatever order the report holds.
-	if strings.Index(s, "| error |") > strings.Index(s, "| nit |") {
+	if strings.Index(s, "| 🟠 Error |") > strings.Index(s, "| ⚪ Nit |") {
 		t.Error("findings are not ordered most severe first")
 	}
 }
@@ -308,7 +317,7 @@ func TestAHostilePathCannotSplitARowOfTheStepSummary(t *testing.T) {
 	// The path is shown, in a code span, where a tag is text. Outside the span there is none.
 	row := ""
 	for _, line := range strings.Split(string(out), "\n") {
-		if strings.HasPrefix(line, "| error") {
+		if strings.HasPrefix(line, "| 🟠 Error |") {
 			row = line
 		}
 	}
@@ -338,6 +347,68 @@ func TestAHostilePathCannotSplitAnUnlinkedRowOfTheStepSummary(t *testing.T) {
 	}
 }
 
+func TestActionsSummaryIntegratesStickyCommentWithoutDuplicateChrome(t *testing.T) {
+	dir := t.TempDir()
+	a := actionsEnv{summary: filepath.Join(dir, "summary.md")}
+	cfg := config.Defaults()
+	cfg.Review.MergeRisk = true
+
+	report := &review.Report{
+		Findings: []review.Finding{
+			{
+				Path: "auth.go", Line: 42, Severity: "error", Class: "security", Category: "auth",
+				Title: "Missing CSRF check", Rationale: "POST handler accepts cross-site requests.",
+			},
+		},
+		Counts:     review.Counts{config.SeverityError: 1},
+		Plan:       &bundle.Plan{Batches: []bundle.Batch{{Entries: make([]bundle.Entry, 2)}}},
+		Incomplete: []string{"slow.go"},
+		Stages:     []review.StageStatus{{Stage: "triage", Reason: "timeout"}},
+		Linters: []review.LinterStatus{
+			{Linter: "golangci-lint", Outcome: review.LinterRan, State: "isolated"},
+			{Linter: "ruff", Outcome: review.LinterSkipped, State: "no Python files"},
+		},
+	}
+	rendered := review.Render(report, nil, cfg)
+	a.writeSummary(resultFindings, report, &rendered, vcs.Ref{Owner: "acme", Repo: "api", Number: 12}, "Token is read-only; review shown below.")
+
+	raw, err := os.ReadFile(a.summary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(raw)
+	if got := strings.Count(s, `<h3 align="center">nitpick</h3>`); got != 1 {
+		t.Errorf("sticky header count = %d, want 1:\n%s", got, s)
+	}
+	if strings.Contains(s, "## nitpick") {
+		t.Errorf("legacy duplicate heading appeared alongside sticky comment:\n%s", s)
+	}
+	if strings.Contains(s, vcs.SummaryIndexAnchor) {
+		t.Errorf("summary index anchor was left unreplaced:\n%s", s)
+	}
+	for _, want := range []string{
+		"<strong>Job Result:</strong> 🚨 Findings",
+		"> [!NOTE]",
+		"Token is read-only; review shown below.",
+		"### Findings (1)",
+		"| 🟠 Error | [`auth.go:42`](https://github.com/acme/api/pull/12/files) | `auth` | Missing CSRF check |",
+		"<summary><strong>Finding Details (1)</strong></summary>",
+		"### Coverage & Pipeline Warnings",
+		"| Stage | `triage` | timeout |",
+		"| Unreviewed file | `slow.go` | Batch failed |",
+		"<summary><strong>Analyzers (2)</strong></summary>",
+		"| `golangci-lint` | ✅ ran | isolated |",
+		"| `ruff` | ⏭️ skipped | no Python files |",
+	} {
+		if !strings.Contains(s, want) {
+			t.Errorf("sticky step summary lacks %q:\n%s", want, s)
+		}
+	}
+	if strings.Index(s, "### Findings (1)") > strings.Index(s, vcs.SummaryFooter) {
+		t.Errorf("findings section rendered after summary footer:\n%s", s)
+	}
+}
+
 // findingsTableRows counts consecutive markdown table lines starting from the
 // findings table header so a hostile path splitting a finding row still fails.
 func findingsTableRows(summary string) int {
@@ -345,7 +416,7 @@ func findingsTableRows(summary string) int {
 	rows := 0
 	for _, line := range strings.Split(summary, "\n") {
 		if !inTable {
-			if strings.HasPrefix(line, "| severity |") {
+			if strings.HasPrefix(line, "| Severity | Location |") {
 				inTable = true
 				rows++
 			}

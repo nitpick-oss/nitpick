@@ -168,35 +168,120 @@ var severityOrder = []config.Severity{
 	config.SeverityCritical, config.SeverityError, config.SeverityWarning, config.SeverityInfo, config.SeverityNit,
 }
 
-// writeSummary appends the review to the job summary: the walkthrough, a
-// table of findings, and the analyzer roster. The inline comments are on the
-// pull request; this is the one place a reader who never opens it sees what
-// happened, and the only place a review of a fork's pull request lands at
-// all when the token cannot post.
+// writeSummary appends a structured review summary to the GitHub Actions job
+// summary, matching the PR sticky comment's centered scorecard, Merge Risk
+// card, severity-badged findings table, and collapsible sections. When the
+// caller passes a rendered sticky comment, findings are spliced into its index
+// anchor so nothing is duplicated and nothing dangles below the footer.
 func (a actionsEnv) writeSummary(result actionResult, report *review.Report, rendered *vcs.Review, ref vcs.Ref, note string) {
 	if a.summary == "" {
 		return
 	}
-	var b strings.Builder
-	b.WriteString("## nitpick\n\n")
-	if note != "" {
-		fmt.Fprintf(&b, "> %s\n\n", note)
-	}
-	if report == nil {
-		fmt.Fprintf(&b, "Result: **%s**\n", result)
-		appendFile(a.summary, b.String())
+	if rendered != nil && isStickySummary(rendered.Summary) {
+		appendFile(a.summary, renderStickyStepSummary(result, report, rendered.Summary, ref, note))
 		return
 	}
+	appendFile(a.summary, renderStandaloneStepSummary(result, report, rendered, ref, note))
+}
 
-	files := 0
-	if report.Plan != nil {
-		files = report.Plan.Files()
+func isStickySummary(summary string) bool {
+	trimmed := strings.TrimSpace(summary)
+	return strings.HasPrefix(trimmed, `<h3 align="center">nitpick</h3>`) ||
+		strings.Contains(trimmed, `banner.svg" alt="nitpick"`) ||
+		strings.Contains(trimmed, vcs.SummaryIndexAnchor)
+}
+
+func renderStickyStepSummary(result actionResult, report *review.Report, sticky string, ref vcs.Ref, note string) string {
+	body := strings.TrimSpace(sticky)
+	hasFooter := strings.HasSuffix(body, vcs.SummaryFooter)
+	if hasFooter {
+		body = strings.TrimSpace(strings.TrimSuffix(body, vcs.SummaryFooter))
 	}
-	fileLabel := "files"
-	if files == 1 {
-		fileLabel = "file"
+
+	// Place the Actions job result badge and optional alert callout directly
+	// beneath the sticky comment's top header.
+	var top strings.Builder
+	fmt.Fprintf(&top, "<div align=\"center\"><strong>Job Result:</strong> %s</div>\n\n", actionResultBadge(result))
+	if note != "" {
+		top.WriteString(renderActionNoteAlert(result, note))
 	}
-	fmt.Fprintf(&b, "Result: **%s** — %d %s reviewed, %s.\n\n", result, files, fileLabel, countsOr(report.Counts, "no inline findings"))
+	body = insertAfterStickyHeader(body, top.String())
+
+	if report != nil && result != resultSkipped && !strings.Contains(body, "**Merge Risk Score:**") {
+		risk := review.AssessMergeRisk(report)
+		riskBlock := review.RenderMergeRiskMarkdown(risk, config.Defaults().Review.EffectiveImagesURL(), ref, true)
+		if strings.Contains(body, vcs.SummaryIndexAnchor) {
+			body = strings.Replace(body, vcs.SummaryIndexAnchor, riskBlock+"\n"+vcs.SummaryIndexAnchor, 1)
+		} else {
+			body += "\n\n" + riskBlock
+		}
+	}
+
+	findingsBlock := ""
+	if report != nil && len(report.Findings) > 0 {
+		findingsBlock = renderActionFindingsSection(report.Findings, ref)
+	}
+	if strings.Contains(body, vcs.SummaryIndexAnchor) {
+		body = strings.Replace(body, vcs.SummaryIndexAnchor, strings.TrimSpace(findingsBlock), 1)
+	} else if findingsBlock != "" {
+		body += "\n\n" + strings.TrimSpace(findingsBlock)
+	}
+
+	var extra strings.Builder
+	if report != nil {
+		if report.Practices != nil && !strings.Contains(body, report.Practices.Text()) {
+			extra.WriteString(renderActionPracticesSection(report.Practices.Text()))
+		}
+		if len(report.AlreadyReported) > 0 {
+			extra.WriteString(renderActionAlreadyReportedSection(report.AlreadyReported, ref))
+		}
+		if len(report.Incomplete) > 0 || len(report.Stages) > 0 {
+			extra.WriteString(renderActionCoverageSection(report.Incomplete, report.Stages))
+		}
+		if len(report.Linters) > 0 {
+			extra.WriteString(renderActionAnalyzersSection(report.Linters))
+		}
+	}
+	if extra.Len() > 0 {
+		body += "\n\n" + strings.TrimSpace(extra.String())
+	}
+	if hasFooter {
+		body += "\n\n" + vcs.SummaryFooter
+	}
+	return body + "\n"
+}
+
+func insertAfterStickyHeader(body, insert string) string {
+	if strings.TrimSpace(insert) == "" {
+		return body
+	}
+	if idx := strings.Index(body, "\n\n"); idx >= 0 {
+		head := body[:idx]
+		if strings.Contains(head, "nitpick") {
+			return head + "\n\n" + insert + strings.TrimLeft(body[idx+2:], "\n")
+		}
+	}
+	return insert + body
+}
+
+func renderStandaloneStepSummary(result actionResult, report *review.Report, rendered *vcs.Review, ref vcs.Ref, note string) string {
+	var b strings.Builder
+	b.WriteString("<h3 align=\"center\">nitpick</h3>\n\n")
+
+	if report == nil {
+		b.WriteString("<div align=\"center\">\n\n")
+		b.WriteString("| Result |\n| :---: |\n")
+		fmt.Fprintf(&b, "| %s |\n\n</div>\n\n", actionResultBadge(result))
+		if note != "" {
+			b.WriteString(renderActionNoteAlert(result, note))
+		}
+		return b.String()
+	}
+
+	b.WriteString(renderActionScorecard(result, report))
+	if note != "" {
+		b.WriteString(renderActionNoteAlert(result, note))
+	}
 
 	if result != resultSkipped && (rendered == nil || !strings.Contains(rendered.Summary, "**Merge Risk Score:**")) {
 		risk := review.AssessMergeRisk(report)
@@ -204,56 +289,268 @@ func (a actionsEnv) writeSummary(result actionResult, report *review.Report, ren
 		b.WriteString("\n")
 	}
 
-	if report.Practices != nil && (rendered == nil || !strings.Contains(rendered.Summary, report.Practices.Text())) {
-		b.WriteString(report.Practices.Text())
-		b.WriteString("\n\n")
-	}
 	if rendered != nil && strings.TrimSpace(rendered.Summary) != "" {
-		b.WriteString(rendered.Summary)
+		b.WriteString("### Summary\n\n")
+		b.WriteString(strings.TrimSpace(rendered.Summary))
 		b.WriteString("\n\n")
 	}
 
 	if len(report.Findings) > 0 {
-		b.WriteString("| severity | where | finding |\n|---|---|---|\n")
-		findings := append([]review.Finding(nil), report.Findings...)
-		sort.SliceStable(findings, func(i, j int) bool { return findings[i].Sev().Rank() > findings[j].Sev().Rank() })
-		for _, f := range findings {
-			where := md.CodeCell(fmt.Sprintf("%s:%d", f.Path, f.Line))
-			if ref.Owner != "" && ref.Number > 0 {
-				where = fmt.Sprintf("[%s](https://github.com/%s/%s/pull/%d/files)", md.CodeCell(fmt.Sprintf("%s:%d", f.Path, f.Line)), ref.Owner, ref.Repo, ref.Number)
-			}
-			fmt.Fprintf(&b, "| %s | %s | %s |\n", f.Sev(), where, md.Literal(f.Title))
-		}
-		b.WriteString("\n")
+		b.WriteString(renderActionFindingsSection(report.Findings, ref))
+	}
+
+	if report.Practices != nil && (rendered == nil || !strings.Contains(rendered.Summary, report.Practices.Text())) {
+		b.WriteString(renderActionPracticesSection(report.Practices.Text()))
+	}
+
+	if len(report.AlreadyReported) > 0 {
+		b.WriteString(renderActionAlreadyReportedSection(report.AlreadyReported, ref))
+	}
+
+	if len(report.Incomplete) > 0 || len(report.Stages) > 0 {
+		b.WriteString(renderActionCoverageSection(report.Incomplete, report.Stages))
+	}
+
+	if len(report.Linters) > 0 {
+		b.WriteString(renderActionAnalyzersSection(report.Linters))
+	}
+
+	return b.String()
+}
+
+func renderActionScorecard(result actionResult, report *review.Report) string {
+	reviewed := 0
+	if report.Plan != nil {
+		reviewed = report.Plan.Files()
+	}
+	changed := len(report.Files)
+	filesCell := fmt.Sprintf("`%d`", reviewed)
+	if changed > 0 && changed != reviewed {
+		filesCell = fmt.Sprintf("`%d / %d`", reviewed, changed)
+	}
+
+	findingsCell := "None"
+	if s := report.Counts.String(); s != "" {
+		findingsCell = s
 	}
 	if n := len(report.AlreadyReported); n > 0 {
-		noun := "findings"
-		if n == 1 {
-			noun = "finding"
+		findingsCell = fmt.Sprintf("%s (+%d prior)", findingsCell, n)
+	}
+
+	riskCell := "—"
+	if result != resultSkipped {
+		risk := review.AssessMergeRisk(report)
+		riskCell = fmt.Sprintf("`%d / 100` (%s)", risk.Score, risk.Level.Label())
+	}
+
+	analyzersCell := "—"
+	var ran []string
+	for _, s := range report.Linters {
+		if s.Outcome == review.LinterRan {
+			ran = append(ran, md.CodeCell(s.Linter))
 		}
-		fmt.Fprintf(&b, "Skipped %d %s already posted in an earlier review.\n\n", n, noun)
 	}
-	if len(report.Incomplete) > 0 {
-		fmt.Fprintf(&b, "**Not reviewed** (a batch failed): %s\n\n", md.Literal(strings.Join(report.Incomplete, ", ")))
+	if len(ran) > 0 {
+		analyzersCell = strings.Join(ran, ", ")
 	}
-	for _, st := range report.Stages {
-		fmt.Fprintf(&b, "**Stage did not complete**: %s (%s)\n\n", md.Literal(st.Stage), md.Literal(st.Reason))
+
+	var b strings.Builder
+	b.WriteString("<div align=\"center\">\n\n")
+	b.WriteString("| Result | Files | Findings | Merge Risk | Analyzers |\n")
+	b.WriteString("| :---: | :---: | :---: | :---: | :---: |\n")
+	fmt.Fprintf(&b, "| %s | %s | %s | %s | %s |\n",
+		actionResultBadge(result), filesCell, findingsCell, riskCell, analyzersCell)
+	b.WriteString("\n</div>\n\n")
+	return b.String()
+}
+
+func actionResultBadge(result actionResult) string {
+	switch result {
+	case resultClean:
+		return "✅ Clean"
+	case resultFindings:
+		return "🚨 Findings"
+	case resultDegraded:
+		return "⚠️ Degraded"
+	case resultError:
+		return "❌ Error"
+	case resultSkipped:
+		return "⏭️ Skipped"
+	case resultSettled:
+		return "✅ Settled"
+	case resultLimit:
+		return "⏸️ Round limit"
+	default:
+		return string(result)
 	}
-	if len(report.Linters) > 0 {
-		b.WriteString("<details><summary>Analyzers</summary>\n\n")
-		for _, s := range report.Linters {
-			fmt.Fprintf(&b, "- %s — %s: %s\n", s.Linter, s.Outcome, md.Literal(s.State))
+}
+
+func actionSeverityBadge(s config.Severity) string {
+	switch s {
+	case config.SeverityCritical:
+		return "🔴 Critical"
+	case config.SeverityError:
+		return "🟠 Error"
+	case config.SeverityWarning:
+		return "🟡 Warning"
+	case config.SeverityInfo:
+		return "🔵 Info"
+	case config.SeverityNit:
+		return "⚪ Nit"
+	default:
+		return string(s)
+	}
+}
+
+func renderActionNoteAlert(result actionResult, note string) string {
+	kind := "NOTE"
+	if result == resultError || result == resultDegraded || result == resultLimit {
+		kind = "WARNING"
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "> [!%s]\n", kind)
+	for _, line := range strings.Split(strings.TrimSpace(note), "\n") {
+		if strings.TrimSpace(line) == "" {
+			b.WriteString(">\n")
+		} else {
+			fmt.Fprintf(&b, "> %s\n", line)
+		}
+	}
+	b.WriteString("\n")
+	return b.String()
+}
+
+func renderActionLocationCell(path string, line int, ref vcs.Ref) string {
+	loc := path
+	if line > 0 {
+		loc = fmt.Sprintf("%s:%d", path, line)
+	}
+	where := md.CodeCell(loc)
+	if where == "" {
+		return "—"
+	}
+	if ref.Owner != "" && ref.Number > 0 {
+		return fmt.Sprintf("[%s](https://github.com/%s/%s/pull/%d/files)", where, ref.Owner, ref.Repo, ref.Number)
+	}
+	return where
+}
+
+func renderActionFindingsSection(in []review.Finding, ref vcs.Ref) string {
+	findings := append([]review.Finding(nil), in...)
+	sort.SliceStable(findings, func(i, j int) bool { return findings[i].Sev().Rank() > findings[j].Sev().Rank() })
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "### Findings (%d)\n\n", len(findings))
+	b.WriteString("| Severity | Location | Category | Finding |\n")
+	b.WriteString("| :--- | :--- | :--- | :--- |\n")
+	hasRationales := false
+	for _, f := range findings {
+		cat := strings.TrimSpace(f.Category)
+		if cat == "" {
+			cat = strings.TrimSpace(f.Class)
+		}
+		catCell := "—"
+		if cat != "" {
+			catCell = md.CodeCell(cat)
+		}
+		if strings.TrimSpace(f.Rationale) != "" {
+			hasRationales = true
+		}
+		fmt.Fprintf(&b, "| %s | %s | %s | %s |\n",
+			actionSeverityBadge(f.Sev()),
+			renderActionLocationCell(f.Path, f.Line, ref),
+			catCell,
+			md.Literal(f.Title))
+	}
+	b.WriteString("\n")
+
+	if hasRationales {
+		fmt.Fprintf(&b, "<details>\n<summary><strong>Finding Details (%d)</strong></summary>\n\n", len(findings))
+		for _, f := range findings {
+			fmt.Fprintf(&b, "- **%s** · %s — **%s**",
+				actionSeverityBadge(f.Sev()),
+				renderActionLocationCell(f.Path, f.Line, ref),
+				md.Literal(f.Title))
+			if r := strings.TrimSpace(f.Rationale); r != "" {
+				fmt.Fprintf(&b, "\n  %s", md.Literal(r))
+			}
+			b.WriteString("\n")
 		}
 		b.WriteString("\n</details>\n\n")
 	}
-	appendFile(a.summary, b.String())
+	return b.String()
 }
 
-func countsOr(c review.Counts, empty string) string {
-	if s := c.String(); s != "" {
-		return s
+func renderActionPracticesSection(text string) string {
+	var b strings.Builder
+	b.WriteString("### Engineering Practices\n\n")
+	b.WriteString(strings.TrimSpace(text))
+	b.WriteString("\n\n")
+	return b.String()
+}
+
+func renderActionAlreadyReportedSection(prior []review.Finding, ref vcs.Ref) string {
+	noun := "findings"
+	if len(prior) == 1 {
+		noun = "finding"
 	}
-	return empty
+	var b strings.Builder
+	fmt.Fprintf(&b, "<details>\n<summary><strong>Already Reported (%d)</strong> — skipped %d %s already posted in an earlier review</summary>\n\n", len(prior), len(prior), noun)
+	b.WriteString("| Severity | Location | Finding |\n")
+	b.WriteString("| :--- | :--- | :--- |\n")
+	for _, f := range prior {
+		title := md.Literal(f.Title)
+		if title == "" {
+			title = "—"
+		}
+		sev := actionSeverityBadge(f.Sev())
+		if f.Severity == "" {
+			sev = "—"
+		}
+		fmt.Fprintf(&b, "| %s | %s | %s |\n", sev, renderActionLocationCell(f.Path, f.Line, ref), title)
+	}
+	b.WriteString("\n</details>\n\n")
+	return b.String()
+}
+
+func renderActionCoverageSection(incomplete []string, stages []review.StageStatus) string {
+	var b strings.Builder
+	b.WriteString("### Coverage & Pipeline Warnings\n\n")
+	b.WriteString("> [!WARNING]\n")
+	b.WriteString("> Some parts of this review did not complete.\n\n")
+	b.WriteString("| Type | Target | Detail |\n")
+	b.WriteString("| :--- | :--- | :--- |\n")
+	for _, st := range stages {
+		fmt.Fprintf(&b, "| Stage | %s | %s |\n", md.CodeCell(st.Stage), md.Literal(st.Reason))
+	}
+	for _, path := range incomplete {
+		fmt.Fprintf(&b, "| Unreviewed file | %s | Batch failed |\n", md.CodeCell(path))
+	}
+	b.WriteString("\n")
+	return b.String()
+}
+
+func renderActionAnalyzersSection(linters []review.LinterStatus) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "<details>\n<summary><strong>Analyzers (%d)</strong></summary>\n\n", len(linters))
+	b.WriteString("| Analyzer | Outcome | Configuration / State |\n")
+	b.WriteString("| :--- | :---: | :--- |\n")
+	for _, s := range linters {
+		outcome := string(s.Outcome)
+		switch s.Outcome {
+		case review.LinterRan:
+			outcome = "✅ ran"
+		case review.LinterSkipped:
+			outcome = "⏭️ skipped"
+		default:
+			if outcome != "" {
+				outcome = "⚠️ " + md.Literal(outcome)
+			}
+		}
+		fmt.Fprintf(&b, "| %s | %s | %s |\n", md.CodeCell(s.Linter), outcome, md.Literal(s.State))
+	}
+	b.WriteString("\n</details>\n\n")
+	return b.String()
 }
 
 // fastReviewSkippedFiles reports whether the bounded plan left a changed file
