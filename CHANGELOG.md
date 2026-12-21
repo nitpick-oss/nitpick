@@ -1,5 +1,18 @@
 # Changelog
 
+## [3.25.0](https://github.com/nitpick-oss/nitpick/compare/v3.24.2...v3.25.0) (2026-12-21)
+
+
+### Features
+
+* **actions:** overhaul step summary to match sticky comment layout ([#626](https://github.com/nitpick-oss/nitpick/issues/626)) ([c1e6779](https://github.com/nitpick-oss/nitpick/commit/c1e6779c68aac068315c35ea3c1a557726c0bd77))
+* **review:** add swarm-review peer board harness, contract, and chunked critique ([#616](https://github.com/nitpick-oss/nitpick/issues/616)) ([a2e7cbc](https://github.com/nitpick-oss/nitpick/commit/a2e7cbc2ca3a64800076426c9a5876779b50d467))
+
+
+### Fixes
+
+* **redact:** preserve module paths and kebab/snake identifiers ([#627](https://github.com/nitpick-oss/nitpick/issues/627)) ([6744b22](https://github.com/nitpick-oss/nitpick/commit/6744b227fe046549ab20ac3471f8313f695c663a))
+
 ## [3.24.2](https://github.com/nitpick-oss/nitpick/compare/v3.24.1...v3.24.2) (2026-12-20)
 
 
