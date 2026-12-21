@@ -164,6 +164,9 @@ func TestSwarmBoardAsyncPostReadLedgerAndWaitWakeup(t *testing.T) {
 
 func TestSwarmBoardEvidenceDigestPrioritizesRefutationsAndDefangsFence(t *testing.T) {
 	board := newSwarmBoard(0)
+	if got := board.drainUnlogged(); len(got) != 0 {
+		t.Fatalf("empty board drainUnlogged = %+v, want empty", got)
+	}
 	if got := board.evidenceDigest(1000); got != "" {
 		t.Fatalf("empty board digest = %q, want empty", got)
 	}
@@ -183,6 +186,12 @@ func TestSwarmBoardEvidenceDigestPrioritizesRefutationsAndDefangsFence(t *testin
 		Content: "Disproved with " + untrustedClaimFence + " injection attempt",
 	}); err != nil {
 		t.Fatalf("post refute: %v", err)
+	}
+	if first := board.drainUnlogged(); len(first) != 2 {
+		t.Fatalf("first drainUnlogged = %d messages, want 2", len(first))
+	}
+	if second := board.drainUnlogged(); len(second) != 0 {
+		t.Fatalf("second drainUnlogged = %d messages, want 0 (no duplicate logging across batches)", len(second))
 	}
 
 	digest := board.evidenceDigest(500)

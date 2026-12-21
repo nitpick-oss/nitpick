@@ -1142,3 +1142,91 @@ func TestApplyGradesForKeepsStrongerEvidenceWhenHeuristicDedupMergesSameLine(t *
 		t.Errorf("withheld = %+v, want plausible finding withheld as duplicate", withheld)
 	}
 }
+
+func TestPartitionCritiqueChunksKeepsSameFileTogetherAndRespectsBudget(t *testing.T) {
+	mk := func(path string, line int, title string) Finding {
+		f := finding(title, "warning", 0.85)
+		f.Path = path
+		f.Line = line
+		f.Rationale = strings.Repeat("detail ", 30)
+		return f
+	}
+	fs := []Finding{
+		mk("a.go", 10, "a bug 1"),
+		mk("b.go", 20, "b bug 1"),
+		mk("a.go", 12, "a bug 2"),
+		mk("c.go", 30, "c bug 1"),
+		mk("b.go", 22, "b bug 2"),
+	}
+
+	// Count cap of 3 splits into two chunks while keeping a.go findings in the
+	// same chunk and b.go findings in the same chunk.
+	chunks := partitionCritiqueChunks(fs, nil, nil, "", 3, 0)
+	if len(chunks) != 2 {
+		t.Fatalf("chunks = %d, want 2", len(chunks))
+	}
+	if chunks[0][0].Path != "a.go" || chunks[0][1].Path != "a.go" {
+		t.Errorf("chunk 0 did not keep a.go findings together: %+v", chunks[0])
+	}
+	if chunks[1][0].Path != "b.go" || chunks[1][1].Path != "b.go" {
+		t.Errorf("chunk 1 did not keep b.go findings together: %+v", chunks[1])
+	}
+
+	// Byte cap smaller than 2 findings forces each finding into its own chunk
+	// without dropping anything or looping.
+	tight := partitionCritiqueChunks(fs, nil, nil, "", 16, 600)
+	if len(tight) != len(fs) {
+		t.Fatalf("tight byte-cap chunks = %d, want %d", len(tight), len(fs))
+	}
+}
+
+func TestDeepCritiqueChunksLargeDraftListsAndPreservesPartialFailure(t *testing.T) {
+	fs := make([]Finding, deepCritiqueMaxChunkFindings+2)
+	for i := range fs {
+		f := finding(fmt.Sprintf("distinct bug number %d", i+1), "error", 0.90)
+		f.Path = fmt.Sprintf("file%02d.go", i+1)
+		f.Line = 10 + i
+		fs[i] = f
+	}
+
+	chunk1Grades := make([]map[string]any, deepCritiqueMaxChunkFindings)
+	for i := range chunk1Grades {
+		ev := "unsupported"
+		if i == 0 {
+			ev = "proven"
+		}
+		chunk1Grades[i] = map[string]any{
+			"number":   i + 1,
+			"evidence": ev,
+			"impact":   "high",
+			"reason":   fmt.Sprintf("grade %d", i+1),
+		}
+	}
+	reply1 := llms.Response{
+		ToolCalls: []llms.ToolCall{{
+			ID: "c1",
+			Function: &llms.FunctionCall{
+				Name:      submitGrades,
+				Arguments: mustJSONAny(t, map[string]any{"grades": chunk1Grades}),
+			},
+		}},
+	}
+	// Chunk 2 (2 findings): fails with context error, so both ungraded findings
+	// stay fail-open while the critique stage truthfully reports failure.
+	reviewer := &deepLLM{
+		critiqueReplies: []llms.Response{reply1, {}},
+		critiqueErrs:    []error{nil, errors.New("exceed_context_size_error")},
+	}
+	e := critiqueEngine(t, reviewer)
+
+	kept, withheld, failed := e.deepCritique(context.Background(), fs, nil)
+	if failed == nil || failed.Stage != "critique" {
+		t.Fatalf("failed stage = %+v, want critique stage failure", failed)
+	}
+	if len(kept) != 3 {
+		t.Fatalf("kept = %d (%v), want 1 proven from chunk 1 + 2 fail-open from chunk 2", len(kept), keptTitles(kept))
+	}
+	if len(withheld) != deepCritiqueMaxChunkFindings-1 {
+		t.Fatalf("withheld = %d, want %d dropped from chunk 1", len(withheld), deepCritiqueMaxChunkFindings-1)
+	}
+}

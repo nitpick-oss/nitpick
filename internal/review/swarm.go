@@ -205,6 +205,7 @@ type swarmBoard struct {
 	minPostGap  time.Duration
 	maxPerPeer  int
 	maxMsgChars int
+	loggedUpTo  int
 	activePeers atomic.Int32
 }
 
@@ -500,10 +501,17 @@ func (b *swarmBoard) peerDone() {
 	b.mu.Unlock()
 }
 
-func (b *swarmBoard) snapshot() []swarmMessage {
+// drainUnlogged returns board messages posted since the last drain so
+// concurrent batches sharing one PR-wide board log each message exactly once.
+func (b *swarmBoard) drainUnlogged() []swarmMessage {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return slices.Clone(b.messages)
+	if b.loggedUpTo >= len(b.messages) {
+		return nil
+	}
+	out := slices.Clone(b.messages[b.loggedUpTo:])
+	b.loggedUpTo = len(b.messages)
+	return out
 }
 
 func formatBoardMessageLine(m swarmMessage) string {
@@ -694,7 +702,6 @@ func (e *Engine) swarmReviewBatch(ctx context.Context, client *llm.Client, msgs 
 		board = newSwarmBoard(swarmMinPostGap)
 	}
 	board.addPeers(peers)
-	startBoardLen := len(board.snapshot())
 
 	results := make([]Result, peers)
 	errs := make([]error, peers)
@@ -716,8 +723,7 @@ func (e *Engine) swarmReviewBatch(ctx context.Context, client *llm.Client, msgs 
 	}
 	wg.Wait()
 
-	snap := board.snapshot()
-	for _, m := range snap[min(startBoardLen, len(snap)):] {
+	for _, m := range board.drainUnlogged() {
 		e.log().Info("swarm-board message", "id", m.ID, "author", m.Author, "kind", m.Kind, "claim_id", m.ClaimID, "path", m.Path, "line", m.Line, "content", m.Content)
 	}
 
