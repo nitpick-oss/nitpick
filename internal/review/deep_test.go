@@ -59,6 +59,7 @@ type deepLLM struct {
 	forcedEffort                []llms.ReasoningEffort
 	forcedMaxTokens             []int
 	critiqueOff                 []bool
+	critiqueMaxTokens           []int
 	critiqueMessages            [][]llms.Message
 	sampling                    []*llms.CallOptions
 	offeredTools                int
@@ -102,6 +103,11 @@ func (d *deepLLM) GenerateContent(ctx context.Context, msgs []llms.Message, opts
 		d.critiqueMessages = append(d.critiqueMessages, slices.Clone(msgs))
 		r := applied.Reasoning
 		d.critiqueOff = append(d.critiqueOff, r != nil && r.Enabled != nil && !*r.Enabled)
+		maxTok := 0
+		if applied.MaxTokens != nil {
+			maxTok = *applied.MaxTokens
+		}
+		d.critiqueMaxTokens = append(d.critiqueMaxTokens, maxTok)
 		if i := d.critiqued - 1; i < len(d.critiqueErrs) && d.critiqueErrs[i] != nil {
 			return nil, d.critiqueErrs[i]
 		}

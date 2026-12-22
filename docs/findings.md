@@ -4435,3 +4435,26 @@ Reading: the longer 8-finding list did not make either planted suppression (`30/
 ### 4. Analyzer output beyond triage
 
 Code audit of `internal/review/engine.go` and its guard tests confirms that `runLinters` executes after model review and deep-agent passes complete, so analyzer output never enters review prompts or deep-agent tool loops. `deepSelect`/`deepCritique` (`TestTheDeepSelectionLeavesAnalyzerFindingsAlone`), `verify` (`TestAnalyzerFindingsAreNeverChecked`), and `jev` (`TestAnalyzerFindingsAreNeverSentToJev`) bypass analyzer findings, and `holdAdvisories` keeps `osv-scanner` advisories out of triage and validation. The remaining LLM paths that can read analyzer text beyond `triage` are `converse.Answer` (guarded by `converse.CheckReply`, measured above) and opt-in `review.approve.residual` (fenced inside `untrustedClaimFence` and bounded by `residualMaxSeverity`), documented in `docs/trust-model.md`.
+
+## Default `nitpick review` critique completeness and canary reliability (2026-12-22)
+
+Following repeated Martian release canary flakes on `review` (`ungraded=3` on `keycloak#33832`, a `3/9` recall run on `v3.25.2`, and Cloudflare HTTP 524 on `judgePR`), we diagnosed three baseline runs of `nitpick review` (`v3.25.2`, `deepseek/deepseek-v4.1-flash-1214` via OpenRouter) across the 3-PR canary corpus (`9` golden comments) and measured four candidate fixes across the 3× canary, the 10-PR Dev slice (`35` golden comments), and the 10-PR Blind Holdout #2 slice (`26` golden comments, 3-pass `openai/gpt-6.1-terra` and `openai/gpt-6.2-sol`, `0` judge errors).
+
+### What shipped vs. negative experiments kept on record
+
+1. **Negative experiment — lowering `CompactDeep` solo `proven`+`medium` floor from `0.85` to `0.65` (`candA`, reverted):** lifted Dev 10 from `41.3%` Terra / `43.1%` Sol F1 (`46.4% / 46.7%` P, `37.1% / 40.0%` R) to `55.8%` Terra / `50.0%` Sol F1 (`+14.5` Terra `[+2.2..+29.2]`, ahead 99.3%; `+6.9` Sol) and cleared 3/3 canary runs (`66.7%`, `77.8%`, `66.7%`), **but regressed Blind Holdout #2** from `52.5%` Terra / `56.7%` Sol F1 (`45.7% / 50.0%` P, `61.5% / 65.4%` R) down to `42.9%` Terra / `42.3%` Sol F1 (`34.1% / 33.3%` P, `57.7%` R; `-9.9` Terra, `-14.6` Sol `[-25.4..-7.1]`, ahead 0.0%). Counterfactual scoring of every finding `review-base` withheld under `proven`+`medium` solo `< 0.85` on Holdout #2 confirmed only `9%–17%` precision (`+1` TP / `+10` FP at `0.70`, `+1` TP / `+7` FP at `0.75`, `+1` TP / `+5` FP at `0.80`), reproducing the `dev4` finding above. `deepMediumSoloConfidence = 0.85` was kept untouched.
+2. **Negative experiment — expanding compact sweep to 5 shards, 6 turns, and `0.65` confidence floor (`candB`, reverted):** fragmented cross-file context inside shards, dropping Dev 10 to `45.6%` Terra / `44.4%` Sol F1 (`40.9% / 39.1%` P, `51.4%` R) and canary recall to `55.6%`, `44.4%`, `66.7%` with a `160.6 s` tail spike on `keycloak#33832`.
+3. **Negative experiment — raising compact turns from 5 to 6 alone (`candC`, reverted):** scored `55.6%` (`5/9`) across all 3 canary trials (`50.0%–58.8%` F1), trailing the 5-turn reliability fix below.
+4. **Shipped — critique completeness recovery, `ReasoningOff` token cap, and canary judge retry (`candClean`):** keeps all `R8-DS` thresholds (`3` shards, `5` turns, `0.70` floor, `0.85` solo `proven`+`medium`), and fixes the three concrete reliability bugs observed in traces:
+   - Explicit `[1]..[N]` grade count on forced `submit_grades`, compact omitted-item summaries in `appendMissingGradesFollowUp`, clean `1..K` multi-item renumbering alignment in `mergeMissingGrades`, and a fresh compact `ReasoningOff` fallback call (`missingCritiqueRequest`) when any findings remain ungraded after the in-context follow-up.
+   - `llms.WithMaxTokens(compactForcedOffMaxTokens)` (`8192`) on both `deepCritiqueChunk`'s `ReasoningOff` retry and the fresh omitted-grade fallback (eliminating a `310.4 s` / `22,027` completion-token reasoning-off spiral seen on `discourse-graphite#1`).
+   - Transient HTTP 429/5xx/524 retries (up to 3 attempts) in `cmd/releasecanary` `judgePR`.
+
+### 3× Martian release canary (`calcom#8087`, `getsentry#67876`, `keycloak#33832`, 9 golden comments)
+
+| Variant | Trial 1 (R / P / F1, u) | Trial 2 (R / P / F1, u) | Trial 3 (R / P / F1, u) | Pass rate |
+| --- | --- | --- | --- | :---: |
+| `review-base` (`v3.25.2`) | 55.6% / 55.6% / 55.6%, `u=0` | 55.6% / 83.3% / 66.7%, `u=3` (**FAIL**) | 55.6% / 55.6% / 55.6%, `u=0` | 2/3 |
+| `candB` (5 shards / 6t / 0.65, reverted) | 55.6% / 71.4% / 62.5%, `u=0` | 44.4% / 66.7% / 53.3%, `u=0` | 66.7% / 60.0% / 63.2%, `u=0` | 3/3 |
+| `candC` (6 turns, reverted) | 55.6% / 62.5% / 58.8%, `u=0` | 55.6% / 55.6% / 55.6%, `u=0` | 55.6% / 45.5% / 50.0%, `u=0` | 3/3 |
+| **`candClean` (shipped)** | **66.7% / 54.5% / 60.0%, `u=0`** | **66.7% / 85.7% / 75.0%, `u=0`** | **66.7% / 50.0% / 57.1%, `u=0`** | **3/3** |

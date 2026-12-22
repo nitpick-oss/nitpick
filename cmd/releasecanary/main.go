@@ -591,6 +591,10 @@ Rules:
 {"matches":[{"golden_index":1,"matched":true,"finding_index":2,"reason":"short reason"}]}
 - Include exactly one entry per golden comment (1-based golden_index 1..N). Set finding_index to 0 when matched is false.`
 
+const judgeMaxAttempts = 3
+
+var judgeRetryDelay = 2 * time.Second
+
 func judgePR(ctx context.Context, client *http.Client, baseURL, model string, tokenFn func(context.Context) (string, error), pr PRCase, findings []Finding) ([]JudgeMatch, error) {
 	token, err := tokenFn(ctx)
 	if err != nil {
@@ -618,24 +622,52 @@ func judgePR(ctx context.Context, client *http.Client, baseURL, model string, to
 	if err != nil {
 		return nil, fmt.Errorf("encode judge request: %w", err)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(baseURL, "/")+"/chat/completions", bytes.NewReader(body))
+	endpoint := strings.TrimRight(baseURL, "/") + "/chat/completions"
+
+	var lastErr error
+	for attempt := 1; attempt <= judgeMaxAttempts; attempt++ {
+		matches, retryable, callErr := callJudgeOnce(ctx, client, endpoint, token, body, len(pr.Golden))
+		if callErr == nil {
+			return matches, nil
+		}
+		lastErr = callErr
+		if !retryable || attempt == judgeMaxAttempts || ctx.Err() != nil {
+			break
+		}
+		wait := judgeRetryDelay * time.Duration(attempt)
+		if wait > 0 {
+			timer := time.NewTimer(wait)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return nil, fmt.Errorf("judge retry cancelled: %w", ctx.Err())
+			case <-timer.C:
+			}
+		}
+	}
+	return nil, lastErr
+}
+
+func callJudgeOnce(ctx context.Context, client *http.Client, endpoint, token string, body []byte, goldenCount int) ([]JudgeMatch, bool, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
-		return nil, fmt.Errorf("build judge request: %w", err)
+		return nil, false, fmt.Errorf("build judge request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+token)
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("call judge endpoint: %w", err)
+		return nil, ctx.Err() == nil, fmt.Errorf("call judge endpoint: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
 	if err != nil {
-		return nil, fmt.Errorf("read judge response: %w", err)
+		return nil, ctx.Err() == nil, fmt.Errorf("read judge response: %w", err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("judge HTTP %d: %s", resp.StatusCode, tailString(string(raw), 300))
+		retryable := resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500
+		return nil, retryable, fmt.Errorf("judge HTTP %d: %s", resp.StatusCode, tailString(string(raw), 300))
 	}
 	var envelope struct {
 		Choices []struct {
@@ -645,9 +677,13 @@ func judgePR(ctx context.Context, client *http.Client, baseURL, model string, to
 		} `json:"choices"`
 	}
 	if err := json.Unmarshal(raw, &envelope); err != nil || len(envelope.Choices) == 0 {
-		return nil, fmt.Errorf("decode judge envelope: %w", err)
+		return nil, true, fmt.Errorf("decode judge envelope: %w", err)
 	}
-	return parseJudgeMatches(envelope.Choices[0].Message.Content, len(pr.Golden))
+	matches, err := parseJudgeMatches(envelope.Choices[0].Message.Content, goldenCount)
+	if err != nil {
+		return nil, true, err
+	}
+	return matches, false, nil
 }
 
 func parseJudgeMatches(content string, goldenCount int) ([]JudgeMatch, error) {

@@ -1230,3 +1230,111 @@ func TestDeepCritiqueChunksLargeDraftListsAndPreservesPartialFailure(t *testing.
 		t.Fatalf("withheld = %d, want %d dropped from chunk 1", len(withheld), deepCritiqueMaxChunkFindings-1)
 	}
 }
+
+func TestDeepCritiqueRecoversOmittedGradesWithFreshFallbackWhenFollowUpDropsThem(t *testing.T) {
+	fs := apart([]Finding{
+		finding("first", "error", 0.9),
+		finding("second", "error", 0.9),
+		finding("third", "error", 0.9),
+	})
+	makeReply := func(id string, grades []map[string]any) llms.Response {
+		return llms.Response{
+			ToolCalls: []llms.ToolCall{{
+				ID: id,
+				Function: &llms.FunctionCall{
+					Name:      submitGrades,
+					Arguments: mustJSONAny(t, map[string]any{"grades": grades}),
+				},
+			}},
+		}
+	}
+	// Initial critique grades only [1]; in-context follow-up returns an error;
+	// fresh focused reasoning-off fallback grades [2] and [3] cleanly.
+	partial := makeReply("c1", []map[string]any{
+		{"number": 1, "evidence": "proven", "impact": "high", "reason": "first real"},
+	})
+	fresh := makeReply("c3", []map[string]any{
+		{"number": 2, "evidence": "proven", "impact": "high", "reason": "second real"},
+		{"number": 3, "evidence": "unsupported", "impact": "low", "reason": "third false"},
+	})
+	reviewer := &deepLLM{
+		critiqueErrs:    []error{nil, errors.New("upstream 502"), nil},
+		critiqueReplies: []llms.Response{partial, {}, fresh},
+	}
+	e := critiqueEngine(t, reviewer)
+
+	kept, withheld, failed := e.deepCritique(context.Background(), fs, nil)
+	if failed != nil {
+		t.Fatalf("unexpected stage failure: %+v", failed)
+	}
+	if got := keptTitles(kept); !slices.Equal(got, []string{"first", "second"}) {
+		t.Errorf("kept = %v, want [first second]", got)
+	}
+	if len(withheld) != 1 || withheld[0].Finding.Title != "third" || strings.Contains(withheld[0].Reason, "no grade") {
+		t.Errorf("withheld = %+v, want third graded unsupported with zero ungraded findings", withheld)
+	}
+	if reviewer.critiqued != 3 {
+		t.Fatalf("critique calls = %d, want 3 (initial + failed follow-up + fresh fallback)", reviewer.critiqued)
+	}
+	// Fresh fallback call must be a compact 2-message prompt with reasoning off
+	// and bounded max tokens, containing only omitted comments [2] and [3].
+	freshMsgs := reviewer.critiqueMessages[2]
+	if len(freshMsgs) != 2 {
+		t.Errorf("fresh fallback message count = %d, want 2 (system + omitted user block)", len(freshMsgs))
+	}
+	if strings.Contains(freshMsgs[1].Content, "[1]") || !strings.Contains(freshMsgs[1].Content, "[2]") || !strings.Contains(freshMsgs[1].Content, "[3]") {
+		t.Errorf("fresh fallback prompt = %q, want only omitted [2] and [3]", freshMsgs[1].Content)
+	}
+	if !reviewer.critiqueOff[2] {
+		t.Errorf("fresh fallback critiqueOff[2] = false, want true")
+	}
+	if reviewer.critiqueMaxTokens[2] != compactForcedOffMaxTokens {
+		t.Errorf("fresh fallback maxTokens = %d, want %d", reviewer.critiqueMaxTokens[2], compactForcedOffMaxTokens)
+	}
+}
+
+func TestMergeMissingGradesAlignsRenumberedMultiItemReply(t *testing.T) {
+	base := []critiqueGrade{{Number: 0, Evidence: "proven", Impact: "high", Reason: "ok"}}
+	renumbered := []critiqueGrade{
+		{Number: 1, Evidence: "proven", Impact: "high", Reason: "grade for 6"},
+		{Number: 2, Evidence: "unsupported", Impact: "low", Reason: "grade for 7"},
+		{Number: 3, Evidence: "proven", Impact: "medium", Reason: "grade for 8"},
+	}
+	merged := mergeMissingGrades(base, renumbered, []int{6, 7, 8}, 8)
+	if len(merged) != 4 {
+		t.Fatalf("merged len = %d, want 4", len(merged))
+	}
+	gotNums := []int{merged[1].Number, merged[2].Number, merged[3].Number}
+	if !slices.Equal(gotNums, []int{5, 6, 7}) {
+		t.Errorf("merged 0-based numbers = %v, want [5 6 7]", gotNums)
+	}
+
+	// A single-item reply returning number 1 when only [2] was requested must
+	// not be misattributed to [2].
+	single := []critiqueGrade{{Number: 1, Evidence: "proven", Impact: "high", Reason: "repeated comment 1"}}
+	unmerged := mergeMissingGrades(base, single, []int{2}, 2)
+	if len(unmerged) != 1 {
+		t.Errorf("single-item mismatch merged len = %d, want 1 (unmerged)", len(unmerged))
+	}
+}
+
+func TestDeepCritiqueReasoningOffFallbackCapsMaxTokens(t *testing.T) {
+	fs := apart([]Finding{finding("first", "error", 0.9)})
+	reviewer := &deepLLM{
+		critiqueReplies: []llms.Response{
+			{Content: "prose instead of grades"},
+			*gradeAll(t, "proven"),
+		},
+	}
+	e := critiqueEngine(t, reviewer)
+	e.Config.Review.Deep.Reasoning = config.ReasoningMedium
+
+	kept, _, failed := e.deepCritique(context.Background(), fs, nil)
+	if failed != nil || len(kept) != 1 {
+		t.Fatalf("kept=%d failed=%+v, want 1 kept and nil failure", len(kept), failed)
+	}
+	if len(reviewer.critiqueMaxTokens) < 2 || !reviewer.critiqueOff[1] || reviewer.critiqueMaxTokens[1] != compactForcedOffMaxTokens {
+		t.Errorf("retry off=%v maxTokens=%v, want retry with reasoning off and maxTokens=%d",
+			reviewer.critiqueOff, reviewer.critiqueMaxTokens, compactForcedOffMaxTokens)
+	}
+}

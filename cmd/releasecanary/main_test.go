@@ -186,3 +186,42 @@ func TestBuildJudgeAuthUsesServerGatewayEndpointPath(t *testing.T) {
 		t.Fatalf("baseURL = %q, want %q", baseURL, want)
 	}
 }
+
+func TestJudgePRRetriesTransientGateway524BeforeFailing(t *testing.T) {
+	origDelay := judgeRetryDelay
+	judgeRetryDelay = 0
+	t.Cleanup(func() { judgeRetryDelay = origDelay })
+
+	attempts := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		attempts++
+		if attempts == 1 {
+			w.WriteHeader(524)
+			_, _ = w.Write([]byte("cloudflare origin timeout"))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{
+				"message": map[string]string{
+					"content": `{"matches":[{"golden_index":1,"matched":true,"finding_index":1,"reason":"matched"}]}`,
+				},
+			}},
+		})
+	}))
+	defer srv.Close()
+
+	pr := PRCase{Owner: "acme", Repo: "app", Number: 1, Golden: []string{"Bug A"}}
+	matches, err := judgePR(context.Background(), srv.Client(), srv.URL, "test-model", func(context.Context) (string, error) {
+		return "tok", nil
+	}, pr, []Finding{{Path: "a.go", Line: 1, Severity: "error", Class: "correctness", Title: "Bug A"}})
+	if err != nil {
+		t.Fatalf("judgePR after transient 524: %v", err)
+	}
+	if attempts != 2 {
+		t.Fatalf("attempts = %d, want 2", attempts)
+	}
+	if len(matches) != 1 || !matches[0].Matched {
+		t.Fatalf("matches = %+v, want 1 matched", matches)
+	}
+}
