@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.25.2](https://github.com/nitpick-oss/nitpick/compare/v3.25.1...v3.25.2) (2026-12-22)
+
+
+### Fixes
+
+* **review:** retry failed agents, peers, and empty forced submissions ([#630](https://github.com/nitpick-oss/nitpick/issues/630)) ([87640c7](https://github.com/nitpick-oss/nitpick/commit/87640c719e8f530bb5b56ff858c6467930a3b8f9))
+
 ## [3.25.1](https://github.com/nitpick-oss/nitpick/compare/v3.25.0...v3.25.1) (2026-12-22)
 
 
