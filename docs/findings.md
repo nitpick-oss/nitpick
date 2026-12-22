@@ -4473,3 +4473,33 @@ Measured on the 10-PR Martian Dev slice (`35` golden comments, `swarm-review -pe
 | `ds41-off-x-med` (`ds41` `off` + `ds41` `medium`) | 52.9% (44.2 / 65.7) | 52.9% (44.2 / 65.7) | -10.0 / -11.0 F1 | 67 (2) | 248.5 s / 260.7 s |
 
 Reading: pairing small/fast workers (`inkling-2-mini` or `qwen3.8-27b`) with a stronger `models.validate` overseer and critique lifted both models by **+13.2 to +18.4 F1** across judges while keeping `10/10` completion and `0` ungraded findings (`qwen38-x-ds41` reached `65.4%` precision with only `9` FP across 10 PRs; `glm-5.3-flash` actively coordinated the board on all 10 PRs with `22` overseer posts). The negative comparison (`ds41-off-x-med`) is kept on record: dropping DeepSeek workers from `low` to `off` preserved peak recall (`65.7%`, `23/35` TP) but increased peer-to-peer FP corroboration (`44.2%` P vs `62.0%` P for homogeneous `low`-reasoning DeepSeek swarm). When `models.validate` is unset, single-model `swarm-review` behavior is unchanged.
+
+## Deep-review latency, token, and test-file precision remediation vs. frozen Mira 0.11.1 (2026-12-22)
+
+When re-measured on `deepseek/deepseek-v4.1-flash-1214` (OpenRouter, 3-pass `openai/gpt-6.1-terra` and `openai/gpt-6.2-sol`, `0` judge errors) against the frozen `mira 0.11.1` baseline (Dev 10 Dec 18 `51.6%` Terra / `50.8%` Sol at `73.9 s` mean; Blind Holdout #2 Dec 22 `53.6%` Terra / `48.4%` Sol at `~78 s` mean; combined 20-PR `52.5%` / `49.6%`), `nitpick deep-review` (`f11faec`, `deep-base`) trailed on Blind Holdout #2 (`44.8%` Terra / `45.9%` Sol, `36.6% / 38.1%` P, `57.7%` R) and ran `6×` slower (`472.6 s` mean, `7.25M` tokens across 10 PRs).
+
+Trace diagnosis exposed two structural causes:
+
+1. **Unbounded `coverage_sweep` and forced-submission token spirals:** across 10 Holdout #2 PRs, `general + security` ran `24` times with `0` reasoning-stepdown spirals (`561k` completion tokens), whereas `sweep` spawned `95` solo-file `reasoning: medium` shards (`2.63M` completion tokens — `82.4%` of output tokens — with `46` forced submissions and `26` `finish=length` spirals burning up to `157k` tokens on one shard under `deepForcedMaxTokens = 65536` and uncapped normal turns).
+2. **Test-file over-grading:** `deep_critique.md` promoted broken/vacuous test findings into `high` impact alongside crashes, data loss, and security vulnerabilities, and solo microscope sweep shards isolated test files and corroborated them. On Blind Holdout #2, `deep-base` posted `7` test-file comments for **`0` TP / `7` FP (`0.0%` precision)** vs. Mira's `1` test-file comment (`1` TP).
+
+### Ablations on Dev 10 (`35` golden) and Blind Holdout #2 (`26` golden, `deepseek/deepseek-v4.1-flash-1214`)
+
+| Variant | Dev 10 Terra / Sol F1 (P / R) | Blind H2 Terra / Sol F1 (P / R) | Combined 20-PR Terra / Sol F1 | Mean time (Dev / H2) |
+| --- | ---: | ---: | ---: | ---: |
+| `mira 0.11.1` *(frozen baseline)* | 51.6% / 50.8% *(Dec 18)* | **53.6%** / **48.4%** *(Dec 22)* | 52.5% / 49.6% | 73.9 s / ~78 s |
+| `deep-base` (`f11faec`, 16-shard `medium` sweep) | 58.8% / 56.6% *(60.6/57.1 · 56.1/57.1)* | 44.8% / 45.9% *(36.6/57.7 · 38.1/57.7)* | 51.8% / 51.3% | 338.6 s / 472.6 s |
+| `deep-lean-sweep` *(4-shard, `general` at `medium`, reverted)* | 52.9% / 50.0% *(54.5/51.4 · 48.6/51.4)* | — | — | 219.7 s / — |
+| `deep-nosweep-med` *(`sweep: false`, `medium`, reverted)* | 53.6% / 50.6% *(71.4/42.9 · 61.6/42.9)* | — | — | 177.2 s / — |
+| `deep-nosweep-low` *(`sweep: false`, `low`, strict gate)* | **59.6%** / 54.8% *(77.3/48.6 · 63.0/48.6)* | 43.1% / 41.5% *(44.0/42.3 · 40.7/42.3)* | 52.2% / 48.8% | 179.4 s / 183.1 s |
+| `deep-nosweep-low` *(counterfactual `high-only` / `single` gate)* | 58.1% / 55.4% · 59.4% / 55.9% | 42.9% / 44.1% · 42.1% / 40.0% | — | 179.4 s / 183.1 s |
+| `remed-med` *(bounded prod sweep + test→`medium`, `medium`)* | 46.4% / 48.5% *(47.1/45.7 · 51.6/45.7)* | — | — | 189.0 s / — |
+| **`remed-low` (shipped)** *(bounded prod sweep + test→`medium`, `low`)* | 57.1% / **60.0%** *(57.1/57.1 · 60.0/60.0)* | 44.1% / 44.8% *(39.4/50.0 · 40.6/50.0)* | 51.0% / **53.0%** | **198.6 s / 211.6 s** |
+
+What was shipped (`remed-low`):
+- Bound normal agent turns (`deepTurnMaxTokens = 16384`), reasoning forced submissions (`deepForcedMaxTokens = 16384`), and reasoning-off fallback submissions (`compactForcedOffMaxTokens = 8192`) when `review.deep.max_tokens` is unset.
+- Default `review.deep.reasoning` to `low` (`+10.7` Terra / `+11.5` Sol F1 over `remed-med`, and `+6.0` / `+4.2` over `deep-nosweep-med` on Dev 10 because `medium` clipped under `16k` output caps).
+- Bound `coverage_sweep` to at most `6` balanced `low`-reasoning shards (`2` files/shard, `120` solo-line threshold, `6` turns) over non-test source/style/config files (`sweepRelevantBatch`, also adding `go.work.sum` to lockfile skips), keeping test files in whole-PR `general` context rather than isolated microscope shards.
+- Demote broken/vacuous test findings in `deep_critique.md` from `high` impact to `medium` impact (dropping Holdout #2 test-file FPs from `7` to `0`).
+
+Honest reading and remaining gap: `remed-low` cuts Holdout #2 latency by **2.23×** (`472.6 s` → `211.6 s` mean, `855.6 s` → `396.0 s` max), cuts Holdout #2 token spend by **2.1×** (`7.25M` → `3.47M`, completion tokens `3.20M` → `1.17M`), eliminates all Holdout #2 test-file FPs (`7` → `0`), lifts Holdout #2 precision (`36.6/38.1%` → `39.4/40.6%`), and reaches **60.0% Sol F1 on Dev 10** and **53.0% Sol F1 across all 20 PRs** (ahead of both `deep-base` `51.3%` and frozen `mira 0.11.1` `49.6%`). On Blind Holdout #2 Terra specifically, frozen `mira 0.11.1` still leads (`53.6%` vs `44.1%`, `~78 s` vs `211.6 s`), primarily from higher recall (`61.5%` vs `50.0%`) and fewer findings on `getsentry#95633` and `grafana#90045`; disabling `coverage_sweep` altogether (`deep-nosweep-low`) lifted precision further (`77.3%` Dev / `44.0%` H2) but cost `-8.5` to `-15.4` recall points on both slices.

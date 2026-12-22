@@ -1799,7 +1799,7 @@ Prompts names the instructions the agents review under. "mira", the default, use
 
 ### `review.deep.reasoning`
 
-string, default `medium`.
+string, default `low`.
 Reasoning is the agents' reasoning level, whatever the review model's own. One of: minimal, low, medium, high, xhigh, max, off.
 
 ### `review.deep.temperature`

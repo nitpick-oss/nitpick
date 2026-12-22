@@ -50,9 +50,6 @@ whether it is defensive, speculative, or incidental noise.
     race writing stale state, resource or process termination/cleanup skipped
     on break, timeout, or error).
   - Breaking change to a public API, interface, or SPI contract.
-  - A test whose assertion, comment, or mock directly contradicts its fixture,
-    passes vacuously without exercising what it claims, or adds a step (such as
-    a sleep or wait) that is a no-op because of a mock or monkeypatch.
 - `medium`: a real, concrete defect with narrower or localized scope that an
   author should still fix before merge:
   - Resource leak (unrevoked object URL, unclosed handle, leaked test fixture).
@@ -63,6 +60,8 @@ whether it is defensive, speculative, or incidental noise.
     symbol, misnamed exported component, user-visible error message naming the
     wrong operation/endpoint, inconsistent metric or log tag across sibling
     calls).
+  - Broken or vacuous test whose assertion, setup, or mock directly contradicts
+    its fixture or fails to exercise what it claims.
   - Secondary correctness defect affecting a real non-trivial branch.
 - `low`: technically true observations that add noise rather than merge value
   (grade `low` even when `evidence` is `proven`):

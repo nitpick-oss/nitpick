@@ -12,7 +12,7 @@ import (
 func TestDeepReviewDefaultsAreMirasSettings(t *testing.T) {
 	d := Defaults().Review.Deep
 	if strings.Join(d.Agents, ",") != "general,security" || d.MaxTurns != 10 || d.Temperature != 0.2 ||
-		d.Reasoning != ReasoningMedium || d.ConfidenceFloor != 0.55 || d.LowPriorityCap != 8 || !d.Critique ||
+		d.Reasoning != ReasoningLow || d.ConfidenceFloor != 0.55 || d.LowPriorityCap != 8 || !d.Critique ||
 		!d.CoverageSweep || d.MaxFilesPerRequest != 60 || d.TokenBudgetPerRequest != 120000 {
 		t.Errorf("review.deep defaults = %+v", d)
 	}

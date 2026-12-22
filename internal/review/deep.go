@@ -35,16 +35,17 @@ const (
 	// so an agent that reads freely cannot fill its own context.
 	deepToolBytes = 180_000
 
-	// deepSweepShardFiles and deepSweepSoloLines size the parallel per-file
-	// microscope shards: each changed file gets its own solo shard up to
-	// deepSweepMaxShards, falling back to balanced shards for larger batches.
-	deepSweepShardFiles = 1
-	deepSweepSoloLines  = 60
-	deepSweepMaxShards  = 16
+	// deepSweepShardFiles and deepSweepSoloLines size the parallel microscope
+	// shards: up to deepSweepMaxShards balanced production-file shards so
+	// large diffs keep full-file coverage without flooding critique or
+	// spiraling on solo test-file shards.
+	deepSweepShardFiles = 2
+	deepSweepSoloLines  = 120
+	deepSweepMaxShards  = 6
 
-	// deepSweepMaxTurns caps each per-file microscope shard so it can inspect
-	// callees and every hunk without triggering multi-minute reasoning spirals.
-	deepSweepMaxTurns = 8
+	// deepSweepMaxTurns caps each microscope shard so it can inspect callees
+	// and changed hunks without triggering multi-minute reasoning spirals.
+	deepSweepMaxTurns = 6
 
 	// compactSweepShardFiles, compactSweepMaxShards, compactSweepMaxTurns,
 	// compactForcedMaxTokens, and compactForcedOffMaxTokens bound the parallel
@@ -66,11 +67,16 @@ const (
 
 	submitFindings = "submit_findings"
 
-	// deepForcedMaxTokens and deepForcedTimeout give the forced submission room
-	// to think over the whole transcript. At the 16,384-token cap the client
-	// otherwise sends, D1's forced submissions ran out 16% to 34% of the time;
-	// replayed, the same request finished between 16k and 65k.
-	deepForcedMaxTokens = 65536
+	// deepTurnMaxTokens bounds a single agent turn when review.deep.max_tokens
+	// is unset so a reasoning model cannot spend 30k-65k tokens spiraling on
+	// one lookup turn.
+	deepTurnMaxTokens = 16384
+
+	// deepForcedMaxTokens and deepForcedTimeout bound forced submissions so an
+	// out-of-turns agent has room to submit findings without burning 65k+
+	// tokens in a length spiral; the reasoning-off fallback uses
+	// compactForcedOffMaxTokens.
+	deepForcedMaxTokens = 16384
 	deepForcedTimeout   = 10 * time.Minute
 )
 
@@ -194,7 +200,7 @@ func securityRelevantPath(p string) bool {
 		return false
 	}
 	switch base {
-	case "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "pipfile.lock", "poetry.lock", "go.sum", "cargo.lock":
+	case "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "pipfile.lock", "poetry.lock", "go.sum", "go.work.sum", "cargo.lock":
 		return false
 	}
 	if strings.Contains(wrapped, "/locales/") && (strings.HasSuffix(lower, ".yml") || strings.HasSuffix(lower, ".yaml") || strings.HasSuffix(lower, ".json")) {
@@ -605,14 +611,15 @@ func (e *Engine) deepMicroscopeJobs(
 	if e.CompactDeep {
 		shards = shardForMicroscope(b, compactSweepShardFiles, 0, compactSweepMaxShards)
 	} else {
-		shards = shardForMicroscope(b, deepSweepShardFiles, deepSweepSoloLines, deepSweepMaxShards)
+		sweepBatch := sweepRelevantBatch(b)
+		if len(sweepBatch.Entries) == 0 {
+			sweepBatch = b
+		}
+		shards = shardForMicroscope(sweepBatch, deepSweepShardFiles, deepSweepSoloLines, deepSweepMaxShards)
 	}
 	allPaths := b.Paths()
 
-	var sweepReasoning config.ReasoningLevel
-	if e.CompactDeep {
-		sweepReasoning = compactSweepReasoning(e.Config.Review.Deep.Reasoning)
-	}
+	sweepReasoning := compactSweepReasoning(e.Config.Review.Deep.Reasoning)
 	jobs := make([]deepJob, 0, len(shards))
 	for i, shard := range shards {
 		name := "sweep"
@@ -630,8 +637,51 @@ func (e *Engine) deepMicroscopeJobs(
 	return jobs, nil
 }
 
-// compactSweepReasoning picks the reasoning effort for compact microscope
-// shards: low when the configured level is higher, without ever upgrading an
+// sweepRelevantBatch keeps non-test source files (including styles and configs)
+// for dedicated microscope shards so test files stay reviewed by the whole-PR
+// general agent in full context rather than isolated solo shards.
+func sweepRelevantBatch(b bundle.Batch) bundle.Batch {
+	out := b
+	out.Entries = make([]bundle.Entry, 0, len(b.Entries))
+	for _, entry := range b.Entries {
+		if entry.File != nil && !isSweepExcludedPath(entry.File.Path) {
+			out.Entries = append(out.Entries, entry)
+		}
+	}
+	return out
+}
+
+func isSweepExcludedPath(p string) bool {
+	lower := strings.ToLower(strings.TrimPrefix(path.Clean(strings.ReplaceAll(p, "\\", "/")), "./"))
+	wrapped := "/" + lower
+	for _, seg := range securitySkipSegments {
+		if strings.Contains(wrapped, seg) {
+			return true
+		}
+	}
+	for _, suffix := range []string{
+		"_test.go", "_test.py", "_spec.rb", "_spec.js", "_spec.ts",
+		".test.js", ".test.jsx", ".test.ts", ".test.tsx",
+		".spec.js", ".spec.jsx", ".spec.ts", ".spec.tsx",
+		".md", ".rst", ".txt", ".lock",
+	} {
+		if strings.HasSuffix(lower, suffix) {
+			return true
+		}
+	}
+	base := path.Base(lower)
+	if strings.HasPrefix(base, "test_") && strings.HasSuffix(base, ".py") {
+		return true
+	}
+	switch base {
+	case "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "pipfile.lock", "poetry.lock", "go.sum", "go.work.sum", "cargo.lock":
+		return true
+	}
+	return false
+}
+
+// compactSweepReasoning picks the reasoning effort for microscope shards:
+// low when the configured level is higher, without ever upgrading an
 // operator's explicit off or low setting.
 func compactSweepReasoning(configured config.ReasoningLevel) config.ReasoningLevel {
 	if configured == config.ReasoningOff || configured == config.ReasoningLow {
@@ -740,9 +790,11 @@ func (e *Engine) runDeepAgent(ctx context.Context, client *llm.Client, name stri
 	temperature := deep.Temperature
 	offered := llms.WithTools(deepTools(tools.canSearch(), schema))
 	opts := client.CallOptionsWith(&temperature, reasoning)
-	if deep.MaxTokens > 0 {
-		opts = append(opts, llms.WithMaxTokens(deep.MaxTokens))
+	turnMaxTokens := deep.MaxTokens
+	if turnMaxTokens == 0 {
+		turnMaxTokens = deepTurnMaxTokens
 	}
+	opts = append(opts, llms.WithMaxTokens(turnMaxTokens))
 	opts = append(opts, offered, llms.WithToolChoiceAuto())
 	submit := llms.WithToolChoiceTool(submitFindings)
 	ladder := forcedSubmissionLadder(client, temperature, reasoning, offered, submit, deep.MaxTokens, e.CompactDeep)
@@ -886,12 +938,12 @@ func forcedSubmissionLadder(client *llm.Client, temperature float64, reasoning c
 		fullCap = maxTokens
 	}
 	firstCap := fullCap
-	offCap := fullCap
+	offCap := compactForcedOffMaxTokens
+	if maxTokens > 0 {
+		offCap = maxTokens
+	}
 	if compact && maxTokens == 0 {
 		firstCap = compactForcedMaxTokens
-		if reasoning == config.ReasoningOff {
-			offCap = compactForcedOffMaxTokens
-		}
 	}
 	rungFor := func(level config.ReasoningLevel, capTokens int, low, off bool) forcedRung {
 		return forcedRung{

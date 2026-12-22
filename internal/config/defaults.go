@@ -129,7 +129,7 @@ func Defaults() *Config {
 				Agents:                []string{DeepAgentGeneral, DeepAgentSecurity},
 				MaxTurns:              10,
 				Temperature:           0.2,
-				Reasoning:             ReasoningMedium,
+				Reasoning:             ReasoningLow,
 				ConfidenceFloor:       0.55,
 				LowPriorityCap:        8,
 				Critique:              true,
