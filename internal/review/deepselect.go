@@ -2,7 +2,6 @@ package review
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -159,10 +158,16 @@ func deepFloorAndSort(findings []Finding, floor float64) ([]Finding, []Overruled
 
 // deepDedupe withholds any finding that repeats an earlier higher-ranked finding.
 func deepDedupe(kept []Finding) ([]Finding, []Overruled) {
+	return deepDedupeWithThresholds(kept, deepSameLineOverlap, deepNearTextThreshold)
+}
+
+func deepDedupeWithThresholds(kept []Finding, lineOverlap, textThreshold float64) ([]Finding, []Overruled) {
 	unique := make([]Finding, 0, len(kept))
 	var withheld []Overruled
 	for _, f := range kept {
-		if i := slices.IndexFunc(unique, func(u Finding) bool { return deepDuplicate(f, u) }); i >= 0 {
+		if i := slices.IndexFunc(unique, func(u Finding) bool {
+			return deepDuplicateWithThresholds(f, u, lineOverlap, textThreshold)
+		}); i >= 0 {
 			absorb(&unique[i], f)
 			withheld = append(withheld, Overruled{Finding: f, Expert: deepFilterExpert,
 				Reason: fmt.Sprintf("it repeats %q at %s:%d", oneLine(unique[i].Title), unique[i].Path, unique[i].Line)})
@@ -248,6 +253,14 @@ func deepDuplicateWithThresholds(a, b Finding, lineOverlap, textThreshold float6
 	}
 	if a.Class == b.Class && abs(a.Line-b.Line) <= deepNearLines &&
 		tokenOverlap(a.Title+" "+a.Rationale, b.Title+" "+b.Rationale) >= textThreshold {
+		return true
+	}
+	// Two peers often file the same defect under adjacent classes (for example
+	// correctness vs concurrency). Consolidate across class when the findings
+	// are within deepNearLines and share strong title or rationale overlap.
+	if abs(a.Line-b.Line) <= deepNearLines &&
+		(significantWordOverlap(a.Title, b.Title) >= deepPostCritiqueLineOverlap ||
+			tokenOverlap(a.Title+" "+a.Rationale, b.Title+" "+b.Rationale) >= deepPostCritiqueTextThreshold) {
 		return true
 	}
 	if a.Line <= endB && b.Line <= endA && (!sameSingleLine || a.Class == b.Class) &&
@@ -518,8 +531,16 @@ func (e *Engine) deepCritique(ctx context.Context, findings []Finding, plan *bun
 	var kept []Finding
 	var withheld []Overruled
 	var failed *StageStatus
-	for _, chunk := range chunks {
+	chunkByFinding := map[critiqueFindingKey]map[int]bool{}
+	for idx, chunk := range chunks {
 		chunkKept, chunkDropped, chunkFailed := e.deepCritiqueChunk(ctx, chunk, files, sources, boardDigest)
+		for _, f := range chunkKept {
+			k := critiqueFindingKeyOf(f)
+			if chunkByFinding[k] == nil {
+				chunkByFinding[k] = map[int]bool{}
+			}
+			chunkByFinding[k][idx] = true
+		}
 		kept = append(kept, chunkKept...)
 		withheld = append(withheld, chunkDropped...)
 		if chunkFailed != nil && failed == nil {
@@ -527,9 +548,41 @@ func (e *Engine) deepCritique(ctx context.Context, findings []Finding, plan *bun
 		}
 	}
 	var dupes []Overruled
-	kept, dupes = deepDedupe(kept)
+	kept, dupes = deepDedupeWithThresholds(kept, deepPostCritiqueLineOverlap, deepPostCritiqueTextThreshold)
 	withheld = append(withheld, dupes...)
+	if failed == nil && len(kept) >= 2 && len(kept) <= deepCritiqueMaxChunkFindings && hasMultiChunkSurvivors(kept, chunkByFinding) {
+		e.log().Info("consolidating cross-chunk critique survivors", "findings", len(kept))
+		finalKept, finalDropped, finalFailed := e.deepCritiqueChunk(ctx, kept, files, sources, boardDigest)
+		if finalFailed == nil {
+			kept = finalKept
+			withheld = append(withheld, finalDropped...)
+		}
+	}
 	return kept, withheld, failed
+}
+
+type critiqueFindingKey struct {
+	path, class, title string
+	line               int
+}
+
+func critiqueFindingKeyOf(f Finding) critiqueFindingKey {
+	return critiqueFindingKey{path: f.Path, line: f.Line, class: f.Class, title: f.Title}
+}
+
+// hasMultiChunkSurvivors reports whether the surviving findings span at least
+// two distinct critique chunks so cross-chunk duplicates can be consolidated.
+func hasMultiChunkSurvivors(kept []Finding, chunkByFinding map[critiqueFindingKey]map[int]bool) bool {
+	seen := map[int]bool{}
+	for _, f := range kept {
+		for idx := range chunkByFinding[critiqueFindingKeyOf(f)] {
+			seen[idx] = true
+			if len(seen) >= 2 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (e *Engine) deepCritiqueChunk(ctx context.Context, findings []Finding, files map[string]*diff.File, sources map[string]string, boardDigest string) ([]Finding, []Overruled, *StageStatus) {
@@ -627,7 +680,7 @@ func (e *Engine) deepCritiqueChunk(ctx context.Context, findings []Finding, file
 			fn, args := "", map[string]any{}
 			if call.Function != nil {
 				fn = call.Function.Name
-				_ = json.Unmarshal([]byte(call.Function.Arguments), &args)
+				_ = unmarshalToolJSON(call.Function.Arguments, &args)
 			}
 			if fn == submitGrades {
 				msgs = append(msgs, llms.Message{Role: llms.RoleTool, ToolCallID: call.ID,
@@ -1273,7 +1326,7 @@ func decodeGradesJSON(raw string) ([]critiqueGrade, bool) {
 	var body struct {
 		Grades *[]critiqueGrade `json:"grades"`
 	}
-	if err := json.Unmarshal([]byte(raw), &body); err != nil || body.Grades == nil {
+	if err := unmarshalToolJSON(raw, &body); err != nil || body.Grades == nil {
 		return nil, false
 	}
 	return *body.Grades, true

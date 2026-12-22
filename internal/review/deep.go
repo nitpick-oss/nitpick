@@ -784,7 +784,7 @@ func (e *Engine) runDeepAgent(ctx context.Context, client *llm.Client, name stri
 			fn, args, raw := "", map[string]any{}, ""
 			if call.Function != nil {
 				fn, raw = call.Function.Name, call.Function.Arguments
-				_ = json.Unmarshal([]byte(raw), &args)
+				_ = unmarshalToolJSON(raw, &args)
 			}
 			if fn == submitFindings {
 				r, err := parseSubmission(raw)
@@ -1037,11 +1037,46 @@ func stripMessageReasoning(msgs []llms.Message) []llms.Message {
 	return out
 }
 
+// extractLeadingJSONObject recovers a complete top-level JSON object when a
+// model appends a trailing stop or markup tag (such as <｜DSML｜...> or
+// </tool_call>) after valid tool-call JSON. Arbitrary non-tag trailers are
+// rejected so truncated or corrupted JSON still triggers repair.
+func extractLeadingJSONObject(raw string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if !strings.HasPrefix(trimmed, "{") {
+		return "", false
+	}
+	dec := json.NewDecoder(strings.NewReader(trimmed))
+	var obj json.RawMessage
+	if err := dec.Decode(&obj); err != nil {
+		return "", false
+	}
+	rest := strings.TrimSpace(trimmed[dec.InputOffset():])
+	if rest == "" || strings.HasPrefix(rest, "<") || strings.HasPrefix(rest, "```") {
+		return string(obj), true
+	}
+	return "", false
+}
+
+// unmarshalToolJSON decodes a tool-call JSON object, falling back to the
+// leading JSON object when a model appends a trailing stop or markup tag.
+func unmarshalToolJSON(raw string, dst any) error {
+	err := json.Unmarshal([]byte(raw), dst)
+	if err == nil {
+		return nil
+	}
+	clean, ok := extractLeadingJSONObject(raw)
+	if !ok {
+		return err
+	}
+	return json.Unmarshal([]byte(clean), dst)
+}
+
 // parseSubmission reads the arguments of a submit_findings call, rejecting
 // empty or wrong-key JSON objects so malformed tool calls trigger repair.
 func parseSubmission(raw string) (Result, error) {
 	var envelope map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(raw), &envelope); err != nil {
+	if err := unmarshalToolJSON(raw, &envelope); err != nil {
 		return Result{}, fmt.Errorf("the submitted findings did not parse: %w", err)
 	}
 	if envelope == nil {
@@ -1051,7 +1086,7 @@ func parseSubmission(raw string) (Result, error) {
 		return Result{}, errors.New("the submitted findings object is missing the required \"findings\" field")
 	}
 	var r Result
-	if err := json.Unmarshal([]byte(raw), &r); err != nil {
+	if err := unmarshalToolJSON(raw, &r); err != nil {
 		return Result{}, fmt.Errorf("the submitted findings did not parse: %w", err)
 	}
 	return r, nil

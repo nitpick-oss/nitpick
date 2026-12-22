@@ -188,7 +188,7 @@ func lookupTurn(ctx context.Context, tools *repoTools, calls []llms.ToolCall, li
 		workers.Go(func() {
 			for i := range next {
 				args := map[string]any{}
-				_ = json.Unmarshal([]byte(calls[i].Function.Arguments), &args)
+				_ = unmarshalToolJSON(calls[i].Function.Arguments, &args)
 				answers[i], _ = runLookup(ctx, tools, calls[i].Function.Name, args)
 			}
 		})

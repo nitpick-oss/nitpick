@@ -1214,6 +1214,39 @@ func TestParseSubmissionRejectsNullWithoutNilWrap(t *testing.T) {
 	}
 }
 
+func TestParseSubmissionRecoversTrailingStopTagAndRejectsCorruptedTrailers(t *testing.T) {
+	valid := `{"findings":[{"path":"app.go","line":4,"severity":"warning","class":"correctness","title":"Nil check missing","rationale":"panics on nil","confidence":0.85}]}`
+	for _, tc := range []struct {
+		name    string
+		raw     string
+		wantOK  bool
+		wantLen int
+	}{
+		{"deepseek DSML stop tag trailer", valid + "<｜DSML｜function_calls>", true, 1},
+		{"xml closing tool_call trailer", valid + "\n</tool_call>", true, 1},
+		{"markdown fence trailer", valid + "\n```", true, 1},
+		{"empty findings with trailing tag", `{"findings":[]}<|im_end|>`, true, 0},
+		{"truncated json fails for repair", `{"findings":[{"path":"app.go"`, false, 0},
+		{"non-tag trailing junk fails for repair", valid + ` trailing garbage`, false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res, err := parseSubmission(tc.raw)
+			if tc.wantOK {
+				if err != nil {
+					t.Fatalf("parseSubmission() error = %v, want nil", err)
+				}
+				if len(res.Findings) != tc.wantLen {
+					t.Errorf("findings = %d, want %d", len(res.Findings), tc.wantLen)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("parseSubmission(%q) succeeded with %+v, want error", tc.raw, res)
+			}
+		})
+	}
+}
+
 func TestUnsetMaxTokensStillGrantsRoomOnEveryForcedSubmissionRung(t *testing.T) {
 	fs := confident(twoFindings(), 0.9)
 	reviewer := &deepLLM{

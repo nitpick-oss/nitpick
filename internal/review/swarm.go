@@ -1025,7 +1025,7 @@ func (e *Engine) runSwarmPeer(
 			fn, args, raw := "", map[string]any{}, ""
 			if call.Function != nil {
 				fn, raw = call.Function.Name, call.Function.Arguments
-				_ = json.Unmarshal([]byte(raw), &args)
+				_ = unmarshalToolJSON(raw, &args)
 			}
 			if fn == submitFindings {
 				r, err := parseSubmission(raw)
