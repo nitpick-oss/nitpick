@@ -84,14 +84,27 @@ func generateBounded(ctx context.Context, llm interface {
 	return nil, err
 }
 
-// generateAdapting is generateBounded for a client whose model may refuse to stop reasoning.
-// Both the checker and the deep-review agents ask for reasoning off and talk to the model
-// directly, so without this a model that cannot comply refused every request (#274).
+// generateAdapting is generateBounded for a client whose model may refuse to
+// stop reasoning or refuse a forced tool_choice ("required" or a named
+// function). Both the checker, the deep/swarm review agents, and the critique
+// talk to the model directly, so without this an endpoint that rejects either
+// request shape drops the call (#274).
 func generateAdapting(ctx context.Context, client *llm.Client, msgs []llms.Message, opts []llms.CallOption, timeout time.Duration) (*llms.Response, error) {
 	opts = client.ReasoningOptions(opts)
+	msgs, opts = client.ToolChoiceOptions(msgs, opts)
 	resp, err := generateBounded(ctx, client.LLM, msgs, opts, timeout)
-	if next, ok := client.RetryReasoning(err, opts); ok {
-		resp, err = generateBounded(ctx, client.LLM, msgs, next, timeout)
+	for range 2 {
+		if next, ok := client.RetryReasoning(err, opts); ok {
+			opts = next
+			resp, err = generateBounded(ctx, client.LLM, msgs, opts, timeout)
+			continue
+		}
+		if nextMsgs, nextOpts, ok := client.RetryToolChoice(err, msgs, opts); ok {
+			msgs, opts = nextMsgs, nextOpts
+			resp, err = generateBounded(ctx, client.LLM, msgs, opts, timeout)
+			continue
+		}
+		break
 	}
 	return resp, err
 }

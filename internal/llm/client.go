@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -69,6 +70,12 @@ type Client struct {
 	// a retry that cannot work is not sent again on every batch.
 	reasoningMandatory atomic.Bool
 
+	// forcedToolChoiceUnsupported is set once the provider has refused a
+	// forced tool_choice ("required" or a named function). It is per client,
+	// so later peers and critique turns downgrade to "auto" upfront without
+	// paying a 400 round-trip on every forced submission.
+	forcedToolChoiceUnsupported atomic.Bool
+
 	// clock replaces time.Now for the retry budget. Nil outside tests.
 	clock func() time.Time
 
@@ -120,10 +127,12 @@ func WithToolChatObserver(ctx context.Context, observe func(context.Context, Too
 	return context.WithValue(ctx, toolChatObserverKey{}, observe)
 }
 
-// ToolChat makes one attempt, retaining replay and metering but bypassing retries. The one
-// exception is a model that refuses to turn reasoning off: that request is answered with its
-// lowest effort, and once learned every later call is sent that way, since a tool loop would
-// otherwise be refused on every step.
+// ToolChat makes one attempt, retaining replay and metering but bypassing retries.
+// Two capability refusals are adapted before failing: a model that refuses to
+// turn reasoning off is asked at its lowest effort, and a model that refuses a
+// forced tool_choice ("required" or a named function) is asked with "auto" and
+// a closing directive while keeping the offered tools intact for prefix cache
+// reuse. Both refusals are remembered per client so later turns avoid the 400.
 func (c *Client) ToolChat(ctx context.Context, msgs []llms.Message, opts ...llms.CallOption) (*llms.Response, error) {
 	inner := c.LLM
 	if c.replay != nil {
@@ -138,12 +147,22 @@ func (c *Client) ToolChat(ctx context.Context, msgs []llms.Message, opts ...llms
 		inner = c.ledgered.over(inner)
 	}
 	opts = c.ReasoningOptions(opts)
+	msgs, opts = c.ToolChoiceOptions(msgs, opts)
 	resp, err := inner.GenerateContent(ctx, msgs, opts...)
 	// Refused before any token was produced, so sending it again is not a second attempt that
 	// the loop's step count or the meter should see; what is observed is the request that ran.
-	if next, ok := c.RetryReasoning(err, opts); ok {
-		opts = next
-		resp, err = inner.GenerateContent(ctx, msgs, opts...)
+	for range 2 {
+		if next, ok := c.RetryReasoning(err, opts); ok {
+			opts = next
+			resp, err = inner.GenerateContent(ctx, msgs, opts...)
+			continue
+		}
+		if nextMsgs, nextOpts, ok := c.RetryToolChoice(err, msgs, opts); ok {
+			msgs, opts = nextMsgs, nextOpts
+			resp, err = inner.GenerateContent(ctx, msgs, opts...)
+			continue
+		}
+		break
 	}
 	if observe, ok := ctx.Value(toolChatObserverKey{}).(func(context.Context, ToolChatObservation) error); ok {
 		err = errors.Join(err, observe(ctx, ToolChatObservation{Client: c, Messages: msgs, Options: opts, Response: resp, Err: err}))
@@ -587,6 +606,116 @@ func (c *Client) RetryReasoning(err error, call []llms.CallOption) ([]llms.CallO
 // ReasoningIsMandatory reports whether this client has learned that its model
 // cannot be told to stop reasoning.
 func (c *Client) ReasoningIsMandatory() bool { return c.reasoningMandatory.Load() }
+
+// RefusesForcedToolChoice reports whether err is a provider's 4xx refusal of a
+// forced tool_choice ("required" or a named function). Transport failures,
+// rate limits, 5xx errors, and unrelated 400s return false so transient issues
+// never permanently downgrade the shared client.
+func RefusesForcedToolChoice(err error) bool {
+	if err == nil {
+		return false
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) {
+		return false
+	}
+	var apiErr *llms.APIError
+	if errors.As(err, &apiErr) {
+		if apiErr.StatusCode == 429 || apiErr.StatusCode < 400 || apiErr.StatusCode >= 500 {
+			return false
+		}
+	}
+	lower := strings.ToLower(err.Error())
+	if !strings.Contains(lower, "tool_choice") && !strings.Contains(lower, "tool choice") {
+		return false
+	}
+	for _, transient := range []string{
+		"rate limit", "rate_limit", "too many requests", "overloaded",
+		"timeout", "timed out", "deadline exceeded", "temporarily",
+	} {
+		if strings.Contains(lower, transient) {
+			return false
+		}
+	}
+	for _, signal := range []string{
+		"not supported", "does not support", "unsupported", "not allowed",
+		"invalid", "must be", "cannot", "only \"auto\"", "only 'auto'", "only auto",
+	} {
+		if strings.Contains(lower, signal) {
+			return true
+		}
+	}
+	return false
+}
+
+// ToolChoiceOptions returns msgs and call with forced tool_choice downgraded to
+// "auto" plus a closing directive when this client has learned its endpoint
+// rejects forced tool_choice. Offered tools stay intact so KV prefix caches
+// remain valid across turns.
+func (c *Client) ToolChoiceOptions(msgs []llms.Message, call []llms.CallOption) ([]llms.Message, []llms.CallOption) {
+	if !c.forcedToolChoiceUnsupported.Load() {
+		return msgs, call
+	}
+	tc, forced := askedForcedToolChoice(call)
+	if !forced {
+		return msgs, call
+	}
+	return downgradeToolChoice(msgs, call, tc)
+}
+
+// RetryToolChoice decides whether a request refused for forced tool_choice
+// should be resent with tool_choice="auto" and a short directive on the last
+// user turn. Once learned, later calls downgrade upfront via ToolChoiceOptions.
+func (c *Client) RetryToolChoice(err error, msgs []llms.Message, call []llms.CallOption) ([]llms.Message, []llms.CallOption, bool) {
+	if !RefusesForcedToolChoice(err) {
+		return nil, nil, false
+	}
+	tc, forced := askedForcedToolChoice(call)
+	if !forced {
+		return nil, nil, false
+	}
+	c.forcedToolChoiceUnsupported.Store(true)
+	c.logger().Warn("the model does not support forced tool_choice; sending again with auto",
+		"model", c.String(), "mode", tc.Mode, "tool", tc.Tool)
+	nextMsgs, nextOpts := downgradeToolChoice(msgs, call, tc)
+	return nextMsgs, nextOpts, true
+}
+
+// ForcedToolChoiceUnsupported reports whether this client has learned that its
+// endpoint rejects forced tool_choice ("required" or a named function).
+func (c *Client) ForcedToolChoiceUnsupported() bool { return c.forcedToolChoiceUnsupported.Load() }
+
+func askedForcedToolChoice(call []llms.CallOption) (*llms.ToolChoice, bool) {
+	tc := llms.ApplyOptions(call...).ToolChoice
+	if tc == nil {
+		return nil, false
+	}
+	if tc.Mode == llms.ToolChoiceRequired || tc.Mode == llms.ToolChoiceTool {
+		return tc, true
+	}
+	return nil, false
+}
+
+func downgradeToolChoice(msgs []llms.Message, call []llms.CallOption, tc *llms.ToolChoice) ([]llms.Message, []llms.CallOption) {
+	nextOpts := append(slices.Clone(call), llms.WithToolChoiceAuto())
+	directive := "You must respond with a tool call now."
+	if tc != nil && tc.Mode == llms.ToolChoiceTool && tc.Tool != "" {
+		directive = "Call only the " + tc.Tool + " tool now."
+	}
+	nextMsgs := slices.Clone(msgs)
+	if n := len(nextMsgs); n > 0 && nextMsgs[n-1].Role == llms.RoleUser {
+		if !strings.HasSuffix(strings.TrimSpace(nextMsgs[n-1].Content), directive) {
+			if strings.TrimSpace(nextMsgs[n-1].Content) == "" {
+				nextMsgs[n-1].Content = directive
+			} else {
+				nextMsgs[n-1].Content += "\n\n" + directive
+			}
+		}
+	} else {
+		nextMsgs = append(nextMsgs, llms.Message{Role: llms.RoleUser, Content: directive})
+	}
+	return nextMsgs, nextOpts
+}
 
 // WithoutTemperature returns call with its temperature unset. Options apply in
 // order, so appending the unset is enough and no earlier option is edited.

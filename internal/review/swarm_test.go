@@ -502,3 +502,176 @@ func (p *swarmCountProvider) GenerateContent(_ context.Context, _ []llms.Message
 		},
 	}}}, nil
 }
+
+type noForcedToolChoiceProvider struct {
+	llms.LLM
+	mu                sync.Mutex
+	forced400s        int
+	autoForcedCalls   int
+	wrongToolOnForced bool
+	sentWrongTool     bool
+	sawToolCounts     []int
+	sawDirectives     []string
+}
+
+func (p *noForcedToolChoiceProvider) Model() string { return "salamander-dsv41" }
+
+func (p *noForcedToolChoiceProvider) GenerateContent(_ context.Context, msgs []llms.Message, opts ...llms.CallOption) (*llms.Response, error) {
+	applied := llms.ApplyOptions(opts...)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if applied.ToolChoice != nil && (applied.ToolChoice.Mode == llms.ToolChoiceTool || applied.ToolChoice.Mode == llms.ToolChoiceRequired) {
+		p.forced400s++
+		return nil, &llms.APIError{
+			StatusCode: 400,
+			Message:    `tool_choice "required" or a named function is not supported by this model`,
+		}
+	}
+
+	last := msgs[len(msgs)-1]
+	if strings.Contains(last.Content, "Call only the "+submitFindings+" tool now.") {
+		p.autoForcedCalls++
+		p.sawToolCounts = append(p.sawToolCounts, len(applied.Tools))
+		p.sawDirectives = append(p.sawDirectives, last.Content)
+		if p.wrongToolOnForced && !p.sentWrongTool {
+			p.sentWrongTool = true
+			return &llms.Response{ToolCalls: []llms.ToolCall{{
+				ID: "wrong-read",
+				Function: &llms.FunctionCall{
+					Name:      "read_file",
+					Arguments: `{"path":"auth.ts"}`,
+				},
+			}}}, nil
+		}
+		return &llms.Response{ToolCalls: []llms.ToolCall{{
+			ID: "forced-sub",
+			Function: &llms.FunctionCall{
+				Name:      submitFindings,
+				Arguments: `{"findings":[{"file":"auth.ts","line":10,"severity":"error","category":"correctness","title":"TOCTOU race","rationale":"non-atomic check and update","confidence":0.9}]}`,
+			},
+		}}}, nil
+	}
+
+	if strings.Contains(last.Content, "Call only the "+submitGrades+" tool now.") {
+		p.autoForcedCalls++
+		return &llms.Response{ToolCalls: []llms.ToolCall{{
+			ID: "grade-1",
+			Function: &llms.FunctionCall{
+				Name:      submitGrades,
+				Arguments: `{"grades":[{"number":1,"evidence":"proven","impact":"high","reason":"verified race"}]}`,
+			},
+		}}}, nil
+	}
+
+	// Normal investigation turn: read_file so the peer hits maxTurns and enters forceSubmission.
+	return &llms.Response{ToolCalls: []llms.ToolCall{{
+		ID: "read-1",
+		Function: &llms.FunctionCall{
+			Name:      "read_file",
+			Arguments: `{"path":"auth.ts"}`,
+		},
+	}}}, nil
+}
+
+func TestSwarmForceSubmissionRecoversWhenForcedToolChoiceIsUnsupported(t *testing.T) {
+	// Mutation: remove forced tool_choice downgrade in generateAdapting and both
+	// peers fail forceSubmission with HTTP 400, dropping all findings.
+	e, _ := verifyEngine(t, &toolLLM{}, "")
+	e.Config.Review.Deep.MaxTurns = 1
+	e.Deep = true
+	e.SwarmPeers = 2
+	e.RepoRoot = appRepo(t)
+
+	provider := &noForcedToolChoiceProvider{}
+	client := llm.NewClientForTest(provider, config.ModelSpec{Provider: "llamacpp", Model: "salamander-dsv41"})
+	msgs := []llms.Message{
+		{Role: llms.RoleSystem, Content: "You are a code reviewer."},
+		{Role: llms.RoleUser, Content: "Review auth.ts and setup.ts"},
+	}
+	batch := bundle.Batch{
+		Entries: []bundle.Entry{
+			{File: &diff.File{Path: "auth.ts"}},
+			{File: &diff.File{Path: "setup.ts"}},
+		},
+	}
+
+	res, outcome := e.swarmReviewBatch(context.Background(), client, msgs, batch, []string{"correctness"})
+	if !outcome.reviewed || outcome.degraded {
+		t.Fatalf("outcome = %+v, want reviewed=true degraded=false", outcome)
+	}
+	if len(res.Findings) != 2 {
+		t.Fatalf("findings = %d, want 2 recovered from both peers (%+v)", len(res.Findings), res.Findings)
+	}
+	if !client.ForcedToolChoiceUnsupported() {
+		t.Fatal("client did not remember forcedToolChoiceUnsupported")
+	}
+	if provider.autoForcedCalls != 2 {
+		t.Fatalf("autoForcedCalls = %d, want 2", provider.autoForcedCalls)
+	}
+	for i, n := range provider.sawToolCounts {
+		if n < 5 {
+			t.Errorf("peer %d downgraded forced submission dropped tools (got %d), breaking KV prefix cache", i+1, n)
+		}
+	}
+}
+
+func TestForceSubmissionRecoversFromWrongToolCallUnderAuto(t *testing.T) {
+	// Mutation: answer a non-submit_findings tool call with prose instead of
+	// RoleTool replies and OpenAI-compatible servers reject the follow-up turn
+	// or forceSubmission drops the peer's findings.
+	e, _ := verifyEngine(t, &toolLLM{}, "")
+	e.Config.Review.Deep.MaxTurns = 1
+	e.Deep = true
+	e.SwarmPeers = 1
+	e.RepoRoot = appRepo(t)
+
+	provider := &noForcedToolChoiceProvider{wrongToolOnForced: true}
+	client := llm.NewClientForTest(provider, config.ModelSpec{Provider: "llamacpp", Model: "salamander-dsv41"})
+	msgs := []llms.Message{
+		{Role: llms.RoleSystem, Content: "You are a code reviewer."},
+		{Role: llms.RoleUser, Content: "Review auth.ts"},
+	}
+	batch := bundle.Batch{Entries: []bundle.Entry{{File: &diff.File{Path: "auth.ts"}}}}
+
+	res, outcome := e.swarmReviewBatch(context.Background(), client, msgs, batch, []string{"correctness"})
+	if !outcome.reviewed || outcome.degraded {
+		t.Fatalf("outcome = %+v, want reviewed=true degraded=false", outcome)
+	}
+	if len(res.Findings) != 1 || res.Findings[0].Title != "TOCTOU race" {
+		t.Fatalf("findings = %+v, want recovered TOCTOU race", res.Findings)
+	}
+	if provider.autoForcedCalls != 2 {
+		t.Fatalf("autoForcedCalls = %d, want 2 (wrong tool call then submit_findings)", provider.autoForcedCalls)
+	}
+}
+
+func TestDeepCritiqueRecoversWhenForcedToolChoiceIsUnsupported(t *testing.T) {
+	// Mutation: stop adapting forced tool_choice on submit_grades and critique
+	// aborts with HTTP 400 when a model rejects named tool_choice.
+	provider := &noForcedToolChoiceProvider{}
+	e, _ := verifyEngine(t, &toolLLM{}, "")
+	e.Roles.Review = llm.NewClientForTest(provider, config.ModelSpec{Provider: "llamacpp", Model: "salamander-dsv41"})
+	e.Deep = true
+
+	conf := 0.9
+	findings := []Finding{{
+		Path:       "auth.ts",
+		Line:       10,
+		Severity:   "error",
+		Category:   "correctness",
+		Title:      "TOCTOU race",
+		Rationale:  "non-atomic check and update",
+		Confidence: &conf,
+	}}
+	kept, _, status := e.deepCritiqueChunk(context.Background(), findings, nil, nil, "")
+	if status != nil {
+		t.Fatalf("critique degraded: %+v", status)
+	}
+	if len(kept) != 1 || kept[0].Title != "TOCTOU race" {
+		t.Fatalf("kept = %+v, want 1 proven finding", kept)
+	}
+	if provider.forced400s != 1 || provider.autoForcedCalls != 1 {
+		t.Fatalf("forced400s=%d autoForcedCalls=%d, want 1 and 1", provider.forced400s, provider.autoForcedCalls)
+	}
+}

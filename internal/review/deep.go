@@ -932,6 +932,27 @@ func (e *Engine) forceSubmission(ctx context.Context, client *llm.Client, msgs [
 			}
 		case !nudged:
 			nudged = true
+			if len(resp.ToolCalls) > 0 && unparsed == nil {
+				// When forced tool_choice was downgraded to "auto", the model
+				// may still issue a lookup or board tool call. Answer every
+				// call with a tool message so the transcript stays valid for
+				// OpenAI-compatible servers and ask only for submit_findings.
+				last = errors.New("the forced submission called another tool instead of " + submitFindings)
+				convo = append(convo, llms.Message{
+					Role:      llms.RoleAssistant,
+					Content:   resp.Content,
+					ToolCalls: resp.ToolCalls,
+					Reasoning: resp.Reasoning,
+				})
+				for _, call := range resp.ToolCalls {
+					convo = append(convo, llms.Message{
+						Role:       llms.RoleTool,
+						ToolCallID: call.ID,
+						Content:    "Investigation is over; no further lookups or board actions will be executed. Call " + submitFindings + " now with the findings you have.",
+					})
+				}
+				continue
+			}
 			last = errors.New("the forced submission came back as prose")
 			ask := "That was prose, not a tool call. Call " + submitFindings + " now with the findings you have."
 			said := resp.Content
