@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.25.1](https://github.com/nitpick-oss/nitpick/compare/v3.25.0...v3.25.1) (2026-12-22)
+
+
+### Fixes
+
+* **llm:** downgrade unsupported forced tool_choice to auto ([#628](https://github.com/nitpick-oss/nitpick/issues/628)) ([078730f](https://github.com/nitpick-oss/nitpick/commit/078730f7d994558cbcf781de38e71cf6ac453bc0))
+
 ## [3.25.0](https://github.com/nitpick-oss/nitpick/compare/v3.24.2...v3.25.0) (2026-12-21)
 
 
