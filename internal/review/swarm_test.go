@@ -3,6 +3,8 @@ package review
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,6 +17,7 @@ import (
 	"github.com/nitpick-oss/nitpick/internal/config"
 	"github.com/nitpick-oss/nitpick/internal/diff"
 	"github.com/nitpick-oss/nitpick/internal/llm"
+	"github.com/nitpick-oss/nitpick/internal/vcs"
 )
 
 func TestSwarmBoardAsyncPostReadLedgerAndWaitWakeup(t *testing.T) {
@@ -673,5 +676,232 @@ func TestDeepCritiqueRecoversWhenForcedToolChoiceIsUnsupported(t *testing.T) {
 	}
 	if provider.forced400s != 1 || provider.autoForcedCalls != 1 {
 		t.Fatalf("forced400s=%d autoForcedCalls=%d, want 1 and 1", provider.forced400s, provider.autoForcedCalls)
+	}
+}
+
+type flakyRetryProvider struct {
+	llms.LLM
+	mu              sync.Mutex
+	mode            string // "empty_error_forced", "flaky_peer", "flaky_critique"
+	peerAttempts    map[string]int
+	forcedCalls     int
+	critiqueCalls   int
+	sawReasoningOff bool
+}
+
+func (p *flakyRetryProvider) Model() string { return "flaky-model" }
+
+func (p *flakyRetryProvider) GenerateContent(_ context.Context, msgs []llms.Message, opts ...llms.CallOption) (*llms.Response, error) {
+	applied := llms.ApplyOptions(opts...)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if p.mode == "flaky_critique" {
+		p.critiqueCalls++
+		if p.critiqueCalls == 1 {
+			return nil, errors.New("upstream 502 bad gateway")
+		}
+		return &llms.Response{ToolCalls: []llms.ToolCall{{
+			ID: "grade-1",
+			Function: &llms.FunctionCall{
+				Name:      submitGrades,
+				Arguments: `{"grades":[{"number":1,"evidence":"proven","impact":"high","reason":"confirmed"}]}`,
+			},
+		}}}, nil
+	}
+
+	if p.mode == "empty_error_forced" {
+		if applied.ToolChoice != nil && applied.ToolChoice.Mode == llms.ToolChoiceTool {
+			p.forcedCalls++
+			if p.forcedCalls == 1 {
+				return &llms.Response{FinishReason: llms.FinishReason("error")}, nil
+			}
+			if applied.Reasoning != nil && applied.Reasoning.Enabled != nil && !*applied.Reasoning.Enabled {
+				p.sawReasoningOff = true
+			}
+			return &llms.Response{ToolCalls: []llms.ToolCall{{
+				ID: "sub-1",
+				Function: &llms.FunctionCall{
+					Name:      submitFindings,
+					Arguments: `{"findings":[{"file":"auth.ts","line":10,"severity":"error","category":"correctness","title":"Null deref","rationale":"unchecked user lookup","confidence":0.9}]}`,
+				},
+			}}}, nil
+		}
+		return &llms.Response{ToolCalls: []llms.ToolCall{{
+			ID: "read-1",
+			Function: &llms.FunctionCall{
+				Name:      "read_file",
+				Arguments: `{"path":"auth.ts"}`,
+			},
+		}}}, nil
+	}
+
+	// flaky_peer: fail peer-1 on its first attempt, succeed on retry.
+	peer := "peer-1"
+	if len(msgs) > 0 && strings.Contains(msgs[0].Content, "peer-2") {
+		peer = "peer-2"
+	}
+	if p.peerAttempts == nil {
+		p.peerAttempts = map[string]int{}
+	}
+	p.peerAttempts[peer]++
+	if peer == "peer-1" && p.peerAttempts[peer] == 1 {
+		return nil, errors.New("upstream 503 service unavailable")
+	}
+	return &llms.Response{ToolCalls: []llms.ToolCall{{
+		ID: "sub-" + peer,
+		Function: &llms.FunctionCall{
+			Name:      submitFindings,
+			Arguments: fmt.Sprintf(`{"findings":[{"file":"auth.ts","line":10,"severity":"error","category":"correctness","title":"Bug from %s","rationale":"verified","confidence":0.9}]}`, peer),
+		},
+	}}}, nil
+}
+
+func TestForceSubmissionStepsDownOnEmptyProviderError(t *testing.T) {
+	// Mutation: treat finish_reason="error" with 0 bytes as prose instead of
+	// stepping down the reasoning ladder and forceSubmission fails on the first rung.
+	e, _ := verifyEngine(t, &toolLLM{}, "")
+	e.Config.Review.Deep.MaxTurns = 1
+	e.Config.Review.Deep.Reasoning = config.ReasoningLow
+	e.Deep = true
+	e.SwarmPeers = 1
+	e.RepoRoot = appRepo(t)
+
+	provider := &flakyRetryProvider{mode: "empty_error_forced"}
+	client := llm.NewClientForTest(provider, config.ModelSpec{Provider: llm.ProviderOpenRouter, Model: "inkling-2-mini"})
+	msgs := []llms.Message{
+		{Role: llms.RoleSystem, Content: "You are a code reviewer."},
+		{Role: llms.RoleUser, Content: "Review auth.ts"},
+	}
+	batch := bundle.Batch{Entries: []bundle.Entry{{File: &diff.File{Path: "auth.ts"}}}}
+
+	res, outcome := e.swarmReviewBatch(context.Background(), client, msgs, batch, []string{"correctness"})
+	if !outcome.reviewed || outcome.degraded {
+		t.Fatalf("outcome = %+v, want reviewed=true degraded=false", outcome)
+	}
+	if len(res.Findings) != 1 || res.Findings[0].Title != "Null deref" {
+		t.Fatalf("findings = %+v, want recovered Null deref", res.Findings)
+	}
+	if provider.forcedCalls != 2 || !provider.sawReasoningOff {
+		t.Fatalf("forcedCalls=%d sawReasoningOff=%v, want 2 and true", provider.forcedCalls, provider.sawReasoningOff)
+	}
+}
+
+func TestSwarmReviewBatchRetriesFailedPeerBeforeDegrading(t *testing.T) {
+	// Mutation: remove automatic peer retry in swarmReviewBatch and peer-1's
+	// transient 503 leaves the batch degraded with only peer-2's finding.
+	e, _ := verifyEngine(t, &toolLLM{}, "")
+	e.Config.Review.Deep.MaxTurns = 2
+	e.Deep = true
+	e.SwarmPeers = 2
+	e.RepoRoot = appRepo(t)
+
+	provider := &flakyRetryProvider{mode: "flaky_peer"}
+	client := llm.NewClientForTest(provider, config.ModelSpec{Provider: llm.ProviderOpenRouter, Model: "flaky"})
+	msgs := []llms.Message{
+		{Role: llms.RoleSystem, Content: "You are a code reviewer."},
+		{Role: llms.RoleUser, Content: "Review auth.ts and setup.ts"},
+	}
+	batch := bundle.Batch{
+		Entries: []bundle.Entry{
+			{File: &diff.File{Path: "auth.ts"}},
+			{File: &diff.File{Path: "setup.ts"}},
+		},
+	}
+
+	res, outcome := e.swarmReviewBatch(context.Background(), client, msgs, batch, []string{"correctness"})
+	if !outcome.reviewed || outcome.degraded {
+		t.Fatalf("outcome = %+v, want reviewed=true degraded=false after peer retry", outcome)
+	}
+	if len(res.Findings) != 2 {
+		t.Fatalf("findings = %d, want 2 after peer-1 retry (%+v)", len(res.Findings), res.Findings)
+	}
+	if provider.peerAttempts["peer-1"] != 2 || provider.peerAttempts["peer-2"] != 1 {
+		t.Fatalf("peer attempts = %+v, want peer-1=2 peer-2=1", provider.peerAttempts)
+	}
+}
+
+func TestDeepReviewBatchRetriesFailedAgentBeforeDegrading(t *testing.T) {
+	// Mutation: remove automatic agent retry in deepReviewBatch and a transient
+	// failure on the security agent leaves the review degraded and incomplete.
+	fs := confident(twoFindings(), 0.9)
+	var secCalls atomic.Int32
+	base := &deepLLM{
+		general: []llms.Response{submit(t, fs[:1])},
+		grades:  gradeAll(t, "proven", "proven"),
+	}
+	flaky := &flakyDeepSecurityLLM{inner: base, secCalls: &secCalls, secResp: submit(t, fs[1:])}
+	e, _ := deepEngine(t, base, appRepo(t))
+	e.Roles.Review = llm.NewClientForTest(flaky, e.Config.Models.Default)
+	report, err := e.Review(context.Background(), vcs.Ref{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !report.PipelineComplete() || len(report.FailedStages()) != 0 {
+		t.Fatalf("review stayed degraded after transient security failure: failed=%v", report.FailedStages())
+	}
+	if len(report.Findings) != 2 {
+		t.Fatalf("findings = %d, want 2 after security agent retry", len(report.Findings))
+	}
+	if got := secCalls.Load(); got != 2 {
+		t.Fatalf("security agent attempts = %d, want 2", got)
+	}
+}
+
+type flakyDeepSecurityLLM struct {
+	llms.LLM
+	inner    *deepLLM
+	secCalls *atomic.Int32
+	secResp  llms.Response
+}
+
+func (f *flakyDeepSecurityLLM) Model() string { return f.inner.Model() }
+
+func (f *flakyDeepSecurityLLM) GenerateContent(ctx context.Context, msgs []llms.Message, opts ...llms.CallOption) (*llms.Response, error) {
+	applied := llms.ApplyOptions(opts...)
+	isGrade := false
+	for _, tool := range applied.Tools {
+		if tool.Function != nil && tool.Function.Name == submitGrades {
+			isGrade = true
+			break
+		}
+	}
+	if !isGrade && len(msgs) > 0 && (strings.Contains(msgs[0].Content, "## Your focus: security") || strings.Contains(msgs[0].Content, "## What to look for")) {
+		if f.secCalls.Add(1) == 1 {
+			return nil, errors.New("upstream 503 transient")
+		}
+		resp := f.secResp
+		return &resp, nil
+	}
+	return f.inner.GenerateContent(ctx, msgs, opts...)
+}
+
+func TestDeepCritiqueRetriesTransientFailureBeforeDegrading(t *testing.T) {
+	// Mutation: only retry critique on DeadlineExceeded and a transient 502
+	// leaves critique degraded with ungraded findings.
+	provider := &flakyRetryProvider{mode: "flaky_critique"}
+	e, _ := verifyEngine(t, &toolLLM{}, "")
+	e.Roles.Review = llm.NewClientForTest(provider, config.ModelSpec{Provider: llm.ProviderOpenRouter, Model: "flaky"})
+	e.Deep = true
+
+	conf := 0.9
+	findings := []Finding{{
+		Path:       "auth.ts",
+		Line:       10,
+		Severity:   "error",
+		Category:   "correctness",
+		Title:      "Null deref",
+		Rationale:  "unchecked lookup",
+		Confidence: &conf,
+	}}
+	kept, _, status := e.deepCritiqueChunk(context.Background(), findings, nil, nil, "")
+	if status != nil {
+		t.Fatalf("critique stayed degraded after transient 502: %+v", status)
+	}
+	if len(kept) != 1 || kept[0].Title != "Null deref" {
+		t.Fatalf("kept = %+v, want 1 proven finding", kept)
+	}
+	if provider.critiqueCalls != 2 {
+		t.Fatalf("critiqueCalls = %d, want 2", provider.critiqueCalls)
 	}
 }

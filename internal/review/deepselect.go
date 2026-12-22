@@ -678,13 +678,16 @@ func (e *Engine) deepCritiqueChunk(ctx context.Context, findings []Finding, file
 	}
 
 	timedOut := errors.Is(lastErr, context.DeadlineExceeded) && ctx.Err() == nil && critiqueLevel != config.ReasoningOff
-	if timedOut || (lastErr == nil && (!ok || !hasUsableNormalizedGrades(grades, len(findings)))) {
-		// A critique that timed out or gave no usable grades is asked once more
-		// without reasoning: a reasoning model can spend the call timeout or
-		// the whole output cap thinking without calling submit_grades.
-		if timedOut {
+	retryErr := shouldRetryAgentFailure(ctx, lastErr)
+	if timedOut || retryErr || (lastErr == nil && (!ok || !hasUsableNormalizedGrades(grades, len(findings)))) {
+		// A critique that failed transiently, timed out, or gave no usable grades
+		// is asked once more without reasoning before marking critique degraded.
+		switch {
+		case timedOut:
 			e.log().Warn("the critique timed out; asking again without reasoning", "timeout", deepCallTimeout)
-		} else if lastResp != nil {
+		case retryErr:
+			e.log().Warn("the critique failed; retrying once without reasoning", "error", lastErr)
+		case lastResp != nil:
 			e.log().Warn("the critique gave no usable grades; asking again without reasoning",
 				"finish", lastResp.FinishReason, "tool_calls", len(lastResp.ToolCalls), "reasoning_tokens", lastResp.Usage.ReasoningTokens)
 		}

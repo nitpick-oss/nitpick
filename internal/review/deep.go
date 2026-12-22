@@ -411,24 +411,38 @@ func (e *Engine) deepReviewBatch(ctx context.Context, client *llm.Client, msgs [
 	errs := make([]error, len(jobs))
 	sem := make(chan struct{}, deepMaxConcurrency)
 	var wg sync.WaitGroup
+	runJob := func(i int, job deepJob) {
+		defer wg.Done()
+		select {
+		case sem <- struct{}{}:
+			defer func() { <-sem }()
+		case <-ctx.Done():
+			errs[i] = ctx.Err()
+			return
+		}
+		convo := slices.Clone(msgs)
+		convo[at].Content = job.system
+		if userAt >= 0 && job.userBody != "" {
+			convo[userAt].Content = job.userBody
+		}
+		results[i], errs[i] = e.runDeepAgent(ctx, client, job.name, convo, classes, tools, job.maxTurns, job.reasoning)
+	}
 	for i, job := range jobs {
 		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			select {
-			case sem <- struct{}{}:
-				defer func() { <-sem }()
-			case <-ctx.Done():
-				errs[i] = ctx.Err()
-				return
-			}
-			convo := slices.Clone(msgs)
-			convo[at].Content = job.system
-			if userAt >= 0 && job.userBody != "" {
-				convo[userAt].Content = job.userBody
-			}
-			results[i], errs[i] = e.runDeepAgent(ctx, client, job.name, convo, classes, tools, job.maxTurns, job.reasoning)
-		}()
+		go runJob(i, job)
+	}
+	wg.Wait()
+
+	var retryIdxs []int
+	for i := range jobs {
+		if shouldRetryAgentFailure(ctx, errs[i]) {
+			e.log().Warn("a deep-review agent failed; retrying once before degrading", "agent", jobs[i].name, "error", errs[i])
+			retryIdxs = append(retryIdxs, i)
+		}
+	}
+	for _, i := range retryIdxs {
+		wg.Add(1)
+		go runJob(i, jobs[i])
 	}
 	wg.Wait()
 
@@ -465,6 +479,22 @@ func (e *Engine) deepReviewBatch(ctx context.Context, client *llm.Client, msgs [
 		return Result{}, deepOutcome{degraded: true}
 	}
 	return merged, deepOutcome{reviewed: true, degraded: degraded}
+}
+
+// shouldRetryAgentFailure reports whether a failed deep/swarm agent or
+// critique call should be retried once before marking the review degraded.
+// Context cancellation and budget refusals are final and never retried.
+func shouldRetryAgentFailure(ctx context.Context, err error) bool {
+	if err == nil || ctx.Err() != nil {
+		return false
+	}
+	if _, ok := llm.AsBudgetRefusal(err); ok {
+		return false
+	}
+	if _, ok := llm.AsProviderBudgetError(err); ok {
+		return false
+	}
+	return true
 }
 
 // entryChangedLines counts added and removed lines in e's diff hunks.
@@ -894,6 +924,7 @@ func (e *Engine) forceSubmission(ctx context.Context, client *llm.Client, msgs [
 	convo := append(slices.Clone(msgs), llms.Message{Role: llms.RoleUser, Content: text})
 	last := errors.New("the forced submission never made a tool call")
 	nudged := false
+	retriedEmpty := false
 	for step := 0; step < len(ladder); {
 		rung := ladder[step]
 		reqMsgs := convo
@@ -929,6 +960,25 @@ func (e *Engine) forceSubmission(ctx context.Context, client *llm.Client, msgs [
 				if ladder[step].off {
 					run.reasoningOff++
 				}
+			}
+		case strings.EqualFold(string(resp.FinishReason), "error") || (len(resp.ToolCalls) == 0 && strings.TrimSpace(resp.Content) == ""):
+			// An upstream stream abort (e.g. OpenRouter finish_reason="error"
+			// with 0 bytes) is not prose. Step down the ladder to strip
+			// reasoning, or retry the final rung once cleanly.
+			last = fmt.Errorf("the forced submission returned an empty %s reply", resp.FinishReason)
+			switch {
+			case step+1 < len(ladder):
+				step++
+				if ladder[step].low {
+					run.reasoningLow++
+				}
+				if ladder[step].off {
+					run.reasoningOff++
+				}
+			case !retriedEmpty:
+				retriedEmpty = true
+			default:
+				return Result{}, last
 			}
 		case !nudged:
 			nudged = true

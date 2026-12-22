@@ -706,22 +706,40 @@ func (e *Engine) swarmReviewBatch(ctx context.Context, client *llm.Client, msgs 
 	results := make([]Result, peers)
 	errs := make([]error, peers)
 	var wg sync.WaitGroup
-	for i := range peers {
-		peerName := fmt.Sprintf("peer-%d", i+1)
+	runPeer := func(idx int) {
+		defer wg.Done()
+		defer board.peerDone()
+		peerName := fmt.Sprintf("peer-%d", idx+1)
 		var focus []string
-		if i < len(focusByPeer) {
-			focus = focusByPeer[i]
+		if idx < len(focusByPeer) {
+			focus = focusByPeer[idx]
 		}
+		convo := slices.Clone(msgs)
+		convo[at].Content = swarmBase + swarmPeerAddendum(peerName, peers, maxTurns, focus, tools.canSearch())
+		results[idx], errs[idx] = e.runSwarmPeer(ctx, client, peerName, convo, classes, tools, board, maxTurns)
+	}
+	for i := range peers {
 		wg.Add(1)
-		go func(idx int, name string, focusFiles []string) {
-			defer wg.Done()
-			defer board.peerDone()
-			convo := slices.Clone(msgs)
-			convo[at].Content = swarmBase + swarmPeerAddendum(name, peers, maxTurns, focusFiles, tools.canSearch())
-			results[idx], errs[idx] = e.runSwarmPeer(ctx, client, name, convo, classes, tools, board, maxTurns)
-		}(i, peerName, focus)
+		go runPeer(i)
 	}
 	wg.Wait()
+
+	var retryPeers []int
+	for i := range peers {
+		if shouldRetryAgentFailure(ctx, errs[i]) {
+			e.log().Warn("a swarm-review peer failed; retrying once before degrading",
+				"peer", fmt.Sprintf("peer-%d", i+1), "error", errs[i])
+			retryPeers = append(retryPeers, i)
+		}
+	}
+	if len(retryPeers) > 0 {
+		board.addPeers(len(retryPeers))
+		for _, i := range retryPeers {
+			wg.Add(1)
+			go runPeer(i)
+		}
+		wg.Wait()
+	}
 
 	for _, m := range board.drainUnlogged() {
 		e.log().Info("swarm-board message", "id", m.ID, "author", m.Author, "kind", m.Kind, "claim_id", m.ClaimID, "path", m.Path, "line", m.Line, "content", m.Content)
