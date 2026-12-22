@@ -4458,3 +4458,18 @@ Following repeated Martian release canary flakes on `review` (`ungraded=3` on `k
 | `candB` (5 shards / 6t / 0.65, reverted) | 55.6% / 71.4% / 62.5%, `u=0` | 44.4% / 66.7% / 53.3%, `u=0` | 66.7% / 60.0% / 63.2%, `u=0` | 3/3 |
 | `candC` (6 turns, reverted) | 55.6% / 62.5% / 58.8%, `u=0` | 55.6% / 55.6% / 55.6%, `u=0` | 55.6% / 45.5% / 50.0%, `u=0` | 3/3 |
 | **`candClean` (shipped)** | **66.7% / 54.5% / 60.0%, `u=0`** | **66.7% / 85.7% / 75.0%, `u=0`** | **66.7% / 50.0% / 57.1%, `u=0`** | **3/3** |
+
+## Paired validator critique and active swarm board overseer (2026-12-22)
+
+Measured on the 10-PR Martian Dev slice (`35` golden comments, `swarm-review -peers 4`, 3-pass `openai/gpt-6.1-terra` and `openai/gpt-6.2-sol`, `0` judge errors, `30/30` runs complete, `0` ungraded) comparing small/fast workers paired with a stronger `models.validate` board overseer and critique against earlier single-model `swarm-review -peers 4` runs on the same slice.
+
+| Configuration | Terra F1 (P / R) | Sol F1 (P / R) | Delta vs. solo worker swarm | Board posts (`overseer`) | Median / Mean time |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `inkling2-mini` solo *(8/10 complete)* | 33.3% *(36.4% on 8)* | 33.0% *(35.9% on 8)* | — | n/a | n/a / 62.0 s |
+| **`inkling-x-glm`** (`inkling-2-mini` + `glm-5.3-flash`) | **51.6%** (59.3 / 45.7) | **46.2%** (50.0 / 42.9) | **+18.3 / +13.2 F1** | 53 (**22**) | 82.7 s / 134.8 s |
+| `qwen38-27b` solo *(10/10)* | 37.3% (50.8 / 29.5) | 41.0% (55.7 / 32.4) | — | 34 (0) | n/a / 100.0 s |
+| **`qwen38-x-ds41`** (`qwen3.8-27b` + `deepseek-v4.1-flash` `medium`) | **55.7%** (65.4 / 48.6) | **55.7%** (65.4 / 48.6) | **+18.4 / +14.7 F1** | 39 (2) | 233.7 s / 228.5 s |
+| `deepseek-v4.1-flash` `low` solo *(10/10)* | 62.9% (62.0 / 63.8) | 63.9% (62.2 / 65.7) | — | n/a | n/a / 245.0 s |
+| `ds41-off-x-med` (`ds41` `off` + `ds41` `medium`) | 52.9% (44.2 / 65.7) | 52.9% (44.2 / 65.7) | -10.0 / -11.0 F1 | 67 (2) | 248.5 s / 260.7 s |
+
+Reading: pairing small/fast workers (`inkling-2-mini` or `qwen3.8-27b`) with a stronger `models.validate` overseer and critique lifted both models by **+13.2 to +18.4 F1** across judges while keeping `10/10` completion and `0` ungraded findings (`qwen38-x-ds41` reached `65.4%` precision with only `9` FP across 10 PRs; `glm-5.3-flash` actively coordinated the board on all 10 PRs with `22` overseer posts). The negative comparison (`ds41-off-x-med`) is kept on record: dropping DeepSeek workers from `low` to `off` preserved peak recall (`65.7%`, `23/35` TP) but increased peer-to-peer FP corroboration (`44.2%` P vs `62.0%` P for homogeneous `low`-reasoning DeepSeek swarm). When `models.validate` is unset, single-model `swarm-review` behavior is unchanged.

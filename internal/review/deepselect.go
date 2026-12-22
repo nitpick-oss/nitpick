@@ -349,7 +349,7 @@ func (e *Engine) isDeepMultiAgent() bool {
 		return false
 	}
 	if e.isSwarmMode() {
-		return e.SwarmPeers > 1
+		return e.SwarmPeers > 1 || e.swarmOverseerClient() != nil
 	}
 	deep := e.Config.Review.Deep
 	return len(deep.Agents) > 1 || deep.CoverageSweep
@@ -538,7 +538,7 @@ func (e *Engine) deepCritiqueChunk(ctx context.Context, findings []Finding, file
 	if err != nil {
 		return findings, nil, &StageStatus{Stage: "critique", Reason: "unavailable"}
 	}
-	client := e.Roles.Review
+	client := e.critiqueClient()
 	zero := 0.0
 	tools := e.repositoryTools(vcs.Ref{})
 	canLookup := tools.canRead()
@@ -767,7 +767,19 @@ func (e *Engine) deepCritiqueChunk(ctx context.Context, findings []Finding, file
 // fast low-cost repo scanning while critique keeps medium reasoning for
 // verification, precision, and duplicate consolidation, unless the operator
 // explicitly set review.deep.reasoning or models.*.reasoning.
+// critiqueClient returns the dedicated validator model when models.validate is
+// configured, falling back to the review model otherwise.
+func (e *Engine) critiqueClient() *llm.Client {
+	if c := e.swarmOverseerClient(); c != nil {
+		return c
+	}
+	return e.Roles.Review
+}
+
 func (e *Engine) critiqueReasoning() config.ReasoningLevel {
+	if e.Config != nil && e.Config.Models.Validate != nil && e.Config.Models.Validate.Reasoning != "" {
+		return e.Config.Models.Validate.Reasoning
+	}
 	level := e.Config.Review.Deep.Reasoning
 	if !e.CompactDeep {
 		return level

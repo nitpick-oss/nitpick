@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -903,5 +904,198 @@ func TestDeepCritiqueRetriesTransientFailureBeforeDegrading(t *testing.T) {
 	}
 	if provider.critiqueCalls != 2 {
 		t.Fatalf("critiqueCalls = %d, want 2", provider.critiqueCalls)
+	}
+}
+
+func TestDeepCritiqueUsesValidatorModelWhenConfigured(t *testing.T) {
+	// Mutation: hardwire deepCritiqueChunk to e.Roles.Review and the configured
+	// validator client is never called.
+	reviewMock := &deepLLM{grades: gradeAll(t, "unsupported")}
+	validateMock := &deepLLM{grades: gradeAll(t, "proven")}
+
+	e, _ := deepEngine(t, reviewMock, appRepo(t))
+	e.Config.Review.Deep.Reasoning = config.ReasoningOff
+	e.Config.Models.Validate = &config.ModelSpec{
+		Provider:  llm.ProviderOpenRouter,
+		Model:     "strong-validator",
+		Reasoning: config.ReasoningMedium,
+	}
+	e.Roles.Validate = llm.NewClientForTest(validateMock, *e.Config.Models.Validate)
+
+	fs := []Finding{finding("real defect", "error", 0.9)}
+	kept, _, failed := e.deepCritique(context.Background(), fs, nil)
+	if failed != nil {
+		t.Fatalf("unexpected critique failure: %+v", failed)
+	}
+	if len(kept) != 1 || kept[0].Title != "real defect" {
+		t.Fatalf("kept = %v, want [real defect] from validator model", keptTitles(kept))
+	}
+	if reviewMock.critiqued != 0 {
+		t.Errorf("reviewMock.critiqued = %d, want 0 (validator should handle critique)", reviewMock.critiqued)
+	}
+	if validateMock.critiqued != 1 {
+		t.Errorf("validateMock.critiqued = %d, want 1", validateMock.critiqued)
+	}
+	if len(validateMock.critiqueOff) != 1 || validateMock.critiqueOff[0] {
+		t.Errorf("validateMock.critiqueOff = %v, want [false] for medium validator reasoning", validateMock.critiqueOff)
+	}
+}
+
+type pairedOverseerMock struct {
+	llms.LLM
+	mu               sync.Mutex
+	calls            int
+	failFirst        bool
+	sawOverseerRole  bool
+	submittedFinding Finding
+}
+
+func (m *pairedOverseerMock) GenerateContent(_ context.Context, msgs []llms.Message, _ ...llms.CallOption) (*llms.Response, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.calls++
+	if len(msgs) > 0 && strings.Contains(msgs[0].Content, "## Board Overseer Role") {
+		m.sawOverseerRole = true
+	}
+	if m.failFirst && m.calls == 1 {
+		return nil, errors.New("upstream 502 overseer transient")
+	}
+	if m.calls == 1 || (m.failFirst && m.calls == 2) {
+		return &llms.Response{
+			ToolCalls: []llms.ToolCall{
+				{ID: "ov-wait", Function: &llms.FunctionCall{Name: swarmToolWait, Arguments: `{"timeout":1}`}},
+				{ID: "ov-verify", Function: &llms.FunctionCall{Name: swarmToolPost, Arguments: `{"kind":"verify","claim_id":1,"path":"app.go","line":4,"content":"Confirmed in code by overseer."}`}},
+			},
+		}, nil
+	}
+	raw, _ := json.Marshal(Result{Findings: []Finding{m.submittedFinding}})
+	return &llms.Response{
+		ToolCalls: []llms.ToolCall{{
+			ID:       "ov-submit",
+			Function: &llms.FunctionCall{Name: submitFindings, Arguments: string(raw)},
+		}},
+	}, nil
+}
+
+type workerClaimMock struct {
+	llms.LLM
+	mu      sync.Mutex
+	turns   map[string]int
+	finding Finding
+}
+
+func (m *workerClaimMock) GenerateContent(_ context.Context, msgs []llms.Message, _ ...llms.CallOption) (*llms.Response, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.turns == nil {
+		m.turns = map[string]int{}
+	}
+	sys := ""
+	if len(msgs) > 0 {
+		sys = msgs[0].Content
+	}
+	peer := "peer-1"
+	if strings.Contains(sys, "You are peer-2") {
+		peer = "peer-2"
+	}
+	m.turns[peer]++
+	if m.turns[peer] == 1 && peer == "peer-1" {
+		return &llms.Response{
+			ToolCalls: []llms.ToolCall{{
+				ID:       "w1-claim",
+				Function: &llms.FunctionCall{Name: swarmToolPost, Arguments: `{"kind":"claim","path":"app.go","line":4,"content":"Candidate defect at app.go:4"}`},
+			}},
+		}, nil
+	}
+	var fs []Finding
+	if peer == "peer-1" {
+		fs = []Finding{m.finding}
+	}
+	raw, _ := json.Marshal(Result{Findings: fs})
+	return &llms.Response{
+		ToolCalls: []llms.ToolCall{{
+			ID:       peer + "-submit",
+			Function: &llms.FunctionCall{Name: submitFindings, Arguments: string(raw)},
+		}},
+	}, nil
+}
+
+func TestSwarmReviewBatchRunsPairedOverseerOnValidatorAndCorroborates(t *testing.T) {
+	sharedFinding := finding("shared bug", "error", 0.85)
+	workerMock := &workerClaimMock{finding: sharedFinding}
+	overseerMock := &pairedOverseerMock{submittedFinding: sharedFinding}
+
+	e, _ := deepEngine(t, &deepLLM{}, appRepo(t))
+	e.SwarmPeers = 2
+	e.swarmBoard = newSwarmBoard(0)
+	e.Roles.Review = llm.NewClientForTest(workerMock, config.ModelSpec{Provider: llm.ProviderOpenRouter, Model: "small-worker"})
+
+	// Single-model swarm (models.validate unset, same spec) must not spawn an overseer.
+	e.Roles.Validate = llm.NewClientForTest(workerMock, config.ModelSpec{Provider: llm.ProviderOpenRouter, Model: "small-worker"})
+	if got := e.swarmOverseerClient(); got != nil {
+		t.Fatalf("single-model swarmOverseerClient() = %v, want nil", got)
+	}
+
+	// Explicit models.validate activates the paired overseer on the shared board.
+	e.Config.Models.Validate = &config.ModelSpec{
+		Provider:  llm.ProviderOpenRouter,
+		Model:     "strong-overseer",
+		Reasoning: config.ReasoningLow,
+	}
+	e.Roles.Validate = llm.NewClientForTest(overseerMock, *e.Config.Models.Validate)
+
+	batch := bundle.Batch{Entries: []bundle.Entry{{File: &diff.File{Path: "app.go"}}}}
+	msgs := []llms.Message{
+		{Role: llms.RoleSystem, Content: "base"},
+		{Role: llms.RoleUser, Content: "diff"},
+	}
+	res, out := e.swarmReviewBatch(context.Background(), e.Roles.Review, msgs, batch, []string{"correctness"})
+	if !out.reviewed || out.degraded {
+		t.Fatalf("outcome = %+v, want reviewed=true degraded=false", out)
+	}
+	if !overseerMock.sawOverseerRole {
+		t.Error("overseer client did not receive the Board Overseer Role prompt")
+	}
+	var sawPeer, sawOverseer bool
+	for _, f := range res.Findings {
+		if slices.Contains(f.deepAgents, "peer-1") {
+			sawPeer = true
+		}
+		if slices.Contains(f.deepAgents, swarmOverseerName) {
+			sawOverseer = true
+		}
+	}
+	if !sawPeer || !sawOverseer {
+		t.Errorf("findings deepAgents missing peer-1 or overseer: %+v", res.Findings)
+	}
+	digest := e.swarmBoard.evidenceDigest(swarmCritiqueDigestChars)
+	if !strings.Contains(digest, "[overseer VERIFY]") {
+		t.Errorf("board evidenceDigest missing overseer verification: %q", digest)
+	}
+}
+
+func TestSwarmReviewBatchRetriesFailedOverseerBeforeDegrading(t *testing.T) {
+	sharedFinding := finding("shared bug", "error", 0.85)
+	workerMock := &workerClaimMock{finding: sharedFinding}
+	overseerMock := &pairedOverseerMock{failFirst: true, submittedFinding: sharedFinding}
+
+	e, _ := deepEngine(t, &deepLLM{}, appRepo(t))
+	e.SwarmPeers = 2
+	e.swarmBoard = newSwarmBoard(0)
+	e.Roles.Review = llm.NewClientForTest(workerMock, config.ModelSpec{Provider: llm.ProviderOpenRouter, Model: "small-worker"})
+	e.Config.Models.Validate = &config.ModelSpec{Provider: llm.ProviderOpenRouter, Model: "strong-overseer"}
+	e.Roles.Validate = llm.NewClientForTest(overseerMock, *e.Config.Models.Validate)
+
+	batch := bundle.Batch{Entries: []bundle.Entry{{File: &diff.File{Path: "app.go"}}}}
+	msgs := []llms.Message{
+		{Role: llms.RoleSystem, Content: "base"},
+		{Role: llms.RoleUser, Content: "diff"},
+	}
+	_, out := e.swarmReviewBatch(context.Background(), e.Roles.Review, msgs, batch, []string{"correctness"})
+	if !out.reviewed || out.degraded {
+		t.Fatalf("outcome = %+v, want overseer retry to succeed without degrading", out)
+	}
+	if overseerMock.calls < 3 {
+		t.Errorf("overseer calls = %d, want >= 3 (initial failure + retry turns)", overseerMock.calls)
 	}
 }

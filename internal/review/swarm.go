@@ -26,6 +26,7 @@ const (
 	swarmToolRead = "read_board"
 	swarmToolWait = "swarm_wait"
 
+	swarmOverseerName          = "overseer"
 	swarmDefaultPeers          = 4
 	swarmMaxPeers              = 16
 	swarmMaxPostsPerPeer       = 12
@@ -196,17 +197,18 @@ type swarmPostInput struct {
 // live claim verification/refutation ledger so peers immediately see open,
 // corroborated, and refuted claims without an orchestrator.
 type swarmBoard struct {
-	mu          sync.Mutex
-	notify      chan struct{}
-	messages    []swarmMessage
-	cursors     map[string]int
-	postCounts  map[string]int
-	lastPost    map[string]time.Time
-	minPostGap  time.Duration
-	maxPerPeer  int
-	maxMsgChars int
-	loggedUpTo  int
-	activePeers atomic.Int32
+	mu            sync.Mutex
+	notify        chan struct{}
+	messages      []swarmMessage
+	cursors       map[string]int
+	postCounts    map[string]int
+	lastPost      map[string]time.Time
+	minPostGap    time.Duration
+	maxPerPeer    int
+	maxMsgChars   int
+	loggedUpTo    int
+	activePeers   atomic.Int32
+	activeWorkers atomic.Int32
 }
 
 func newSwarmBoard(minPostGap time.Duration) *swarmBoard {
@@ -223,6 +225,17 @@ func newSwarmBoard(minPostGap time.Duration) *swarmBoard {
 
 func (b *swarmBoard) addPeers(n int) {
 	b.activePeers.Add(int32(n))
+}
+
+func (b *swarmBoard) addWorkers(n int) {
+	b.activeWorkers.Add(int32(n))
+}
+
+func (b *swarmBoard) workerDone() {
+	b.activeWorkers.Add(-1)
+	b.mu.Lock()
+	b.broadcastLocked()
+	b.mu.Unlock()
 }
 
 func (b *swarmBoard) broadcastLocked() {
@@ -432,22 +445,25 @@ func (b *swarmBoard) evidenceDigest(maxChars int) string {
 		sb.WriteString(defang(ledger))
 		sb.WriteString("\n\n")
 	}
-	// Prioritize refutations and verifications before general notes and raw
-	// claims so bounded digests always retain adversarial falsification signal.
+	// Prioritize overseer posts and refutations/verifications before general
+	// notes and raw claims so bounded digests always retain authoritative
+	// oversight and adversarial falsification signal.
 	priorities := []SwarmMessageKind{SwarmKindRefute, SwarmKindVerify, SwarmKindNote, SwarmKindClaim}
 	entries := 0
-	for _, kind := range priorities {
-		for _, m := range msgs {
-			if m.Kind != kind {
-				continue
+	for _, overseerOnly := range []bool{true, false} {
+		for _, kind := range priorities {
+			for _, m := range msgs {
+				if m.Kind != kind || (m.Author == swarmOverseerName) != overseerOnly {
+					continue
+				}
+				line := defang(formatBoardMessageLine(m))
+				if sb.Len()+len(line)+1 > maxChars {
+					continue
+				}
+				sb.WriteString(line)
+				sb.WriteString("\n")
+				entries++
 			}
-			line := defang(formatBoardMessageLine(m))
-			if sb.Len()+len(line)+1 > maxChars {
-				continue
-			}
-			sb.WriteString(line)
-			sb.WriteString("\n")
-			entries++
 		}
 	}
 	if entries == 0 && ledger == "" {
@@ -474,6 +490,11 @@ func (b *swarmBoard) wait(ctx context.Context, reader string, timeout time.Durat
 			b.mu.Unlock()
 			msgs, ledger := b.read(reader, true, 0)
 			return msgs, ledger, "new messages arrived"
+		}
+		if reader == swarmOverseerName && b.activeWorkers.Load() <= 0 {
+			b.mu.Unlock()
+			msgs, ledger := b.read(reader, true, 0)
+			return msgs, ledger, "all worker peers have finished; complete any final verification and call submit_findings now"
 		}
 		if b.activePeers.Load() <= 1 {
 			b.mu.Unlock()
@@ -609,6 +630,74 @@ falsify or corroborate teammates' claims with code evidence, and finish by
 calling submit_findings once.`, peerName, peerCount, peerName, peerCount, repoTools, focus.String(), maxTurns)
 }
 
+func swarmOverseerAddendum(workerCount, maxTurns int, allPaths []string, canSearch bool) string {
+	repoTools := "read_file(path, start_line, end_line), grep_repo(pattern, path_glob), and list_files(path)"
+	if !canSearch {
+		repoTools = "read_file(path, start_line, end_line)"
+	}
+	var files strings.Builder
+	if len(allPaths) > 0 {
+		files.WriteString("\nChanged files in this batch:\n")
+		limit := min(len(allPaths), swarmMaxFocusFilesRendered)
+		for _, p := range allPaths[:limit] {
+			fmt.Fprintf(&files, "- %s\n", defang(clip(oneLine(p), 300)))
+		}
+		if len(allPaths) > limit {
+			fmt.Fprintf(&files, "- ... and %d more\n", len(allPaths)-limit)
+		}
+	}
+	return fmt.Sprintf(`
+
+## Board Overseer Role (supervising %d worker peers)
+
+You are the senior board overseer (author name: %s) supervising %d parallel peer
+reviewers (peer-1..peer-%d) sharing this asynchronous message board. Available
+repository tools: %s. Board tools: post_message(content, kind, claim_id, path,
+line), read_board(unread, since), and swarm_wait(timeout).%s
+You have at most %d turns. Your authority and priorities:
+1. **Monitor and adjudicate claims:** Use read_board and swarm_wait to track
+   incoming worker claims, then verify each claim independently in the repository
+   (read_file / grep_repo) before posting authoritative kind='verify' or
+   kind='refute' messages with the exact claim_id and cited code evidence.
+2. **Kill false positives early and direct coverage:** Refute speculative,
+   misread, or contradicted worker claims immediately so peers drop them before
+   submission. When high-risk changed files, cross-file contracts, security
+   sinks, or refactor regressions are overlooked by workers, post concise
+   kind='note' or kind='claim' guidance directing peers to inspect them.
+3. **Submit all independently verified defects:** Call submit_findings once with
+   every concrete defect you verified in code — including confirmed worker
+   claims (providing independent corroboration) and any real defects workers
+   missed. Never submit unverified or refuted claims.`,
+		workerCount, swarmOverseerName, workerCount, workerCount, repoTools, files.String(), maxTurns)
+}
+
+// swarmOverseerClient returns the dedicated validator client that acts as an
+// active swarm board overseer when models.validate is explicitly configured,
+// and nil for single-model swarms.
+func (e *Engine) swarmOverseerClient() *llm.Client {
+	if e == nil || e.Roles == nil || e.Roles.Validate == nil {
+		return nil
+	}
+	if e.Config != nil && e.Config.Models.Validate != nil {
+		return e.Roles.Validate
+	}
+	return nil
+}
+
+func (e *Engine) swarmOverseerReasoning() config.ReasoningLevel {
+	if e.Config != nil && e.Config.Models.Validate != nil && e.Config.Models.Validate.Reasoning != "" {
+		return e.Config.Models.Validate.Reasoning
+	}
+	return e.Config.Review.Deep.Reasoning
+}
+
+func (e *Engine) swarmOverseerTemperature() float64 {
+	if e.Config != nil && e.Config.Models.Validate != nil && e.Config.Models.Validate.Temperature != nil {
+		return *e.Config.Models.Validate.Temperature
+	}
+	return 0
+}
+
 // isTrivialNonCodePath identifies translation JSONs, lockfiles, and docs that
 // do not warrant fanning out N peer reviewers when they appear in a batch alone.
 func isTrivialNonCodePath(p string) bool {
@@ -701,13 +790,43 @@ func (e *Engine) swarmReviewBatch(ctx context.Context, client *llm.Client, msgs 
 	if board == nil {
 		board = newSwarmBoard(swarmMinPostGap)
 	}
-	board.addPeers(peers)
+	overseerClient := e.swarmOverseerClient()
+	hasOverseer := overseerClient != nil
+	totalParticipants := peers
+	if hasOverseer {
+		totalParticipants++
+	}
+	board.addPeers(totalParticipants)
+	board.addWorkers(peers)
+
+	workerReasoning := e.Config.Review.Deep.Reasoning
+	workerTemp := e.Config.Review.Deep.Temperature
+	// Slight non-zero temperature encourages peer diversity across identical
+	// instances when the caller left temperature at 0.
+	if workerTemp == 0 {
+		workerTemp = 0.2
+	}
+
+	var overseerBase string
+	if hasOverseer {
+		overseerBase = swarmBase
+		if rawPrompt, pErr := prompt.SwarmReview(); pErr == nil {
+			if built, bErr := e.reviewPromptWith(overseerClient, rawPrompt, prompt.Persona(e.Config.Persona)); bErr == nil {
+				overseerBase = built
+			}
+		}
+		e.log().Info("starting swarm-review with board overseer",
+			"workers", peers, "worker_model", client.String(), "overseer_model", overseerClient.String())
+	}
 
 	results := make([]Result, peers)
 	errs := make([]error, peers)
+	var overseerResult Result
+	var overseerErr error
 	var wg sync.WaitGroup
 	runPeer := func(idx int) {
 		defer wg.Done()
+		defer board.workerDone()
 		defer board.peerDone()
 		peerName := fmt.Sprintf("peer-%d", idx+1)
 		var focus []string
@@ -716,11 +835,22 @@ func (e *Engine) swarmReviewBatch(ctx context.Context, client *llm.Client, msgs 
 		}
 		convo := slices.Clone(msgs)
 		convo[at].Content = swarmBase + swarmPeerAddendum(peerName, peers, maxTurns, focus, tools.canSearch())
-		results[idx], errs[idx] = e.runSwarmPeer(ctx, client, peerName, convo, classes, tools, board, maxTurns)
+		results[idx], errs[idx] = e.runSwarmPeer(ctx, client, peerName, convo, classes, tools, board, maxTurns, workerReasoning, workerTemp)
+	}
+	runOverseer := func() {
+		defer wg.Done()
+		defer board.peerDone()
+		convo := slices.Clone(msgs)
+		convo[at].Content = overseerBase + swarmOverseerAddendum(peers, maxTurns, b.Paths(), tools.canSearch())
+		overseerResult, overseerErr = e.runSwarmPeer(ctx, overseerClient, swarmOverseerName, convo, classes, tools, board, maxTurns, e.swarmOverseerReasoning(), e.swarmOverseerTemperature())
 	}
 	for i := range peers {
 		wg.Add(1)
 		go runPeer(i)
+	}
+	if hasOverseer {
+		wg.Add(1)
+		go runOverseer()
 	}
 	wg.Wait()
 
@@ -732,11 +862,26 @@ func (e *Engine) swarmReviewBatch(ctx context.Context, client *llm.Client, msgs 
 			retryPeers = append(retryPeers, i)
 		}
 	}
-	if len(retryPeers) > 0 {
-		board.addPeers(len(retryPeers))
+	retryOverseer := hasOverseer && shouldRetryAgentFailure(ctx, overseerErr)
+	if retryOverseer {
+		e.log().Warn("swarm-review overseer failed; retrying once before degrading", "error", overseerErr)
+	}
+	if len(retryPeers) > 0 || retryOverseer {
+		addN := len(retryPeers)
+		if retryOverseer {
+			addN++
+		}
+		board.addPeers(addN)
+		if len(retryPeers) > 0 {
+			board.addWorkers(len(retryPeers))
+		}
 		for _, i := range retryPeers {
 			wg.Add(1)
 			go runPeer(i)
+		}
+		if retryOverseer {
+			wg.Add(1)
+			go runOverseer()
 		}
 		wg.Wait()
 	}
@@ -770,12 +915,32 @@ func (e *Engine) swarmReviewBatch(ctx context.Context, client *llm.Client, msgs 
 		}
 		merged.Findings = append(merged.Findings, results[i].Findings...)
 	}
+	if hasOverseer {
+		if overseerErr != nil {
+			e.log().Warn("swarm-review overseer failed; keeping peer findings", "error", overseerErr)
+			e.deepNotes.agentFailed(swarmOverseerName, overseerErr)
+			if budgetErr == nil {
+				if r, ok := llm.AsBudgetRefusal(overseerErr); ok {
+					budgetErr = r
+				} else if q, ok := llm.AsProviderBudgetError(overseerErr); ok {
+					budgetErr = q
+				}
+			}
+			degraded = true
+		} else {
+			finished++
+			for j := range overseerResult.Findings {
+				overseerResult.Findings[j].deepAgents = union(overseerResult.Findings[j].deepAgents, []string{swarmOverseerName})
+			}
+			merged.Findings = append(merged.Findings, overseerResult.Findings...)
+		}
+	}
 	if finished == 0 {
 		if budgetErr != nil {
-			e.log().Error("every swarm-review peer was refused for budget; skipping diff-only fallback", "peers", peers, "error", budgetErr)
+			e.log().Error("every swarm-review peer was refused for budget; skipping diff-only fallback", "peers", totalParticipants, "error", budgetErr)
 			return Result{}, deepOutcome{degraded: true, fatal: budgetErr}
 		}
-		e.log().Warn("every swarm-review peer failed; reviewing the batch from the diff alone", "peers", peers)
+		e.log().Warn("every swarm-review peer failed; reviewing the batch from the diff alone", "peers", totalParticipants)
 		e.deepNotes.ranWithoutTools("every peer failed")
 		return Result{}, deepOutcome{degraded: true}
 	}
@@ -791,6 +956,8 @@ func (e *Engine) runSwarmPeer(
 	tools *repoTools,
 	board *swarmBoard,
 	maxTurns int,
+	reasoning config.ReasoningLevel,
+	temperature float64,
 ) (Result, error) {
 	ctx = llm.WithCallRole(ctx, "deep_agent")
 	allowed := publishableClasses(classes, e.Config.Persona.Nitpick, e.Config.Review.Slop)
@@ -799,21 +966,21 @@ func (e *Engine) runSwarmPeer(
 		return Result{}, err
 	}
 	deep := e.Config.Review.Deep
-	reasoning := deep.Reasoning
-	temperature := deep.Temperature
-	// Slight non-zero temperature encourages peer diversity across identical
-	// instances when the caller left temperature at 0.
-	if temperature == 0 {
-		temperature = 0.2
-	}
 	offered := llms.WithTools(swarmTools(tools.canSearch(), schema))
 	opts := client.CallOptionsWith(&temperature, reasoning)
-	if deep.MaxTokens > 0 {
+	if deep.MaxTokens > 0 && name != swarmOverseerName {
 		opts = append(opts, llms.WithMaxTokens(deep.MaxTokens))
 	}
 	opts = append(opts, offered, llms.WithToolChoiceAuto())
 	submit := llms.WithToolChoiceTool(submitFindings)
-	ladder := forcedSubmissionLadder(client, temperature, reasoning, offered, submit, deep.MaxTokens, e.CompactDeep)
+	maxTok := deep.MaxTokens
+	if name == swarmOverseerName {
+		maxTok = 0
+		if e.Config != nil && e.Config.Models.Validate != nil {
+			maxTok = e.Config.Models.Validate.MaxTokens
+		}
+	}
+	ladder := forcedSubmissionLadder(client, temperature, reasoning, offered, submit, maxTok, e.CompactDeep)
 
 	var run agentRun
 	boardPosts, boardReads, boardWaits := 0, 0, 0

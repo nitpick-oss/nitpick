@@ -26,6 +26,37 @@ or refutations, and finishes by calling `submit_findings`.
    digest of the claims ledger, refutations, verifications, and cross-file notes
    inside the untrusted-data fence before grading and deduplication.
 
+## Paired validator critique and active board overseer
+
+When `models.validate` is omitted, every swarm peer and the critique stage run
+on `models.review` (or `models.default`). When `models.validate` is configured,
+nitpick activates a paired small-worker / authoritative-overseer architecture:
+
+- **Active board overseer (`overseer`)**: `swarm-review` spawns one dedicated
+  `overseer` agent on `models.validate` alongside the `N` worker peers on
+  `models.review` over the same shared message board. The overseer monitors
+  incoming claims, independently checks cited code with repository tools, posts
+  authoritative `verify`, `refute`, and `note` messages, wakes immediately when
+  all workers finish, and submits every defect it independently verified
+  (corroborating confirmed worker leads). Overseer posts are prioritized first
+  in the bounded board digest passed to critique.
+- **Paired critique (`deepCritique`)**: Across `review`, `deep-review`, and
+  `swarm-review`, the final tool-backed critique routes through
+  `models.validate` (using `models.validate.reasoning` when set) instead of
+  re-grading with the worker weights.
+
+```yaml
+models:
+  default:
+    provider: openrouter
+    model: qwen/qwen3.8-27b
+    reasoning: low
+  validate:
+    provider: openrouter
+    model: deepseek/deepseek-v4.1-flash-1214
+    reasoning: medium
+```
+
 ## Board tools
 
 Every peer receives the standard repository lookup tools (`read_file`,
