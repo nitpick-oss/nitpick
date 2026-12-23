@@ -1695,3 +1695,61 @@ func TestDeepCritiquePostLookupForcedSubmissionDisablesReasoning(t *testing.T) {
 			reviewer.critiqueOff[last], reviewer.critiqueMaxTokens[last], compactForcedOffMaxTokens)
 	}
 }
+
+func TestApplyGradesPreservesDistinctLocationsOnCritiqueDuplicates(t *testing.T) {
+	dupOf1 := 1
+	f1 := finding("Storage Create failure recorded in legacy histogram", "error", 0.90)
+	f1.Path, f1.Line, f1.Rationale = "dualwriter_mode3.go", 45, "Create error path calls recordLegacyDuration."
+
+	fNear := finding("Create error calls wrong metric", "error", 0.85)
+	fNear.Path, fNear.Line = "dualwriter_mode3.go", 47
+
+	fDistant := finding("Legacy DeleteCollection duration recorded in storage histogram", "error", 0.90)
+	fDistant.Path, fDistant.Line = "dualwriter_mode3.go", 166
+
+	fDistantRepeat := finding("DeleteCollection uses storage duration for legacy", "error", 0.85)
+	fDistantRepeat.Path, fDistantRepeat.Line = "dualwriter_mode3.go", 166
+
+	fOtherFile := finding("Update failure also uses legacy histogram", "error", 0.85)
+	fOtherFile.Path, fOtherFile.Line = "dualwriter_mode4.go", 20
+
+	fUnsupported := finding("Unsupported bogus location", "error", 0.80)
+	fUnsupported.Path, fUnsupported.Line = "bogus.go", 99
+
+	fs := []Finding{f1, fNear, fDistant, fDistantRepeat, fOtherFile, fUnsupported}
+	grades := []critiqueGrade{
+		{Number: 1, Evidence: "proven", Impact: "high", Reason: "real bug"},
+		{Number: 2, Evidence: "proven", Impact: "high", DuplicateOf: &dupOf1, Reason: "same create line"},
+		{Number: 3, Evidence: "proven", Impact: "high", DuplicateOf: &dupOf1, Reason: "same wrong-histogram pattern"},
+		{Number: 4, Evidence: "proven", Impact: "high", DuplicateOf: &dupOf1, Reason: "same delete-collection line"},
+		{Number: 5, Evidence: "proven", Impact: "high", DuplicateOf: &dupOf1, Reason: "same pattern in mode4"},
+		{Number: 6, Evidence: "unsupported", Impact: "high", DuplicateOf: &dupOf1, Reason: "not actually wrong"},
+	}
+
+	kept, withheld, failed := applyGradesFor(fs, grades, true)
+	if failed != nil {
+		t.Fatalf("unexpected failure: %+v", failed)
+	}
+	if len(kept) != 1 {
+		t.Fatalf("kept = %d, want 1 canonical finding", len(kept))
+	}
+	if len(withheld) != 5 {
+		t.Errorf("withheld = %d, want 5", len(withheld))
+	}
+	got := kept[0].Rationale
+	if !strings.Contains(got, "Also occurs at `dualwriter_mode3.go:166`: Legacy DeleteCollection duration recorded in storage histogram") {
+		t.Errorf("rationale missing distant same-file site:\n%s", got)
+	}
+	if strings.Count(got, "dualwriter_mode3.go:166") != 1 {
+		t.Errorf("rationale duplicated site dualwriter_mode3.go:166:\n%s", got)
+	}
+	if !strings.Contains(got, "Also occurs at `dualwriter_mode4.go:20`: Update failure also uses legacy histogram") {
+		t.Errorf("rationale missing cross-file site:\n%s", got)
+	}
+	if strings.Contains(got, "dualwriter_mode3.go:47") {
+		t.Errorf("rationale should not append nearby same-bug line 47:\n%s", got)
+	}
+	if strings.Contains(got, "bogus.go:99") {
+		t.Errorf("rationale must not append unsupported finding:\n%s", got)
+	}
+}
