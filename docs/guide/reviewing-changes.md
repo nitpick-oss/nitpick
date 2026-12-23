@@ -6,10 +6,10 @@ Pick the command that fits your feedback loop. Exact flags for every subcommand 
 
 | Command | Depth | Typical use |
 |---|---|---|
-| `nitpick fast-review` | Single pass, no tool loop (~6 s, top 10 findings) | Pre-commit sanity check, rapid local iteration |
-| `nitpick review` | Compact parallel sweep + security (up to 5 turns) + tool-backed critique (~38 s median) | Default local and pull-request review (best speed/F1 balance) |
-| `nitpick deep-review` | General + security (10 turns) + bounded production sweep (up to 6 shards, 6 turns, `low` reasoning) + parallel critique (~113-151 s median) | High-risk PRs, auth/security changes, maximum recall |
-| `nitpick swarm-review` | `N` concurrent peers over a shared message board and claims ledger + optional `models.validate` overseer (~123-186 s median) | Paired small-worker + strong-overseer setups, board-native models, adversarial peer review |
+| `nitpick fast-review` | Single pass, no tool loop (`~3–6 s`, top 10 findings) | Pre-commit sanity check, rapid local iteration |
+| `nitpick review` | Compact parallel sweep + security (up to 5 turns) + tool-backed critique (`~24–38 s` median) | Default local and pull-request review (best speed/F1/cost balance) |
+| `nitpick deep-review` | General + security (10 turns) + bounded production sweep (up to 6 shards, 6 turns, `low` reasoning) + parallel critique (`~113–151 s` median) | High-risk PRs, auth/security changes, maximum single-model recall |
+| `nitpick swarm-review` | `N` concurrent peers over one shared message board + specialist lenses + optional `models.ensemble` and `models.validate` overseer (`~120 s` mean) | Multi-model budget ensembles + strict overseer, board-native models |
 | `nitpick full-review [paths...]` | Whole-tree assessment + remediation plan | Auditing an existing repo or package |
 | `nitpick repo-score [paths...]` | Whole-tree assessment + normalized scorecard | Tracking repository health over time |
 | `@nitpick-review improve` | Non-blocking PR comment reply | Naming, docs, structure, idiom, and slop feedback |
@@ -50,7 +50,7 @@ Run `N` peer instances coordinating over a shared pull-request message board and
 nitpick swarm-review -base origin/main -peers 4 -dry-run
 ```
 
-Set `models.validate` to add an active board overseer and route final critique through a stronger model while workers run on `models.review`. See [Swarm review and training contract](../swarm-review.md) for the board tools, paired configuration, and `-dump-contract`.
+Configure `models.ensemble` to run multiple model families round-robin on the same board, and set `models.validate` to add an active board overseer and route final critique through a stronger model. See [Swarm review and training contract](../swarm-review.md) for the board tools, recommended ensemble config, and `-dump-contract`.
 
 ## Fast review
 

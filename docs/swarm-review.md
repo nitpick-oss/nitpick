@@ -25,22 +25,24 @@ nitpick swarm-review -dump-contract > swarm-contract.json
 `-dump-contract`. Runtime budgets (`max_turns`, `reasoning`, `max_tokens`,
 `timeout`) are configured under `review.deep`.
 
-## When to use `swarm-review` vs. `deep-review`
+## When to use `swarm-review` vs. `review` and `deep-review`
 
-- **Single model: start with `nitpick deep-review`.** On the strictly blind
-  10-PR Holdout #3 cohort (`deepseek/deepseek-v4.1-flash-1214`, 36 golden
-  comments), `deep-review` scored `45.2%` Terra / `46.2%` Sol F1 at `119.0 s`
-  mean latency, ahead of homogeneous 4-peer `swarm-review` (`38.7%` / `41.3%`
-  F1 in v1, `35.1%` / `33.6%` F1 in v2).
+- **Single model: start with `nitpick review` (or `deep-review` for high-recall
+  audits).** On the strictly blind 10-PR Holdout #3 cohort
+  (`deepseek/deepseek-v4.1-flash-1214`, 36 golden comments), default `review`
+  scored `46.2%` Terra / `47.3%` Sol F1 at `23.8 s` median (`$0.016/PR`) and
+  `deep-review` scored `45.2%` / `46.2%` F1 (`$0.048/PR`, `41.7%` Sol recall),
+  both ahead of homogeneous 4-peer `swarm-review` (`38.7%` / `41.3%` F1 in v1,
+  `35.1%` / `33.6%` F1 in v2).
 - **Multi-model budget swarm + strict overseer: use `nitpick swarm-review`.**
   Combining four fast, cheap model families via `models.ensemble`
   (`deepseek/deepseek-v4.1-flash-1214`, `qwen/qwen4-35b-a3b`,
   `z-ai/glm-5.3-flash`, `thinkingmachines/inkling-2-small`) with
   `google/gemini-helium` as `models.validate` scored `45.9%` Terra / `46.9%`
-  Sol F1 on Blind Holdout #3 at `120.0 s` mean and `$0.26/PR`, edging past
+  Sol F1 on Blind Holdout #3 at `120.0 s` mean and `$0.255/PR`, ahead of
   `deep-review` on both judges and beating `mira 0.11.1` (`35.3%` / `35.1%`)
   by `+11.2` F1. Even without a separate validator, the four-family budget
-  swarm (`$0.06/PR`) beat every single constituent model solo on both the hard
+  swarm (`$0.061/PR`) beat every single constituent model solo on both the hard
   2-PR sweep (`59.0%` vs `32.1%` to `54.5%`) and Blind Holdout #3 (`40.3%` vs
   `34.4%` for homogeneous `ds41`).
 - **Avoid stacking four expensive frontier workers on general PRs.** On Blind

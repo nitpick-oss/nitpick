@@ -935,17 +935,23 @@ starlight-toc a[aria-current='true'] {
   max-width: 68ch;
 }
 
-/* 3-Tier Command Matrix (Asymmetric highlight on default `review`) */
+/* 4-Tier Command Matrix (Asymmetric highlight on default `review`) */
 .np-tiers {
   display: grid;
   grid-template-columns: 1fr;
   gap: 1rem;
 }
 
-@media (min-width: 56rem) {
+@media (min-width: 48rem) {
   .np-tiers {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 1.25rem;
+  }
+}
+
+@media (min-width: 72rem) {
+  .np-tiers {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
   }
 }
 

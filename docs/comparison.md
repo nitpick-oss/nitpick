@@ -1,11 +1,13 @@
 # nitpick against Incumbent
 
-!!! note "What Incumbent names in these tables"
+!!! note "Historical Incumbent comparison vs. current Martian benchmarks"
 
-    "Incumbent" is the hosted reviewer these tables measure against. What
-    matters for reading the numbers is the methodology, not which product it
-    is: the corpora are this project's own, the runs are dated, and every
-    instrument bug found so far is in [Findings](findings.md).
+    This page records the dated September 2026 capability comparison and
+    judge-free synthetic-corpus runs against "Incumbent" (a hosted reviewer's
+    CLI). For current multi-PR real-repository benchmarks across all four
+    review modes (`fast-review`, `review`, `deep-review`, `swarm-review`) and
+    `mira 0.11.1` on the Martian offline corpus and Blind Holdout #3, see the
+    top summary in [Findings](findings.md).
 
 A capability comparison and a measured one, kept apart because they are
 different kinds of claim. The capability table is what each product does; the

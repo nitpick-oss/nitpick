@@ -29,13 +29,13 @@ export OPENROUTER_API_KEY=sk-or-...
 
 nitpick init            # writes .nitpick.yaml for this repository
 nitpick review          # compact parallel sweep + security (up to 5 turns) plus tool-backed critique
-nitpick fast-review     # parallel changed diffs, top ten findings (~6 s); not for approval
-nitpick deep-review     # general + security + bounded per-file sweep for maximum recall
-nitpick swarm-review    # N peer agents over a shared board (optional models.validate overseer)
+nitpick fast-review     # parallel changed diffs, top ten findings (~3-6 s); not for approval
+nitpick deep-review     # general + security + bounded production sweep for maximum single-model recall
+nitpick swarm-review    # N peer agents over a shared board (models.ensemble + optional models.validate overseer)
 ```
 
 The script puts `nitpick` in `~/.local/bin` (`INSTALL_DIR` changes that), never
-uses `sudo`, and installs a chosen release with `VERSION=v3.15.0`. It checks the
+uses `sudo`, and installs a chosen release with `VERSION=v3.25.2`. It checks the
 download against `checksums.txt`, and its Sigstore signature too when `cosign` is
 installed. `nitpick upgrade` later replaces the binary with the latest release and
 verifies the signature itself. On Windows, `irm https://nitpick-oss.github.io/nitpick/install.ps1 | iex`
@@ -47,7 +47,7 @@ Releases carry linux and darwin on amd64 and arm64, plus windows on amd64, each
 with a Sigstore bundle, so you can also download one by hand;
 [Development](docs/development.md#releases) shows how to verify it. Building
 from source instead is `go install github.com/nitpick-oss/nitpick/cmd/nitpick@latest`,
-which needs Go 1.26.0 or newer, as required by `go.mod`.
+which needs Go 1.27.0 or newer, as required by `go.mod`.
 
 `init` is optional: with those two variables set, a review runs with no config
 file at all. What it buys is a file that names the model, the analyzers this
@@ -126,19 +126,22 @@ This project makes empirical claims about review quality. These pages say how th
 
 ## Status
 
-Early. Everything described above is built and runs.
+Active and measured across public open-source PRs. On the strictly blind 10-PR
+Martian Holdout #3 cohort (`36` unread golden comments,
+`deepseek/deepseek-v4.1-flash-1214`, 3-pass `openai/gpt-6.1-terra` and
+`openai/gpt-6.2-sol`), default `nitpick review` scores `46.2% / 47.3%` F1 in
+`23.8 s` median (`$0.016`/PR), heterogeneous `nitpick swarm-review`
+(`models.ensemble` + `google/gemini-helium` overseer) scores `45.9% / 46.9%`
+F1 (`$0.255`/PR), and `nitpick deep-review` scores `45.2% / 46.2%` F1
+(`$0.048`/PR), ahead of `mira 0.11.1` (`35.3% / 35.1%` F1 in `49.5 s` median).
+Across all 30 Martian PRs (`97` golden comments), `deep-review` leads
+`mira 0.11.1` at `52.1% / 51.0%` vs `47.1% / 45.1%` F1. See
+[Findings](docs/findings.md) for per-slice tables, the 17-arm OpenRouter swarm
+sweep, earlier Incumbent comparisons, and recorded limits.
 
-It out-detects a hosted incumbent on both counted corpora: 33 of 41 planted
-defects against 30 of 41 across 44 real pull requests, and 10 of 13 against
-4 of 13 on the held-out fixtures. Noise is the open question: a later run took
-detection to 36 of 41 and noise findings from 1 to 17.
-[Findings](docs/findings.md) has both comparisons, what they do not
-support, and the twenty measurement bugs found along the way.
-[Against Incumbent](docs/comparison.md) has the costs: about two cents a
-review on the default reviewer, under a fifth of a cent on the cheap one.
-
-GitHub and a local checkout are the only forges. There is no GitLab provider.
-Reviews default to advisory, so nothing blocks a merge until you set `fail_on`.
+GitHub, GitLab, Bitbucket, Azure DevOps, and local checkouts are supported via
+`-vcs`. Reviews default to advisory, so nothing blocks a merge until you set
+`fail_on`.
 
 ## License
 

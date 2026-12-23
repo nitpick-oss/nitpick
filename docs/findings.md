@@ -3,11 +3,35 @@
 What has been measured, and what it does and does not support.
 
 Numbers here are dated and provisional. Read
-[Measurement](measurement.md) first: several of the results below were
+[Measurement](measurement.md) first: several of the earlier results below were
 produced by an instrument with known bugs, listed under
 [What the instrument got wrong](#what-the-instrument-got-wrong).
 
-## The headline
+## Current benchmark summary (2026-12-23)
+
+All four diff-review modes and `mira 0.11.1` were evaluated on the strictly blind
+10-PR **Blind Holdout #3** cohort (`36` unread golden comments across
+`cal.com`, `discourse-graphite`, `grafana`, `keycloak`, and `sentry`) over 3
+passes each with `openai/gpt-6.1-terra` and `openai/gpt-6.2-sol` (`0` judge
+errors, `deepseek/deepseek-v4.1-flash-1214` on OpenRouter unless noted):
+
+| Mode / Tool | Model(s) | Terra F1 (P / R) | Sol F1 (P / R) | Mean / Med Time | Mean Cost / PR |
+| --- | --- | ---: | ---: | ---: | ---: |
+| **`nitpick review`** *(default)* | `deepseek-v4.1-flash-1214` | **46.2%** *(56.8 / 38.9)* | **47.3%** *(56.4 / 40.7)* | **38.2 s / 23.8 s** | **$0.016** |
+| **`nitpick swarm-review`** *(het + overseer)* | `ds41`, `qwen4-35b`, `glm-5.3f`, `inkling-2s` + `gemini-helium` | 45.9% *(56.0 / 38.9)* | 46.9% *(53.6 / 41.7)* | 120.0 s / — | $0.255 |
+| **`nitpick deep-review`** | `deepseek-v4.1-flash-1214` (`low`) | 45.2% *(53.8 / 38.9)* | 46.2% *(51.7 / 41.7)* | 119.0 s / 113.1 s | $0.048 |
+| `nitpick swarm-review` *(het budget)* | `ds41`, `qwen4-35b`, `glm-5.3f`, `inkling-2s` | 40.4% *(49.3 / 34.3)* | 40.2% *(46.9 / 35.2)* | 131.8 s / — | $0.061 |
+| `mira 0.11.1` | `deepseek-v4.1-flash-1214` | 35.3% *(48.4 / 27.8)* | 35.1% *(47.6 / 27.8)* | 67.7 s / 49.5 s | — |
+| `nitpick swarm-review` *(homogeneous)* | `deepseek-v4.1-flash-1214` ×4 | 35.1% *(37.2 / 33.3)* | 33.6% *(34.0 / 33.3)* | 148.4 s / — | $0.062 |
+| `nitpick fast-review` *(diff-only)* | `deepseek-v4.1-flash-1214` (`off`) | 20.0% *(25.0 / 16.7)* | 20.3% *(26.1 / 16.7)* | **3.3 s / 3.4 s** | **$0.0015** |
+
+Across all 30 Martian PRs (`Dev 10` + `Holdout #2` + `Blind Holdout #3`, `97`
+golden comments), `nitpick deep-review` leads `mira 0.11.1` on both judges
+(`52.1%` vs `47.1%` Terra, `51.0%` vs `45.1%` Sol). See the dated sections at
+the bottom of this file for the full 17-arm OpenRouter swarm sweep, per-slice
+tables, and reverted ablations.
+
+## The headline (2026-09-03 Incumbent corpora)
 
 **Detection is ahead of Incumbent on both counted corpora. Noise is the open
 question, and the change that improved detection made noise worse.** That is
@@ -4541,7 +4565,9 @@ After inspecting Holdout #2 traces to diagnose the `grafana#90045` cross-locatio
 | Tool (`12842b2` unless noted) | Model(s) | Terra F1 (P / R) | Sol F1 (P / R) | Mean / Med Latency |
 | --- | --- | ---: | ---: | ---: |
 | `mira 0.11.1` *(10/10)* | `deepseek-v4.1-flash-1214` | 35.3% *(48.4 / 27.8)* | 35.1% *(47.6 / 27.8)* | 67.7 s / 49.5 s |
-| **`nitpick deep-review`** *(10/10)* | `deepseek-v4.1-flash-1214` (`low`) | **45.2%** *(**53.8** / **38.9**)* | **46.2%** *(**51.7** / **41.7**)* | **119.0 s / 113.2 s** |
+| **`nitpick review`** *(default, `b866915`, 10/10)* | `deepseek-v4.1-flash-1214` | **46.2%** *(**56.8** / **38.9**)* | **47.3%** *(**56.4** / 40.7)* | **38.2 s / 23.8 s** |
+| **`nitpick deep-review`** *(10/10)* | `deepseek-v4.1-flash-1214` (`low`) | 45.2% *(53.8 / **38.9**)* | 46.2% *(51.7 / **41.7**)* | 119.0 s / 113.1 s |
+| `nitpick fast-review` *(`b866915`, 10/10)* | `deepseek-v4.1-flash-1214` (`off`) | 20.0% *(25.0 / 16.7)* | 20.3% *(26.1 / 16.7)* | **3.3 s / 3.4 s** |
 | `nitpick swarm-review -peers 4` *(10/10)* | `deepseek-v4.1-flash-1214` (`low`) | 38.7% *(46.2 / 33.3)* | 41.3% *(48.1 / 36.1)* | 174.7 s / 186.4 s |
 | `nitpick swarm-review -peers 4` *(paired, 10/10)* | `qwen3.8-27b` (`low`) + `ds41` (`low`) validate | 28.4% *(42.6 / 21.3)* | 31.1% *(47.2 / 23.1)* | 116.5 s / 122.7 s |
 

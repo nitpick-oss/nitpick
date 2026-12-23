@@ -26,7 +26,7 @@ import InstallTabs from './InstallTabs.astro';
       <div class="np-preview-bar">
         <span class="np-preview-cmd">$ nitpick review --base main</span>
         <span class="np-preview-meta">
-          <span>6 turns</span>
+          <span>5 turns</span>
           <span>&middot;</span>
           <span>1.2k diff lines</span>
         </span>
@@ -64,18 +64,18 @@ import InstallTabs from './InstallTabs.astro';
       <div class="np-preview-receipt">
         <span>Analyzers: <strong>golangci-lint</strong>, <strong>gitleaks</strong></span>
         <span>Critique dropped <strong>2</strong> speculative items</span>
-        <span><strong>$0.011</strong> &middot; <strong>110s</strong></span>
+        <span><strong>$0.016</strong> &middot; <strong>24s</strong></span>
       </div>
     </aside>
   </section>
 
   <section aria-labelledby="np-tiers-heading">
     <div class="np-section-head">
-      <p class="np-section-kicker">Three review depths</p>
+      <p class="np-section-kicker">Four review depths</p>
       <h2 id="np-tiers-heading" class="np-section-title">Match the depth to the moment</h2>
       <p class="np-section-sub">
-        All three commands share one configuration file, one analyzer roster, and one publishing pipeline.
-        Benchmarked across the 10-PR Martian suite with OpenRouter pricing and multi-pass independent judges.
+        All four commands share one configuration file, one analyzer roster, and one publishing pipeline.
+        Measured on strictly unseen Blind Holdout #3 (10 PRs, 36 unread golden comments, 3-pass Terra &amp; Sol judges).
       </p>
     </div>
 
@@ -85,21 +85,21 @@ import InstallTabs from './InstallTabs.astro';
           <span class="np-tier-cmd">nitpick fast-review</span>
         </div>
         <p class="np-tier-desc">
-          Single-pass diff review with no tool loop. Built for tight pre-commit checks, editor save hooks,
-          and high-volume draft PRs where sub-10-second feedback matters most.
+          Single-pass diff review with reasoning off and no tool loop. Built for tight pre-commit checks,
+          editor save hooks, and instant draft feedback.
         </p>
         <div class="np-tier-stats">
           <div>
-            <span class="np-stat-val">6.2s</span>
-            <span class="np-stat-lbl">median time</span>
+            <span class="np-stat-val">3.4s</span>
+            <span class="np-stat-lbl">median (H3)</span>
           </div>
           <div>
-            <span class="np-stat-val">$0.0011</span>
-            <span class="np-stat-lbl">cost / PR</span>
+            <span class="np-stat-val">$0.0015</span>
+            <span class="np-stat-lbl">mean / PR</span>
           </div>
           <div>
-            <span class="np-stat-val">31.7</span>
-            <span class="np-stat-lbl">F1 (Terra)</span>
+            <span class="np-stat-val">20.2</span>
+            <span class="np-stat-lbl">Avg F1 (H3)</span>
           </div>
         </div>
       </article>
@@ -110,21 +110,21 @@ import InstallTabs from './InstallTabs.astro';
           <span class="np-badge">Default</span>
         </div>
         <p class="np-tier-desc">
-          Single-agent repo-aware review (up to 6 turns) with file reads, directory listing, symbol search,
-          and tool-backed critique. Matches Mira 0.11.1 on F1 (51.5 / 52.5 vs 51.6 / 50.8) at $0.011/PR.
+          Compact parallel sweep plus security (up to 5 turns) and tool-backed critique. Leads Blind
+          Holdout #3 at 46.2 / 47.3 F1 (+11.5 avg over Mira 0.11.1) in nearly half the time.
         </p>
         <div class="np-tier-stats">
           <div>
-            <span class="np-stat-val">110s</span>
-            <span class="np-stat-lbl">median time</span>
+            <span class="np-stat-val">23.8s</span>
+            <span class="np-stat-lbl">median (H3)</span>
           </div>
           <div>
-            <span class="np-stat-val">$0.011</span>
-            <span class="np-stat-lbl">cost / PR</span>
+            <span class="np-stat-val">$0.016</span>
+            <span class="np-stat-lbl">mean / PR</span>
           </div>
           <div>
-            <span class="np-stat-val">51.5</span>
-            <span class="np-stat-lbl">F1 (Terra)</span>
+            <span class="np-stat-val">46.7</span>
+            <span class="np-stat-lbl">Avg F1 (H3)</span>
           </div>
         </div>
       </article>
@@ -134,22 +134,45 @@ import InstallTabs from './InstallTabs.astro';
           <span class="np-tier-cmd">nitpick deep-review</span>
         </div>
         <p class="np-tier-desc">
-          Parallel general and security agents (10 turns) plus per-file coverage sweep shards (8 turns) and
-          tool-backed critique. Reaches 74.3% recall (+28.6 pts over Mira 0.11.1 on both judges), trading
-          precision for high-recall audits.
+          General and security agents (10 turns) plus bounded production sweep shards and parallel
+          critique. Highest single-model recall (52.1 / 51.0 F1 across 30 PRs vs Mira 47.1 / 45.1).
         </p>
         <div class="np-tier-stats">
           <div>
-            <span class="np-stat-val">245s</span>
-            <span class="np-stat-lbl">median time</span>
+            <span class="np-stat-val">113s</span>
+            <span class="np-stat-lbl">median (H3)</span>
           </div>
           <div>
-            <span class="np-stat-val">$0.091</span>
-            <span class="np-stat-lbl">cost / PR</span>
+            <span class="np-stat-val">$0.048</span>
+            <span class="np-stat-lbl">mean / PR</span>
           </div>
           <div>
-            <span class="np-stat-val">48.9</span>
-            <span class="np-stat-lbl">F1 (Terra)</span>
+            <span class="np-stat-val">45.7</span>
+            <span class="np-stat-lbl">Avg F1 (H3)</span>
+          </div>
+        </div>
+      </article>
+
+      <article class="np-tier">
+        <div class="np-tier-top">
+          <span class="np-tier-cmd">nitpick swarm-review</span>
+        </div>
+        <p class="np-tier-desc">
+          Heterogeneous peer models via <code>models.ensemble</code> sharing one live message board
+          under an optional <code>models.validate</code> overseer (45.9 / 46.9 F1 on Blind Holdout #3).
+        </p>
+        <div class="np-tier-stats">
+          <div>
+            <span class="np-stat-val">120s</span>
+            <span class="np-stat-lbl">mean (H3)</span>
+          </div>
+          <div>
+            <span class="np-stat-val">$0.255</span>
+            <span class="np-stat-lbl">mean / PR</span>
+          </div>
+          <div>
+            <span class="np-stat-val">46.4</span>
+            <span class="np-stat-lbl">Avg F1 (H3)</span>
           </div>
         </div>
       </article>
@@ -294,6 +317,12 @@ import InstallTabs from './InstallTabs.astro';
           <a href="/nitpick/docs/reference/cli/">
             <span class="np-link-title">CLI reference</span>
             <span class="np-link-desc">Every subcommand and flag checked against -h</span>
+          </a>
+        </li>
+        <li>
+          <a href="/nitpick/docs/swarm-review/">
+            <span class="np-link-title">Swarm review</span>
+            <span class="np-link-desc">Heterogeneous peer ensembles, board overseer, and contract</span>
           </a>
         </li>
         <li>

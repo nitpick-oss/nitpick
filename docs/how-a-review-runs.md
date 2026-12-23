@@ -16,18 +16,20 @@ Groups eligible files under the configured token budget. Files that fit are sent
 
 ## 3. Analyze and review
 
-Static analyzers run in parallel alongside the model pass:
+Static analyzers run alongside the model pass (after agent loops finish so analyzer text never enters agent prompts):
 
-- **`nitpick review` (default)**: runs a single general agent with read-only repository tools (`read_file`, `grep_repo`, `list_files`) for up to 6 turns so it verifies callers and surrounding code before submitting findings.
-- **`nitpick deep-review`**: runs general and security agents in parallel for up to 10 turns each alongside parallel per-file coverage sweep shards (up to 8 turns each).
-- **`nitpick fast-review` and `-profile engineering`**: runs single-pass diff requests with no tool loop.
+- **`nitpick fast-review`**: runs single-pass diff requests with reasoning off and no tool loop, returning at most ten findings.
+- **`nitpick review` (default)**: runs a compact parallel wave with reasoning off over up to 5 turns (up to 3 balanced sweep shards plus the security agent on batches of 3 or more files, or general plus security on smaller batches) using `read_file`, `grep_repo`, and `list_files`.
+- **`nitpick deep-review`**: runs general and security agents in parallel for up to 10 turns each alongside a bounded production-file sweep (up to 6 balanced shards, 6 turns each, `low` reasoning) with reasoning-off forced submissions.
+- **`nitpick swarm-review`**: runs `N` concurrent peers (default 4, up to 10 turns each) over one shared PR-wide asynchronous message board with specialist lenses, production-first focus sharding, and inline `[Live board update]` pushes. When `models.ensemble` is set, peers fan out round-robin across those models on the same board; when `models.validate` is set, an active `overseer` peer supervises the board.
+- **`-profile engineering`**: stays on the single-pass engine to pack design tasks under its own batch limits.
 
 On remote pull requests without a local checkout of the PR head, agents read files through the forge API without `grep_repo`. If one batch fails, nitpick logs and skips it while marking coverage incomplete. If every batch fails, the command exits with an error instead of returning zero findings.
 
 ## 4. Filter and critique (or triage)
 
-- **Agent modes (`review`, `deep-review`)**: applies the confidence floor (`0.55` by default), runs a tool-backed critique pass (up to 5 turns) against the cited code, then merges surviving duplicates and applies the low-priority cap (`8` by default). Unsupported claims are withheld with a recorded reason.
-- **Single-pass modes (`fast-review`, `-profile engineering`, `improve`, whole-tree)**: runs triage to merge cross-batch duplicates and write a summary walkthrough without inventing findings for unread files.
+- **Agent modes (`review`, `deep-review`, `swarm-review`)**: applies the confidence floor (`0.70` in default `review`, `0.60` in `deep-review` and `swarm-review`), runs a parallel chunked tool-backed critique pass (up to 4 turns in `review`, up to 5 turns in `deep-review` and `swarm-review`, routed to `models.validate` when configured) against the cited code and any swarm board digest, merges surviving duplicates (preserving distant sites), and applies the low-priority cap (`8` by default). Unsupported claims are withheld with a recorded reason.
+- **Single-pass modes (`fast-review`, `-profile engineering`, `improve`, whole-tree)**: runs triage or a lightweight diff recheck to merge duplicates and write a walkthrough without inventing findings for unread files.
 
 ## 5. Anchor
 

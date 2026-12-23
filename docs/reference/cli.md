@@ -250,26 +250,27 @@ assessment profile because that assessment needs the full review path.
 nitpick deep-review -base origin/main -dry-run
 ```
 
-Reviews each pull request whole with two telescope agents in parallel (a general
-reviewer and a security reviewer, up to ten turns each) alongside parallel
-per-file coverage sweep shards (up to eight turns each) using `read_file`,
-`grep_repo`, and `list_files`. What they file passes a confidence floor, a
-tool-backed critique (up to five turns) that grades each finding against the
-repository, post-critique deduplication, and a low-priority cap; the review
-lists what was withheld and why. On the released `v3.15.0` 10-PR Martian
-benchmark with `deepseek/deepseek-flash-latest`, it reached 74.3% recall on both
-Terra and Sol (+28.6 points over Mira 0.11.1, 95% CI +16.7 to +41.7) and
-48.9 / 46.8 F1 at a median of 245 s and 9.1 cents a pull request, trading
-precision and spend for maximum defect recall compared to [`review`](#review)
-(51.5 / 52.5 F1, 110 s, 1.1 cents). Its settings are
-under `review.deep`, and the agents review under Mira's prompts, adapted,
-unless `review.deep.prompts` is `nitpick`. Without a local git checkout at the reviewed commit, remote pull request reviews
-still read files through the forge API (without `grep_repo`); when neither a git
-checkout nor a remote provider can read files, the review falls back to a single
-diff-only call and reports the degraded stage. Its walkthrough is always the
-receipt, because the prose style is written by triage, which it does not run. It accepts the same flags as
-[`review`](#review) except `-profile`: deep review rejects `-profile engineering`,
-which belongs to [`review`](#review).
+Reviews each pull request whole with two agents in parallel (a general reviewer
+and a security reviewer, up to ten turns each) alongside a bounded production
+coverage sweep (up to six balanced shards, up to six turns each, `low`
+reasoning) using `read_file`, `grep_repo`, and `list_files`, with reasoning-off
+forced submissions. What they file passes a confidence floor (`0.60`), a
+parallel chunked tool-backed critique (up to five turns) that grades each
+finding against the repository, post-critique deduplication (preserving distant
+sites), and a low-priority cap; the review lists what was withheld and why. On
+the 30-PR Martian corpus (`97` golden comments, `deepseek/deepseek-v4.1-flash-1214`),
+it scored `52.1%` Terra / `51.0%` Sol F1 (`45.2%` / `46.2%` on strictly unseen
+Blind Holdout #3 at `113.1 s` median and `$0.048`/PR) ahead of `mira 0.11.1`
+(`47.1%` / `45.1%` across 30 PRs, `35.3%` / `35.1%` on Blind Holdout #3). Its
+settings are under `review.deep`, and the agents review under Mira's prompts,
+adapted, unless `review.deep.prompts` is `nitpick`. Without a local git
+checkout at the reviewed commit, remote pull request reviews still read files
+through the forge API (without `grep_repo`); when neither a git checkout nor a
+remote provider can read files, the review falls back to a single diff-only
+call and reports the degraded stage. Its walkthrough is always the receipt,
+because the prose style is written by triage, which it does not run. It accepts
+the same flags as [`review`](#review) except `-profile`: deep review rejects
+`-profile engineering`, which belongs to [`review`](#review).
 
 ## `swarm-review`
 
@@ -278,17 +279,20 @@ nitpick swarm-review -base origin/main -peers 4 -dry-run
 nitpick swarm-review -dump-contract
 ```
 
-Reviews a pull request with N concurrent peer instances coordinating over one
+Reviews a pull request with N concurrent peer reviewers coordinating over one
 shared asynchronous message board (`post_message`, `read_board`, `swarm_wait`)
 alongside the repository lookup tools (`read_file`, `grep_repo`, `list_files`).
-Each peer receives deterministic primary focus files while sharing structured
-claims (`plan`, `claim`, `verify`, `refute`, `note`) and a live claims ledger
-across the entire pull request; peer verifications and refutations are carried
-into the tool-backed critique stage before final deduplication and publication.
-When `models.validate` is configured, `swarm-review` spawns an active `overseer`
+Each peer receives production-first primary focus files, a complementary
+specialist lens, the team focus map, and inline `[Live board update]` pushes of
+unread substantive peer messages (`claim`, `verify`, `refute`, `note`) plus a
+live claims ledger. Independent code-backed `verify` posts credit multi-peer
+corroboration, and the board digest is carried into parallel chunked critique
+before final deduplication. When `models.ensemble` is configured, peers fan out
+round-robin across `[primary, ensemble...]` on one shared board; when
+`models.validate` is configured, `swarm-review` spawns an active `overseer`
 agent on `models.validate` over the same board and routes final critique through
 that model. See [Swarm review and training contract](../swarm-review.md) for the
-exact board protocol, paired configuration, and tool schemas. It accepts the
+board protocol, recommended ensemble config, and tool schemas. It accepts the
 same flags as [`review`](#review) except `-profile` (swarm review rejects
 `-profile engineering`), plus:
 

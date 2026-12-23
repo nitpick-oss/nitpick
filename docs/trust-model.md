@@ -19,7 +19,7 @@ Place these settings in your user config (`~/.config/nitpick/config.yaml`) local
 
 ### Base-branch policy substitution
 
-When a pull request modifies `.nitpick.yaml`, `config.ResolvePolicy` discards the PR checkout's copy and loads policy from the **base branch** (falling back to built-in defaults if none exists). This holds across `review`, `deep-review`, `fast-review`, `improve`, `respond`, `autofix`, `full-review`, `slop`, and MCP tools. The substitution is disclosed in the review summary.
+When a pull request modifies `.nitpick.yaml`, `config.ResolvePolicy` discards the PR checkout's copy and loads policy from the **base branch** (falling back to built-in defaults if none exists). This holds across `review`, `deep-review`, `swarm-review`, `fast-review`, `improve`, `respond`, `autofix`, `full-review`, `slop`, and MCP tools. The substitution is disclosed in the review summary.
 
 Note: `nitpick repo-standards -profile engineering` reads `.nitpick.yaml` from `-base` (or `HEAD` if omitted), so always pass `-base` in CI.
 
