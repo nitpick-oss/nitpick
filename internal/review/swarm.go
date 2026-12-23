@@ -366,16 +366,24 @@ func (b *swarmBoard) readUnreadSubstantive(reader string, maxChars int) string {
 	if len(fresh) == 0 {
 		return ""
 	}
-	b.cursors[reader] = b.messages[len(b.messages)-1].ID
 	ledger := b.claimsLedgerLocked()
 	var sb strings.Builder
 	sb.WriteString("[Live board update]\n")
+	delivered := 0
+	lastDeliveredID := cursor
 	for _, m := range fresh {
 		line := formatBoardMessageLine(m) + "\n"
-		if maxChars > 0 && sb.Len()+len(line) > maxChars {
+		if maxChars > 0 && delivered > 0 && sb.Len()+len(line) > maxChars {
 			break
 		}
 		sb.WriteString(line)
+		delivered++
+		lastDeliveredID = m.ID
+	}
+	if delivered == len(fresh) {
+		b.cursors[reader] = b.messages[len(b.messages)-1].ID
+	} else {
+		b.cursors[reader] = lastDeliveredID
 	}
 	if ledger != "" && (maxChars <= 0 || sb.Len()+len(ledger)+2 <= maxChars) {
 		sb.WriteString("\n")
@@ -425,7 +433,7 @@ func (b *swarmBoard) verifiedClaims() []swarmVerifiedClaim {
 	var out []swarmVerifiedClaim
 	for _, id := range order {
 		st := claims[id]
-		if len(st.verifiers) == 0 || st.msg.Path == "" {
+		if len(st.verifiers) == 0 || st.msg.Path == "" || st.msg.Line <= 0 {
 			continue
 		}
 		if st.refuted && !slices.Contains(st.verifiers, swarmOverseerName) {
@@ -456,7 +464,7 @@ func applyBoardCorroboration(findings []Finding, board *swarmBoard) {
 			if fPath != vPath {
 				continue
 			}
-			if vc.Line > 0 && f.Line > 0 && abs(f.Line-vc.Line) > swarmCorroborateLineGap {
+			if vc.Line <= 0 || f.Line <= 0 || abs(f.Line-vc.Line) > swarmCorroborateLineGap {
 				continue
 			}
 			f.deepAgents = union(f.deepAgents, vc.Verifiers)

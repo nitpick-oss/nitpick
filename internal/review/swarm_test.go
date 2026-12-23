@@ -1146,6 +1146,19 @@ func TestSwarmBoardLivePushDeliversSubstantiveUpdatesAndIgnoresPlans(t *testing.
 	if repeat := board.readUnreadSubstantive("peer-2", swarmLivePushMaxChars); repeat != "" {
 		t.Fatalf("second live push repeated already-delivered claim: %q", repeat)
 	}
+
+	// Overflow messages excluded by maxChars must stay unread for the next push.
+	c1, _ := board.post("peer-1", swarmPostInput{Kind: SwarmKindClaim, Path: "a.go", Line: 10, Content: strings.Repeat("alpha ", 20)})
+	c2, _ := board.post("peer-1", swarmPostInput{Kind: SwarmKindClaim, Path: "b.go", Line: 20, Content: strings.Repeat("beta ", 20)})
+	first := board.readUnreadSubstantive("peer-2", 180)
+	if !strings.Contains(first, fmt.Sprintf("#%d", c1.ID)) || strings.Contains(first, fmt.Sprintf("#%d", c2.ID)) {
+		t.Fatalf("capped first push should deliver #%d only, got: %q", c1.ID, first)
+	}
+	second := board.readUnreadSubstantive("peer-2", swarmLivePushMaxChars)
+	secondBody, _, _ := strings.Cut(second, "\n\n[Claims ledger]")
+	if !strings.Contains(secondBody, fmt.Sprintf("#%d", c2.ID)) || strings.Contains(secondBody, fmt.Sprintf("#%d", c1.ID)) {
+		t.Fatalf("second push should deliver deferred #%d only, got: %q", c2.ID, secondBody)
+	}
 }
 
 func TestSwarmApplyBoardCorroborationCreditsIndependentVerifiersOnly(t *testing.T) {
@@ -1172,6 +1185,14 @@ func TestSwarmApplyBoardCorroborationCreditsIndependentVerifiersOnly(t *testing.
 	}
 	_, _ = board.post("peer-2", swarmPostInput{Kind: SwarmKindVerify, ClaimID: cRefuted.ID, Content: "looked real"})
 	_, _ = board.post("peer-3", swarmPostInput{Kind: SwarmKindRefute, ClaimID: cRefuted.ID, Content: "guarded on line 18"})
+
+	cLineless, err := board.post("peer-1", swarmPostInput{
+		Kind: SwarmKindClaim, Path: "pkg/auth.go", Line: 0, Content: "unanchored claim",
+	})
+	if err != nil {
+		t.Fatalf("post lineless claim: %v", err)
+	}
+	_, _ = board.post("peer-2", swarmPostInput{Kind: SwarmKindVerify, ClaimID: cLineless.ID, Content: "vague verify"})
 
 	findings := []Finding{
 		{Path: "pkg/auth.go", Line: 55, Title: "race", deepAgents: []string{"peer-1"}},
