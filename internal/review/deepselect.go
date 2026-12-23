@@ -748,8 +748,10 @@ func (e *Engine) deepCritiqueChunk(ctx context.Context, findings []Finding, file
 			Role:    llms.RoleUser,
 			Content: fmt.Sprintf("Your lookups are complete. Call %s now with all %d grades, one for every draft comment from [1] through [%d].", submitGrades, len(findings), len(findings)),
 		})
-		forceOpts := append(client.CallOptionsWith(&zero, critiqueLevel), submitOnly, choiceSubmit)
-		resp, callErr := e.generateDeep(ctx, client, forceMsgs, forceOpts, deepCallTimeout)
+		activeLevel = config.ReasoningOff
+		stripReasoning = true
+		forceOpts := append(client.CallOptionsWith(&zero, config.ReasoningOff), submitOnly, choiceSubmit, llms.WithMaxTokens(compactForcedOffMaxTokens))
+		resp, callErr := e.generateDeep(ctx, client, stripMessageReasoning(forceMsgs), forceOpts, deepCallTimeout)
 		lastResp, lastErr = resp, callErr
 		if callErr == nil {
 			totalUsage.PromptTokens += resp.Usage.PromptTokens

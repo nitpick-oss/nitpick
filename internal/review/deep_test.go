@@ -488,72 +488,14 @@ func TestADeepAgentThatAnswersInProseIsAskedToSubmit(t *testing.T) {
 	}
 }
 
-// A forced submission that runs out of output budget steps down a ladder: it
-// first gets room to finish at the configured reasoning, then low effort, then
-// none, and the findings of the step that answers are kept.
-func TestAForcedSubmissionThatRunsOutStepsDownToLowEffortThenNoReasoning(t *testing.T) {
+// Forced submission runs directly with reasoning off and a bounded output cap
+// because the agent has already completed its investigation turns.
+func TestAForcedSubmissionDisablesReasoningAndBoundsOutput(t *testing.T) {
 	fs := confident(twoFindings(), 0.9)
-	reviewer := &deepLLM{
-		general:  []llms.Response{lookup("app.go")},
-		security: []llms.Response{submit(t, nil)},
-		forcedReplies: []llms.Response{
-			{FinishReason: llms.FinishReasonLength},
-			{FinishReason: llms.FinishReasonLength},
-			submit(t, fs[:1]),
-		},
-		grades: gradeAll(t, "proven"),
-	}
-	e, _ := deepEngine(t, reviewer, appRepo(t))
-	e.Config.Review.Deep.Reasoning = config.ReasoningMedium
-	report, err := e.Review(context.Background(), vcs.Ref{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(reviewer.forcedEffort) != 3 {
-		t.Fatalf("forced calls = %d, want three steps", len(reviewer.forcedEffort))
-	}
-	if reviewer.forcedEffort[0] != llms.ReasoningEffort(config.ReasoningMedium) || reviewer.forcedOff[0] {
-		t.Errorf("first step effort %q, off %v; want the configured medium", reviewer.forcedEffort[0], reviewer.forcedOff[0])
-	}
-	if reviewer.forcedEffort[1] != llms.ReasoningEffort(config.ReasoningLow) || reviewer.forcedOff[1] {
-		t.Errorf("second step effort %q, off %v; want low effort, still reasoning", reviewer.forcedEffort[1], reviewer.forcedOff[1])
-	}
-	if !reviewer.forcedOff[2] {
-		t.Error("third step still reasons, want reasoning off as the last resort")
-	}
-	if len(report.Findings) != 1 {
-		t.Errorf("findings = %v, want the last step's", titles(report))
-	}
-}
-
-// The forced submission thinks over the whole transcript, so it is given more
-// room than an ordinary turn before it is counted as having run out.
-func TestAForcedSubmissionGetsRoomToFinishThinking(t *testing.T) {
 	reviewer := &deepLLM{
 		general:       []llms.Response{lookup("app.go")},
 		security:      []llms.Response{submit(t, nil)},
-		forcedReplies: []llms.Response{submit(t, nil)},
-	}
-	e, _ := deepEngine(t, reviewer, appRepo(t))
-	if _, err := e.Review(context.Background(), vcs.Ref{}); err != nil {
-		t.Fatal(err)
-	}
-	if len(reviewer.forcedMaxTokens) != 1 || reviewer.forcedMaxTokens[0] != deepForcedMaxTokens {
-		t.Errorf("forced max tokens = %v, want %d", reviewer.forcedMaxTokens, deepForcedMaxTokens)
-	}
-}
-
-// A forced submission cut at the cap part way through its tool call has not
-// submitted: arguments cut off do not hold the findings, so it steps down too.
-func TestAForcedSubmissionCutMidAnswerStepsDownTheLadder(t *testing.T) {
-	fs := confident(twoFindings(), 0.9)
-	cut := submit(t, fs)
-	cut.FinishReason = llms.FinishReasonLength
-	cut.ToolCalls[0].Function.Arguments = cut.ToolCalls[0].Function.Arguments[:20]
-	reviewer := &deepLLM{
-		general:       []llms.Response{lookup("app.go")},
-		security:      []llms.Response{submit(t, nil)},
-		forcedReplies: []llms.Response{cut, submit(t, fs[:1])},
+		forcedReplies: []llms.Response{submit(t, fs[:1])},
 		grades:        gradeAll(t, "proven"),
 	}
 	e, _ := deepEngine(t, reviewer, appRepo(t))
@@ -562,11 +504,41 @@ func TestAForcedSubmissionCutMidAnswerStepsDownTheLadder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(reviewer.forcedEffort) != 2 || reviewer.forcedEffort[1] != llms.ReasoningEffort(config.ReasoningLow) {
-		t.Errorf("forced efforts = %v, want a second step at low effort", reviewer.forcedEffort)
+	if len(reviewer.forcedOff) == 0 || slices.Contains(reviewer.forcedOff, false) {
+		t.Fatalf("forced off flags = %v, want every forced attempt to disable reasoning", reviewer.forcedOff)
+	}
+	if len(reviewer.forcedMaxTokens) != 1 || reviewer.forcedMaxTokens[0] != compactForcedOffMaxTokens {
+		t.Errorf("forced max tokens = %v, want [%d]", reviewer.forcedMaxTokens, compactForcedOffMaxTokens)
 	}
 	if len(report.Findings) != 1 {
-		t.Errorf("findings = %v, want the second step's one finding", titles(report))
+		t.Errorf("findings = %v, want 1", titles(report))
+	}
+}
+
+// A forced submission cut at the output cap part way through its tool call is
+// rejected rather than parsed as partial findings.
+func TestAForcedSubmissionCutMidAnswerDoesNotPublishPartialFindings(t *testing.T) {
+	fs := confident(twoFindings(), 0.9)
+	cut := submit(t, fs)
+	cut.FinishReason = llms.FinishReasonLength
+	cut.ToolCalls[0].Function.Arguments = cut.ToolCalls[0].Function.Arguments[:20]
+	reviewer := &deepLLM{
+		general:       []llms.Response{lookup("app.go")},
+		security:      []llms.Response{submit(t, nil)},
+		forcedReplies: []llms.Response{cut},
+		grades:        gradeAll(t, "proven"),
+	}
+	e, _ := deepEngine(t, reviewer, appRepo(t))
+	e.Config.Review.Deep.Reasoning = config.ReasoningMedium
+	report, err := e.Review(context.Background(), vcs.Ref{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reviewer.forcedOff) == 0 || slices.Contains(reviewer.forcedOff, false) {
+		t.Fatalf("forced off flags = %v, want every forced attempt to disable reasoning", reviewer.forcedOff)
+	}
+	if len(report.Findings) != 0 {
+		t.Errorf("findings = %v, want 0 from truncated forced submission", titles(report))
 	}
 }
 
@@ -872,19 +844,14 @@ func TestAZeroTimeBudgetLetsADeepAgentReadOn(t *testing.T) {
 	}
 }
 
-// A configured max_tokens bounds the forced submission too, on every step of
-// its ladder, and not only the agent's turns.
+// A configured max_tokens bounds the forced submission as well as normal turns.
 func TestAConfiguredMaxTokensBoundsEveryStepOfTheForcedSubmission(t *testing.T) {
 	fs := confident(twoFindings(), 0.9)
 	reviewer := &deepLLM{
-		general:  []llms.Response{lookup("app.go")},
-		security: []llms.Response{submit(t, nil)},
-		forcedReplies: []llms.Response{
-			{FinishReason: llms.FinishReasonLength},
-			{FinishReason: llms.FinishReasonLength},
-			submit(t, fs[:1]),
-		},
-		grades: gradeAll(t, "proven"),
+		general:       []llms.Response{lookup("app.go")},
+		security:      []llms.Response{submit(t, nil)},
+		forcedReplies: []llms.Response{submit(t, fs[:1])},
+		grades:        gradeAll(t, "proven"),
 	}
 	e, _ := deepEngine(t, reviewer, appRepo(t))
 	e.Config.Review.Deep.MaxTokens = 4096
@@ -892,8 +859,11 @@ func TestAConfiguredMaxTokensBoundsEveryStepOfTheForcedSubmission(t *testing.T) 
 	if _, err := e.Review(context.Background(), vcs.Ref{}); err != nil {
 		t.Fatal(err)
 	}
-	if want := []int{4096, 4096, 4096}; !slices.Equal(reviewer.forcedMaxTokens, want) {
-		t.Errorf("forced max tokens per step = %v, want %v", reviewer.forcedMaxTokens, want)
+	if want := []int{4096}; !slices.Equal(reviewer.forcedMaxTokens, want) {
+		t.Errorf("forced max tokens = %v, want %v", reviewer.forcedMaxTokens, want)
+	}
+	if len(reviewer.forcedOff) != 1 || !reviewer.forcedOff[0] {
+		t.Errorf("forced off flags = %v, want [true]", reviewer.forcedOff)
 	}
 }
 
@@ -1262,8 +1232,6 @@ func TestUnsetMaxTokensStillGrantsRoomOnEveryForcedSubmissionRung(t *testing.T) 
 		general:  []llms.Response{lookup("app.go")},
 		security: []llms.Response{submit(t, nil)},
 		forcedReplies: []llms.Response{
-			{FinishReason: llms.FinishReasonLength},
-			{FinishReason: llms.FinishReasonLength},
 			submit(t, fs[:1]),
 		},
 		grades: gradeAll(t, "proven"),
@@ -1277,56 +1245,22 @@ func TestUnsetMaxTokensStillGrantsRoomOnEveryForcedSubmissionRung(t *testing.T) 
 	if _, err := e.Review(context.Background(), vcs.Ref{}); err != nil {
 		t.Fatal(err)
 	}
-	want := []int{deepForcedMaxTokens, deepForcedMaxTokens, compactForcedOffMaxTokens}
+	want := []int{compactForcedOffMaxTokens}
 	if !slices.Equal(reviewer.forcedMaxTokens, want) {
-		t.Errorf("forced max tokens per rung = %v, want %v", reviewer.forcedMaxTokens, want)
+		t.Errorf("forced max tokens = %v, want %v", reviewer.forcedMaxTokens, want)
+	}
+	if len(reviewer.forcedOff) != 1 || !reviewer.forcedOff[0] {
+		t.Errorf("forced off flags = %v, want [true]", reviewer.forcedOff)
 	}
 }
 
-func TestForcedSubmissionLadderSkipsDuplicateLowReasoningRung(t *testing.T) {
+func TestCompactDeepForcedSubmissionUsesNoReasoningAndBoundedOutput(t *testing.T) {
 	fs := confident(twoFindings(), 0.9)
 	reviewer := &deepLLM{
-		general:  []llms.Response{lookup("app.go")},
-		security: []llms.Response{submit(t, nil)},
-		forcedReplies: []llms.Response{
-			{FinishReason: llms.FinishReasonLength},
-			submit(t, fs[:1]),
-		},
-		grades: gradeAll(t, "proven"),
-	}
-	e, _ := deepEngine(t, reviewer, appRepo(t))
-	e.Config.Review.Deep.Reasoning = config.ReasoningLow
-	e.Config.Review.Deep.CoverageSweep = false
-
-	report, err := e.Review(context.Background(), vcs.Ref{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(reviewer.forcedEffort) != 2 {
-		t.Fatalf("forced calls = %d (efforts=%v, off=%v), want 2 steps (low then off without repeating low)",
-			len(reviewer.forcedEffort), reviewer.forcedEffort, reviewer.forcedOff)
-	}
-	if reviewer.forcedEffort[0] != llms.ReasoningEffort(config.ReasoningLow) || reviewer.forcedOff[0] {
-		t.Errorf("first step effort=%q off=%v, want low", reviewer.forcedEffort[0], reviewer.forcedOff[0])
-	}
-	if !reviewer.forcedOff[1] {
-		t.Error("second step still reasons, want reasoning off directly after low")
-	}
-	if len(report.Findings) != 1 {
-		t.Errorf("findings = %v, want 1", titles(report))
-	}
-}
-
-func TestCompactDeepBoundsForcedSubmissionTokensAndStepsStraightToOff(t *testing.T) {
-	fs := confident(twoFindings(), 0.9)
-	reviewer := &deepLLM{
-		general:  []llms.Response{lookup("app.go")},
-		security: []llms.Response{submit(t, nil)},
-		forcedReplies: []llms.Response{
-			{FinishReason: llms.FinishReasonLength},
-			submit(t, fs[:1]),
-		},
-		grades: gradeAll(t, "proven"),
+		general:       []llms.Response{lookup("app.go")},
+		security:      []llms.Response{submit(t, nil)},
+		forcedReplies: []llms.Response{submit(t, fs[:1])},
+		grades:        gradeAll(t, "proven"),
 	}
 	e, _ := deepEngine(t, reviewer, appRepo(t))
 	e.CompactDeep = true
@@ -1337,12 +1271,12 @@ func TestCompactDeepBoundsForcedSubmissionTokensAndStepsStraightToOff(t *testing
 	if _, err := e.Review(context.Background(), vcs.Ref{}); err != nil {
 		t.Fatal(err)
 	}
-	wantTokens := []int{compactForcedMaxTokens, compactForcedOffMaxTokens}
+	wantTokens := []int{compactForcedOffMaxTokens}
 	if !slices.Equal(reviewer.forcedMaxTokens, wantTokens) {
 		t.Errorf("compact forced max tokens = %v, want %v", reviewer.forcedMaxTokens, wantTokens)
 	}
-	if len(reviewer.forcedOff) != 2 || reviewer.forcedOff[0] || !reviewer.forcedOff[1] {
-		t.Errorf("compact forced off flags = %v, want [false true]", reviewer.forcedOff)
+	if len(reviewer.forcedOff) != 1 || !reviewer.forcedOff[0] {
+		t.Errorf("compact forced off flags = %v, want [true]", reviewer.forcedOff)
 	}
 }
 

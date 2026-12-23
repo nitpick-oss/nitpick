@@ -4518,3 +4518,18 @@ What was kept vs. reverted:
 - **Kept:** parallelizing multi-chunk `deepCritique` execution bounded by `min(review.concurrency, deepMaxConcurrency)` with deterministic chunk-order merge. Prompts, turn budgets (`10 / 6 / 5`), and grading logic are unchanged; multi-chunk critique wall clock drops from serial sum to slowest chunk (e.g. `calcom#7232` 3 chunks in `29.6 s`, `discourse#2` 2 chunks in `21.8 s`, `grafana#90045` 4 chunks in `17.5 s`).
 - **Reverted:** both tighter turn budgets. `turns-5-3-2` cut 20-PR median latency by `46%` (`200.6 s` → `108.4 s`) and beat `remed-low` on Blind Holdout #2 (`+2.3` Terra / `+1.6` Sol), but dropped `-4.0` Terra / `-6.0` Sol on Dev 10 (`keycloak#32918` posted `0` findings); `turns-6-4-3` held 20-PR Terra (`51.4%`) but lost `-4.3` 20-PR Sol (`discourse#5` posted `0` findings).
 - **Next latency lever identified in traces:** `remed-low` hit `19` `finish=length` stalls across 20 PRs (`7` Dev 10 + `12` H2) during `forceSubmission` step 1 (burning `16384` reasoning tokens for `20–65 s`, and up to `3.5–5 min` on tail outliers like `discourse#2` and `calcom#7232`), every one of which immediately succeeded in `1.0–10.9 s` (`3.2 s` median) on the `reasoning: off` fallback step.
+
+### Reasoning-off forced submissions (`forced-off`, 2026-12-22)
+
+Testing that trace finding off `3c3251c` (parallel critique chunks + `10 / 6 / 5` turn budgets, `deepseek/deepseek-v4.1-flash-1214`, 3-pass Terra + Sol, `0` judge errors) compared two ways to eliminate forced-submission stalls on both agent `submit_findings` and post-lookup critique `submit_grades`:
+- **`forced-off` (shipped):** run forced `submit_findings` and post-lookup forced `submit_grades` directly with `reasoning: off` (`8192` token cap, stripping prior reasoning).
+- **`forced-cap4k` (reverted):** keep `reasoning: low` on forced submissions with a `4096`-token cap before stepping down to `reasoning: off`.
+
+| Variant | Dev 10 Terra / Sol F1 (P / R) | Blind H2 Terra / Sol F1 (P / R) | 20-PR Terra / Sol F1 (P / R) | 20-PR Mean / Med |
+| --- | ---: | ---: | ---: | ---: |
+| `mira 0.11.1` *(frozen baseline)* | 51.6% / 50.8% | **53.6%** / **48.4%** | 52.5% / 49.6% | ~76 s / — |
+| `remed-low` (`4381ce7`, reasoning forced) | 57.1% / 60.0% *(57.1/57.1 · 60.0/60.0)* | 44.1% / 44.8% *(39.4/50.0 · 40.6/50.0)* | 51.2% / 53.1% *(48.5/54.1 · 50.7/55.7)* | 205.1 s / 200.6 s |
+| `forced-cap4k` *(Dev 10 only, reverted)* | 52.2% / 50.7% *(52.9/51.4 · 50.0/51.4)* | — | — | 185.3 s / 166.4 s *(Dev 10)* |
+| **`forced-off` (shipped)** | **63.9%** / **62.2%** *(56.1/74.3 · 53.4/74.3)* | 43.3% / 41.3% *(38.2/50.0 · 35.1/50.0)* | **55.2%** / **53.2%** *(48.5/63.9 · 45.5/63.9)* | **180.0 s / 151.1 s** |
+
+Reading: `forced-off` eliminated all `19` forced-submission `finish=length` stalls across 20 PRs (`0` forced-submission stalls; the only `2` remaining `finish=length` warnings came from normal critique loop turns on `keycloak#37429`), cut 20-PR median latency by **`25%`** (`200.6 s` → `151.1 s`, mean `205.1 s` → `180.0 s`), raised 20-PR recall by `+8.2` to `+9.8` points (`63.9%`, `39/61` golden bugs), and pushed `nitpick deep-review` ahead of both `remed-low` and frozen `mira 0.11.1` across all 20 PRs on **both** judges (**`55.2%`** vs `52.5%` Terra, **`53.2%`** vs `49.6%` Sol). `forced-cap4k` clipped `22` forced calls on Dev 10 and regressed F1 (`52.2% / 50.7%`). On Blind Holdout #2 alone, `forced-off` matched `remed-low` recall (`50.0%`) while emitting `+4` extra posted findings (`31` → `35` from `+30%` more agent drafts, even with a stricter `18.6%` critique pass rate vs `21.4%`), trading `-0.8` Terra / `-3.5` Sol on H2 for `+6.8` Terra / `+2.2` Sol on Dev 10.

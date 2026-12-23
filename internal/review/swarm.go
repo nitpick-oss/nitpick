@@ -980,7 +980,7 @@ func (e *Engine) runSwarmPeer(
 			maxTok = e.Config.Models.Validate.MaxTokens
 		}
 	}
-	ladder := forcedSubmissionLadder(client, temperature, reasoning, offered, submit, maxTok, e.CompactDeep)
+	ladder := forcedSubmissionLadder(client, temperature, offered, submit, maxTok)
 
 	var run agentRun
 	boardPosts, boardReads, boardWaits := 0, 0, 0

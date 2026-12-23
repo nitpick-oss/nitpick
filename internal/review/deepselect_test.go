@@ -1669,3 +1669,29 @@ func TestDeepCritiqueRunsChunksInParallelUpToConcurrency(t *testing.T) {
 		}
 	})
 }
+
+func TestDeepCritiquePostLookupForcedSubmissionDisablesReasoning(t *testing.T) {
+	fs := apart([]Finding{finding("first", "error", 0.9)})
+	replies := make([]llms.Response, deepCritiqueMaxTurns+1)
+	for i := range deepCritiqueMaxTurns {
+		replies[i] = lookup("app.go")
+	}
+	replies[deepCritiqueMaxTurns] = *gradeAll(t, "proven")
+	reviewer := &deepLLM{critiqueReplies: replies}
+	e := critiqueEngine(t, reviewer)
+	e.Config.Review.Deep.Reasoning = config.ReasoningMedium
+
+	kept, _, failed := e.deepCritique(context.Background(), fs, nil)
+	if failed != nil || len(kept) != 1 {
+		t.Fatalf("kept=%d failed=%+v, want 1 kept and nil failure", len(kept), failed)
+	}
+	wantCalls := deepCritiqueMaxTurns + 1
+	if len(reviewer.critiqueOff) != wantCalls {
+		t.Fatalf("critique calls = %d, want %d (%d lookups + 1 forced submit_grades)", len(reviewer.critiqueOff), wantCalls, deepCritiqueMaxTurns)
+	}
+	last := wantCalls - 1
+	if !reviewer.critiqueOff[last] || reviewer.critiqueMaxTokens[last] != compactForcedOffMaxTokens {
+		t.Errorf("forced submit_grades off=%v maxTokens=%d, want true and %d",
+			reviewer.critiqueOff[last], reviewer.critiqueMaxTokens[last], compactForcedOffMaxTokens)
+	}
+}

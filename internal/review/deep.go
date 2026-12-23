@@ -48,13 +48,12 @@ const (
 	deepSweepMaxTurns = 6
 
 	// compactSweepShardFiles, compactSweepMaxShards, compactSweepMaxTurns,
-	// compactForcedMaxTokens, and compactForcedOffMaxTokens bound the parallel
-	// microscope wave and forced submissions under everyday `nitpick review` so
-	// every shard finishes cleanly in one parallel wave without reasoning spirals.
+	// and compactForcedOffMaxTokens bound the parallel microscope wave and
+	// reasoning-off forced submissions so every shard finishes cleanly without
+	// reasoning spirals.
 	compactSweepShardFiles    = 2
 	compactSweepMaxShards     = 3
 	compactSweepMaxTurns      = 5
-	compactForcedMaxTokens    = 16384
 	compactForcedOffMaxTokens = 8192
 
 	// deepMaxConcurrency bounds simultaneous agent LLM calls per batch across
@@ -72,12 +71,8 @@ const (
 	// one lookup turn.
 	deepTurnMaxTokens = 16384
 
-	// deepForcedMaxTokens and deepForcedTimeout bound forced submissions so an
-	// out-of-turns agent has room to submit findings without burning 65k+
-	// tokens in a length spiral; the reasoning-off fallback uses
-	// compactForcedOffMaxTokens.
-	deepForcedMaxTokens = 16384
-	deepForcedTimeout   = 10 * time.Minute
+	// deepForcedTimeout bounds a forced submit_findings call after turns run out.
+	deepForcedTimeout = 10 * time.Minute
 )
 
 // deepAgent is one reviewer in a deep review: a name for the logs and the
@@ -797,7 +792,7 @@ func (e *Engine) runDeepAgent(ctx context.Context, client *llm.Client, name stri
 	opts = append(opts, llms.WithMaxTokens(turnMaxTokens))
 	opts = append(opts, offered, llms.WithToolChoiceAuto())
 	submit := llms.WithToolChoiceTool(submitFindings)
-	ladder := forcedSubmissionLadder(client, temperature, reasoning, offered, submit, deep.MaxTokens, e.CompactDeep)
+	ladder := forcedSubmissionLadder(client, temperature, offered, submit, deep.MaxTokens)
 
 	var run agentRun
 	finish := func(r Result) (Result, error) {
@@ -928,39 +923,18 @@ type forcedRung struct {
 	low, off bool
 }
 
-// forcedSubmissionLadder builds the descending reasoning steps for a forced
-// submit_findings call without repeating a reasoning level that the agent
-// already runs at. Compact mode bounds the reasoning step so an out-of-turns
-// agent cannot spend 65k tokens spiraling before stepping down to no reasoning.
-func forcedSubmissionLadder(client *llm.Client, temperature float64, reasoning config.ReasoningLevel, offered, submit llms.CallOption, maxTokens int, compact bool) []forcedRung {
-	fullCap := deepForcedMaxTokens
-	if maxTokens > 0 {
-		fullCap = maxTokens
-	}
-	firstCap := fullCap
+// forcedSubmissionLadder builds the reasoning-off call for a forced
+// submit_findings turn. Investigation turns already ran with reasoning enabled,
+// so emitting findings without reasoning avoids length-limit stalls.
+func forcedSubmissionLadder(client *llm.Client, temperature float64, offered, submit llms.CallOption, maxTokens int) []forcedRung {
 	offCap := compactForcedOffMaxTokens
 	if maxTokens > 0 {
 		offCap = maxTokens
 	}
-	if compact && maxTokens == 0 {
-		firstCap = compactForcedMaxTokens
-	}
-	rungFor := func(level config.ReasoningLevel, capTokens int, low, off bool) forcedRung {
-		return forcedRung{
-			opts: append(client.CallOptionsWith(&temperature, level), offered, submit, llms.WithMaxTokens(capTokens)),
-			low:  low,
-			off:  off,
-		}
-	}
-	if reasoning == config.ReasoningOff {
-		return []forcedRung{rungFor(config.ReasoningOff, offCap, false, true)}
-	}
-	ladder := []forcedRung{rungFor(reasoning, firstCap, false, false)}
-	if !compact && reasoning != config.ReasoningLow {
-		ladder = append(ladder, rungFor(config.ReasoningLow, fullCap, true, false))
-	}
-	ladder = append(ladder, rungFor(config.ReasoningOff, offCap, false, true))
-	return ladder
+	return []forcedRung{{
+		opts: append(client.CallOptionsWith(&temperature, config.ReasoningOff), offered, submit, llms.WithMaxTokens(offCap)),
+		off:  true,
+	}}
 }
 
 // forceSubmission makes the model call submit_findings over the transcript. A
