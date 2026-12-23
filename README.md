@@ -137,7 +137,8 @@ F1 (`$0.255`/PR), and `nitpick deep-review` scores `45.2% / 46.2%` F1
 Across all 30 Martian PRs (`97` golden comments), `deep-review` leads
 `mira 0.11.1` at `52.1% / 51.0%` vs `47.1% / 45.1%` F1. See
 [Findings](docs/findings.md) for per-slice tables, the 17-arm OpenRouter swarm
-sweep, earlier Incumbent comparisons, and recorded limits.
+sweep, earlier Incumbent comparisons, and
+the twenty measurement bugs found along the way.
 
 GitHub, GitLab, Bitbucket, Azure DevOps, and local checkouts are supported via
 `-vcs`. Reviews default to advisory, so nothing blocks a merge until you set
