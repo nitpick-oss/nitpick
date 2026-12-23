@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	llms "github.com/nocturnium/llm-go-sdk/v6"
 
@@ -528,23 +529,53 @@ func (e *Engine) deepCritique(ctx context.Context, findings []Finding, plan *bun
 		return e.deepCritiqueChunk(ctx, findings, files, sources, boardDigest)
 	}
 	e.log().Info("splitting deep-review critique into chunks", "findings", len(findings), "chunks", len(chunks))
+	type chunkOutcome struct {
+		kept    []Finding
+		dropped []Overruled
+		failed  *StageStatus
+	}
+	outcomes := make([]chunkOutcome, len(chunks))
+	workers := deepMaxConcurrency
+	if e.Config != nil && e.Config.Review.Concurrency > 0 && e.Config.Review.Concurrency < workers {
+		workers = e.Config.Review.Concurrency
+	}
+	if workers <= 1 {
+		for idx, chunk := range chunks {
+			k, d, f := e.deepCritiqueChunk(ctx, chunk, files, sources, boardDigest)
+			outcomes[idx] = chunkOutcome{kept: k, dropped: d, failed: f}
+		}
+	} else {
+		sem := make(chan struct{}, workers)
+		var wg sync.WaitGroup
+		for idx, chunk := range chunks {
+			wg.Add(1)
+			go func(idx int, chunk []Finding) {
+				defer wg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				k, d, f := e.deepCritiqueChunk(ctx, chunk, files, sources, boardDigest)
+				outcomes[idx] = chunkOutcome{kept: k, dropped: d, failed: f}
+			}(idx, chunk)
+		}
+		wg.Wait()
+	}
+
 	var kept []Finding
 	var withheld []Overruled
 	var failed *StageStatus
 	chunkByFinding := map[critiqueFindingKey]map[int]bool{}
-	for idx, chunk := range chunks {
-		chunkKept, chunkDropped, chunkFailed := e.deepCritiqueChunk(ctx, chunk, files, sources, boardDigest)
-		for _, f := range chunkKept {
+	for idx, out := range outcomes {
+		for _, f := range out.kept {
 			k := critiqueFindingKeyOf(f)
 			if chunkByFinding[k] == nil {
 				chunkByFinding[k] = map[int]bool{}
 			}
 			chunkByFinding[k][idx] = true
 		}
-		kept = append(kept, chunkKept...)
-		withheld = append(withheld, chunkDropped...)
-		if chunkFailed != nil && failed == nil {
-			failed = chunkFailed
+		kept = append(kept, out.kept...)
+		withheld = append(withheld, out.dropped...)
+		if out.failed != nil && failed == nil {
+			failed = out.failed
 		}
 	}
 	var dupes []Overruled

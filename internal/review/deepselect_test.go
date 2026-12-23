@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1224,6 +1226,7 @@ func TestDeepCritiqueChunksLargeDraftListsAndPreservesPartialFailure(t *testing.
 		critiqueErrs:    []error{nil, errors.New("exceed_context_size_error")},
 	}
 	e := critiqueEngine(t, reviewer)
+	e.Config.Review.Concurrency = 1
 
 	kept, withheld, failed := e.deepCritique(context.Background(), fs, nil)
 	if failed == nil || failed.Stage != "critique" {
@@ -1431,6 +1434,7 @@ func TestDeepCritiqueConsolidatesCrossChunkSurvivorsAndSkipsSingleChunkSurvivors
 			},
 		}
 		e := critiqueEngine(t, reviewer)
+		e.Config.Review.Concurrency = 1
 
 		kept, withheld, failed := e.deepCritique(context.Background(), fs, nil)
 		if failed != nil {
@@ -1470,6 +1474,7 @@ func TestDeepCritiqueConsolidatesCrossChunkSurvivorsAndSkipsSingleChunkSurvivors
 			},
 		}
 		e := critiqueEngine(t, reviewer)
+		e.Config.Review.Concurrency = 1
 
 		kept, _, failed := e.deepCritique(context.Background(), fs, nil)
 		if failed != nil {
@@ -1515,6 +1520,7 @@ func TestDeepCritiqueConsolidatesCrossChunkSurvivorsAndSkipsSingleChunkSurvivors
 			},
 		}
 		e := critiqueEngine(t, reviewer)
+		e.Config.Review.Concurrency = 1
 
 		kept, _, failed := e.deepCritique(context.Background(), fs, nil)
 		if failed != nil {
@@ -1522,6 +1528,144 @@ func TestDeepCritiqueConsolidatesCrossChunkSurvivorsAndSkipsSingleChunkSurvivors
 		}
 		if len(kept) != 2 {
 			t.Fatalf("kept = %v, want both distinct verified bugs on line 57 preserved", keptTitles(kept))
+		}
+	})
+}
+
+type parallelCritiqueLLM struct {
+	t           *testing.T
+	wantOverlap int64
+	hold        time.Duration
+	inFlight    atomic.Int64
+	peak        atomic.Int64
+	mu          sync.Mutex
+	arrived     int64
+	released    chan struct{}
+	once        sync.Once
+}
+
+func (m *parallelCritiqueLLM) GenerateContent(ctx context.Context, msgs []llms.Message, _ ...llms.CallOption) (*llms.Response, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	cur := m.inFlight.Add(1)
+	defer m.inFlight.Add(-1)
+	for {
+		p := m.peak.Load()
+		if cur <= p || m.peak.CompareAndSwap(p, cur) {
+			break
+		}
+	}
+	userPrompt := msgs[len(msgs)-1].Content
+	count := strings.Count(userPrompt, "\n[")
+	if strings.HasPrefix(userPrompt, "[1]") {
+		count++
+	}
+	isConsolidation := count == 3 && strings.Contains(userPrompt, "distinct bug number 1\n") && strings.Contains(userPrompt, "distinct bug number 33\n")
+	if !isConsolidation {
+		if m.wantOverlap > 1 {
+			m.mu.Lock()
+			m.arrived++
+			if m.arrived >= m.wantOverlap {
+				m.once.Do(func() { close(m.released) })
+			}
+			m.mu.Unlock()
+			select {
+			case <-m.released:
+			case <-time.After(2 * time.Second):
+			}
+		}
+		if m.hold > 0 {
+			time.Sleep(m.hold)
+		}
+	}
+	grades := make([]map[string]any, count)
+	for i := range grades {
+		ev := "unsupported"
+		if isConsolidation || i == 0 {
+			ev = "proven"
+		}
+		grades[i] = map[string]any{
+			"number":   i + 1,
+			"evidence": ev,
+			"impact":   "high",
+			"reason":   fmt.Sprintf("grade %d", i+1),
+		}
+	}
+	return &llms.Response{
+		ToolCalls: []llms.ToolCall{{
+			ID: "pc",
+			Function: &llms.FunctionCall{
+				Name:      submitGrades,
+				Arguments: mustJSONAny(m.t, map[string]any{"grades": grades}),
+			},
+		}},
+	}, nil
+}
+
+func (*parallelCritiqueLLM) Stream(context.Context, []llms.Message, ...llms.CallOption) (<-chan llms.StreamChunk, error) {
+	return nil, errors.New("stream unused")
+}
+
+func (*parallelCritiqueLLM) Provider() llms.Provider { return "parallel" }
+func (*parallelCritiqueLLM) Model() string           { return "parallel" }
+
+func TestDeepCritiqueRunsChunksInParallelUpToConcurrency(t *testing.T) {
+	buildDrafts := func() []Finding {
+		fs := make([]Finding, 2*deepCritiqueMaxChunkFindings+2)
+		for i := range fs {
+			f := finding(fmt.Sprintf("distinct bug number %d", i+1), "error", 0.90)
+			f.Path = fmt.Sprintf("file%02d.go", i+1)
+			f.Line = 10 + i
+			fs[i] = f
+		}
+		return fs
+	}
+
+	t.Run("parallel chunks bounded by review concurrency keep chunk order", func(t *testing.T) {
+		mock := &parallelCritiqueLLM{
+			t:           t,
+			wantOverlap: 2,
+			hold:        25 * time.Millisecond,
+			released:    make(chan struct{}),
+		}
+		e, _ := deepEngine(t, &deepLLM{}, appRepo(t))
+		e.Roles.Review = llm.NewClientForTest(mock, e.Config.Models.Default)
+		e.Config.Review.Concurrency = 2
+
+		kept, _, failed := e.deepCritique(context.Background(), buildDrafts(), nil)
+		if failed != nil {
+			t.Fatalf("unexpected stage failure: %+v", failed)
+		}
+		if got := mock.peak.Load(); got != 2 {
+			t.Fatalf("peak concurrent chunks = %d, want 2", got)
+		}
+		want := []string{"distinct bug number 1", "distinct bug number 17", "distinct bug number 33"}
+		if got := keptTitles(kept); !slices.Equal(got, want) {
+			t.Errorf("kept = %v, want deterministic chunk order %v", got, want)
+		}
+	})
+
+	t.Run("concurrency 1 executes chunks serially", func(t *testing.T) {
+		mock := &parallelCritiqueLLM{
+			t:           t,
+			wantOverlap: 1,
+			hold:        10 * time.Millisecond,
+			released:    make(chan struct{}),
+		}
+		e, _ := deepEngine(t, &deepLLM{}, appRepo(t))
+		e.Roles.Review = llm.NewClientForTest(mock, e.Config.Models.Default)
+		e.Config.Review.Concurrency = 1
+
+		kept, _, failed := e.deepCritique(context.Background(), buildDrafts(), nil)
+		if failed != nil {
+			t.Fatalf("unexpected stage failure: %+v", failed)
+		}
+		if got := mock.peak.Load(); got != 1 {
+			t.Fatalf("peak concurrent chunks = %d, want 1", got)
+		}
+		if len(kept) != 3 {
+			t.Errorf("kept = %d, want 3", len(kept))
 		}
 	})
 }

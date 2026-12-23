@@ -4503,3 +4503,18 @@ What was shipped (`remed-low`):
 - Demote broken/vacuous test findings in `deep_critique.md` from `high` impact to `medium` impact (dropping Holdout #2 test-file FPs from `7` to `0`).
 
 Honest reading and remaining gap: `remed-low` cuts Holdout #2 latency by **2.23×** (`472.6 s` → `211.6 s` mean, `855.6 s` → `396.0 s` max), cuts Holdout #2 token spend by **2.1×** (`7.25M` → `3.47M`, completion tokens `3.20M` → `1.17M`), eliminates all Holdout #2 test-file FPs (`7` → `0`), lifts Holdout #2 precision (`36.6/38.1%` → `39.4/40.6%`), and reaches **60.0% Sol F1 on Dev 10** and **53.0% Sol F1 across all 20 PRs** (ahead of both `deep-base` `51.3%` and frozen `mira 0.11.1` `49.6%`). On Blind Holdout #2 Terra specifically, frozen `mira 0.11.1` still leads (`53.6%` vs `44.1%`, `~78 s` vs `211.6 s`), primarily from higher recall (`61.5%` vs `50.0%`) and fewer findings on `getsentry#95633` and `grafana#90045`; disabling `coverage_sweep` altogether (`deep-nosweep-low`) lifted precision further (`77.3%` Dev / `44.0%` H2) but cost `-8.5` to `-15.4` recall points on both slices.
+
+### Parallel critique chunks and turn-budget ablation (2026-12-22)
+
+Follow-up latency profiling of `remed-low` (`205.1 s` 20-PR mean: `146–158 s` agents + `52 s` serial critique) tested parallelizing `deepCritique` chunks alongside two tighter turn budgets (`general / sweep / critique`) across all 20 PRs (`deepseek/deepseek-v4.1-flash-1214`, 3-pass Terra + Sol, `40/40 OK`, `0` judge errors):
+
+| Variant (`gen / sweep / crit`) | Dev 10 Terra / Sol F1 (P / R) | Blind H2 Terra / Sol F1 (P / R) | 20-PR Terra / Sol F1 | 20-PR Mean / Med |
+| --- | ---: | ---: | ---: | ---: |
+| `remed-low` (`10 / 6 / 5`, serial critique) | **57.1%** / **60.0%** *(57.1/57.1 · 60.0/60.0)* | 44.1% / 44.8% *(39.4/50.0 · 40.6/50.0)* | 51.2% / **53.1%** | 205.1 s / 200.6 s |
+| `turns-6-4-3` (`6 / 4 / 3`, parallel, reverted) | 56.3% / 53.3% *(55.6/57.1 · 50.0/57.1)* | 44.4% / 42.3% *(45.3/43.6 · 42.3/42.3)* | **51.4%** / 48.8% | 179.3 s / 139.8 s |
+| `turns-5-3-2` (`5 / 3 / 2`, parallel, reverted) | 53.1% / 54.0% *(58.6/48.6 · 60.7/48.6)* | **46.4%** / **46.4%** *(43.3/50.0 · 43.3/50.0)* | 50.0% / 50.4% | **129.0 s / 108.4 s** |
+
+What was kept vs. reverted:
+- **Kept:** parallelizing multi-chunk `deepCritique` execution bounded by `min(review.concurrency, deepMaxConcurrency)` with deterministic chunk-order merge. Prompts, turn budgets (`10 / 6 / 5`), and grading logic are unchanged; multi-chunk critique wall clock drops from serial sum to slowest chunk (e.g. `calcom#7232` 3 chunks in `29.6 s`, `discourse#2` 2 chunks in `21.8 s`, `grafana#90045` 4 chunks in `17.5 s`).
+- **Reverted:** both tighter turn budgets. `turns-5-3-2` cut 20-PR median latency by `46%` (`200.6 s` → `108.4 s`) and beat `remed-low` on Blind Holdout #2 (`+2.3` Terra / `+1.6` Sol), but dropped `-4.0` Terra / `-6.0` Sol on Dev 10 (`keycloak#32918` posted `0` findings); `turns-6-4-3` held 20-PR Terra (`51.4%`) but lost `-4.3` 20-PR Sol (`discourse#5` posted `0` findings).
+- **Next latency lever identified in traces:** `remed-low` hit `19` `finish=length` stalls across 20 PRs (`7` Dev 10 + `12` H2) during `forceSubmission` step 1 (burning `16384` reasoning tokens for `20–65 s`, and up to `3.5–5 min` on tail outliers like `discourse#2` and `calcom#7232`), every one of which immediately succeeded in `1.0–10.9 s` (`3.2 s` median) on the `reasoning: off` fallback step.
