@@ -2296,10 +2296,15 @@ func fencedDiff(rendered string) string {
 // analyzeBatchWith reviews a batch with one client, under the prompt built
 // for it.
 func (e *Engine) analyzeBatchWith(ctx context.Context, client *llm.Client, base, prContext string, b bundle.Batch, style bool) ([]Finding, error) {
-	return e.analyzeBatchWithOptions(ctx, client, base, prContext, b, style, false)
+	return e.analyzeBatchClientsWithOptions(ctx, []*llm.Client{client}, base, prContext, b, style, false)
 }
 
 func (e *Engine) analyzeBatchWithOptions(ctx context.Context, client *llm.Client, base, prContext string, b bundle.Batch, style, noReasoning bool) ([]Finding, error) {
+	return e.analyzeBatchClientsWithOptions(ctx, []*llm.Client{client}, base, prContext, b, style, noReasoning)
+}
+
+func (e *Engine) analyzeBatchClientsWithOptions(ctx context.Context, clients []*llm.Client, base, prContext string, b bundle.Batch, style, noReasoning bool) ([]Finding, error) {
+	client := clients[0]
 	ctx = llm.WithCallRole(ctx, "review")
 	bounded := e.Config.Review.GenerationLookups && !e.Deep && !e.FastReview && !style
 	if bounded {
@@ -2370,7 +2375,15 @@ func (e *Engine) analyzeBatchWithOptions(ctx context.Context, client *llm.Client
 		// repository at the reviewed commit, so the key carries both the mode
 		// and the reviewed revision: a resumed run must never serve one mode's
 		// answer to another, nor serve stale lookup findings across commits.
-		keyBase += "\x00deep-review"
+		if e.SwarmPeers > 0 {
+			roster := make([]string, len(clients))
+			for i, c := range clients {
+				roster[i] = c.String()
+			}
+			keyBase += fmt.Sprintf("\x00swarm-review:%d:%s", e.SwarmPeers, strings.Join(roster, ","))
+		} else {
+			keyBase += "\x00deep-review"
+		}
 		if e.lookups != nil {
 			if ref, encodeErr := json.Marshal(e.lookups.ref); encodeErr == nil {
 				keyBase += "\x00" + string(ref)
@@ -2422,7 +2435,7 @@ func (e *Engine) analyzeBatchWithOptions(ctx context.Context, client *llm.Client
 			// they were cut off partway, and the fallback below inherited the
 			// expired context and failed the batch.
 			if e.SwarmPeers > 0 {
-				result, deep = e.swarmReviewBatch(ctx, client, msgs, b, offeredClasses(e.Config.Review.Slop))
+				result, deep = e.swarmReviewBatchWith(ctx, clients, msgs, b, offeredClasses(e.Config.Review.Slop))
 			} else {
 				secBody, hasSec := e.deepSecurityUserBody(prContext, b, trailing.String(), body.String())
 				result, deep = e.deepReviewBatch(ctx, client, msgs, prContext, b, trailing.String(), secBody, hasSec, offeredClasses(e.Config.Review.Slop))
@@ -2506,9 +2519,11 @@ func (e *Engine) analyzeBatchWithOptions(ctx context.Context, client *llm.Client
 		e.recordSeverity(&f)
 		f.Class = e.normalizeClass(f)
 		f.Confidence = clampConfidence(f.Confidence)
-		// Always this client's name: a model that writes a source of its
-		// own would let two reviewers' findings pass as one's.
-		f.Source = client.String()
+		// Always attribute from trusted client metadata: heterogeneous swarm
+		// peers stamp their own client string inside swarmReviewBatchWith.
+		if !e.Deep || style || e.SwarmPeers <= 0 || f.Source == "" {
+			f.Source = client.String()
+		}
 		// What the reviewer read, not what persuaded it. See evidence.go.
 		f.Evidence = evidenceFor(f, hits)
 		f.TaskContext = taskContext

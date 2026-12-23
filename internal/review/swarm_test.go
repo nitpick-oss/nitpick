@@ -214,17 +214,18 @@ func TestPartitionPeerFocusFilesShardsCodeAndFlagsTrivialBatches(t *testing.T) {
 			{File: &diff.File{Path: "packages/auth/next-auth-options.ts"}},
 			{File: &diff.File{Path: "packages/auth/setup.ts"}},
 			{File: &diff.File{Path: "packages/auth/disable.ts"}},
+			{File: &diff.File{Path: "packages/auth/setup.test.ts"}},
 		},
 	}
 	focus, trivial := partitionPeerFocusFiles(codeBatch, 2)
 	if trivial {
 		t.Fatal("mixed code+locale batch was classified as trivialOnly")
 	}
-	if len(focus) != 2 || len(focus[0]) != 2 || len(focus[1]) != 2 {
-		t.Fatalf("focus partition = %#v, want 2 files per peer", focus)
+	if len(focus) != 2 || len(focus[0]) != 2 || len(focus[1]) != 1 {
+		t.Fatalf("focus partition = %#v, want 3 production files sharded across 2 peers", focus)
 	}
-	if focus[0][0] != "packages/auth/next-auth-options.ts" || focus[1][0] != "packages/auth/setup.ts" {
-		t.Errorf("code files were not prioritized first: %#v", focus)
+	if focus[0][0] != "packages/auth/next-auth-options.ts" || focus[1][0] != "packages/auth/setup.ts" || focus[0][1] != "packages/auth/disable.ts" {
+		t.Errorf("production code files were not prioritized exclusively: %#v", focus)
 	}
 
 	localeOnly := bundle.Batch{
@@ -251,7 +252,7 @@ func TestSwarmContractExposesPromptAndAllPeerTools(t *testing.T) {
 	if !strings.Contains(spec.SystemPrompt, "Skeptical Adversarial Verification") {
 		t.Errorf("SwarmContract prompt missing swarm protocol section")
 	}
-	if !strings.Contains(spec.PeerAddendumExample, "Peer Identity & Turn Budget") {
+	if !strings.Contains(spec.PeerAddendumExample, "Peer Identity, Specialist Lens & Turn Budget") {
 		t.Errorf("PeerAddendumExample missing identity heading: %q", spec.PeerAddendumExample)
 	}
 	if len(spec.BoardFormats.TurnNudges) != 4 {
@@ -739,7 +740,7 @@ func (p *flakyRetryProvider) GenerateContent(_ context.Context, msgs []llms.Mess
 
 	// flaky_peer: fail peer-1 on its first attempt, succeed on retry.
 	peer := "peer-1"
-	if len(msgs) > 0 && strings.Contains(msgs[0].Content, "peer-2") {
+	if len(msgs) > 0 && strings.Contains(msgs[0].Content, "You are peer-2") {
 		peer = "peer-2"
 	}
 	if p.peerAttempts == nil {
@@ -1097,5 +1098,221 @@ func TestSwarmReviewBatchRetriesFailedOverseerBeforeDegrading(t *testing.T) {
 	}
 	if overseerMock.calls < 3 {
 		t.Errorf("overseer calls = %d, want >= 3 (initial failure + retry turns)", overseerMock.calls)
+	}
+}
+
+func TestSwarmBoardLivePushDeliversSubstantiveUpdatesAndIgnoresPlans(t *testing.T) {
+	// Mutation: include plan messages or reader's own posts in readUnreadSubstantive,
+	// or forget to advance the reader cursor, and peers either receive plan noise
+	// or duplicate inline updates on every subsequent tool turn.
+	board := newSwarmBoard(0)
+	board.addPeers(2)
+
+	// Silence proof (Rule 10): empty board, plan-only posts, and self-posts
+	// return nothing so tool responses stay uncluttered.
+	if got := board.readUnreadSubstantive("peer-2", swarmLivePushMaxChars); got != "" {
+		t.Fatalf("empty board push = %q, want empty", got)
+	}
+	if _, err := board.post("peer-1", swarmPostInput{Kind: SwarmKindPlan, Content: "inspecting auth.ts"}); err != nil {
+		t.Fatalf("post plan: %v", err)
+	}
+	if got := board.readUnreadSubstantive("peer-2", swarmLivePushMaxChars); got != "" {
+		t.Fatalf("plan-only board push = %q, want empty", got)
+	}
+	if _, err := board.post("peer-2", swarmPostInput{Kind: SwarmKindClaim, Path: "auth.ts", Line: 10, Content: "self claim"}); err != nil {
+		t.Fatalf("post self claim: %v", err)
+	}
+	if got := board.readUnreadSubstantive("peer-2", swarmLivePushMaxChars); got != "" {
+		t.Fatalf("self-only board push = %q, want empty", got)
+	}
+
+	// Substantive claim from peer-1 surfaces once for peer-2, then cursor advances.
+	claim, err := board.post("peer-1", swarmPostInput{
+		Kind:    SwarmKindClaim,
+		Path:    "auth.ts",
+		Line:    42,
+		Content: "missing constant-time comparison on backup token",
+	})
+	if err != nil {
+		t.Fatalf("post claim: %v", err)
+	}
+	push := board.readUnreadSubstantive("peer-2", swarmLivePushMaxChars)
+	if !strings.Contains(push, "[Live board update]") || !strings.Contains(push, fmt.Sprintf("#%d", claim.ID)) || !strings.Contains(push, "auth.ts:42") {
+		t.Fatalf("live push missing substantive claim: %q", push)
+	}
+	if strings.Contains(push, "inspecting auth.ts") {
+		t.Fatalf("live push leaked plan noise: %q", push)
+	}
+	if repeat := board.readUnreadSubstantive("peer-2", swarmLivePushMaxChars); repeat != "" {
+		t.Fatalf("second live push repeated already-delivered claim: %q", repeat)
+	}
+}
+
+func TestSwarmApplyBoardCorroborationCreditsIndependentVerifiersOnly(t *testing.T) {
+	// Mutation: skip applyBoardCorroboration, accept self-verifications, or ignore
+	// worker refutations, and either proven verified findings lose multi-peer credit
+	// or refuted/unrelated claims inflate corroboration.
+	board := newSwarmBoard(0)
+	cVerified, err := board.post("peer-1", swarmPostInput{
+		Kind: SwarmKindClaim, Path: "pkg/auth.go", Line: 50, Content: "race on token reuse",
+	})
+	if err != nil {
+		t.Fatalf("post verified claim: %v", err)
+	}
+	// Self-verify must not count; independent peer-2 and overseer verifications must.
+	_, _ = board.post("peer-1", swarmPostInput{Kind: SwarmKindVerify, ClaimID: cVerified.ID, Content: "self"})
+	_, _ = board.post("peer-2", swarmPostInput{Kind: SwarmKindVerify, ClaimID: cVerified.ID, Content: "confirmed at line 52"})
+	_, _ = board.post(swarmOverseerName, swarmPostInput{Kind: SwarmKindVerify, ClaimID: cVerified.ID, Content: "confirmed"})
+
+	cRefuted, err := board.post("peer-1", swarmPostInput{
+		Kind: SwarmKindClaim, Path: "pkg/cache.go", Line: 20, Content: "false alarm",
+	})
+	if err != nil {
+		t.Fatalf("post refuted claim: %v", err)
+	}
+	_, _ = board.post("peer-2", swarmPostInput{Kind: SwarmKindVerify, ClaimID: cRefuted.ID, Content: "looked real"})
+	_, _ = board.post("peer-3", swarmPostInput{Kind: SwarmKindRefute, ClaimID: cRefuted.ID, Content: "guarded on line 18"})
+
+	findings := []Finding{
+		{Path: "pkg/auth.go", Line: 55, Title: "race", deepAgents: []string{"peer-1"}},
+		{Path: "pkg/cache.go", Line: 20, Title: "refuted", deepAgents: []string{"peer-1"}},
+		{Path: "pkg/auth.go", Line: 200, Title: "distant line", deepAgents: []string{"peer-1"}},
+	}
+	applyBoardCorroboration(findings, board)
+
+	if !slices.Contains(findings[0].deepAgents, "peer-2") || !slices.Contains(findings[0].deepAgents, swarmOverseerName) {
+		t.Fatalf("verified finding deepAgents = %v, want peer-1, peer-2, overseer", findings[0].deepAgents)
+	}
+	if got := corroborationsOf(findings[0]); got != 3 {
+		t.Fatalf("corroborationsOf(verified) = %d, want 3 (self-verify excluded)", got)
+	}
+	if len(findings[1].deepAgents) != 1 {
+		t.Fatalf("refuted claim without overseer verify inflated deepAgents: %v", findings[1].deepAgents)
+	}
+	if len(findings[2].deepAgents) != 1 {
+		t.Fatalf("distant line finding inflated deepAgents: %v", findings[2].deepAgents)
+	}
+}
+
+type hetPeerMock struct {
+	llms.LLM
+	mu          sync.Mutex
+	modelName   string
+	calls       int
+	seenSystems []string
+	seenMaxToks []int
+}
+
+func (m *hetPeerMock) Model() string { return m.modelName }
+
+func (m *hetPeerMock) GenerateContent(_ context.Context, msgs []llms.Message, opts ...llms.CallOption) (*llms.Response, error) {
+	applied := llms.ApplyOptions(opts...)
+	m.mu.Lock()
+	m.calls++
+	if len(msgs) > 0 && msgs[0].Role == llms.RoleSystem {
+		m.seenSystems = append(m.seenSystems, msgs[0].Content)
+	}
+	if applied.MaxTokens != nil {
+		m.seenMaxToks = append(m.seenMaxToks, *applied.MaxTokens)
+	} else {
+		m.seenMaxToks = append(m.seenMaxToks, 0)
+	}
+	m.mu.Unlock()
+
+	f := finding("bug from "+m.modelName, "error", 0.9)
+	f.Path = "app.go"
+	f.Line = 10
+	raw, _ := json.Marshal(Result{Findings: []Finding{f}})
+	return &llms.Response{
+		ToolCalls: []llms.ToolCall{{
+			ID:       m.modelName + "-submit",
+			Function: &llms.FunctionCall{Name: submitFindings, Arguments: string(raw)},
+		}},
+	}, nil
+}
+
+func TestSwarmReviewBatchWithRoutesHeterogeneousEnsembleOntoOneBoard(t *testing.T) {
+	// Mutation: ignore extra ensemble clients or drop per-peer Source/lens/turn-cap
+	// in swarmReviewBatchWith, and heterogeneous models fail to fan out round-robin
+	// across peer-1..peer-4 on one shared board.
+	m1 := &hetPeerMock{modelName: "model-alpha"}
+	m2 := &hetPeerMock{modelName: "model-beta"}
+	m3 := &hetPeerMock{modelName: "model-gamma"}
+
+	c1 := llm.NewClientForTest(m1, config.ModelSpec{Provider: llm.ProviderOpenRouter, Model: "model-alpha"})
+	c2 := llm.NewClientForTest(m2, config.ModelSpec{Provider: llm.ProviderOpenRouter, Model: "model-beta"})
+	c3 := llm.NewClientForTest(m3, config.ModelSpec{Provider: llm.ProviderOpenRouter, Model: "model-gamma"})
+
+	e, _ := deepEngine(t, &deepLLM{}, appRepo(t))
+	e.SwarmPeers = 4
+	e.swarmBoard = newSwarmBoard(0)
+
+	batch := bundle.Batch{Entries: []bundle.Entry{
+		{File: &diff.File{Path: "app.go"}},
+		{File: &diff.File{Path: "auth.go"}},
+		{File: &diff.File{Path: "cache.go"}},
+		{File: &diff.File{Path: "worker.go"}},
+	}}
+	msgs := []llms.Message{
+		{Role: llms.RoleSystem, Content: "base"},
+		{Role: llms.RoleUser, Content: "diff"},
+	}
+
+	res, out := e.swarmReviewBatchWith(context.Background(), []*llm.Client{c1, c2, c3}, msgs, batch, []string{"correctness"})
+	if !out.reviewed || out.degraded {
+		t.Fatalf("outcome = %+v, want reviewed=true degraded=false", out)
+	}
+	// 4 peers round-robin over 3 models: c1 gets peer-1 & peer-4, c2 gets peer-2, c3 gets peer-3.
+	if m1.calls != 2 || m2.calls != 1 || m3.calls != 1 {
+		t.Fatalf("model calls = (m1=%d, m2=%d, m3=%d), want (2, 1, 1)", m1.calls, m2.calls, m3.calls)
+	}
+	sources := map[string]int{}
+	for _, f := range res.Findings {
+		sources[f.Source]++
+	}
+	if sources["openrouter/model-alpha"] != 2 || sources["openrouter/model-beta"] != 1 || sources["openrouter/model-gamma"] != 1 {
+		t.Fatalf("finding sources = %v, want alpha=2 beta=1 gamma=1", sources)
+	}
+	// Verify distinct specialist lenses and default deepTurnMaxTokens cap.
+	allSys := strings.Join(append(append(m1.seenSystems, m2.seenSystems...), m3.seenSystems...), "\n")
+	for _, lens := range []string{"Correctness & Cross-File Contracts", "Security, Auth & Trust Boundaries", "Concurrency, State & Resource Lifecycle", "Edge Cases & Adversarial Board Verifier"} {
+		if !strings.Contains(allSys, lens) {
+			t.Errorf("missing specialist lens %q across peer system prompts", lens)
+		}
+	}
+	for _, tok := range append(append(m1.seenMaxToks, m2.seenMaxToks...), m3.seenMaxToks...) {
+		if tok != deepTurnMaxTokens {
+			t.Errorf("normal swarm turn max_tokens = %d, want %d", tok, deepTurnMaxTokens)
+		}
+	}
+}
+
+func TestReviewWithRoutesSwarmEnsembleOntoSingleSharedBoard(t *testing.T) {
+	// Mutation: remove the isSwarmMode() && len(clients) > 1 fast-path in
+	// reviewWith, and each ensemble model spawns a separate 4-peer swarm
+	// (12 total peer calls instead of 4 shared-board peer calls).
+	m1 := &hetPeerMock{modelName: "primary"}
+	m2 := &hetPeerMock{modelName: "extra-1"}
+	m3 := &hetPeerMock{modelName: "extra-2"}
+
+	c1 := llm.NewClientForTest(m1, config.ModelSpec{Provider: llm.ProviderOpenRouter, Model: "primary"})
+	c2 := llm.NewClientForTest(m2, config.ModelSpec{Provider: llm.ProviderOpenRouter, Model: "extra-1"})
+	c3 := llm.NewClientForTest(m3, config.ModelSpec{Provider: llm.ProviderOpenRouter, Model: "extra-2"})
+
+	e, _ := deepEngine(t, &deepLLM{}, appRepo(t))
+	e.SwarmPeers = 4
+	e.swarmBoard = newSwarmBoard(0)
+
+	batch := bundle.Batch{Entries: []bundle.Entry{{File: &diff.File{Path: "app.go"}}}}
+	findings, _, err := e.reviewWith(context.Background(), reviewers{primary: c1, extra: []*llm.Client{c2, c3}}, "", batch)
+	if err != nil {
+		t.Fatalf("reviewWith: %v", err)
+	}
+	if total := m1.calls + m2.calls + m3.calls; total != 4 {
+		t.Fatalf("total peer calls = %d (m1=%d m2=%d m3=%d), want 4 (one shared swarm, not 3 separate swarms)",
+			total, m1.calls, m2.calls, m3.calls)
+	}
+	if len(findings) != 4 {
+		t.Fatalf("findings = %d, want 4", len(findings))
 	}
 }

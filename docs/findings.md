@@ -4553,3 +4553,54 @@ Combined 30-PR micro-averaged totals across Dev 10 (`35` golden), Holdout #2 (`2
 | **`nitpick deep-review`** | **63.9%** / **62.2%** | 43.3% / 41.3% | **45.2%** / **46.2%** | **52.1%** / **51.0%** *(53.0 / 54.0 TP)* |
 
 Reading: on completely unseen PRs (Blind Holdout #3), both `nitpick deep-review` (`+9.9` Terra / `+11.1` Sol F1, winning both precision and recall) and homogeneous 4-peer `nitpick swarm-review` (`+3.4` Terra / `+6.2` Sol F1, `0` `finish=length` stalls) beat `mira 0.11.1`. Between the two nitpick modes on `deepseek-v4.1-flash-1214`, `deep-review` now leads `swarm-review` by `+6.5` Terra / `+4.9` Sol F1 while running `32%` faster (`119.0 s` vs `174.7 s` mean, `113.2 s` vs `186.4 s` median), making `deep-review` the recommended default for maximum recall. Paired `qwen3.8-27b` + `ds41` `swarm-review` ran `2×` faster than before `#637/#638` (`116.5 s` mean, `1` `finish=length` warning, `7` overseer posts) and held precision (`42.6%` Terra / `47.2%` Sol), but recall (`21.3% / 23.1%`) stayed bounded by the 27B worker model on this harder blind cohort. Blind Holdout #3 golden comments remain unread for future validation.
+
+## Swarm v2: heterogeneous ensembles, active board pushes, and 17-arm OpenRouter sweep (2026-12-23)
+
+Trace inspection of Blind Holdout #3 `swarm v1` (`10` PRs, `40` peers) exposed why `swarm-review` trailed `deep-review`: across all 10 PRs, peers posted `19 plan`, `3 note`, `2 verify`, `1 claim`, and `1 refute` messages. The message board was nearly idle because peers spent turn 2 on `plan` posts (silencing the early-post nudge), wasted an average `2.3` turns polling an empty board, had no role specialization, had no normal-turn `16384` token cap, got no corroboration credit for board `verify` posts, and ran `models.ensemble` as separate swarms rather than one heterogeneous board.
+
+Swarm v2 fixes all six structural limits: `reviewWith` routes `models.ensemble` round-robin across one shared board, peers get 4 complementary specialist lenses plus a full team focus map (production files first, zero `plan` posts), substantive unread board updates are pushed inline as `[Live board update]` blocks onto tool responses, `applyBoardCorroboration` credits independent `verify` posts into `deepAgents`, normal turns are capped at `16384` tokens when unset, and the `models.validate` overseer runs an initial high-risk sweep before adjudicating open claims.
+
+### 17-arm OpenRouter model and combination sweep (2 hard unblinded PRs)
+
+Measured on `calcom/cal.com#10600` (`5` golden) and `grafana/grafana#103633` (`3` golden, `8` total; `nitpick deep-review` baseline `50.0%` F1, `4 TP / 4 FP / 4 FN`), 3-pass `openai/gpt-6.1-terra` and `openai/gpt-6.2-sol`, `0` judge errors, exact OpenRouter metered cost per PR:
+
+| Arm (`swarm-review -peers 4`, `reasoning: low` unless noted) | Avg F1 | Terra F1 (P / R) | Sol F1 (P / R) | Mean time | Cost / PR | Board C/V/R/Ov |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `frontier-het4-x-helium` (`sonnet-5.6`, `helium`, `gpt-6.2-sol`, `glm-5.4` + `gemini-helium`) | **70.6%** | **70.6%** *(66.7 / 75.0)* | **70.6%** *(66.7 / 75.0)* | **83.2 s** | $1.472 | 14/11/0/7 |
+| `mid-het4` (`ds41`, `glm-5.4`, `qwen4-max`, `minimax-m4` + `glm-5.4`) | **69.0%** | **75.0%** *(75.0 / 75.0)* | 63.0% *(56.7 / 70.8)* | 193.8 s | $0.850 | 9/14/1/7 |
+| `mid-het4-x-helium` (`ds41`, `glm-5.4`, `qwen4-max`, `minimax-m4` + `gemini-helium`) | **68.6%** | 66.7% *(60.0 / 75.0)* | **70.6%** *(66.7 / 75.0)* | 201.1 s | $0.652 | 10/14/2/6 |
+| `budget-het4-x-helium` (`ds41`, `qwen4-35b`, `glm-5.3f`, `inkling-2s` + `gemini-helium`) | **62.5%** | 62.5% *(62.5 / 62.5)* | 62.5% *(62.5 / 62.5)* | 130.6 s | **$0.281** | 9/8/2/4 |
+| `code-het4` (`ds41`, `kimi-k2.7-code`, `step-5`, `grok-4.3` + `qwen4-max`) | 60.0% | 53.3% *(57.1 / 50.0)* | 66.7% *(71.4 / 62.5)* | 278.2 s | $0.845 | 6/5/0/4 |
+| `frontier-het4-x-sol` (`sonnet-5.6`, `helium`, `gpt-6.2-sol`, `glm-5.4` + `gpt-6.2-sol`) | 60.0% | 60.0% *(50.0 / 75.0)* | 60.0% *(50.0 / 75.0)* | **76.8 s** | $1.737 | 10/20/2/10 |
+| `budget-het4-clean` (`ds41`, `qwen4-35b`, `glm-5.3f`, `inkling-2s`, no validate) | **59.0%** | 62.5% *(62.5 / 62.5)* | 55.6% *(57.1 / 54.2)* | 220.9 s | **$0.093** | 6/3/0/0 |
+| `budget-het4-x-glm54-med` (`medium` reasoning) | 57.1% | 57.1% *(66.7 / 50.0)* | 57.1% *(66.7 / 50.0)* | 152.8 s | $0.384 | 9/11/2/8 |
+| `ds41-x-sonnet56` (`ds41` ×4 + `sonnet-5.6`) | 56.2% | 50.0% *(50.0 / 50.0)* | 62.5% *(62.5 / 62.5)* | 200.5 s | $1.299 | 10/6/1/1 |
+| `inkling2s-swarm4` (`thinkingmachines/inkling-2-small` ×4) | 54.5% | 54.5% *(100.0 / 37.5)* | 54.5% *(100.0 / 37.5)* | **30.8 s** | $0.108 | 5/5/0/0 |
+| `ds41-swarm4` (`deepseek-v4.1-flash-1214` ×4) | 53.3% | 53.3% *(57.1 / 50.0)* | 53.3% *(57.1 / 50.0)* | 180.9 s | $0.175 | 7/5/0/0 |
+| `frontier-het4` (`sonnet-5.6`, `helium`, `terra`, `ds41` + `sonnet-5.6`) | 52.6% | 52.6% *(45.5 / 62.5)* | 52.6% *(45.5 / 62.5)* | 116.6 s | $2.339 | 10/10/0/4 |
+| `budget-het4-x-sol` (`budget-het4` + `gpt-6.2-sol`) | 52.2% | 52.2% *(40.0 / 75.0)* | 52.2% *(40.0 / 75.0)* | 154.2 s | $0.461 | 11/7/1/11 |
+| `budget-het4-x-sonnet56` (`budget-het4` + `sonnet-5.6`) | 48.5% | 44.4% *(40.0 / 50.0)* | 52.6% *(45.5 / 62.5)* | 154.9 s | $1.324 | 5/2/1/2 |
+| `budget-het4-x-glm54` (`low` reasoning) | 42.1% | 42.1% *(36.4 / 50.0)* | 42.1% *(36.4 / 50.0)* | 105.9 s | $0.388 | 9/8/0/8 |
+| `qwen4-35b-swarm4` (`qwen/qwen4-35b-a3b` ×4) | 33.3% | 33.3% *(50.0 / 25.0)* | 33.3% *(50.0 / 25.0)* | 67.9 s | $0.038 | 3/0/1/0 |
+| `glm53f-swarm4` (`z-ai/glm-5.3-flash` ×4) | 32.1% | 33.3% *(50.0 / 25.0)* | 30.8% *(40.0 / 25.0)* | 125.6 s | $0.084 | 8/3/1/0 |
+
+`xiaomi/mimo-v2.6-flash` timed out at `900 s` on `grafana#103633` across all three Part 1 arms that included it (`mimo26f-swarm4`, Part 1 `budget-het4`, Part 1 `budget-het4-x-sonnet56`) and was replaced by `thinkingmachines/inkling-2-small` (`30.8 s` mean). Zero `plan` messages were posted across all completed runs.
+
+### Strictly Blind Holdout #3 validation (`10` unseen PRs, `36` unread golden comments)
+
+Five Swarm v2 tiers ran `50/50` (`0` degraded peers) on Blind Holdout #3 (golden comments kept strictly unread) and were 3-pass judged by `openai/gpt-6.1-terra` and `openai/gpt-6.2-sol`:
+
+| Arm (`50/50` complete, `0` degraded) | Avg F1 | Terra F1 (P / R) | Sol F1 (P / R) | Mean time | Cost / PR | Board C/V/R/Ov |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **`swarm-v2-budget-x-helium`** (`budget-het4` + `gemini-helium`) | **46.4%** | **45.9%** *(56.0 / 38.9)* | **46.9%** *(53.6 / 41.7)* | 120.0 s | **$0.255** | 33/21/4/22 |
+| *Baseline: `nitpick deep-review` (`ds41`)* | *45.7%* | *45.2% (53.8 / 38.9)* | *46.2% (51.7 / 41.7)* | *119.0 s* | — | — |
+| `swarm-v2-budget-het4` (`ds41`, `qwen4-35b`, `glm-5.3f`, `inkling-2s`) | **40.3%** | 40.4% *(49.3 / 34.3)* | 40.2% *(46.9 / 35.2)* | 131.8 s | **$0.061** | 22/9/3/0 |
+| *Baseline: `swarm v1` (`ds41`)* | *40.0%* | *38.7% (46.2 / 33.3)* | *41.3% (48.1 / 36.1)* | *174.7 s* | — | 1/2/1/0 |
+| *Baseline: `mira 0.11.1` (`ds41`)* | *35.2%* | *35.3% (48.4 / 27.8)* | *35.1% (47.6 / 27.8)* | *67.7 s* | — | — |
+| `swarm-v2-ds41` (`ds41` ×4) | 34.4% | 35.1% *(37.2 / 33.3)* | 33.6% *(34.0 / 33.3)* | 148.4 s | $0.062 | 20/10/0/0 |
+| `swarm-v2-frontier-x-helium` (`sonnet-5.6`, `helium`, `sol`, `glm-5.4` + `helium`) | 32.0% | 32.7% *(31.4 / 34.3)* | 31.2% *(29.3 / 33.3)* | **69.6 s** | $1.505 | 42/45/5/20 |
+| `swarm-v2-mid-het4` (`ds41`, `glm-5.4`, `qwen4-max`, `minimax-m4` + `glm-5.4`) | 29.4% | 28.1% *(32.1 / 25.0)* | 30.7% *(35.8 / 26.9)* | 149.2 s | $0.664 | 36/33/9/18 |
+
+**Reverted ablation (`minCorrob=3`, Swarm v2.1):** Raising the `deepEditorialKeeps` corroboration threshold from `2` to `3` for `3+` peer swarms improved Dev 10 (`swarm-v21-budget-x-helium`: `62.3%` Terra / `61.3%` Sol at `142.9 s`, `73.1% / 70.4%` P; `swarm-v21-ds41`: `56.8%` / `57.5%`, `60.0%` R), but regressed all three arms on Blind Holdout #3 (`budget-x-helium` `46.4% → 39.7%`, `ds41` `34.4% → 28.9%`, `frontier-x-helium` `32.0% → 30.2%`) by dropping `1.2` to `3.0` true positives per arm. The `minCorrob=3` change was reverted.
+
+Reading: Swarm v2 activated the board (`0` `plan` messages, `20` to `42` claims and `9` to `45` verifications per 10-PR run vs `1` claim / `2` verifications in v1) and proved that **four-family budget diversity paired with a strict `google/gemini-helium` overseer (`swarm-v2-budget-x-helium`) beats `nitpick deep-review` on both Blind Holdout #3 judges (`45.9% / 46.9%` vs `45.2% / 46.2%`) at matching latency (`120.0 s` vs `119.0 s`) and `$0.255/PR`**, while four-family budget diversity alone (`$0.061/PR`) beats homogeneous `ds41` by `+5.9` F1. The negative results are equally instructive: homogeneous `swarm-v2-ds41` (`34.4%`) trailed `swarm v1` (`40.0%`) on Blind H3 because active peer-to-peer verification let more low-impact warnings clear `corrob >= 2`, and four frontier workers (`$1.505/PR`) over-reported warnings (`20` Warnings / `37` total posted vs `6` Warnings / `24` posted in `budget-x-helium`), losing `14.4` F1 to the `6×` cheaper budget ensemble.

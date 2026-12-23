@@ -177,6 +177,14 @@ const classificationSchema = `{
 // batch fails only when every reviewer did.
 func (e *Engine) reviewWith(ctx context.Context, r reviewers, prContext string, b bundle.Batch) ([]Finding, []Escalation, error) {
 	clients := append([]*llm.Client{r.primary}, r.extra...)
+	if e.isSwarmMode() && len(clients) > 1 {
+		base, err := e.reviewPromptFor(r.primary)
+		if err != nil {
+			return nil, nil, err
+		}
+		out, err := e.analyzeBatchClientsWithOptions(ctx, clients, base, prContext, b, false, false)
+		return out, nil, err
+	}
 
 	var (
 		mu          sync.Mutex
