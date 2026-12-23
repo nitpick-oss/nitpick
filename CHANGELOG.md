@@ -1,5 +1,34 @@
 # Changelog
 
+## [3.26.0](https://github.com/nitpick-oss/nitpick/compare/v3.25.2...v3.26.0) (2026-12-23)
+
+
+### Features
+
+* **review:** enable heterogeneous swarm ensembles and live board pushes ([#642](https://github.com/nitpick-oss/nitpick/issues/642)) ([b866915](https://github.com/nitpick-oss/nitpick/commit/b86691508726e4ff5924f53006ea9d3c75582114))
+* **review:** pair validator critique and active swarm board overseer ([#634](https://github.com/nitpick-oss/nitpick/issues/634)) ([b15bb2f](https://github.com/nitpick-oss/nitpick/commit/b15bb2f53a9c52fe843f769e7d3a4fd2c29eb723))
+
+
+### Fixes
+
+* **review:** bound deep-review sweep, token caps, and test impact ([#636](https://github.com/nitpick-oss/nitpick/issues/636)) ([4381ce7](https://github.com/nitpick-oss/nitpick/commit/4381ce71481000d7f87389e765f96f9db2551c8c))
+* **review:** harden omitted-grade recovery, critique cap, and canary judge retry ([#632](https://github.com/nitpick-oss/nitpick/issues/632)) ([ca7241c](https://github.com/nitpick-oss/nitpick/commit/ca7241cb974bc49d3473eccb7cd7f08ac1551823))
+* **review:** preserve distant sites on duplicate_of merges ([#639](https://github.com/nitpick-oss/nitpick/issues/639)) ([12842b2](https://github.com/nitpick-oss/nitpick/commit/12842b20fc3de49e5e4e1037b13f5f073d2eb489))
+* **review:** recover stop-tag JSON and consolidate cross-chunk survivors ([#635](https://github.com/nitpick-oss/nitpick/issues/635)) ([f11faec](https://github.com/nitpick-oss/nitpick/commit/f11faec0b901d5f0da3bfad5068b0167813d2477))
+
+
+### Performance
+
+* **review:** disable reasoning on forced deep-review submissions ([#638](https://github.com/nitpick-oss/nitpick/issues/638)) ([75c6d22](https://github.com/nitpick-oss/nitpick/commit/75c6d224808b19d1cb0dafb9feeee9746bd2f50e))
+* **review:** run deep-review critique chunks in parallel ([#637](https://github.com/nitpick-oss/nitpick/issues/637)) ([3c3251c](https://github.com/nitpick-oss/nitpick/commit/3c3251c62c9f0e1861f0f019ba016d853c08f6c2))
+
+
+### Documentation
+
+* add swarm-review to navigation, usage, and mode guides ([#641](https://github.com/nitpick-oss/nitpick/issues/641)) ([2a064fb](https://github.com/nitpick-oss/nitpick/commit/2a064fbd56e4c7e34b7b43fda1e0139d31829393))
+* **findings:** record Blind Holdout [#3](https://github.com/nitpick-oss/nitpick/issues/3) deep and swarm results ([#640](https://github.com/nitpick-oss/nitpick/issues/640)) ([9632f06](https://github.com/nitpick-oss/nitpick/commit/9632f06aad5a21902f2632e474090bba221a0cde))
+* refresh benchmark tables, review modes, and homepage stats ([#643](https://github.com/nitpick-oss/nitpick/issues/643)) ([7e7ffa6](https://github.com/nitpick-oss/nitpick/commit/7e7ffa666e23a1bc40edefd9099d693caacb80e9))
+
 ## [3.25.2](https://github.com/nitpick-oss/nitpick/compare/v3.25.1...v3.25.2) (2026-12-22)
 
 
