@@ -1,6 +1,6 @@
 # All workflows
 
-Beyond single pull-request reviews, nitpick supports repository onboarding, three diff-review depths, measured conventions, Go call-flow diagrams, whole-tree audits, security scans, AI slop detection, and engineering-practice gates. See [First review](getting-started.md#1-install-the-cli) for installation and [GitHub Actions & CI](ci.md) for CI automation.
+Beyond single pull-request reviews, nitpick supports repository onboarding, four diff-review depths, measured conventions, Go call-flow diagrams, whole-tree audits, security scans, AI slop detection, and engineering-practice gates. See [First review](getting-started.md#1-install-the-cli) for installation and [GitHub Actions & CI](ci.md) for CI automation.
 
 ## Starting a repository off
 
@@ -20,31 +20,30 @@ nitpick review                          # uncommitted changes (default: compact 
 nitpick review -base main               # working tree against main
 nitpick review -base main -head feature # committed branch range
 nitpick fast-review                     # parallel diff-only pass (~6 s, top 10 findings)
-nitpick deep-review                     # general + security + per-file sweep for maximum recall
+nitpick deep-review                     # general + security + bounded per-file sweep for maximum recall
+nitpick swarm-review -peers 4           # N concurrent peers over a shared board + optional overseer
 nitpick explain-config -path src/db.go  # inspect resolved config and prompt layers
 nitpick providers                       # list supported providers
 ```
 
 Local output formats findings as `path:line` so terminals and editors jump straight to the line.
 
-## Choosing between fast-review, review and deep-review
+## Choosing a review mode
 
-| Dimension | `fast-review` | `review` (default) | `deep-review` |
-|---|---|---|---|
-| Best for | Rapid feedback while editing | Every push and pull request | High-risk PRs, security-sensitive changes, pre-release audits |
-| Context & tools | Parallel changed-file diffs only (up to 4 files/req, reasoning off) | Whole PR, partitioned compact sweep (up to 3 shards) + security (5 turns, reasoning off) | Whole PR (`general` + `security`, 10 turns) + parallel per-file coverage sweep (8 turns, medium reasoning) |
-| Filtering | Lightweight diff-only recheck; top 10 by severity | Confidence floor (`0.70`), tool-backed medium-reasoning critique (4 turns), post-critique dedup, low-priority cap | Confidence floor (`0.60`), tool-backed medium-reasoning critique (5 turns), post-critique dedup, low-priority cap |
-| Martian F1 (Terra / Sol) | 31.7 / 32.3 | 56.7 / 56.7 | 63.6 / 58.9 |
-| Precision (Terra / Sol) | 37.2% / 37.0% | 68.0% / 68.0% | 67.7% / 59.8% |
-| Recall (Terra / Sol) | 27.6% / 28.6% | 48.6% / 48.6% | 60.0% / 58.1% |
-| Median cost / PR (10 PRs) | $0.0011 (0.11¢) | $0.0153 (1.5¢) | $0.0914 (9.1¢) |
-| Median time / PR (10 PRs) | 6.2 s | 37.7 s | 151.5 s |
+| Dimension | `fast-review` | `review` (default) | `deep-review` | `swarm-review` |
+|---|---|---|---|---|
+| Best for | Rapid feedback while editing | Every push and pull request | High-risk PRs, security-sensitive changes, maximum recall | Paired small-worker + strong-overseer setups, board-native models, adversarial peer review |
+| Context & tools | Parallel changed-file diffs only (up to 4 files/req, reasoning off) | Whole PR, partitioned compact sweep (up to 3 shards) + security (5 turns, reasoning off) | Whole PR (`general` + `security`, 10 turns) + bounded production sweep (up to 6 shards, 6 turns, `low` reasoning) | `N` peer agents (default 4, up to 10 turns) sharing a PR-wide message board and claims ledger; optional `models.validate` overseer |
+| Filtering | Lightweight diff-only recheck; top 10 by severity | Confidence floor (`0.70`), tool-backed critique (4 turns), post-critique dedup, low-priority cap | Confidence floor (`0.60`), parallel chunked tool-backed critique (5 turns, reasoning-off forced submit), cross-location dedup, low-priority cap | Board digest fed into parallel chunked tool-backed critique (routed to `models.validate` when configured) |
+| Martian Dev 10 F1 (Terra / Sol) | 31.7 / 32.3 | 56.7 / 56.7 | 63.9 / 62.2 | 62.9 / 63.9 *(4 peers)* |
+| Blind Holdout #3 F1 (Terra / Sol) | — | — | 45.2 / 46.2 | 38.7 / 41.3 *(4 peers)* |
+| Median time / PR | 6.2 s *(Dev)* | 37.7 s *(Dev)* | 113.2 s *(H3)* / 146.7 s *(Dev)* | 186.4 s *(H3)* / 122.7 s *(paired H3)* |
 
-`fast-review` skips analyzers, related context, validation, and triage, and never approves PRs or closes threads. `review` is the default for both the CLI and GitHub Action. Configure `review.deep` (`agents`, `max_turns`, `coverage_sweep`, `reasoning`, `token_budget_per_request`) to customize agent budgets, or set `review.whole_pull_request: false` to keep standard batch limits.
+`fast-review` skips analyzers, related context, validation, and triage, and never approves PRs or closes threads. `review` is the default for both the CLI and GitHub Action. Configure `review.deep` (`agents`, `max_turns`, `coverage_sweep`, `reasoning`, `token_budget_per_request`) to customize `deep-review` and `swarm-review` budgets, or set `models.validate` to pair smaller swarm workers with a stronger board overseer and critique. See [Swarm review and training contract](swarm-review.md) for the board protocol and `-dump-contract`.
 
 ### Benchmark notes
 
-Numbers above come from the December 17-18, 2026 runs across all 10 PRs of the Martian offline Dev slice (`e616e84`, 35 golden comments, 0 failures) alongside a fresh run of `mira 0.11.1` (51.6 / 50.8 F1, 59.3% / 57.1% precision, 45.7% recall, median 74.5 s, mean 238,281 tokens/PR), using `deepseek/deepseek-flash-latest` (`deepseek/deepseek-v4.1-flash-1214`) judged over three passes each by `openai/gpt-6.1-terra` and `openai/gpt-6.2-sol`. Default `review` beats Mira 0.11.1 on speed (37.7 s vs 74.5 s median), tokens (150,414 vs 240,092 median), and F1 (56.7 / 56.7 vs 51.6 / 50.8) at $0.0153/PR, while `deep-review` reaches 63.6 / 58.9 F1 (60.0% / 58.1% recall) on Dev and 45.7 / 43.8 F1 on unseen Blind Holdout #2. Across all 20 shared PRs (Dev plus Blind Holdout #2, 61 golden comments), default `review` scores 48.7 / 48.7 F1 vs Mira 0.11.1 at 46.9 / 46.0 F1 at 46.8 s median latency. See [Empirical findings](findings.md) for full confidence intervals, unseen holdouts, and limits.
+All Martian numbers use `deepseek/deepseek-v4.1-flash-1214` (`deepseek/deepseek-flash-latest` on Dec 17-18) judged over three passes each by `openai/gpt-6.1-terra` and `openai/gpt-6.2-sol` (`0` judge errors). `fast-review` and default `review` numbers come from the Dec 17-18 Dev 10 runs (`35` golden comments, `review` at `$0.0153`/PR and `37.7 s` median vs `mira 0.11.1` at `51.6 / 50.8` F1 and `74.5 s` median). `deep-review` and `swarm-review` numbers reflect the Dec 22 `v3.26.0` pipeline (`12842b2`): on strictly unseen Blind Holdout #3 (`10` PRs, `36` unread golden comments), `deep-review` scores `45.2 / 46.2` F1 and 4-peer `swarm-review` scores `38.7 / 41.3` F1 against `mira 0.11.1` at `35.3 / 35.1` F1; across all 30 PRs (`97` golden comments), `deep-review` leads `mira 0.11.1` at `52.1 / 51.0` F1 vs `47.1 / 45.1` F1. See [Empirical findings](findings.md) for per-slice tables, paired-worker swarm measurements, and limits.
 
 ## Repository standards and measured conventions
 

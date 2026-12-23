@@ -28,9 +28,10 @@ export LLM_PROVIDER=openrouter LLM_MODEL=z-ai/glm-5.3-flash
 export OPENROUTER_API_KEY=sk-or-...
 
 nitpick init            # writes .nitpick.yaml for this repository
-nitpick review          # general agent with repo lookups (up to 6 turns) plus tool-backed critique
+nitpick review          # compact parallel sweep + security (up to 5 turns) plus tool-backed critique
 nitpick fast-review     # parallel changed diffs, top ten findings (~6 s); not for approval
-nitpick deep-review     # general + security + per-file sweep for maximum recall
+nitpick deep-review     # general + security + bounded per-file sweep for maximum recall
+nitpick swarm-review    # N peer agents over a shared board (optional models.validate overseer)
 ```
 
 The script puts `nitpick` in `~/.local/bin` (`INSTALL_DIR` changes that), never
@@ -97,6 +98,7 @@ For OpenRouter, an OpenAI-compatible endpoint or a local model, see
 |---|---|
 | [Get started](docs/getting-started.md) | install, choose a model, and run a first review |
 | [Guide](docs/guide.md) | reviewing a change, CI, configuration, agents, and understanding results |
+| [Swarm review](docs/swarm-review.md) | multi-peer message-board review, paired `models.validate` overseer, and training contract export |
 | [CLI reference](docs/reference/cli.md) | every command and subcommand, with flags, examples, outputs, and side effects |
 | [GitHub Actions and other CI](docs/ci.md) | the Action, its inputs and permissions, incremental review, forks, and running the CLI in any other CI |
 | [Configuration](docs/configuration.md) | `.nitpick.yaml`: models per role, budget, related context, personality and instructions, model-family notes, severities |

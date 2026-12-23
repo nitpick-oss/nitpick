@@ -63,7 +63,7 @@ Edit a tracked file, then run:
 nitpick review -dry-run
 ```
 
-`nitpick review` runs available static analyzers, inspects the change with a repository-reading agent (up to 6 turns), filters speculative drafts through a critique pass, and prints findings plus a coverage receipt. `-dry-run` keeps the run local even when GitHub credentials are present.
+`nitpick review` runs available static analyzers, inspects the change with compact parallel sweep and security agents (up to 5 turns), filters speculative drafts through a tool-backed critique pass, and prints findings plus a coverage receipt. `-dry-run` keeps the run local even when GitHub credentials are present.
 
 A clean review is valid only when the coverage receipt reports all planned stages completed.
 
@@ -78,7 +78,7 @@ A clean review is valid only when the coverage receipt reports all planned stage
 
 ## Next steps
 
-- [Reviewing changes](guide/reviewing-changes.md): choose between `fast-review`, `review`, `deep-review`, and whole-tree passes.
+- [Reviewing changes](guide/reviewing-changes.md): choose between `fast-review`, `review`, `deep-review`, `swarm-review`, and whole-tree passes.
 - [GitHub Actions & CI](ci.md): post inline PR comments and enforce gates in CI.
 - [Agents & MCP](guide/agents-and-mcp.md): expose nitpick tools inside Claude Code, Cursor, Codex, or Gemini CLI.
 - [All workflows](usage.md): repository standards, security scans, AI slop checks, and whole-tree scoring.

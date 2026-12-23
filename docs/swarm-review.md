@@ -1,10 +1,41 @@
 # Swarm Review and Training Contract
 
-`nitpick swarm-review` runs `N` concurrent peer instances of the same model over
-one shared, pull-request-wide asynchronous message board. There is no
-orchestrator: every peer inspects the repository with read-only tools, posts
-plans, candidate defect claims, cross-file notes, and code-backed verifications
-or refutations, and finishes by calling `submit_findings`.
+`nitpick swarm-review` runs `N` concurrent peer instances of a review model over
+one shared, pull-request-wide asynchronous message board. Every peer inspects
+the repository with read-only tools, posts plans, candidate defect claims,
+cross-file notes, and code-backed verifications or refutations, and finishes by
+calling `submit_findings`.
+
+## Quick start
+
+```sh
+# 4 concurrent peers sharing one message board (local dry run)
+nitpick swarm-review -base origin/main -peers 4 -dry-run
+
+# Export the exact system prompt and tool schemas for model training
+nitpick swarm-review -dump-contract > swarm-contract.json
+```
+
+`swarm-review` accepts the same flags as `nitpick review` except `-profile`
+(it rejects `-profile engineering`), plus `-peers` (default `4`, max `16`) and
+`-dump-contract`. Runtime budgets (`max_turns`, `reasoning`, `max_tokens`,
+`timeout`) are configured under `review.deep`.
+
+## When to use `swarm-review` vs. `deep-review`
+
+- **Start with `nitpick deep-review` on a strong single model.** On the strictly
+  blind 10-PR Holdout #3 cohort (`deepseek/deepseek-v4.1-flash-1214`, 36 golden
+  comments), `deep-review` scored `45.2%` Terra / `46.2%` Sol F1 at `119.0 s`
+  mean latency (`113.2 s` median), ahead of homogeneous 4-peer `swarm-review`
+  (`38.7%` / `41.3%` F1 at `174.7 s` mean) and `mira 0.11.1` (`35.3%` / `35.1%`
+  F1).
+- **Use `nitpick swarm-review` for paired small-worker + strong-overseer setups,
+  board-native models, or adversarial peer verification.** Configuring
+  `models.validate` pairs cheap/local worker peers with a stronger board
+  overseer and critique (`+13.2` to `+18.4` F1 lift on `inkling-2-mini` and
+  `qwen3.8-27b` on Dev 10), and `-dump-contract` exports the exact prompt and
+  tool schema needed to train or fine-tune board-aware models. See
+  [Empirical findings](findings.md) for full measurements and limits.
 
 ## How a swarm review runs
 

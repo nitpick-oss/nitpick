@@ -5,7 +5,7 @@ nitpick runs static analyzers and LLM review agents against your changes using t
 | Goal | Start here |
 |---|---|
 | Run your first local review | [First review](getting-started.md) |
-| Pick between fast, default, deep, or full review | [Reviewing changes](guide/reviewing-changes.md) |
+| Pick between fast, default, deep, swarm, or full review | [Reviewing changes](guide/reviewing-changes.md) and [Swarm review](swarm-review.md) |
 | Automate PR comments and merge checks in CI | [GitHub Actions & CI](ci.md) |
 | Tune models, routing, severity, and personas | [Configuration](configuration.md) and [Providers](providers.md) |
 | Connect Claude Code, Cursor, Codex, or Gemini CLI | [Agents & MCP](guide/agents-and-mcp.md) |

@@ -7,13 +7,14 @@ Pick the command that fits your feedback loop. Exact flags for every subcommand 
 | Command | Depth | Typical use |
 |---|---|---|
 | `nitpick fast-review` | Single pass, no tool loop (~6 s, top 10 findings) | Pre-commit sanity check, rapid local iteration |
-| `nitpick review` | Single general agent, up to 6 turns + tool-backed critique (~110 s) | Default local and pull-request review (best balanced F1) |
-| `nitpick deep-review` | General + security (10 turns) + parallel per-file sweep (8 turns) + tool-backed critique (~245 s) | High-risk PRs, auth/security changes, pre-release high-recall audits |
+| `nitpick review` | Compact parallel sweep + security (up to 5 turns) + tool-backed critique (~38 s median) | Default local and pull-request review (best speed/F1 balance) |
+| `nitpick deep-review` | General + security (10 turns) + bounded production sweep (up to 6 shards, 6 turns, `low` reasoning) + parallel critique (~113-151 s median) | High-risk PRs, auth/security changes, maximum recall |
+| `nitpick swarm-review` | `N` concurrent peers over a shared message board and claims ledger + optional `models.validate` overseer (~123-186 s median) | Paired small-worker + strong-overseer setups, board-native models, adversarial peer review |
 | `nitpick full-review [paths...]` | Whole-tree assessment + remediation plan | Auditing an existing repo or package |
 | `nitpick repo-score [paths...]` | Whole-tree assessment + normalized scorecard | Tracking repository health over time |
 | `@nitpick-review improve` | Non-blocking PR comment reply | Naming, docs, structure, idiom, and slop feedback |
 
-See [Choosing between fast-review, review and deep-review](../usage.md#choosing-between-fast-review-review-and-deep-review) for measured F1, latency, and cost numbers across all three diff tiers.
+See [Choosing a review mode](../usage.md#choosing-a-review-mode) for measured F1 and latency numbers across all four diff tiers.
 
 ## Default review
 
@@ -33,13 +34,23 @@ Output includes findings, withheld drafts with critique reasons, analyzer outcom
 
 ## Deep review
 
-Run both general correctness and security agents in parallel:
+Run general correctness, security, and bounded production sweep agents in parallel:
 
 ```bash
 nitpick deep-review -base origin/main -dry-run
 ```
 
 Configured under `review.deep`. Accepts the same flags as `nitpick review` except `-profile`.
+
+## Swarm review
+
+Run `N` peer instances coordinating over a shared pull-request message board and claims ledger:
+
+```bash
+nitpick swarm-review -base origin/main -peers 4 -dry-run
+```
+
+Set `models.validate` to add an active board overseer and route final critique through a stronger model while workers run on `models.review`. See [Swarm review and training contract](../swarm-review.md) for the board tools, paired configuration, and `-dump-contract`.
 
 ## Fast review
 

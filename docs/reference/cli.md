@@ -21,7 +21,8 @@ from "could not run" (2). Use `-dry-run` with
 | You want to… | Start with |
 | --- | --- |
 | Review the change you are about to commit (partitioned sweep shards plus security, reasoning off, up to 5 turns, medium-reasoning critique) | [`review`](#review) |
-| Review a change where maximum recall and a dedicated security agent matter (general and security agents, up to 10 turns) | [`deep-review`](#deep-review) |
+| Review a change where maximum recall and a dedicated security agent matter (general, security, and bounded production sweep, up to 10 turns) | [`deep-review`](#deep-review) |
+| Review a change with `N` concurrent peers sharing a message board (plus optional `models.validate` overseer and critique) | [`swarm-review`](#swarm-review) |
 | Get a quick first pass on changed diffs (~4 s median, top ten findings). Not an approval path | [`fast-review`](#fast-review) |
 | Assess a whole repository or a focused directory | [`full-review`](#full-review) or [`repo-score`](#repo-score) |
 | Enforce conventions, commits, security, or prose in CI | [`repo-standards`](#repo-standards), [`commits`](#commits), [`security`](#security), or [`slop`](#slop) |
@@ -197,8 +198,7 @@ refuses, a convention break), whatever `fail_on` says, and 2 when its report can
 trusted. The log has one `ERROR` line for each blocking finding, or each problem, with its check,
 rule, path, line and title, and nothing when the gate passes. The values are quoted, so
 repository text such as a commit subject cannot start a line of its own. `review.votes` reviews each batch several times and keeps
-what a majority reports; it is off by default. See [Choosing between fast-review,
-review and deep-review](../usage.md#choosing-between-fast-review-review-and-deep-review).
+what a majority reports; it is off by default. See [Choosing a review mode](../usage.md#choosing-a-review-mode).
 
 | Flag | Meaning |
 | --- | --- |
@@ -278,17 +278,19 @@ nitpick swarm-review -base origin/main -peers 4 -dry-run
 nitpick swarm-review -dump-contract
 ```
 
-Reviews a pull request with N concurrent peer instances of the same model
-coordinating over one shared asynchronous message board (`post_message`,
-`read_board`, `swarm_wait`) alongside the repository lookup tools (`read_file`,
-`grep_repo`, `list_files`). Each peer receives deterministic primary focus
-files while sharing structured claims (`plan`, `claim`, `verify`, `refute`,
-`note`) and a live claims ledger across the entire pull request; peer
-verifications and refutations are carried into the tool-backed critique stage
-before final deduplication and publication. See
-[Swarm review and training contract](../swarm-review.md) for the exact board
-protocol and tool schemas. It accepts the same flags as [`review`](#review)
-except `-profile` (swarm review rejects `-profile engineering`), plus:
+Reviews a pull request with N concurrent peer instances coordinating over one
+shared asynchronous message board (`post_message`, `read_board`, `swarm_wait`)
+alongside the repository lookup tools (`read_file`, `grep_repo`, `list_files`).
+Each peer receives deterministic primary focus files while sharing structured
+claims (`plan`, `claim`, `verify`, `refute`, `note`) and a live claims ledger
+across the entire pull request; peer verifications and refutations are carried
+into the tool-backed critique stage before final deduplication and publication.
+When `models.validate` is configured, `swarm-review` spawns an active `overseer`
+agent on `models.validate` over the same board and routes final critique through
+that model. See [Swarm review and training contract](../swarm-review.md) for the
+exact board protocol, paired configuration, and tool schemas. It accepts the
+same flags as [`review`](#review) except `-profile` (swarm review rejects
+`-profile engineering`), plus:
 
 | Flag | Meaning |
 | --- | --- |

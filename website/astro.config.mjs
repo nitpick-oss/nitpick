@@ -82,6 +82,7 @@ export default defineConfig({
           items: [
             { label: 'Guide overview', slug: 'docs/guide' },
             { label: 'Reviewing changes', slug: 'docs/guide/reviewing-changes' },
+            { label: 'Swarm review', slug: 'docs/swarm-review' },
             { label: 'Agents & MCP', slug: 'docs/guide/agents-and-mcp' },
             { label: 'Execution evidence', slug: 'docs/guide/execution-evidence' },
             { label: 'All workflows', slug: 'docs/usage' },
