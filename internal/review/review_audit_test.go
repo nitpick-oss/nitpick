@@ -149,3 +149,40 @@ func TestAPartlyFailedStylePassIsReportedAndKeepsWhatItFound(t *testing.T) {
 		t.Errorf("failed stages = %v; the unread style batch reads as clean", got)
 	}
 }
+
+func TestAMalformedVerdictKeepsTheFindingAndReportsTheStage(t *testing.T) {
+	for _, args := range []string{`{"reason":"no verdict"}`, `{"verdict":"probably"}`, `{"verdict":`} {
+		fs := twoFindings()
+		bad := llms.Response{ToolCalls: []llms.ToolCall{{ID: "v", Type: llms.ToolTypeFunction,
+			Function: &llms.FunctionCall{Name: "submit_verdict", Arguments: args}}}}
+		e, _ := verifyEngine(t, &toolLLM{script: map[string][]llms.Response{
+			fs[0].Title: {bad}, fs[1].Title: {verdict(verdictConfirmed, "app.go:5")},
+		}}, config.VerifyConfirmed)
+		report, err := e.Review(context.Background(), vcs.Ref{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(report.Findings) != 2 || len(report.Overruled) != 0 {
+			t.Errorf("%s: %d published, %d withheld; nothing was checked, so nothing may be withheld", args, len(report.Findings), len(report.Overruled))
+		}
+		if got := report.FailedStages(); len(got) != 1 || got[0] != "verify" {
+			t.Errorf("%s: failed stages = %v, want verify", args, got)
+		}
+	}
+}
+
+func TestAVerdictFollowedByATrailingTagIsStillRead(t *testing.T) {
+	fs := twoFindings()
+	stray := verdict(verdictRefuted, "app.go:4 handles it")
+	stray.ToolCalls[0].Function.Arguments += "</tool_call>"
+	e, _ := verifyEngine(t, &toolLLM{script: map[string][]llms.Response{
+		fs[0].Title: {stray}, fs[1].Title: {verdict(verdictConfirmed, "app.go:5")},
+	}}, config.VerifyNotRefuted)
+	report, err := e.Review(context.Background(), vcs.Ref{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Overruled) != 1 || !strings.Contains(report.Overruled[0].Reason, "handles it") {
+		t.Errorf("withheld %+v, want the refuted finding", report.Overruled)
+	}
+}

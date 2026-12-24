@@ -447,18 +447,21 @@ func (e *Engine) verifyOne(ctx context.Context, system string, tools *repoTools,
 			name, args := "", map[string]any{}
 			if call.Function != nil {
 				name = call.Function.Name
-				_ = json.Unmarshal([]byte(call.Function.Arguments), &args)
+				_ = unmarshalToolJSON(call.Function.Arguments, &args)
 			}
 			var result string
 			switch name {
 			case "submit_verdict":
 				v, _ := args["verdict"].(string)
 				reason, _ := args["reason"].(string)
-				submitted := validVerdict(v)
-				if !submitted {
-					v = verdictUncertain
+				if !validVerdict(v) {
+					// Not uncertain: that withholds under review.verify:
+					// confirmed, on the word of a checker that ruled on nothing.
+					e.log().Warn("the checker submitted no usable verdict; keeping the finding",
+						"path", f.Path, "line", f.Line, "verdict", v)
+					return found(verifyOutcome{failed: "malformed verdict"})
 				}
-				return found(verifyOutcome{verdict: v, reason: oneLine(reason), submitted: submitted})
+				return found(verifyOutcome{verdict: v, reason: oneLine(reason), submitted: true})
 			case "read_file", "grep_repo", "list_files":
 				lookups++
 				if lookups > verifyMaxLookups {
