@@ -175,8 +175,12 @@ func absorb(survivor *Finding, merged Finding) {
 	if survivor.Citation == "" && merged.Citation != "" {
 		survivor.Citation = merged.Citation
 	}
-	if survivor.Suggestion == "" && merged.Suggestion != "" {
+	// The forge applies a patch at the comment's own line, so one written for
+	// another line or file would overwrite code it was never about.
+	if survivor.Suggestion == "" && merged.Suggestion != "" &&
+		survivor.Path == merged.Path && survivor.Line == merged.Line {
 		survivor.Suggestion = merged.Suggestion
+		survivor.FixEndLine = merged.FixEndLine
 	}
 }
 
