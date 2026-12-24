@@ -1504,6 +1504,10 @@ func TestSwarmBoardSetDigestFitsItsBudgetWithManyBoardsAndKeepsEachRefutation(t 
 	for i := range 40 {
 		b := set.open(fmt.Sprintf("pkg/%02d/%s.go", i, strings.Repeat("x", 60)))
 		_, _ = b.post("peer-1", swarmPostInput{Kind: SwarmKindRefute, Content: fmt.Sprintf("R%02d ", i) + strings.Repeat("é", 200)})
+		// One busy board: with equal boards an oversized floor cancels out.
+		for n := 0; i == 0 && n < 11; n++ {
+			_, _ = b.post("peer-2", swarmPostInput{Content: "note"})
+		}
 	}
 	got := set.evidenceDigest(swarmCritiqueDigestChars)
 	if len(got) > swarmCritiqueDigestChars {
