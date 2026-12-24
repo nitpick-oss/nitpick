@@ -309,7 +309,8 @@ func (b *swarmBoard) claimTargetNote(msg swarmMessage) string {
 	if msg.Kind == SwarmKindVerify && target.Author == msg.Author {
 		return " (note: self-verification is recorded as a post but does not count as independent peer corroboration)"
 	}
-	if target.Path != "" && !b.reads[msg.Author][cleanSwarmPath(target.Path)] {
+	// An author retracting their own claim needs no read, as in claimStatesLocked.
+	if target.Path != "" && msg.Author != target.Author && !b.reads[msg.Author][cleanSwarmPath(target.Path)] {
 		return fmt.Sprintf(" (note: this %s does not count until you read %s with read_file or grep_repo in this review; it will count once you have, with no need to post it again)", msg.Kind, target.Path)
 	}
 	return ""

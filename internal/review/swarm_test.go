@@ -1699,3 +1699,17 @@ func TestSwarmPeerThatSplitsItsFindingsAcrossSubmitCallsKeepsThemAll(t *testing.
 		t.Fatalf("findings = %d (outcome %+v), want both split submissions", len(res.Findings), outcome)
 	}
 }
+
+func TestSwarmSelfRetractionCountsWithoutAReadAndSaysNothingElse(t *testing.T) {
+	// Mutation: drop the author exemption from claimTargetNote and a peer is
+	// told its retraction does not count when the ledger already applied it.
+	board := newSwarmBoard()
+	claim, _ := board.post("peer-1", swarmPostInput{Kind: SwarmKindClaim, Path: "a.go", Line: 5, Content: "bug"})
+	retract, _ := board.post("peer-1", swarmPostInput{Kind: SwarmKindRefute, ClaimID: claim.ID, Content: "I was wrong"})
+	if note := board.claimTargetNote(retract); note != "" {
+		t.Errorf("retraction note = %q, want none", note)
+	}
+	if _, ledger := board.read("peer-2", false, 0); !strings.Contains(ledger, "[REFUTED]") {
+		t.Errorf("ledger = %q, want the claim REFUTED", ledger)
+	}
+}
