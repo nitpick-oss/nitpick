@@ -35,6 +35,7 @@ const (
 	swarmMaxWaitSecs           = 15
 	swarmCritiqueDigestChars   = 6000
 	swarmMinDigestShare        = 400
+	swarmMinRefutationChars    = 40
 	swarmLivePushMaxChars      = 2400
 	swarmMaxFocusFilesRendered = 20
 	swarmCorroborateLineGap    = 5
@@ -195,7 +196,7 @@ type swarmPostInput struct {
 }
 
 // swarmBoard is an asynchronous, thread-safe message board shared across all
-// peers reviewing a pull request. It tracks per-peer unread cursors and a
+// peers reviewing one batch. It tracks per-peer unread cursors and a
 // live claim verification/refutation ledger so peers immediately see open,
 // corroborated, and refuted claims without an orchestrator.
 type swarmBoard struct {
@@ -432,6 +433,15 @@ func (s *swarmBoardSet) snapshot() []*swarmBoard {
 	return boards
 }
 
+// clipBytes cuts s to at most n bytes, marker included, on a rune boundary.
+func clipBytes(s string, n int) string {
+	const marker = "..."
+	if len(s) <= n {
+		return s
+	}
+	return strings.ToValidUTF8(s[:max(0, n-len(marker))], "") + marker
+}
+
 // evidenceDigest joins every batch's digest under the batch's label, because
 // message and claim numbers restart at 1 on each board.
 func (s *swarmBoardSet) evidenceDigest(maxChars int) string {
@@ -455,14 +465,17 @@ func (s *swarmBoardSet) evidenceDigest(maxChars int) string {
 	if total == 0 {
 		return ""
 	}
+	// Every board gets an equal floor and the rest is split by activity, so the
+	// shares add up to the budget however many boards there are.
+	floor := min(swarmMinDigestShare, maxChars/len(boards))
+	spare := maxChars - floor*len(boards)
 	var parts []string
 	for i, b := range boards {
 		if weights[i] == 0 {
 			continue
 		}
-		header := fmt.Sprintf("[Board for %s]\n", b.label)
-		// Every board that said something keeps room for one refutation.
-		share := max(maxChars*weights[i]/total-len(header), swarmMinDigestShare)
+		header := fmt.Sprintf("[Board for %s]\n", clipBytes(b.label, floor/3))
+		share := floor + spare*weights[i]/total - len(header) - len("\n\n")
 		if d := b.evidenceDigest(share); d != "" {
 			parts = append(parts, header+d)
 		}
@@ -637,7 +650,7 @@ func (b *swarmBoard) evidenceDigest(maxChars int) string {
 	if ledger != "" {
 		// The ledger gets at most half the budget so the refutations and
 		// verifications below it, which carry the evidence, always fit.
-		sb.WriteString(clip(defang(ledger), maxChars/2))
+		sb.WriteString(clipBytes(defang(ledger), maxChars/2))
 		sb.WriteString("\n\n")
 	}
 	// Prioritize overseer posts and refutations/verifications before general
@@ -652,8 +665,13 @@ func (b *swarmBoard) evidenceDigest(maxChars int) string {
 					continue
 				}
 				line := defang(formatBoardMessageLine(m))
-				if sb.Len()+len(line)+1 > maxChars {
-					continue
+				if room := maxChars - sb.Len() - 1; len(line) > room {
+					// The start of a refutation names the claim and the
+					// counter-evidence; losing all of it reads as no refutation.
+					if kind != SwarmKindRefute || room < swarmMinRefutationChars {
+						continue
+					}
+					line = clipBytes(line, room)
 				}
 				sb.WriteString(line)
 				sb.WriteString("\n")
@@ -935,6 +953,20 @@ func (e *Engine) swarmOverseerTemperature() float64 {
 		return *e.Config.Models.Validate.Temperature
 	}
 	return 0
+}
+
+// swarmKey is the swarm's part of a batch's cache key: everything that decides
+// which models answer, the overseer included, since its findings are saved too.
+func (e *Engine) swarmKey(clients []*llm.Client) string {
+	roster := make([]string, len(clients))
+	for i, c := range clients {
+		roster[i] = c.String()
+	}
+	overseer := ""
+	if c := e.swarmOverseerClient(); c != nil {
+		overseer = c.String()
+	}
+	return fmt.Sprintf("\x00swarm-review:%d:%s:overseer=%s", e.SwarmPeers, strings.Join(roster, ","), overseer)
 }
 
 // isTrivialNonCodePath identifies translation JSONs, lockfiles, and docs that
@@ -1303,7 +1335,10 @@ func (e *Engine) runSwarmPeer(
 			if fn == submitFindings {
 				// Every submit call of the turn counts, not only this one: a
 				// model that files one finding per call would lose the rest.
-				if r, filed, _ := submittedFindings(resp.ToolCalls); filed {
+				if r, filed, parseErr := submittedFindings(resp.ToolCalls); filed {
+					if parseErr != nil {
+						e.log().Warn("one of a peer's submit calls did not parse; keeping the others", "peer", name, "error", parseErr)
+					}
 					return finish(r)
 				}
 				_, err := parseSubmission(raw)

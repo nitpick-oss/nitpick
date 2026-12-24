@@ -288,15 +288,20 @@ func (e *Engine) reviewHalvesDepth(ctx context.Context, c *llm.Client, base, prC
 			e.log().Info("reusing prior split decision for half batch", "files", half.Paths(), "depth", depth+1)
 			out, err = e.reviewHalvesDepth(ctx, c, base, prContext, half, depth+1, noReasoning || dec.NoReasoning)
 		} else {
-			out, err = e.analyzeBatchWithOptions(ctx, c, base, prContext, half, false, noReasoning)
+			// A half that is split again is described by its own halves, which
+			// write to ctx's notes, and not by the attempt they replaced.
+			notes := newDeepNotes()
+			out, err = e.analyzeBatchWithOptions(context.WithValue(ctx, deepNotesKey{}, notes), c, base, prContext, half, false, noReasoning)
 			if err != nil && llm.ShouldEscalate(err) && splittable(half) {
 				if depth+1 >= maxSplitDepth {
 					e.log().Warn("batch split depth limit reached; stopping recursion",
 						"model", c.String(), "files", half.Paths(), "depth", depth+1, "tokens", half.Tokens)
 				} else {
+					notes = nil
 					out, err = e.reviewHalvesDepth(ctx, c, base, prContext, half, depth+1, true)
 				}
 			}
+			e.notes(ctx).add(notes)
 		}
 		if err != nil {
 			return nil, err

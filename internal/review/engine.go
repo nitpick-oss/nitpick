@@ -2388,15 +2388,7 @@ func (e *Engine) analyzeBatchClientsWithOptions(ctx context.Context, clients []*
 		// answer to another, nor serve stale lookup findings across commits.
 		switch {
 		case e.SwarmPeers > 0:
-			roster := make([]string, len(clients))
-			for i, c := range clients {
-				roster[i] = c.String()
-			}
-			overseer := ""
-			if c := e.swarmOverseerClient(); c != nil {
-				overseer = c.String()
-			}
-			keyBase += fmt.Sprintf("\x00swarm-review:%d:%s:overseer=%s", e.SwarmPeers, strings.Join(roster, ","), overseer)
+			keyBase += e.swarmKey(clients)
 		case e.CompactDeep:
 			// Explicit review.deep settings leave review and deep-review with
 			// one configuration, and their shards and turns still differ.

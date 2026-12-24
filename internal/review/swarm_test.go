@@ -421,8 +421,6 @@ func TestSwarmReviewBatchSharesBoardFocusFilesAndCritiqueDigest(t *testing.T) {
 	e.Config.Review.Deep.MaxTurns = 4
 	e.Deep = true
 	e.SwarmPeers = 2
-	// The repository must hold the claimed file: peer-2's verify only counts
-	// because its read_file of auth.ts returned content.
 	e.RepoRoot = gitRepo(t, map[string]string{"auth.ts": "export const x = 1\n", "setup.ts": "export const y = 2\n"})
 	e.swarmBoards = newSwarmBoardSet()
 
@@ -1493,8 +1491,46 @@ func TestSwarmBoardSetDigestKeepsAQuietBoardsRefutation(t *testing.T) {
 	for i := range 40 {
 		_, _ = busy.post(fmt.Sprintf("peer-%d", i%4+1), swarmPostInput{Kind: SwarmKindClaim, Path: "a.go", Line: i + 1, Content: strings.Repeat("evidence ", 30)})
 	}
-	_, _ = quiet.post("peer-1", swarmPostInput{Kind: SwarmKindRefute, Content: "guarded at line 8"})
+	_, _ = quiet.post("peer-1", swarmPostInput{Kind: SwarmKindRefute, Content: "guarded at line 8 " + strings.Repeat("because ", 50)})
 	if got := set.evidenceDigest(1000); !strings.Contains(got, "guarded at line 8") {
 		t.Fatalf("digest lost the quiet board's refutation: %q", got)
+	}
+}
+
+func TestSwarmBoardSetDigestFitsItsBudgetWithManyBoardsAndKeepsEachRefutation(t *testing.T) {
+	// Mutation: give each board the full minimum share and forty boards
+	// overrun the budget; skip long lines and the refutations vanish.
+	set := newSwarmBoardSet()
+	for i := range 40 {
+		b := set.open(fmt.Sprintf("pkg/%02d/%s.go", i, strings.Repeat("x", 60)))
+		_, _ = b.post("peer-1", swarmPostInput{Kind: SwarmKindRefute, Content: fmt.Sprintf("R%02d ", i) + strings.Repeat("é", 200)})
+	}
+	got := set.evidenceDigest(swarmCritiqueDigestChars)
+	if len(got) > swarmCritiqueDigestChars {
+		t.Errorf("digest is %d bytes, over its %d budget", len(got), swarmCritiqueDigestChars)
+	}
+	if !utf8.ValidString(got) {
+		t.Error("digest is not valid UTF-8")
+	}
+	for i := range 40 {
+		if !strings.Contains(got, fmt.Sprintf("R%02d ", i)) {
+			t.Errorf("board %d's refutation is missing", i)
+		}
+	}
+}
+
+func TestSwarmCacheKeyChangesWithTheOverseerModel(t *testing.T) {
+	// Mutation: leave the overseer out of the key and a resumed run serves one
+	// overseer's findings as another's.
+	worker := llm.NewClientForTest(&hetPeerMock{modelName: "w"}, config.ModelSpec{Provider: "p", Model: "w"})
+	key := func(overseer string) string {
+		cfg := config.Defaults()
+		spec := config.ModelSpec{Provider: "p", Model: overseer}
+		cfg.Models.Validate = &spec
+		e := &Engine{Config: cfg, SwarmPeers: 4, Roles: &llm.Roles{Review: worker, Validate: llm.NewClientForTest(&hetPeerMock{modelName: overseer}, spec)}}
+		return e.swarmKey([]*llm.Client{worker})
+	}
+	if key("a") == key("b") {
+		t.Fatalf("two overseers share the key %q", key("a"))
 	}
 }

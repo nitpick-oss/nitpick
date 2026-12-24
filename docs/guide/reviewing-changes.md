@@ -44,7 +44,7 @@ Configured under `review.deep`. Accepts the same flags as `nitpick review` excep
 
 ## Swarm review
 
-Run `N` peer instances coordinating over a shared pull-request message board and claims ledger:
+Run `N` peer instances coordinating over a shared message board, one per batch, and claims ledger:
 
 ```bash
 nitpick swarm-review -base origin/main -peers 4 -dry-run

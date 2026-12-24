@@ -1,7 +1,7 @@
 # Swarm Review and Training Contract
 
-`nitpick swarm-review` runs `N` concurrent peer reviewers over one shared,
-pull-request-wide asynchronous message board. Every peer inspects the
+`nitpick swarm-review` runs `N` concurrent peer reviewers over one shared
+asynchronous message board per batch. Every peer inspects the
 repository with read-only tools, posts candidate defect claims, cross-file
 notes, and code-backed verifications or refutations, and finishes by calling
 `submit_findings`.

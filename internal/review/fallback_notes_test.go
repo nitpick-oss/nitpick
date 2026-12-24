@@ -3,6 +3,7 @@ package review
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,10 @@ import (
 	"github.com/nitpick-oss/nitpick/internal/llm"
 	"github.com/nitpick-oss/nitpick/internal/vcs"
 )
+
+// oneFileOnly makes emptyAtTheCap answer any request that holds one file of
+// the split fixture, whichever model it names.
+const oneFileOnly = "one file only"
 
 // emptyAtTheCap serves an OpenAI-compatible endpoint where every model answers
 // with nothing at the output cap, except answering, which submits an empty list.
@@ -26,7 +31,7 @@ func emptyAtTheCap(t *testing.T, answering string) string {
 		}
 		_ = json.Unmarshal(body, &req)
 		message, finish := map[string]any{"role": "assistant", "content": ""}, "length"
-		if req.Model == answering {
+		if req.Model == answering || (answering == oneFileOnly && strings.Count(string(body), "splitme") == 1) {
 			finish = "stop"
 			message["content"] = `{"summary":"s","findings":[]}`
 			if len(req.Tools) > 0 {
@@ -83,6 +88,30 @@ func TestAReviewNoModelCouldAnswerSaysWhyAndIsNotClean(t *testing.T) {
 		_, err := emptyModelEngine(t, fallback, "").Review(context.Background(), vcs.Ref{})
 		if err == nil || !strings.Contains(err.Error(), "no usable answer") || !strings.Contains(err.Error(), "models.default.fallback") {
 			t.Fatalf("fallback %q: err = %v, want the cause and the setting that helps", fallback, err)
+		}
+	}
+}
+
+func TestABatchReviewedInQuartersIsNotReportedAsFailed(t *testing.T) {
+	// Mutation: let a split, or a half that is split again, keep the notes of
+	// the attempt it replaced and the report says every agent failed.
+	for _, files := range []int{2, 4} {
+		e := emptyModelEngine(t, "", oneFileOnly)
+		var patch strings.Builder
+		tree := map[string]string{}
+		for i := range files {
+			name := fmt.Sprintf("f%d.go", i)
+			fmt.Fprintf(&patch, "diff --git a/%[1]s b/%[1]s\n--- a/%[1]s\n+++ b/%[1]s\n@@ -1 +1,2 @@\n package app\n+var splitme = %[2]d\n", name, i)
+			tree[name] = "package app\n"
+		}
+		e.Provider = &stubProvider{diff: patch.String(), content: tree}
+		e.RepoRoot = gitRepo(t, tree)
+		report, err := e.Review(context.Background(), vcs.Ref{})
+		if err != nil {
+			t.Fatalf("%d files: %v", files, err)
+		}
+		if got := report.FailedStages(); len(got) != 0 {
+			t.Errorf("%d files: failed stages = %v, want none: every file was reviewed", files, got)
 		}
 	}
 }
