@@ -521,8 +521,8 @@ func (e *Engine) deepCritique(ctx context.Context, findings []Finding, plan *bun
 	files := filesByPath(plan)
 	sources := sourcesByPath(plan)
 	boardDigest := ""
-	if e.swarmBoard != nil {
-		boardDigest = e.swarmBoard.evidenceDigest(swarmCritiqueDigestChars)
+	if e.swarmBoards != nil {
+		boardDigest = e.swarmBoards.evidenceDigest(swarmCritiqueDigestChars)
 	}
 	chunks := partitionCritiqueChunks(findings, files, sources, boardDigest, deepCritiqueMaxChunkFindings, deepCritiqueMaxChunkChars)
 	if len(chunks) <= 1 {

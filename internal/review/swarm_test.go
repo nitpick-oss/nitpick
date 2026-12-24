@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	llms "github.com/nocturnium/llm-go-sdk/v6"
 
@@ -22,7 +23,7 @@ import (
 )
 
 func TestSwarmBoardAsyncPostReadLedgerAndWaitWakeup(t *testing.T) {
-	board := newSwarmBoard(0)
+	board := newSwarmBoard()
 	board.addPeers(2)
 
 	if _, err := board.post("peer-1", swarmPostInput{Content: "   "}); err == nil {
@@ -87,7 +88,9 @@ func TestSwarmBoardAsyncPostReadLedgerAndWaitWakeup(t *testing.T) {
 		t.Fatalf("second unread for peer-2 = %+v, want empty", second)
 	}
 
-	// Independent peer-2 verification promotes claim #2 to VERIFIED.
+	// Independent peer-2 verification promotes claim #2 to VERIFIED once peer-2
+	// has read the claimed file.
+	board.noteRead("peer-2", "next-auth-options.ts")
 	if _, err := board.post("peer-2", swarmPostInput{
 		Kind:    SwarmKindVerify,
 		ClaimID: c1.ID,
@@ -101,6 +104,7 @@ func TestSwarmBoardAsyncPostReadLedgerAndWaitWakeup(t *testing.T) {
 	}
 
 	// Refutation alongside verification marks claim CONTESTED.
+	board.noteRead("peer-3", "next-auth-options.ts")
 	if _, err := board.post("peer-3", swarmPostInput{
 		Kind:    SwarmKindRefute,
 		ClaimID: c1.ID,
@@ -167,7 +171,7 @@ func TestSwarmBoardAsyncPostReadLedgerAndWaitWakeup(t *testing.T) {
 }
 
 func TestSwarmBoardEvidenceDigestPrioritizesRefutationsAndDefangsFence(t *testing.T) {
-	board := newSwarmBoard(0)
+	board := newSwarmBoard()
 	if got := board.drainUnlogged(); len(got) != 0 {
 		t.Fatalf("empty board drainUnlogged = %+v, want empty", got)
 	}
@@ -184,6 +188,7 @@ func TestSwarmBoardEvidenceDigestPrioritizesRefutationsAndDefangsFence(t *testin
 	if err != nil {
 		t.Fatalf("post claim: %v", err)
 	}
+	board.noteRead("peer-2", "a.ts")
 	if _, err := board.post("peer-2", swarmPostInput{
 		Kind:    SwarmKindRefute,
 		ClaimID: c1.ID,
@@ -385,6 +390,12 @@ func (p *swarmFakeProvider) GenerateContent(_ context.Context, msgs []llms.Messa
 			}}}, nil
 		}
 		return &llms.Response{ToolCalls: []llms.ToolCall{{
+			ID: "p2-read",
+			Function: &llms.FunctionCall{
+				Name:      "read_file",
+				Arguments: `{"path":"auth.ts"}`,
+			},
+		}, {
 			ID: "p2-verify",
 			Function: &llms.FunctionCall{
 				Name:      swarmToolPost,
@@ -415,7 +426,7 @@ func TestSwarmReviewBatchSharesBoardFocusFilesAndCritiqueDigest(t *testing.T) {
 	e.Deep = true
 	e.SwarmPeers = 2
 	e.RepoRoot = appRepo(t)
-	e.swarmBoard = newSwarmBoard(0)
+	e.swarmBoards = newSwarmBoardSet()
 
 	provider := &swarmFakeProvider{turns: map[string]int{}, prompts: map[string]string{}}
 	client := llm.NewClientForTest(provider, config.ModelSpec{})
@@ -448,7 +459,7 @@ func TestSwarmReviewBatchSharesBoardFocusFilesAndCritiqueDigest(t *testing.T) {
 		t.Errorf("corroborations = %d, want 2 peers (deepAgents=%v)", got, deduped[0].deepAgents)
 	}
 
-	digest := e.swarmBoard.evidenceDigest(swarmCritiqueDigestChars)
+	digest := e.swarmBoards.evidenceDigest(swarmCritiqueDigestChars)
 	if !strings.Contains(digest, "#1 [VERIFIED]") {
 		t.Fatalf("PR-wide board digest = %q, want verified claim #1", digest)
 	}
@@ -1028,7 +1039,7 @@ func TestSwarmReviewBatchRunsPairedOverseerOnValidatorAndCorroborates(t *testing
 
 	e, _ := deepEngine(t, &deepLLM{}, appRepo(t))
 	e.SwarmPeers = 2
-	e.swarmBoard = newSwarmBoard(0)
+	e.swarmBoards = newSwarmBoardSet()
 	e.Roles.Review = llm.NewClientForTest(workerMock, config.ModelSpec{Provider: llm.ProviderOpenRouter, Model: "small-worker"})
 
 	// Single-model swarm (models.validate unset, same spec) must not spawn an overseer.
@@ -1069,7 +1080,7 @@ func TestSwarmReviewBatchRunsPairedOverseerOnValidatorAndCorroborates(t *testing
 	if !sawPeer || !sawOverseer {
 		t.Errorf("findings deepAgents missing peer-1 or overseer: %+v", res.Findings)
 	}
-	digest := e.swarmBoard.evidenceDigest(swarmCritiqueDigestChars)
+	digest := e.swarmBoards.evidenceDigest(swarmCritiqueDigestChars)
 	if !strings.Contains(digest, "[overseer VERIFY]") {
 		t.Errorf("board evidenceDigest missing overseer verification: %q", digest)
 	}
@@ -1082,7 +1093,7 @@ func TestSwarmReviewBatchRetriesFailedOverseerBeforeDegrading(t *testing.T) {
 
 	e, _ := deepEngine(t, &deepLLM{}, appRepo(t))
 	e.SwarmPeers = 2
-	e.swarmBoard = newSwarmBoard(0)
+	e.swarmBoards = newSwarmBoardSet()
 	e.Roles.Review = llm.NewClientForTest(workerMock, config.ModelSpec{Provider: llm.ProviderOpenRouter, Model: "small-worker"})
 	e.Config.Models.Validate = &config.ModelSpec{Provider: llm.ProviderOpenRouter, Model: "strong-overseer"}
 	e.Roles.Validate = llm.NewClientForTest(overseerMock, *e.Config.Models.Validate)
@@ -1105,7 +1116,7 @@ func TestSwarmBoardLivePushDeliversSubstantiveUpdatesAndIgnoresPlans(t *testing.
 	// Mutation: include plan messages or reader's own posts in readUnreadSubstantive,
 	// or forget to advance the reader cursor, and peers either receive plan noise
 	// or duplicate inline updates on every subsequent tool turn.
-	board := newSwarmBoard(0)
+	board := newSwarmBoard()
 	board.addPeers(2)
 
 	// Silence proof (Rule 10): empty board, plan-only posts, and self-posts
@@ -1165,7 +1176,7 @@ func TestSwarmApplyBoardCorroborationCreditsIndependentVerifiersOnly(t *testing.
 	// Mutation: skip applyBoardCorroboration, accept self-verifications, or ignore
 	// worker refutations, and either proven verified findings lose multi-peer credit
 	// or refuted/unrelated claims inflate corroboration.
-	board := newSwarmBoard(0)
+	board := newSwarmBoard()
 	cVerified, err := board.post("peer-1", swarmPostInput{
 		Kind: SwarmKindClaim, Path: "pkg/auth.go", Line: 50, Content: "race on token reuse",
 	})
@@ -1173,6 +1184,11 @@ func TestSwarmApplyBoardCorroborationCreditsIndependentVerifiersOnly(t *testing.
 		t.Fatalf("post verified claim: %v", err)
 	}
 	// Self-verify must not count; independent peer-2 and overseer verifications must.
+	for _, who := range []string{"peer-1", "peer-2", "peer-3", swarmOverseerName} {
+		for _, f := range []string{"pkg/auth.go", "pkg/cache.go"} {
+			board.noteRead(who, f)
+		}
+	}
 	_, _ = board.post("peer-1", swarmPostInput{Kind: SwarmKindVerify, ClaimID: cVerified.ID, Content: "self"})
 	_, _ = board.post("peer-2", swarmPostInput{Kind: SwarmKindVerify, ClaimID: cVerified.ID, Content: "confirmed at line 52"})
 	_, _ = board.post(swarmOverseerName, swarmPostInput{Kind: SwarmKindVerify, ClaimID: cVerified.ID, Content: "confirmed"})
@@ -1266,7 +1282,7 @@ func TestSwarmReviewBatchWithRoutesHeterogeneousEnsembleOntoOneBoard(t *testing.
 
 	e, _ := deepEngine(t, &deepLLM{}, appRepo(t))
 	e.SwarmPeers = 4
-	e.swarmBoard = newSwarmBoard(0)
+	e.swarmBoards = newSwarmBoardSet()
 
 	batch := bundle.Batch{Entries: []bundle.Entry{
 		{File: &diff.File{Path: "app.go"}},
@@ -1322,7 +1338,7 @@ func TestReviewWithRoutesSwarmEnsembleOntoSingleSharedBoard(t *testing.T) {
 
 	e, _ := deepEngine(t, &deepLLM{}, appRepo(t))
 	e.SwarmPeers = 4
-	e.swarmBoard = newSwarmBoard(0)
+	e.swarmBoards = newSwarmBoardSet()
 
 	batch := bundle.Batch{Entries: []bundle.Entry{{File: &diff.File{Path: "app.go"}}}}
 	findings, _, err := e.reviewWith(context.Background(), reviewers{primary: c1, extra: []*llm.Client{c2, c3}}, "", batch)
@@ -1335,5 +1351,171 @@ func TestReviewWithRoutesSwarmEnsembleOntoSingleSharedBoard(t *testing.T) {
 	}
 	if len(findings) != 4 {
 		t.Fatalf("findings = %d, want 4", len(findings))
+	}
+}
+
+func TestSwarmBoardAcceptsBackToBackClaimsFromOnePeerTurn(t *testing.T) {
+	// Mutation: reintroduce a per-author minimum gap between posts and the
+	// second claim of a batched turn is rejected, which is exactly the turn
+	// shape the peer prompt asks for.
+	board := newSwarmBoard()
+	for i, loc := range []struct {
+		path string
+		line int
+	}{{"a.go", 3}, {"b.go", 9}, {"c.go", 27}} {
+		if _, err := board.post("peer-1", swarmPostInput{Kind: SwarmKindClaim, Path: loc.path, Line: loc.line, Content: "defect"}); err != nil {
+			t.Fatalf("claim %d in one turn rejected: %v", i+1, err)
+		}
+	}
+	if got := len(board.verifiedClaims()); got != 0 {
+		t.Fatalf("unverified claims reported as verified: %d", got)
+	}
+}
+
+func TestSwarmBoardSetKeepsSameNamedPeersOfDifferentBatchesApart(t *testing.T) {
+	// Mutation: hand every batch the same board (the old PR-wide board) and
+	// batch B's peer-1 both spends batch A's post cap and has its verify of
+	// batch A's claim discarded as self-verification.
+	set := newSwarmBoardSet()
+	a, b := set.open(), set.open()
+	if a == b {
+		t.Fatal("two batches received the same board")
+	}
+	claim, err := a.post("peer-1", swarmPostInput{Kind: SwarmKindClaim, Path: "a.go", Line: 3, Content: "batch A defect"})
+	if err != nil {
+		t.Fatalf("post claim: %v", err)
+	}
+	for i := 0; i < swarmMaxPostsPerPeer; i++ {
+		if _, err := a.post("peer-1", swarmPostInput{Content: "note"}); err != nil && i < swarmMaxPostsPerPeer-1 {
+			t.Fatalf("batch A post %d: %v", i, err)
+		}
+	}
+	if _, err := b.post("peer-1", swarmPostInput{Kind: SwarmKindNote, Content: "first post in batch B"}); err != nil {
+		t.Fatalf("batch B peer-1 inherited batch A's post cap: %v", err)
+	}
+	if got := b.unreadCountFromOthers("peer-2"); got != 1 {
+		t.Fatalf("batch B peer-2 unread = %d, want 1 (own batch only)", got)
+	}
+	if got := a.unreadCountFromOthers("peer-2"); got != swarmMaxPostsPerPeer {
+		t.Fatalf("batch A peer-2 unread = %d, want %d: batch B's post leaked in", got, swarmMaxPostsPerPeer)
+	}
+	a.noteRead("peer-2", "a.go")
+	if _, err := a.post("peer-2", swarmPostInput{Kind: SwarmKindVerify, ClaimID: claim.ID, Content: "confirmed in batch A"}); err != nil {
+		t.Fatalf("post verify: %v", err)
+	}
+	if got := len(a.verifiedClaims()); got != 1 {
+		t.Fatalf("verified claims in batch A = %d, want 1", got)
+	}
+	if got := len(b.verifiedClaims()); got != 0 {
+		t.Fatalf("batch B inherited batch A's verification: %d", got)
+	}
+}
+
+func TestSwarmBoardSetDigestLabelsEachBatchBoard(t *testing.T) {
+	// Silence proof (Rule 10): no boards and an all-empty board both digest to
+	// the empty string, so critique is not handed a header over nothing.
+	if got := newSwarmBoardSet().evidenceDigest(swarmCritiqueDigestChars); got != "" {
+		t.Fatalf("empty set digest = %q, want empty", got)
+	}
+	set := newSwarmBoardSet()
+	set.open()
+	if got := set.evidenceDigest(swarmCritiqueDigestChars); got != "" {
+		t.Fatalf("one empty board digest = %q, want empty", got)
+	}
+	a, b := set.open(), set.open()
+	_, _ = a.post("peer-1", swarmPostInput{Kind: SwarmKindNote, Path: "a.go", Line: 1, Content: "alpha fact"})
+	_, _ = b.post("peer-1", swarmPostInput{Kind: SwarmKindNote, Path: "b.go", Line: 2, Content: "beta fact"})
+	got := set.evidenceDigest(swarmCritiqueDigestChars)
+	if !strings.Contains(got, "[Batch 2 board]") || !strings.Contains(got, "[Batch 3 board]") ||
+		!strings.Contains(got, "alpha fact") || !strings.Contains(got, "beta fact") {
+		t.Fatalf("digest does not carry both labelled batches: %q", got)
+	}
+}
+
+func TestSwarmBoardIgnoresVerdictsFromPeersWhoNeverReadTheClaimedFile(t *testing.T) {
+	// Mutation: drop the reads check in claimStatesLocked and a peer that only
+	// read the board text corroborates a claim, which is the parroting the
+	// swarm prompt forbids and the cause of homogeneous swarms clearing the
+	// two-agent bar on shared mistakes.
+	board := newSwarmBoard()
+	claim, _ := board.post("peer-1", swarmPostInput{Kind: SwarmKindClaim, Path: "auth.go", Line: 10, Content: "race"})
+	verify, _ := board.post("peer-2", swarmPostInput{Kind: SwarmKindVerify, ClaimID: claim.ID, Content: "looks right"})
+
+	if note := board.claimTargetNote(verify); !strings.Contains(note, "have not read auth.go") {
+		t.Fatalf("unread verify note = %q, want an instruction to read the file", note)
+	}
+	if got := board.verifiedClaims(); len(got) != 0 {
+		t.Fatalf("unread verify corroborated the claim: %+v", got)
+	}
+	_, ledger := board.read("peer-1", false, 0)
+	if !strings.Contains(ledger, "[OPEN]") || !strings.Contains(ledger, "unread=1 (peer-2)") {
+		t.Fatalf("ledger = %q, want OPEN with the unread verdict named", ledger)
+	}
+
+	board.noteLookup("peer-2", "read_file", map[string]any{"path": "./auth.go"})
+	again, _ := board.post("peer-2", swarmPostInput{Kind: SwarmKindVerify, ClaimID: claim.ID, Content: "read it, confirmed"})
+	if note := board.claimTargetNote(again); note != "" {
+		t.Fatalf("backed verify still got a note: %q", note)
+	}
+	got := board.verifiedClaims()
+	if len(got) != 1 || !slices.Equal(got[0].Verifiers, []string{"peer-2"}) {
+		t.Fatalf("verified claims after reading = %+v, want peer-2 only", got)
+	}
+}
+
+func TestSwarmBoardUnreadRefuteCannotSinkAVerifiedClaim(t *testing.T) {
+	// Mutation: count refutes without the reads check and one hallucinated
+	// refute from a peer that never opened the file erases a real claim's
+	// corroboration.
+	board := newSwarmBoard()
+	claim, _ := board.post("peer-1", swarmPostInput{Kind: SwarmKindClaim, Path: "auth.go", Line: 10, Content: "race"})
+	board.noteRead("peer-2", "auth.go")
+	_, _ = board.post("peer-2", swarmPostInput{Kind: SwarmKindVerify, ClaimID: claim.ID, Content: "confirmed"})
+	_, _ = board.post("peer-3", swarmPostInput{Kind: SwarmKindRefute, ClaimID: claim.ID, Content: "no it is fine"})
+	if got := board.verifiedClaims(); len(got) != 1 {
+		t.Fatalf("unread refute sank the claim: %+v", got)
+	}
+	board.noteRead("peer-3", "auth.go")
+	_, _ = board.post("peer-3", swarmPostInput{Kind: SwarmKindRefute, ClaimID: claim.ID, Content: "guarded at line 8"})
+	if got := board.verifiedClaims(); len(got) != 0 {
+		t.Fatalf("a refute from a peer who read the file did not drop the claim: %+v", got)
+	}
+}
+
+func TestSwarmApplyBoardCorroborationCreditsOnlyTheNearestFindingPerSubmitter(t *testing.T) {
+	// Mutation: credit every finding inside the line window and two different
+	// defects four lines apart both inherit one claim's corroboration.
+	board := newSwarmBoard()
+	claim, _ := board.post("peer-1", swarmPostInput{Kind: SwarmKindClaim, Path: "a.go", Line: 50, Content: "race"})
+	board.noteRead("peer-2", "a.go")
+	_, _ = board.post("peer-2", swarmPostInput{Kind: SwarmKindVerify, ClaimID: claim.ID, Content: "confirmed"})
+
+	findings := []Finding{
+		{Path: "a.go", Line: 54, Title: "other defect", deepAgents: []string{"peer-1"}},
+		{Path: "a.go", Line: 51, Title: "the claimed defect", deepAgents: []string{"peer-1"}},
+		{Path: "a.go", Line: 52, Title: "same defect, other submitter", deepAgents: []string{"peer-3"}},
+	}
+	applyBoardCorroboration(findings, board)
+	if corroborationsOf(findings[0]) != 1 {
+		t.Fatalf("farther same-submitter finding inherited corroboration: %v", findings[0].deepAgents)
+	}
+	if corroborationsOf(findings[1]) != 2 {
+		t.Fatalf("nearest finding not credited: %v", findings[1].deepAgents)
+	}
+	if corroborationsOf(findings[2]) != 2 {
+		t.Fatalf("another submitter's nearest finding not credited: %v", findings[2].deepAgents)
+	}
+	applyBoardCorroboration(nil, board)
+}
+
+func TestSwarmBoardPostTruncationKeepsValidUTF8(t *testing.T) {
+	board := newSwarmBoard()
+	board.maxMsgChars = 5
+	msg, err := board.post("peer-1", swarmPostInput{Content: "aaaa世界"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !utf8.ValidString(msg.Content) {
+		t.Fatalf("truncated post is not valid UTF-8: %q", msg.Content)
 	}
 }

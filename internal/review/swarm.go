@@ -33,7 +33,6 @@ const (
 	swarmMaxMessageChars       = 4000
 	swarmDefaultWaitSecs       = 5
 	swarmMaxWaitSecs           = 15
-	swarmMinPostGap            = 200 * time.Millisecond
 	swarmCritiqueDigestChars   = 6000
 	swarmLivePushMaxChars      = 2400
 	swarmMaxFocusFilesRendered = 20
@@ -73,7 +72,7 @@ func normalizeSwarmKind(raw string) SwarmMessageKind {
 
 // SwarmContractVersion identifies the wire format of SwarmContractSpec so
 // training pipelines can detect schema or prompt updates.
-const SwarmContractVersion = "v1"
+const SwarmContractVersion = "v2"
 
 // SwarmToolSpec describes one tool exposed to swarm-review peers, exported so
 // training pipelines can align tool definitions byte-for-byte with nitpick.
@@ -204,8 +203,7 @@ type swarmBoard struct {
 	messages      []swarmMessage
 	cursors       map[string]int
 	postCounts    map[string]int
-	lastPost      map[string]time.Time
-	minPostGap    time.Duration
+	reads         map[string]map[string]bool
 	maxPerPeer    int
 	maxMsgChars   int
 	loggedUpTo    int
@@ -213,13 +211,12 @@ type swarmBoard struct {
 	activeWorkers atomic.Int32
 }
 
-func newSwarmBoard(minPostGap time.Duration) *swarmBoard {
+func newSwarmBoard() *swarmBoard {
 	return &swarmBoard{
 		notify:      make(chan struct{}),
 		cursors:     map[string]int{},
 		postCounts:  map[string]int{},
-		lastPost:    map[string]time.Time{},
-		minPostGap:  minPostGap,
+		reads:       map[string]map[string]bool{},
 		maxPerPeer:  swarmMaxPostsPerPeer,
 		maxMsgChars: swarmMaxMessageChars,
 	}
@@ -251,7 +248,7 @@ func (b *swarmBoard) post(author string, in swarmPostInput) (swarmMessage, error
 		return swarmMessage{}, errors.New("message content must not be empty")
 	}
 	if len(trimmed) > b.maxMsgChars {
-		trimmed = trimmed[:b.maxMsgChars] + "... [truncated]"
+		trimmed = strings.ToValidUTF8(trimmed[:b.maxMsgChars], "") + "... [truncated]"
 	}
 	kind := normalizeSwarmKind(string(in.Kind))
 	cleanPath := strings.TrimSpace(in.Path)
@@ -263,11 +260,6 @@ func (b *swarmBoard) post(author string, in swarmPostInput) (swarmMessage, error
 		return swarmMessage{}, fmt.Errorf("post limit reached (%d posts); read the board and call %s", b.maxPerPeer, submitFindings)
 	}
 	now := time.Now()
-	if b.minPostGap > 0 {
-		if prev, ok := b.lastPost[author]; ok && now.Sub(prev) < b.minPostGap {
-			return swarmMessage{}, errors.New("posting too rapidly; inspect code or wait before posting again")
-		}
-	}
 	claimID := in.ClaimID
 	if claimID < 0 || claimID > len(b.messages) {
 		claimID = 0
@@ -285,7 +277,6 @@ func (b *swarmBoard) post(author string, in swarmPostInput) (swarmMessage, error
 	}
 	b.messages = append(b.messages, msg)
 	b.postCounts[author]++
-	b.lastPost[author] = now
 	// Only advance the author's read cursor when they have already seen every
 	// earlier message; otherwise an early post would hide unread peer posts.
 	if b.cursors[author] == msg.ID-1 {
@@ -313,6 +304,9 @@ func (b *swarmBoard) claimTargetNote(msg swarmMessage) string {
 	}
 	if msg.Kind == SwarmKindVerify && target.Author == msg.Author {
 		return " (note: self-verification is recorded as a post but does not count as independent peer corroboration)"
+	}
+	if target.Path != "" && !b.reads[msg.Author][cleanSwarmPath(target.Path)] {
+		return fmt.Sprintf(" (note: this %s does not count yet: you have not read %s in this review; read the cited code with read_file or grep_repo, then post it again)", msg.Kind, target.Path)
 	}
 	return ""
 }
@@ -392,82 +386,205 @@ func (b *swarmBoard) readUnreadSubstantive(reader string, maxChars int) string {
 	return strings.TrimRight(sb.String(), "\n")
 }
 
+// swarmBoardSet holds one board per batch of a swarm-review run. Peers are
+// named peer-1..N inside every batch, so a board shared across concurrent
+// batches would let one batch's peer-1 spend another's post cap, count as a
+// "different peer" verifying its namesake, and wake on the other batch's
+// finish counters. Separate boards keep each batch's participants distinct,
+// while the set still hands critique every batch's evidence.
+type swarmBoardSet struct {
+	mu     sync.Mutex
+	boards []*swarmBoard
+}
+
+func newSwarmBoardSet() *swarmBoardSet { return &swarmBoardSet{} }
+
+// open registers and returns a fresh board for one batch.
+func (s *swarmBoardSet) open() *swarmBoard {
+	b := newSwarmBoard()
+	if s == nil {
+		return b
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.boards = append(s.boards, b)
+	return b
+}
+
+func (s *swarmBoardSet) snapshot() []*swarmBoard {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.boards)
+}
+
+// evidenceDigest joins every batch's digest under a batch label, because
+// message and claim numbers restart at 1 on each board.
+func (s *swarmBoardSet) evidenceDigest(maxChars int) string {
+	boards := s.snapshot()
+	switch len(boards) {
+	case 0:
+		return ""
+	case 1:
+		return boards[0].evidenceDigest(maxChars)
+	}
+	share := maxChars / len(boards)
+	var parts []string
+	for i, b := range boards {
+		if d := b.evidenceDigest(share); d != "" {
+			parts = append(parts, fmt.Sprintf("[Batch %d board]\n%s", i+1, d))
+		}
+	}
+	return strings.Join(parts, "\n\n")
+}
+
 type swarmVerifiedClaim struct {
 	Path      string
 	Line      int
+	Author    string
 	Verifiers []string
 }
 
-// verifiedClaims returns claims that received at least one independent peer
-// verification and were not refuted without overseer confirmation.
+// noteRead records that author inspected path with a repository lookup, so a
+// later verify or refute of a claim on that file can be told from one posted
+// on the strength of the claim's board text alone.
+func (b *swarmBoard) noteRead(author, p string) {
+	p = cleanSwarmPath(p)
+	if p == "" || p == "." {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.reads[author] == nil {
+		b.reads[author] = map[string]bool{}
+	}
+	b.reads[author][p] = true
+}
+
+// noteLookup records the files a repository lookup opened: read_file by its
+// path argument and grep_repo by its path_glob when that names one file.
+func (b *swarmBoard) noteLookup(author, tool string, args map[string]any) {
+	switch tool {
+	case "read_file":
+		if p, ok := args["path"].(string); ok {
+			b.noteRead(author, p)
+		}
+	case "grep_repo":
+		if g, ok := args["path_glob"].(string); ok && !strings.ContainsAny(g, "*?[{") {
+			b.noteRead(author, g)
+		}
+	}
+}
+
+func cleanSwarmPath(p string) string {
+	return path.Clean(strings.ReplaceAll(strings.TrimSpace(p), "\\", "/"))
+}
+
+// claimState is one claim with the verifications and refutations that count.
+// A verdict counts only from a different peer (a verify) who has read the
+// claimed file in this run: the anti-groupthink rule asks peers to inspect the
+// code, and a verdict posted without opening it is parroting, not a second
+// look. Verdicts that fail the test are kept in unbacked so the ledger can say
+// why a post did not move the claim.
+type claimState struct {
+	msg      swarmMessage
+	verified []string
+	refuted  []string
+	unbacked []string
+	seen     map[string]bool
+}
+
+// claimStatesLocked folds the board into per-claim state, in claim order.
+func (b *swarmBoard) claimStatesLocked() []*claimState {
+	var order []*claimState
+	claims := map[int]*claimState{}
+	for _, m := range b.messages {
+		switch m.Kind {
+		case SwarmKindClaim:
+			st := &claimState{msg: m, seen: map[string]bool{}}
+			claims[m.ID] = st
+			order = append(order, st)
+		case SwarmKindVerify, SwarmKindRefute:
+			st, ok := claims[m.ClaimID]
+			if !ok {
+				continue
+			}
+			if m.Kind == SwarmKindVerify && m.Author == st.msg.Author {
+				continue
+			}
+			key := string(m.Kind) + "\x00" + m.Author
+			if st.seen[key] {
+				continue
+			}
+			st.seen[key] = true
+			if st.msg.Path != "" && m.Author != st.msg.Author && !b.reads[m.Author][cleanSwarmPath(st.msg.Path)] {
+				st.unbacked = append(st.unbacked, m.Author)
+				continue
+			}
+			if m.Kind == SwarmKindVerify {
+				st.verified = append(st.verified, m.Author)
+			} else {
+				st.refuted = append(st.refuted, m.Author)
+			}
+		}
+	}
+	return order
+}
+
+// verifiedClaims returns claims that received at least one independent,
+// code-backed peer verification and were not refuted, with a code-backed
+// refutation, unless the overseer verified them.
 func (b *swarmBoard) verifiedClaims() []swarmVerifiedClaim {
 	if b == nil {
 		return nil
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	type state struct {
-		msg       swarmMessage
-		verifiers []string
-		refuted   bool
-		seen      map[string]bool
-	}
-	var order []int
-	claims := map[int]*state{}
-	for _, m := range b.messages {
-		switch m.Kind {
-		case SwarmKindClaim:
-			order = append(order, m.ID)
-			claims[m.ID] = &state{msg: m, seen: map[string]bool{}}
-		case SwarmKindVerify:
-			if st, ok := claims[m.ClaimID]; ok && m.Author != st.msg.Author && !st.seen[m.Author] {
-				st.seen[m.Author] = true
-				st.verifiers = append(st.verifiers, m.Author)
-			}
-		case SwarmKindRefute:
-			if st, ok := claims[m.ClaimID]; ok {
-				st.refuted = true
-			}
-		}
-	}
 	var out []swarmVerifiedClaim
-	for _, id := range order {
-		st := claims[id]
-		if len(st.verifiers) == 0 || st.msg.Path == "" || st.msg.Line <= 0 {
+	for _, st := range b.claimStatesLocked() {
+		if len(st.verified) == 0 || st.msg.Path == "" || st.msg.Line <= 0 {
 			continue
 		}
-		if st.refuted && !slices.Contains(st.verifiers, swarmOverseerName) {
+		if len(st.refuted) > 0 && !slices.Contains(st.verified, swarmOverseerName) {
 			continue
 		}
 		out = append(out, swarmVerifiedClaim{
 			Path:      st.msg.Path,
 			Line:      st.msg.Line,
-			Verifiers: slices.Clone(st.verifiers),
+			Author:    st.msg.Author,
+			Verifiers: slices.Clone(st.verified),
 		})
 	}
 	return out
 }
 
 // applyBoardCorroboration credits independent board verifiers onto submitted
-// findings matching the verified claim's file and line window so code-backed
-// board verifications count as multi-peer corroboration in deepSelect.
+// findings so code-backed board verifications count as multi-peer
+// corroboration in deepSelect. A verified claim credits, for each submitter,
+// only the nearest finding on its file within the line window: two different
+// defects a few lines apart must not both inherit one claim's corroboration.
 func applyBoardCorroboration(findings []Finding, board *swarmBoard) {
-	verified := board.verifiedClaims()
-	if len(verified) == 0 {
-		return
-	}
-	for i := range findings {
-		f := &findings[i]
-		fPath := path.Clean(strings.ReplaceAll(f.Path, "\\", "/"))
-		for _, vc := range verified {
-			vPath := path.Clean(strings.ReplaceAll(vc.Path, "\\", "/"))
-			if fPath != vPath {
+	for _, vc := range board.verifiedClaims() {
+		vPath := cleanSwarmPath(vc.Path)
+		nearest := map[string]int{}
+		for i := range findings {
+			f := &findings[i]
+			if cleanSwarmPath(f.Path) != vPath || vc.Line <= 0 || f.Line <= 0 {
 				continue
 			}
-			if vc.Line <= 0 || f.Line <= 0 || abs(f.Line-vc.Line) > swarmCorroborateLineGap {
+			gap := abs(f.Line - vc.Line)
+			if gap > swarmCorroborateLineGap {
 				continue
 			}
-			f.deepAgents = union(f.deepAgents, vc.Verifiers)
+			who := strings.Join(f.deepAgents, ",")
+			if best, ok := nearest[who]; !ok || gap < abs(findings[best].Line-vc.Line) {
+				nearest[who] = i
+			}
+		}
+		for _, i := range nearest {
+			findings[i].deepAgents = union(findings[i].deepAgents, vc.Verifiers)
 		}
 	}
 }
@@ -486,39 +603,13 @@ func (b *swarmBoard) hasUnreadFromOthersLocked(reader string) bool {
 // on the board so peers immediately see which claims are unverified and which
 // have been verified or refuted.
 func (b *swarmBoard) claimsLedgerLocked() string {
-	type status struct {
-		msg       swarmMessage
-		verified  []string
-		refuted   []string
-		seenVerif map[string]bool
-		seenRefut map[string]bool
-	}
-	var order []int
-	claims := map[int]*status{}
-	for _, m := range b.messages {
-		switch m.Kind {
-		case SwarmKindClaim:
-			order = append(order, m.ID)
-			claims[m.ID] = &status{msg: m, seenVerif: map[string]bool{}, seenRefut: map[string]bool{}}
-		case SwarmKindVerify:
-			if st, ok := claims[m.ClaimID]; ok && m.Author != st.msg.Author && !st.seenVerif[m.Author] {
-				st.seenVerif[m.Author] = true
-				st.verified = append(st.verified, m.Author)
-			}
-		case SwarmKindRefute:
-			if st, ok := claims[m.ClaimID]; ok && !st.seenRefut[m.Author] {
-				st.seenRefut[m.Author] = true
-				st.refuted = append(st.refuted, m.Author)
-			}
-		}
-	}
+	order := b.claimStatesLocked()
 	if len(order) == 0 {
 		return ""
 	}
 	var sb strings.Builder
 	sb.WriteString("[Claims ledger]\n")
-	for _, id := range order {
-		st := claims[id]
+	for _, st := range order {
 		loc := ""
 		if st.msg.Path != "" {
 			loc = st.msg.Path
@@ -536,10 +627,15 @@ func (b *swarmBoard) claimsLedgerLocked() string {
 		case len(st.verified) > 0:
 			state = "VERIFIED"
 		}
-		fmt.Fprintf(&sb, "- #%d [%s]%s by %s | verified=%d%s refuted=%d%s — %s\n",
-			id, state, loc, st.msg.Author,
+		unbacked := ""
+		if len(st.unbacked) > 0 {
+			unbacked = fmt.Sprintf(" unread=%d%s", len(st.unbacked), formatPeerList(st.unbacked))
+		}
+		fmt.Fprintf(&sb, "- #%d [%s]%s by %s | verified=%d%s refuted=%d%s%s — %s\n",
+			st.msg.ID, state, loc, st.msg.Author,
 			len(st.verified), formatPeerList(st.verified),
 			len(st.refuted), formatPeerList(st.refuted),
+			unbacked,
 			clip(oneLine(st.msg.Content), 160))
 	}
 	return strings.TrimRight(sb.String(), "\n")
@@ -978,10 +1074,7 @@ func (e *Engine) swarmReviewBatchWith(ctx context.Context, clients []*llm.Client
 		e.log().Warn("swarm-review prompt unavailable; extending default system prompt", "error", rawErr)
 	}
 
-	board := e.swarmBoard
-	if board == nil {
-		board = newSwarmBoard(swarmMinPostGap)
-	}
+	board := e.swarmBoards.open()
 	overseerClient := e.swarmOverseerClient()
 	hasOverseer := overseerClient != nil
 	totalParticipants := peers
@@ -1281,6 +1374,7 @@ func (e *Engine) runSwarmPeer(
 				result = formatBoardMessages(msgsGot, ledger, note)
 			default:
 				run.lookups++
+				board.noteLookup(name, fn, args)
 				switch {
 				case run.bytes >= deepToolBytes:
 					result = "the lookup budget is spent: call " + submitFindings + " now"

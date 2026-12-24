@@ -69,9 +69,9 @@ type Engine struct {
 	// asynchronous message board instead of isolated deep-review agents.
 	SwarmPeers int
 
-	// swarmBoard coordinates peers across all batches of one swarm-review run
-	// and feeds verified/refuted peer notes into critique.
-	swarmBoard *swarmBoard
+	// swarmBoards holds one peer board per batch of the current swarm-review
+	// run and feeds verified/refuted peer notes into critique.
+	swarmBoards *swarmBoardSet
 
 	// deepNotes collects what failed during the current deep review, for the
 	// report. It is replaced at the start of every analysis.
@@ -2044,9 +2044,9 @@ func (e *Engine) analyze(ctx context.Context, pr *vcs.PullRequest, plan *bundle.
 	e.assessedDesignTasks = nil
 	e.deepNotes = newDeepNotes()
 	if e.SwarmPeers > 0 {
-		e.swarmBoard = newSwarmBoard(swarmMinPostGap)
+		e.swarmBoards = newSwarmBoardSet()
 	} else {
-		e.swarmBoard = nil
+		e.swarmBoards = nil
 	}
 	// Built once for the default reviewer so a prompt error surfaces before
 	// any batch runs; routed reviewers build theirs on first use.
@@ -2380,7 +2380,11 @@ func (e *Engine) analyzeBatchClientsWithOptions(ctx context.Context, clients []*
 			for i, c := range clients {
 				roster[i] = c.String()
 			}
-			keyBase += fmt.Sprintf("\x00swarm-review:%d:%s", e.SwarmPeers, strings.Join(roster, ","))
+			overseer := ""
+			if c := e.swarmOverseerClient(); c != nil {
+				overseer = c.String()
+			}
+			keyBase += fmt.Sprintf("\x00swarm-review:%d:%s:overseer=%s", e.SwarmPeers, strings.Join(roster, ","), overseer)
 		} else {
 			keyBase += "\x00deep-review"
 		}

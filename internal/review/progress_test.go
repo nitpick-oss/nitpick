@@ -671,3 +671,34 @@ func TestVerificationTraceRejectsIncompleteCancelledOrFailedRevalidation(t *test
 		})
 	}
 }
+
+func TestProgressRoundTripKeepsCorroboratingAgents(t *testing.T) {
+	// Mutation: save plain []Finding again and the unexported deepAgents list is
+	// dropped, so a resumed multi-agent batch loses every corroboration.
+	first := &reviewProgress{now: "abcdef", current: map[string]json.RawMessage{}}
+	f := Finding{Path: "a.go", Line: 4, Title: "t", Rationale: "r", deepAgents: []string{"peer-1", "peer-3"}}
+	first.save("k", []Finding{f, {Path: "b.go", Line: 1, Title: "solo", Rationale: "r"}})
+
+	resumed := &reviewProgress{now: "abcdef", prior: first.current, current: map[string]json.RawMessage{}}
+	got, ok := resumed.load("k")
+	if !ok || len(got) != 2 {
+		t.Fatalf("load = %v, %v; want two findings", got, ok)
+	}
+	if corroborationsOf(got[0]) != 2 || corroborationsOf(got[1]) != 1 {
+		t.Fatalf("corroborations after resume = %d and %d, want 2 and 1", corroborationsOf(got[0]), corroborationsOf(got[1]))
+	}
+}
+
+func TestProgressLoadsRecordsWrittenBeforeAgentsWerePersisted(t *testing.T) {
+	// A plain finding array from an older run must still be a cache hit with
+	// no agents, never a decode miss that silently re-bills every batch.
+	old, err := json.Marshal([]Finding{{Path: "a.go", Line: 4, Title: "t", Rationale: "r"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &reviewProgress{now: "abcdef", prior: map[string]json.RawMessage{"k": old}, current: map[string]json.RawMessage{}}
+	got, ok := p.load("k")
+	if !ok || len(got) != 1 || len(got[0].deepAgents) != 0 {
+		t.Fatalf("legacy record load = %v, %v", got, ok)
+	}
+}

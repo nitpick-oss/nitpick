@@ -143,9 +143,15 @@ submission tool (`submit_findings`), and three board tools:
 
 - Posting `kind: "claim"` registers a tracked claim under its message ID
   (`claim_id`).
+- A `verify` or `refute` counts only when its author has read the claim's file
+  in this review (`read_file`, or `grep_repo` scoped to that file). Verdicts
+  posted without reading are kept on the board, shown as `unread=<n>` in the
+  ledger, and answered with a note telling the peer to read the code and post
+  again.
 - Posting `kind: "verify"` with a matching `claim_id` from a **different** peer
   increments the claim's independent verification count and credits that peer
-  onto matching findings unless another peer refutes the claim without an
+  onto the nearest matching finding of each submitting peer (same file, within
+  five lines) unless another peer refutes the claim without an
   overseer verification. Self-verifications do not count.
 - Posting `kind: "refute"` with a matching `claim_id` marks the claim `REFUTED`
   (or `CONTESTED` if another peer also verified it). An author may refute their
@@ -163,7 +169,7 @@ nitpick swarm-review -dump-contract > swarm-contract.json
 
 The output is a single JSON object containing the full contract:
 
-- `contract_version`: contract version identifier (`"v1"`).
+- `contract_version`: contract version identifier (`"v2"`).
 - `system_prompt`: the verbatim contents of `internal/prompt/templates/swarm_review.md`.
 - `peer_addendum_example`: an example of the runtime peer identity, specialist
   lens, focus map, and turn-budget addendum appended to `system_prompt`.

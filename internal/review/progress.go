@@ -104,7 +104,25 @@ func (p *reviewProgress) key(client *llm.Client, base, body string) string {
 // recheck clears the key to force a live call, and every key a real batch
 // renders is a hash of content that cannot be empty.
 func (p *reviewProgress) load(key string) ([]Finding, bool) {
-	return loadStage[[]Finding](p, key, rankAnalysis)
+	stored, ok := loadStage[[]storedFinding](p, key, rankAnalysis)
+	if !ok {
+		return nil, false
+	}
+	out := make([]Finding, len(stored))
+	for i, s := range stored {
+		out[i] = s.Finding
+		out[i].deepAgents = s.Agents
+	}
+	return out, true
+}
+
+// storedFinding carries the one engine-owned field Finding's JSON drops.
+// Without it a resumed multi-agent batch replays every finding with a single
+// corroboration and faces the solo-agent bar the original run had cleared.
+// Records written before this field existed decode with no agents.
+type storedFinding struct {
+	Finding
+	Agents []string `json:"deep_agents,omitempty"`
 }
 
 type storedGeneration struct {
@@ -172,7 +190,11 @@ func loadStageChecked[T any](p *reviewProgress, key string, rank int, accept fun
 
 // save records a batch's findings under the same key contract load reads.
 func (p *reviewProgress) save(key string, findings []Finding) {
-	saveStage(p, key, rankAnalysis, findings)
+	stored := make([]storedFinding, len(findings))
+	for i, f := range findings {
+		stored[i] = storedFinding{Finding: f, Agents: f.deepAgents}
+	}
+	saveStage(p, key, rankAnalysis, stored)
 }
 
 // saveStage records one completed result. The caller serializes nothing
