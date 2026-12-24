@@ -858,8 +858,8 @@ type Review struct {
 
 	// Images shows each inline comment's severity as a badge image instead of
 	// an emoji. Off by default: the images are served from a web address, and
-	// a GitHub Enterprise server that cannot reach it would show a broken
-	// picture where a word used to be.
+	// a GitHub Enterprise server that cannot reach it shows a broken picture
+	// where the severity word would be.
 	Images bool `yaml:"images"`
 
 	// MergeRisk adds a merge risk score (0-100), risk gauge graphic, and
