@@ -405,7 +405,12 @@ func (e *Engine) deepReviewBatch(ctx context.Context, client *llm.Client, msgs [
 		}
 	}
 	if len(jobs) == 0 {
-		return Result{}, deepOutcome{reviewed: true}
+		// Only a security-only roster gets here. Skipping its agent saves a
+		// call when another agent reads the batch; with none, the skip would
+		// report a batch nobody read as a clean one.
+		for _, agent := range agents {
+			jobs = append(jobs, deepJob{name: agent.name, system: agent.system, maxTurns: e.Config.Review.Deep.MaxTurns})
+		}
 	}
 
 	results := make([]Result, len(jobs))
@@ -826,6 +831,13 @@ func (e *Engine) runDeepAgent(ctx context.Context, client *llm.Client, name stri
 			break
 		}
 		msgs = append(msgs, llms.Message{Role: llms.RoleAssistant, Content: resp.Content, ToolCalls: resp.ToolCalls, Reasoning: resp.Reasoning})
+		submitted, filed, parseErr := submittedFindings(resp.ToolCalls)
+		if filed {
+			if parseErr != nil {
+				e.log().Warn("one of an agent's submit calls did not parse; keeping the others", "agent", name, "error", parseErr)
+			}
+			return finish(submitted)
+		}
 		answers := lookupTurn(ctx, tools, resp.ToolCalls, len(resp.ToolCalls))
 		for i, call := range resp.ToolCalls {
 			fn, args, raw := "", map[string]any{}, ""
@@ -834,10 +846,7 @@ func (e *Engine) runDeepAgent(ctx context.Context, client *llm.Client, name stri
 				_ = unmarshalToolJSON(raw, &args)
 			}
 			if fn == submitFindings {
-				r, err := parseSubmission(raw)
-				if err == nil {
-					return finish(r)
-				}
+				_, err := parseSubmission(raw)
 				// A tool call needs an answer or the next request is invalid, and
 				// the answer that lets the agent repair its submission is the
 				// error. Failing here would cost the batch the whole agent over
@@ -963,15 +972,15 @@ func (e *Engine) forceSubmission(ctx context.Context, client *llm.Client, msgs [
 		}
 		run.add(resp.Usage)
 		var unparsed error
-		for _, call := range resp.ToolCalls {
-			if call.Function != nil && call.Function.Name == submitFindings && resp.FinishReason != llms.FinishReasonLength {
-				r, err := parseSubmission(call.Function.Arguments)
-				if err == nil {
-					return r, nil
+		if resp.FinishReason != llms.FinishReasonLength {
+			submitted, filed, parseErr := submittedFindings(resp.ToolCalls)
+			if filed {
+				if parseErr != nil {
+					e.log().Warn("one of the forced submit calls did not parse; keeping the others", "error", parseErr)
 				}
-				unparsed = err
-				break
+				return submitted, nil
 			}
+			unparsed = parseErr
 		}
 		e.log().Warn("a forced submission made no usable tool call",
 			"step", step+1, "finish", resp.FinishReason, "content_bytes", len(resp.Content), "unparsed", unparsed != nil)
@@ -1096,6 +1105,31 @@ func unmarshalToolJSON(raw string, dst any) error {
 		return err
 	}
 	return json.Unmarshal([]byte(clean), dst)
+}
+
+// submittedFindings merges every submit_findings call of one reply. A model
+// that calls tools in parallel may file one finding per call, and the first
+// call alone would drop the rest. It reports whether any call parsed, and the
+// first parse failure.
+func submittedFindings(calls []llms.ToolCall) (Result, bool, error) {
+	var merged Result
+	var firstErr error
+	filed := false
+	for _, call := range calls {
+		if call.Function == nil || call.Function.Name != submitFindings {
+			continue
+		}
+		r, err := parseSubmission(call.Function.Arguments)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		filed = true
+		merged.Findings = append(merged.Findings, r.Findings...)
+	}
+	return merged, filed, firstErr
 }
 
 // parseSubmission reads the arguments of a submit_findings call, rejecting

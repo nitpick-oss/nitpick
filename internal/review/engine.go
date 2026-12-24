@@ -2375,7 +2375,8 @@ func (e *Engine) analyzeBatchClientsWithOptions(ctx context.Context, clients []*
 		// repository at the reviewed commit, so the key carries both the mode
 		// and the reviewed revision: a resumed run must never serve one mode's
 		// answer to another, nor serve stale lookup findings across commits.
-		if e.SwarmPeers > 0 {
+		switch {
+		case e.SwarmPeers > 0:
 			roster := make([]string, len(clients))
 			for i, c := range clients {
 				roster[i] = c.String()
@@ -2385,7 +2386,11 @@ func (e *Engine) analyzeBatchClientsWithOptions(ctx context.Context, clients []*
 				overseer = c.String()
 			}
 			keyBase += fmt.Sprintf("\x00swarm-review:%d:%s:overseer=%s", e.SwarmPeers, strings.Join(roster, ","), overseer)
-		} else {
+		case e.CompactDeep:
+			// Explicit review.deep settings leave review and deep-review with
+			// one configuration, and their shards and turns still differ.
+			keyBase += "\x00compact-deep-review"
+		default:
 			keyBase += "\x00deep-review"
 		}
 		if e.lookups != nil {

@@ -148,13 +148,19 @@ func deepFloorAndSort(findings []Finding, floor float64) ([]Finding, []Overruled
 		}
 		kept = append(kept, f)
 	}
-	sort.SliceStable(kept, func(i, j int) bool {
-		if ri, rj := kept[i].Sev().Rank(), kept[j].Sev().Rank(); ri != rj {
+	sortByRank(kept)
+	return kept, withheld
+}
+
+// sortByRank orders findings by severity and then confidence, the order the
+// deep dedupe and the low-priority cap rely on.
+func sortByRank(findings []Finding) {
+	sort.SliceStable(findings, func(i, j int) bool {
+		if ri, rj := findings[i].Sev().Rank(), findings[j].Sev().Rank(); ri != rj {
 			return ri > rj
 		}
-		return confidenceOf(kept[i]) > confidenceOf(kept[j])
+		return confidenceOf(findings[i]) > confidenceOf(findings[j])
 	})
-	return kept, withheld
 }
 
 // deepDedupe withholds any finding that repeats an earlier higher-ranked finding.
@@ -453,6 +459,19 @@ func deepEvidenceSurvives(g critiqueGrade, f Finding) bool {
 	return false
 }
 
+// unprovenReason says why deepEvidenceSurvives refused f, naming the bar a
+// plausible finding missed.
+func unprovenReason(g critiqueGrade, f Finding) string {
+	if normalizeEvidence(g.Evidence) != "plausible" {
+		return fmt.Sprintf("graded %s (%s)", g.Evidence, oneLine(g.Reason))
+	}
+	if !f.Sev().AtLeast(config.SeverityWarning) {
+		return fmt.Sprintf("graded plausible below warning severity (%s)", oneLine(g.Reason))
+	}
+	return fmt.Sprintf("graded plausible with confidence %.2f below %.2f (%s)",
+		confidenceOf(f), deepPlausibleCorrobConfidence, oneLine(g.Reason))
+}
+
 // deepEditorialKeeps decides whether a factually valid, consolidated finding
 // clears the editorial bar for publication and returns a concise withhold
 // reason when it does not.
@@ -578,6 +597,8 @@ func (e *Engine) deepCritique(ctx context.Context, findings []Finding, plan *bun
 			failed = out.failed
 		}
 	}
+	// Chunks are packed by file, so joining them loses the ranking.
+	sortByRank(kept)
 	var dupes []Overruled
 	kept, dupes = deepDedupeWithThresholds(kept, deepPostCritiqueLineOverlap, deepPostCritiqueTextThreshold)
 	withheld = append(withheld, dupes...)
@@ -647,7 +668,7 @@ func (e *Engine) deepCritiqueChunk(ctx context.Context, findings []Finding, file
 
 	key := e.stageKeyFor("critique", client, system, msgs[1].Content, findingPaths(findings), loopOpts...)
 	if grades, reused := loadStageChecked[[]critiqueGrade](e.progress, key, rankStage, func(grades []critiqueGrade) bool {
-		return hasUsableNormalizedGrades(grades, len(findings))
+		return hasUsableNormalizedGrades(grades, len(findings)) && len(missingGradeNumbers(grades, len(findings))) == 0
 	}); reused {
 		e.log().Info("reusing completed deep-review critique", "findings", len(findings))
 		return applyNormalizedGradesFor(findings, grades, e.isDeepMultiAgent())
@@ -844,7 +865,11 @@ func (e *Engine) deepCritiqueChunk(ctx context.Context, findings []Finding, file
 		e.log().Warn("the critique returned no usable grades; keeping every finding", "findings", len(findings))
 		return findings, nil, &StageStatus{Stage: "critique", Reason: "no grades"}
 	}
-	saveStage(e.progress, key, rankStage, grades)
+	// A finding left ungraded, by an outage or an omission, was not judged. A
+	// resumed run asks again rather than withholding it for good.
+	if len(missingGradeNumbers(grades, len(findings))) == 0 {
+		saveStage(e.progress, key, rankStage, grades)
+	}
 	return applyNormalizedGradesFor(findings, grades, e.isDeepMultiAgent())
 }
 
@@ -998,7 +1023,8 @@ func inferProseDuplicate(reason string, selfOneBased, n int) (int, bool) {
 // into 0-based indices exactly once. Unlike normalizeGradeNumbers, it converts
 // any partial 1..n reply (such as [2] alone or [2],[3] with [1] omitted) unless
 // the reply explicitly contains index 0, so a subsequent call cannot double-shift
-// a normalized slice.
+// a normalized slice. A number past n names no comment and is ignored later; it
+// does not make the reply 0-based, which would move every verdict by one finding.
 func normalizeModelGrades(grades []critiqueGrade, n int) []critiqueGrade {
 	if len(grades) == 0 || n <= 0 {
 		return grades
@@ -1006,14 +1032,7 @@ func normalizeModelGrades(grades []critiqueGrade, n int) []critiqueGrade {
 	if len(grades) == n && needsPositionalFallback(grades, n) {
 		return normalizeGradeNumbers(grades, n)
 	}
-	allOneBased := true
-	for _, g := range grades {
-		if g.Number < 1 || g.Number > n {
-			allOneBased = false
-			break
-		}
-	}
-	if !allOneBased {
+	if slices.ContainsFunc(grades, func(g critiqueGrade) bool { return g.Number == 0 }) {
 		return grades
 	}
 	out := make([]critiqueGrade, len(grades))
@@ -1251,7 +1270,7 @@ func applyNormalizedGradesFor(findings []Finding, grades []critiqueGrade, multiA
 			withheld = append(withheld, Overruled{Finding: f, Expert: deepCritiqueExpert, Reason: "the critique returned no grade for it"})
 		case !factuallyValid[i]:
 			withheld = append(withheld, Overruled{Finding: f, Expert: deepCritiqueExpert,
-				Reason: fmt.Sprintf("graded %s (%s)", g.Evidence, oneLine(g.Reason))})
+				Reason: unprovenReason(g, f)})
 		default:
 			if target, dup := resolveCritiqueDuplicate(i, byNumber, factuallyValid); dup {
 				absorb(&merged[target], merged[i])
