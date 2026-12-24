@@ -4,6 +4,10 @@ import (
 	"context"
 	"testing"
 
+	llms "github.com/nocturnium/llm-go-sdk/v6"
+
+	"github.com/nitpick-oss/nitpick/internal/config"
+	"github.com/nitpick-oss/nitpick/internal/llm"
 	"github.com/nitpick-oss/nitpick/internal/vcs"
 )
 
@@ -39,5 +43,20 @@ func TestAnAbsorbedPatchKeepsTheRangeItReplaces(t *testing.T) {
 	absorb(&survivor, Finding{Path: "b.go", Line: 5, Suggestion: "one"})
 	if survivor.Suggestion != "" {
 		t.Errorf("a patch for b.go was attached to a.go: %q", survivor.Suggestion)
+	}
+}
+
+func TestAnEnsembleRefusedForASpendCapReportsTheRefusal(t *testing.T) {
+	model := &scriptedLLM{err: &llms.APIError{StatusCode: 402, Type: "insufficient_quota", Code: "budget_exceeded", Message: "day cap spent"}}
+	e := newEngine(t, model, &stubProvider{diff: engineDiff}, func(c *config.Config) {
+		c.Models.Ensemble = []config.ModelSpec{{Model: "second"}}
+	})
+	e.Roles.Build = func(spec config.ModelSpec) (*llm.Client, error) { return llm.NewClientForTest(model, spec), nil }
+	_, err := e.Review(context.Background(), vcs.Ref{})
+	if model.callCount() < 2 {
+		t.Fatalf("%d calls; the ensemble did not run", model.callCount())
+	}
+	if refusal, ok := llm.AsBudgetRefusal(err); !ok || refusal.Message != "day cap spent" {
+		t.Errorf("err = %v, want the spend-cap refusal", err)
 	}
 }

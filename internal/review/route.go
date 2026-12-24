@@ -3,6 +3,7 @@ package review
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -266,7 +267,7 @@ func (e *Engine) reviewWith(ctx context.Context, r reviewers, prContext string, 
 		if len(errs) == 1 {
 			return nil, escalations, errs[0]
 		}
-		return nil, escalations, fmt.Errorf("every reviewer failed: %v", errs)
+		return nil, escalations, fmt.Errorf("every reviewer failed: %w", errors.Join(errs...))
 	}
 	return findings, escalations, nil
 }
