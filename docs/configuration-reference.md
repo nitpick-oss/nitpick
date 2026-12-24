@@ -1785,7 +1785,7 @@ MaxFilesPerRequest replaces review.max_files_per_request, so a pull request is r
 ### `review.deep.max_tokens`
 
 integer, default `0`.
-MaxTokens caps the output of each agent call, reasoning included, and of its final submission. Zero keeps the review model's cap for a turn and gives the final submission 65,536 tokens to finish thinking.
+MaxTokens caps the output of each agent call, reasoning included, and of its final submission. Zero caps a turn at 16,384 tokens and the final submission, which is asked for without reasoning, at 8,192.
 
 ### `review.deep.max_turns`
 

@@ -660,7 +660,7 @@ type Review struct {
 	Jev JevFilter `yaml:"jev"`
 
 	// Deep configures the multi-agent review loop used by nitpick review
-	// (defaulting to the general agent and 6 turns) and nitpick deep-review
+	// (defaulting to 5 turns) and nitpick deep-review
 	// (both general and security agents and 10 turns). Explicit settings here
 	// apply to both commands.
 	Deep DeepReview `yaml:"deep"`
@@ -1686,17 +1686,16 @@ func (s ModelSpec) ReasoningValues() []string { return ReasoningLevels() }
 // DeepReview configures the multi-agent review loop used by nitpick review
 // and nitpick deep-review. Its built-in defaults are the full deep-review
 // settings (general + security agents, 10 turns, parallel per-file coverage
-// sweep); nitpick review narrows untouched defaults to the general agent, 6
-// turns, and no coverage sweep.
+// sweep); nitpick review narrows untouched defaults to 5 turns, no reasoning,
+// a 0.70 confidence floor and fewer sweep shards.
 type DeepReview struct {
 	// Agents names the reviewers that read each batch in parallel: general
 	// reviews with the ordinary prompt, and security looks only for
-	// vulnerabilities. Default [general] under review, [general, security]
-	// under deep-review.
+	// vulnerabilities. Default [general, security].
 	Agents []string `yaml:"agents"`
 
 	// MaxTurns bounds how many times each agent is asked before it must
-	// submit what it has found. Default 6 under review, 10 under deep-review.
+	// submit what it has found. Default 5 under review, 10 under deep-review.
 	MaxTurns int `yaml:"max_turns"`
 
 	// Temperature is the agents' sampling temperature, whatever the review
@@ -1704,12 +1703,12 @@ type DeepReview struct {
 	Temperature float64 `yaml:"temperature"`
 
 	// Reasoning is the agents' reasoning level, whatever the review model's
-	// own. Default medium.
+	// own. Default off under review, low under deep-review.
 	Reasoning ReasoningLevel `yaml:"reasoning"`
 
 	// MaxTokens caps the output of each agent call, reasoning included, and of
-	// its final submission. Zero keeps the review model's cap for a turn and
-	// gives the final submission 65,536 tokens to finish thinking.
+	// its final submission. Zero caps a turn at 16,384 tokens and the final
+	// submission, which is asked for without reasoning, at 8,192.
 	MaxTokens int `yaml:"max_tokens"`
 
 	// Timeout is the wall-clock budget of one agent on one batch. When it runs
@@ -1720,7 +1719,7 @@ type DeepReview struct {
 
 	// ConfidenceFloor is the confidence a finding needs to be posted. One
 	// below it is listed with the withheld findings, not dropped unseen.
-	// Default 0.55.
+	// Default 0.70 under review, 0.55 under deep-review.
 	ConfidenceFloor float64 `yaml:"confidence_floor"`
 
 	// LowPriorityCap keeps at most this many info and nit findings a review.
@@ -1737,8 +1736,9 @@ type DeepReview struct {
 
 	// CoverageSweep runs focused per-file audit shards in parallel with the
 	// whole-PR agents so small or late files receive dedicated line-by-line
-	// scrutiny alongside cross-file analysis. Default false under review,
-	// true under deep-review.
+	// scrutiny alongside cross-file analysis. Default on. Under review it runs
+	// only on batches of more than two files, where it replaces the general
+	// agent.
 	CoverageSweep bool `yaml:"coverage_sweep"`
 
 	// Prompts names the instructions the agents review under. "mira", the
@@ -1756,8 +1756,8 @@ type DeepReview struct {
 
 	// TokenBudgetPerRequest replaces review.token_budget_per_request. It
 	// sizes an agent's first request only: the model's context must also hold
-	// what the agent reads, up to 80,000 bytes, and a forced submission's
-	// answer of up to 65,536 tokens. Default 120000.
+	// what the agent reads, up to 180,000 bytes, and a forced submission's
+	// answer of up to 8,192 tokens. Default 120000.
 	TokenBudgetPerRequest int `yaml:"token_budget_per_request"`
 }
 
