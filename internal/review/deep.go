@@ -275,6 +275,36 @@ func newDeepNotes() *deepNotes {
 	return &deepNotes{failures: map[string]string{}, fellBack: map[string]bool{}}
 }
 
+// deepNotesKey carries one attempt's notes, so a batch that a second model or
+// a split went on to review does not report the attempt it replaced.
+type deepNotesKey struct{}
+
+// notes returns the attempt's notes when ctx carries one, and the review's
+// otherwise.
+func (e *Engine) notes(ctx context.Context) *deepNotes {
+	if n, ok := ctx.Value(deepNotesKey{}).(*deepNotes); ok {
+		return n
+	}
+	return e.deepNotes
+}
+
+// add copies an attempt's notes into the review's.
+func (n *deepNotes) add(attempt *deepNotes) {
+	if n == nil || attempt == nil {
+		return
+	}
+	attempt.mu.Lock()
+	defer attempt.mu.Unlock()
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for agent, reason := range attempt.failures {
+		if _, ok := n.failures[agent]; !ok {
+			n.failures[agent] = reason
+		}
+	}
+	maps.Copy(n.fellBack, attempt.fellBack)
+}
+
 // agentFailed records that an agent did not finish a batch. The first reason
 // seen for an agent is the one reported.
 func (n *deepNotes) agentFailed(agent string, err error) {
@@ -335,7 +365,7 @@ func (e *Engine) deepReviewBatch(ctx context.Context, client *llm.Client, msgs [
 	tools := e.repositoryTools(vcs.Ref{})
 	if !tools.canRead() {
 		e.log().Warn("deep-review needs a git checkout to search; reviewing from the diff alone")
-		e.deepNotes.ranWithoutTools("no git checkout to search")
+		e.notes(ctx).ranWithoutTools("no git checkout to search")
 		return Result{}, deepOutcome{degraded: true}
 	}
 	if !tools.canSearch() {
@@ -344,13 +374,13 @@ func (e *Engine) deepReviewBatch(ctx context.Context, client *llm.Client, msgs [
 	at := slices.IndexFunc(msgs, func(m llms.Message) bool { return m.Role == llms.RoleSystem })
 	if at < 0 {
 		e.log().Warn("deep-review found no system prompt to extend; reviewing from the diff alone")
-		e.deepNotes.ranWithoutTools("no system prompt")
+		e.notes(ctx).ranWithoutTools("no system prompt")
 		return Result{}, deepOutcome{degraded: true}
 	}
 	agents, err := e.deepAgents(client, msgs[at].Content, tools.canSearch())
 	if err != nil {
 		e.log().Warn("deep-review agents could not be built; reviewing from the diff alone", "error", err)
-		e.deepNotes.ranWithoutTools("agents could not be built")
+		e.notes(ctx).ranWithoutTools("agents could not be built")
 		return Result{}, deepOutcome{degraded: true}
 	}
 	// Under CompactDeep with CoverageSweep, partition multi-file batches across
@@ -387,7 +417,7 @@ func (e *Engine) deepReviewBatch(ctx context.Context, client *llm.Client, msgs [
 		sweepJobs, err := e.deepMicroscopeJobs(client, prContext, b, trailing, tools.canSearch())
 		if err != nil {
 			e.log().Warn("deep-review microscope prompt unavailable; running whole-PR agents only", "error", err)
-			e.deepNotes.agentFailed("sweep", err)
+			e.notes(ctx).agentFailed("sweep", err)
 			degraded = true
 			if compactPartition {
 				for _, agent := range agents {
@@ -458,7 +488,7 @@ func (e *Engine) deepReviewBatch(ctx context.Context, client *llm.Client, msgs [
 	for i, job := range jobs {
 		if errs[i] != nil {
 			e.log().Warn("a deep-review agent failed; keeping the other agents' findings", "agent", job.name, "error", errs[i])
-			e.deepNotes.agentFailed(job.name, errs[i])
+			e.notes(ctx).agentFailed(job.name, errs[i])
 			if budgetErr == nil {
 				if r, ok := llm.AsBudgetRefusal(errs[i]); ok {
 					budgetErr = r
@@ -481,7 +511,7 @@ func (e *Engine) deepReviewBatch(ctx context.Context, client *llm.Client, msgs [
 			return Result{}, deepOutcome{degraded: true, fatal: budgetErr}
 		}
 		e.log().Warn("every deep-review agent failed; reviewing the batch from the diff alone", "agents", len(jobs))
-		e.deepNotes.ranWithoutTools("every agent failed")
+		e.notes(ctx).ranWithoutTools("every agent failed")
 		return Result{}, deepOutcome{degraded: true}
 	}
 	return merged, deepOutcome{reviewed: true, degraded: degraded}

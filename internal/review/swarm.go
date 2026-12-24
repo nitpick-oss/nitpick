@@ -1151,13 +1151,13 @@ func (e *Engine) swarmReviewBatchWith(ctx context.Context, clients []*llm.Client
 	tools := e.repositoryTools(vcs.Ref{})
 	if !tools.canRead() {
 		e.log().Warn("swarm-review needs a git checkout to search; reviewing from the diff alone")
-		e.deepNotes.ranWithoutTools("no git checkout to search")
+		e.notes(ctx).ranWithoutTools("no git checkout to search")
 		return Result{}, deepOutcome{degraded: true}
 	}
 	at := slices.IndexFunc(msgs, func(m llms.Message) bool { return m.Role == llms.RoleSystem })
 	if at < 0 {
 		e.log().Warn("swarm-review found no system prompt to extend; reviewing from the diff alone")
-		e.deepNotes.ranWithoutTools("no system prompt")
+		e.notes(ctx).ranWithoutTools("no system prompt")
 		return Result{}, deepOutcome{degraded: true}
 	}
 
@@ -1313,7 +1313,7 @@ func (e *Engine) swarmReviewBatchWith(ctx context.Context, clients []*llm.Client
 		peerName := fmt.Sprintf("peer-%d", i+1)
 		if errs[i] != nil {
 			e.log().Warn("a swarm-review peer failed; keeping the other peers' findings", "peer", peerName, "error", errs[i])
-			e.deepNotes.agentFailed(peerName, errs[i])
+			e.notes(ctx).agentFailed(peerName, errs[i])
 			if budgetErr == nil {
 				if r, ok := llm.AsBudgetRefusal(errs[i]); ok {
 					budgetErr = r
@@ -1335,7 +1335,7 @@ func (e *Engine) swarmReviewBatchWith(ctx context.Context, clients []*llm.Client
 	if hasOverseer {
 		if overseerErr != nil {
 			e.log().Warn("swarm-review overseer failed; keeping peer findings", "error", overseerErr)
-			e.deepNotes.agentFailed(swarmOverseerName, overseerErr)
+			e.notes(ctx).agentFailed(swarmOverseerName, overseerErr)
 			if budgetErr == nil {
 				if r, ok := llm.AsBudgetRefusal(overseerErr); ok {
 					budgetErr = r
@@ -1360,7 +1360,7 @@ func (e *Engine) swarmReviewBatchWith(ctx context.Context, clients []*llm.Client
 			return Result{}, deepOutcome{degraded: true, fatal: budgetErr}
 		}
 		e.log().Warn("every swarm-review peer failed; reviewing the batch from the diff alone", "peers", totalParticipants)
-		e.deepNotes.ranWithoutTools("every peer failed")
+		e.notes(ctx).ranWithoutTools("every peer failed")
 		return Result{}, deepOutcome{degraded: true}
 	}
 	before := 0

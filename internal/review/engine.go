@@ -2062,6 +2062,9 @@ func (e *Engine) analyze(ctx context.Context, pr *vcs.PullRequest, plan *bundle.
 		mu       sync.Mutex
 		findings []Finding
 		failures int
+		// unusable counts the failed batches whose model answered with nothing
+		// usable, a cause the person running the review can act on.
+		unusable int
 		// refused is the first batch the server refused for a spend cap. A run in which every
 		// batch was refused reports that, and not a count of failures: the refusal says what is
 		// spent, when the window resets, and how to ask for more, and the log line it came in is
@@ -2133,6 +2136,9 @@ func (e *Engine) analyze(ctx context.Context, pr *vcs.PullRequest, plan *bundle.
 				if q, ok := llm.AsProviderBudgetError(err); ok && providerBudget == nil {
 					providerBudget = q
 				}
+				if llm.ShouldEscalate(err) {
+					unusable++
+				}
 				failures++
 				unreviewed = append(unreviewed, b.Paths()...)
 				return
@@ -2165,6 +2171,10 @@ func (e *Engine) analyze(ctx context.Context, pr *vcs.PullRequest, plan *bundle.
 		}
 		if providerBudget != nil {
 			return findings, unreviewed, escalated, fmt.Errorf("all %d review batches failed: %w", failures, providerBudget)
+		}
+		if unusable == failures {
+			return findings, unreviewed, escalated, fmt.Errorf("all %d review batches failed: the model gave no usable answer, "+
+				"even when asked again; set a fallback under models.default.fallback or choose another model", failures)
 		}
 		return findings, unreviewed, escalated, fmt.Errorf("all %d review batches failed; see log for details", failures)
 	}

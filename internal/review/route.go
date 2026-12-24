@@ -203,6 +203,13 @@ func (e *Engine) reviewWith(ctx context.Context, r reviewers, prContext string, 
 			// escalation: attributing the fallback's failure to the primary
 			// points diagnosis at the model that did not produce it.
 			blamed := c
+			// Each attempt keeps its own notes; the one that answered is the
+			// one the report describes.
+			attempt := func() (context.Context, *deepNotes) {
+				n := newDeepNotes()
+				return context.WithValue(ctx, deepNotesKey{}, n), n
+			}
+			ctx, answered := attempt()
 
 			base, err := e.reviewPromptFor(c)
 			if err == nil {
@@ -224,8 +231,10 @@ func (e *Engine) reviewWith(ctx context.Context, r reviewers, prContext string, 
 
 						blamed = fb
 						if base, err = e.reviewPromptFor(fb); err == nil {
-							out, err = e.analyzeBatchWith(ctx, fb, base, prContext, b, false)
+							fbCtx, fbNotes := attempt()
+							out, err = e.analyzeBatchWith(fbCtx, fb, base, prContext, b, false)
 							if err == nil {
+								answered = fbNotes
 								mu.Lock()
 								escalations = append(escalations, Escalation{
 									Files: b.Paths(), From: c.String(), To: fb.String(),
@@ -241,8 +250,9 @@ func (e *Engine) reviewWith(ctx context.Context, r reviewers, prContext string, 
 					// second identical request does not change that. Halves do.
 					if err != nil && llm.ShouldEscalate(err) && splittable(b) {
 						var split []Finding
-						if split, err = e.reviewHalves(ctx, c, prContext, b); err == nil {
-							out, blamed = split, c
+						splitCtx, splitNotes := attempt()
+						if split, err = e.reviewHalves(splitCtx, c, prContext, b); err == nil {
+							out, blamed, answered = split, c, splitNotes
 						}
 					}
 				}
@@ -251,6 +261,7 @@ func (e *Engine) reviewWith(ctx context.Context, r reviewers, prContext string, 
 				findings = append(findings, out...)
 				mu.Unlock()
 			}
+			e.deepNotes.add(answered)
 			if err != nil {
 				mu.Lock()
 				errs = append(errs, fmt.Errorf("%s: %w", blamed, err))
