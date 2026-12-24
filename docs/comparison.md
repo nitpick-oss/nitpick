@@ -6,7 +6,7 @@
     judge-free synthetic-corpus runs against "Incumbent" (a hosted reviewer's
     CLI). For current multi-PR real-repository benchmarks across all four
     review modes (`fast-review`, `review`, `deep-review`, `swarm-review`) and
-    `mira 0.11.1` on the Martian offline corpus and Blind Holdout #3, see the
+    `mira 0.11.1` on the Martian offline corpus and Holdout #3, see the
     top summary in [Findings](findings.md).
 
 A capability comparison and a measured one, kept apart because they are

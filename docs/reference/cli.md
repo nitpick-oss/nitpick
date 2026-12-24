@@ -259,9 +259,9 @@ parallel chunked tool-backed critique (up to five turns) that grades each
 finding against the repository, post-critique deduplication (preserving distant
 sites), and a low-priority cap; the review lists what was withheld and why. On
 the 30-PR Martian corpus (`97` golden comments, `deepseek/deepseek-v4.1-flash-1214`),
-it scored `52.1%` Terra / `51.0%` Sol F1 (`45.2%` / `46.2%` on strictly unseen
-Blind Holdout #3 at `113.1 s` median and `$0.048`/PR) ahead of `mira 0.11.1`
-(`47.1%` / `45.1%` across 30 PRs, `35.3%` / `35.1%` on Blind Holdout #3). Its
+it scored `52.1%` Terra / `51.0%` Sol F1 (`45.2%` / `46.2%` on
+Holdout #3 at `113.1 s` median and `$0.048`/PR) ahead of `mira 0.11.1`
+(`47.1%` / `45.1%` across 30 PRs, `35.3%` / `35.1%` on Holdout #3). Its
 settings are under `review.deep`, and the agents review under Mira's prompts,
 adapted, unless `review.deep.prompts` is `nitpick`. Without a local git
 checkout at the reviewed commit, remote pull request reviews still read files

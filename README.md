@@ -126,8 +126,9 @@ This project makes empirical claims about review quality. These pages say how th
 
 ## Status
 
-Active and measured across public open-source PRs. On the strictly blind 10-PR
-Martian Holdout #3 cohort (`36` unread golden comments,
+Active and measured across public open-source PRs. On the 10-PR
+Martian Holdout #3 cohort (`36` golden comments, not blind: an earlier prompt
+was tuned after scoring the same pull requests,
 `deepseek/deepseek-v4.1-flash-1214`, 3-pass `openai/gpt-6.1-terra` and
 `openai/gpt-6.2-sol`), default `nitpick review` scores `46.2% / 47.3%` F1 in
 `23.8 s` median (`$0.016`/PR), heterogeneous `nitpick swarm-review`

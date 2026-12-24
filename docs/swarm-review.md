@@ -28,8 +28,8 @@ nitpick swarm-review -dump-contract > swarm-contract.json
 ## When to use `swarm-review` vs. `review` and `deep-review`
 
 - **Single model: start with `nitpick review` (or `deep-review` for high-recall
-  audits).** On the strictly blind 10-PR Holdout #3 cohort
-  (`deepseek/deepseek-v4.1-flash-1214`, 36 golden comments), default `review`
+  audits).** On the 10-PR Holdout #3 cohort, which is
+  [not blind](findings.md) (`deepseek/deepseek-v4.1-flash-1214`, 36 golden comments), default `review`
   scored `46.2%` Terra / `47.3%` Sol F1 at `23.8 s` median (`$0.016/PR`) and
   `deep-review` scored `45.2%` / `46.2%` F1 (`$0.048/PR`, `41.7%` Sol recall),
   both ahead of homogeneous 4-peer `swarm-review` (`38.7%` / `41.3%` F1 in v1,
@@ -39,18 +39,18 @@ nitpick swarm-review -dump-contract > swarm-contract.json
   (`deepseek/deepseek-v4.1-flash-1214`, `qwen/qwen4-35b-a3b`,
   `z-ai/glm-5.3-flash`, `thinkingmachines/inkling-2-small`) with
   `google/gemini-helium` as `models.validate` scored `45.9%` Terra / `46.9%`
-  Sol F1 on Blind Holdout #3 at `120.0 s` mean and `$0.255/PR`, ahead of
-  `deep-review` on both judges and beating `mira 0.11.1` (`35.3%` / `35.1%`)
+  Sol F1 on Holdout #3 at `120.0 s` mean and `$0.255/PR`, level with
+  `deep-review` (under one F1 point apart, at about five times the cost) and ahead of `mira 0.11.1` (`35.3%` / `35.1%`)
   by `+11.2` F1. Even without a separate validator, the four-family budget
   swarm (`$0.061/PR`) beat every single constituent model solo on both the hard
-  2-PR sweep (`59.0%` vs `32.1%` to `54.5%`) and Blind Holdout #3 (`40.3%` vs
+  2-PR sweep (`59.0%` vs `32.1%` to `54.5%`) and Holdout #3 (`40.3%` vs
   `34.4%` for homogeneous `ds41`).
-- **Avoid stacking four expensive frontier workers on general PRs.** On Blind
+- **Avoid stacking four expensive frontier workers on general PRs.** On
   Holdout #3, four frontier workers (`claude-sonnet-5.6`, `gemini-helium`,
   `gpt-6.2-sol`, `glm-5.4`) cost `$1.51/PR` and over-reported minor warnings
   (`37` posted findings, `32.0%` Avg F1), trailing the `$0.26/PR` budget
   ensemble by `14.4` F1. See [Empirical findings](findings.md) for the full
-  17-arm sweep and Blind Holdout #3 breakdown.
+  17-arm sweep and Holdout #3 breakdown.
 
 ## How a swarm review runs
 

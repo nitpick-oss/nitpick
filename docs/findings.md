@@ -9,11 +9,12 @@ produced by an instrument with known bugs, listed under
 
 ## Current benchmark summary (2026-12-23)
 
-All four diff-review modes and `mira 0.11.1` were evaluated on the strictly blind
-10-PR **Blind Holdout #3** cohort (`36` unread golden comments across
+All four diff-review modes and `mira 0.11.1` were evaluated on the 10-PR
+**Holdout #3** cohort (`36` golden comments across
 `cal.com`, `discourse-graphite`, `grafana`, `keycloak`, and `sentry`) over 3
 passes each with `openai/gpt-6.1-terra` and `openai/gpt-6.2-sol` (`0` judge
-errors, `deepseek/deepseek-v4.1-flash-1214` on OpenRouter unless noted):
+errors, `deepseek/deepseek-v4.1-flash-1214` on OpenRouter unless noted). It was first
+published as blind and is not: see the correction in its dated section.
 
 | Mode / Tool | Model(s) | Terra F1 (P / R) | Sol F1 (P / R) | Mean / Med Time | Mean Cost / PR |
 | --- | --- | ---: | ---: | ---: | ---: |
@@ -25,7 +26,7 @@ errors, `deepseek/deepseek-v4.1-flash-1214` on OpenRouter unless noted):
 | `nitpick swarm-review` *(homogeneous)* | `deepseek-v4.1-flash-1214` ×4 | 35.1% *(37.2 / 33.3)* | 33.6% *(34.0 / 33.3)* | 148.4 s / — | $0.062 |
 | `nitpick fast-review` *(diff-only)* | `deepseek-v4.1-flash-1214` (`off`) | 20.0% *(25.0 / 16.7)* | 20.3% *(26.1 / 16.7)* | **3.3 s / 3.4 s** | **$0.0015** |
 
-Across all 30 Martian PRs (`Dev 10` + `Holdout #2` + `Blind Holdout #3`, `97`
+Across all 30 Martian PRs (`Dev 10` + `Holdout #2` + `Holdout #3`, `97`
 golden comments), `nitpick deep-review` leads `mira 0.11.1` on both judges
 (`52.1%` vs `47.1%` Terra, `51.0%` vs `45.1%` Sol). See the dated sections at
 the bottom of this file for the full 17-arm OpenRouter swarm sweep, per-slice
@@ -4558,7 +4559,9 @@ Testing that trace finding off `3c3251c` (parallel critique chunks + `10 / 6 / 5
 
 Reading: `forced-off` eliminated all `19` forced-submission `finish=length` stalls across 20 PRs (`0` forced-submission stalls; the only `2` remaining `finish=length` warnings came from normal critique loop turns on `keycloak#37429`), cut 20-PR median latency by **`25%`** (`200.6 s` → `151.1 s`, mean `205.1 s` → `180.0 s`), raised 20-PR recall by `+8.2` to `+9.8` points (`63.9%`, `39/61` golden bugs), and pushed `nitpick deep-review` ahead of both `remed-low` and frozen `mira 0.11.1` across all 20 PRs on **both** judges (**`55.2%`** vs `52.5%` Terra, **`53.2%`** vs `49.6%` Sol). `forced-cap4k` clipped `22` forced calls on Dev 10 and regressed F1 (`52.2% / 50.7%`). On Blind Holdout #2 alone, `forced-off` matched `remed-low` recall (`50.0%`) while emitting `+4` extra posted findings (`31` → `35` from `+30%` more agent drafts, even with a stricter `18.6%` critique pass rate vs `21.4%`), trading `-0.8` Terra / `-3.5` Sol on H2 for `+6.8` Terra / `+2.2` Sol on Dev 10.
 
-### Strictly Blind Holdout #3: `deep-review` and `swarm-review` vs. `mira 0.11.1` (2026-12-22)
+### Holdout #3: `deep-review` and `swarm-review` vs. `mira 0.11.1` (2026-12-22)
+
+**Correction (2026-12-24): this cohort was not blind.** Its ten pull requests are the ten of "Unseen Holdout #1" in the five-iteration `deep-review` section above. They were judged for `nitpick deep-review` on 2026-12-17, and `deep_sweep.md` was broadened in response to that result. The scores below stand as measured; what does not stand is reading them as performance on unseen pull requests, for `deep-review` above all and for every mode compared with `mira 0.11.1` here. The sections below keep their original wording, "blind" included. The overlap was found by comparing the pull request URLs of the two judged files.
 
 After inspecting Holdout #2 traces to diagnose the `grafana#90045` cross-location `duplicate_of` drop (fixed in `#639`, `12842b2`), Holdout #2 became an unblinded diagnostic slice. To validate `12842b2` (bounded `low`-reasoning sweep, parallel critique chunks, `forced-off` submissions, and cross-location `duplicate_of` site preservation) without lookahead, we assembled a fresh, strictly blind 10-PR cohort (**Blind Holdout #3**, `36` unread golden comments, 2 unseen PRs per repository: `discourse#3/#4`, `calcom#10967/#22345`, `grafana#76186/#107534`, `keycloak#36880/#36882`, `sentry#77754/#80528`). Every tool ran `10/10` on `deepseek/deepseek-v4.1-flash-1214` (OpenRouter) and was judged over 3 passes each by `openai/gpt-6.1-terra` and `openai/gpt-6.2-sol` (`0` judge errors; Mira's `keycloak#36880` stdout warning line preceding its JSON object was stripped so Mira was scored `10/10`).
 
@@ -4612,7 +4615,7 @@ Measured on `calcom/cal.com#10600` (`5` golden) and `grafana/grafana#103633` (`3
 
 `xiaomi/mimo-v2.6-flash` timed out at `900 s` on `grafana#103633` across all three Part 1 arms that included it (`mimo26f-swarm4`, Part 1 `budget-het4`, Part 1 `budget-het4-x-sonnet56`) and was replaced by `thinkingmachines/inkling-2-small` (`30.8 s` mean). Zero `plan` messages were posted across all completed runs.
 
-### Strictly Blind Holdout #3 validation (`10` unseen PRs, `36` unread golden comments)
+### Holdout #3 validation (`10` PRs, `36` golden comments; not blind, see the 2026-12-24 correction above)
 
 Five Swarm v2 tiers ran `50/50` (`0` degraded peers) on Blind Holdout #3 (golden comments kept strictly unread) and were 3-pass judged by `openai/gpt-6.1-terra` and `openai/gpt-6.2-sol`:
 
