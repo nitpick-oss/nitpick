@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.26.1](https://github.com/nitpick-oss/nitpick/compare/v3.26.0...v3.26.1) (2026-12-24)
+
+
+### Fixes
+
+* **review:** stop losing and misreporting findings in all review modes ([#645](https://github.com/nitpick-oss/nitpick/issues/645)) ([056ec45](https://github.com/nitpick-oss/nitpick/commit/056ec4546c059ca08949b14a9af1e2a5a422c266))
+
 ## [3.26.0](https://github.com/nitpick-oss/nitpick/compare/v3.25.2...v3.26.0) (2026-12-23)
 
 
