@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -466,9 +467,9 @@ func (s *swarmBoardSet) evidenceDigest(maxChars int) string {
 		if weights[i] == 0 {
 			continue
 		}
-		share := maxChars * weights[i] / total
-		if d := b.evidenceDigest(share); d != "" {
-			parts = append(parts, fmt.Sprintf("[Board for %s]\n%s", b.label, d))
+		header := fmt.Sprintf("[Board for %s]\n", b.label)
+		if d := b.evidenceDigest(maxChars*weights[i]/total - len(header)); d != "" {
+			parts = append(parts, header+d)
 		}
 	}
 	return strings.Join(parts, "\n\n")
@@ -497,16 +498,18 @@ func (b *swarmBoard) noteRead(author, p string) {
 	b.reads[author][p] = true
 }
 
-// noteLookup records the files a repository lookup showed the peer:
-// read_file when it returned file content, and grep_repo by the paths of the
-// matches it returned (`git grep -n` prints path:line:text). A refused lookup,
-// a missing file or an empty search showed nothing, so it earns no credit.
+// numberedLine matches how read_file prints source: a line number, a space and
+// the text.
+var numberedLine = regexp.MustCompile(`^ *\d+ `)
+
+// noteLookup records the files a repository lookup showed the peer: read_file
+// when its answer is numbered source, and grep_repo by the paths of its matches
+// (`git grep -n` prints path:line:text). Matching what success looks like keeps
+// every refusal, present or future, from counting as a read.
 func (b *swarmBoard) noteLookup(author, tool string, args map[string]any, result string) {
 	switch tool {
 	case "read_file":
-		p, _ := args["path"].(string)
-		if p != "" && !strings.HasPrefix(result, "no such file: ") && !strings.HasPrefix(result, "the lookup budget is spent") &&
-			!strings.Contains(result, " byte limit for reading;") {
+		if p, _ := args["path"].(string); p != "" && numberedLine.MatchString(result) {
 			b.noteRead(author, p)
 		}
 	case "grep_repo":

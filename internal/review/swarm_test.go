@@ -1463,7 +1463,7 @@ func TestSwarmBoardIgnoresVerdictsFromPeersWhoNeverReadTheClaimedFile(t *testing
 		t.Fatalf("ledger = %q, want OPEN with the unread verdict named", ledger)
 	}
 
-	board.noteLookup("peer-2", "read_file", map[string]any{"path": "./auth.go"}, "1: package auth")
+	board.noteLookup("peer-2", "read_file", map[string]any{"path": "./auth.go"}, "    1 package auth\n")
 	again, _ := board.post("peer-2", swarmPostInput{Kind: SwarmKindVerify, ClaimID: claim.ID, Content: "read it, confirmed"})
 	if note := board.claimTargetNote(again); note != "" {
 		t.Fatalf("backed verify still got a note: %q", note)
@@ -1540,10 +1540,11 @@ func TestSwarmNoteLookupCreditsOnlyLookupsThatShowedTheFile(t *testing.T) {
 		args               map[string]any
 		want               bool
 	}{
-		{"content", "read_file", "1: package a", map[string]any{"path": "a.go"}, true},
+		{"content", "read_file", "    1 package a\n", map[string]any{"path": "a.go"}, true},
 		{"missing", "read_file", "no such file: a.go", map[string]any{"path": "a.go"}, false},
 		{"budget", "read_file", "the lookup budget is spent: call submit_findings now", map[string]any{"path": "a.go"}, false},
 		{"oversize", "read_file", "a.go is 900000 bytes, over the 262144 byte limit for reading; grep it instead", map[string]any{"path": "a.go"}, false},
+		{"past the end", "read_file", "a.go has 40 lines", map[string]any{"path": "a.go"}, false},
 		{"grep hit", "grep_repo", "a.go:12:func Race()", map[string]any{"pattern": "Race"}, true},
 		{"grep empty", "grep_repo", "(no matches)", map[string]any{"pattern": "Race", "path_glob": "a.go"}, false},
 		{"grep directory glob", "grep_repo", "(no matches)", map[string]any{"pattern": "x", "path_glob": "internal"}, false},
@@ -1608,7 +1609,7 @@ func TestSwarmBoardSetDigestStaysInsideItsBudgetAndFavoursBusyBoards(t *testing.
 	}
 	_, _ = quiet.post("peer-1", swarmPostInput{Kind: SwarmKindNote, Content: "one note"})
 	got := set.evidenceDigest(2000)
-	if len(got) > 2000+200 {
+	if len(got) > 2000+20 {
 		t.Fatalf("digest is %d bytes for a 2000 budget", len(got))
 	}
 	b, q, _ := strings.Cut(got, "[Board for quiet]")
