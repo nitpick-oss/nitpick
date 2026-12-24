@@ -1459,10 +1459,12 @@ func (e *Engine) runSwarmPeer(
 				_ = unmarshalToolJSON(raw, &args)
 			}
 			if fn == submitFindings {
-				r, err := parseSubmission(raw)
-				if err == nil {
+				// Every submit call of the turn counts, not only this one: a
+				// model that files one finding per call would lose the rest.
+				if r, filed, _ := submittedFindings(resp.ToolCalls); filed {
 					return finish(r)
 				}
+				_, err := parseSubmission(raw)
 				e.log().Warn("a peer's findings did not parse; asking it to send them again", "peer", name, "error", err)
 				msgs = append(msgs, llms.Message{Role: llms.RoleTool, ToolCallID: call.ID,
 					Content: "The findings did not parse as JSON (" + err.Error() + "). Call " + submitFindings + " again with valid JSON."})

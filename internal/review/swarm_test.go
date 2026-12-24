@@ -1669,3 +1669,32 @@ func TestPartitionPeerFocusFilesLeavesNoPeerEmptyOnASmallChange(t *testing.T) {
 		t.Fatalf("empty batch focus = %v trivial = %t", focus, trivial)
 	}
 }
+
+type splitSubmitPeer struct{ llms.LLM }
+
+func (splitSubmitPeer) Model() string { return "split-submit" }
+
+func (splitSubmitPeer) GenerateContent(context.Context, []llms.Message, ...llms.CallOption) (*llms.Response, error) {
+	var calls []llms.ToolCall
+	for i, title := range []string{"first defect", "second defect"} {
+		f := finding(title, "error", 0.9)
+		f.Path, f.Line = "app.go", 10*(i+1)
+		raw, _ := json.Marshal(Result{Findings: []Finding{f}})
+		calls = append(calls, llms.ToolCall{ID: title, Function: &llms.FunctionCall{Name: submitFindings, Arguments: string(raw)}})
+	}
+	return &llms.Response{ToolCalls: calls}, nil
+}
+
+func TestSwarmPeerThatSplitsItsFindingsAcrossSubmitCallsKeepsThemAll(t *testing.T) {
+	// Mutation: finish on the first submit call alone and the second defect is lost.
+	e, _ := verifyEngine(t, &toolLLM{}, "")
+	e.Config.Review.Deep.MaxTurns = 4
+	e.Deep, e.SwarmPeers, e.RepoRoot = true, 1, appRepo(t)
+	client := llm.NewClientForTest(splitSubmitPeer{}, config.ModelSpec{})
+	msgs := []llms.Message{{Role: llms.RoleSystem, Content: "You are a code reviewer."}, {Role: llms.RoleUser, Content: "Review app.go"}}
+	batch := bundle.Batch{Entries: []bundle.Entry{{File: &diff.File{Path: "app.go"}}}}
+	res, outcome := e.swarmReviewBatch(context.Background(), client, msgs, batch, []string{"correctness"})
+	if !outcome.reviewed || len(res.Findings) != 2 {
+		t.Fatalf("findings = %d (outcome %+v), want both split submissions", len(res.Findings), outcome)
+	}
+}
