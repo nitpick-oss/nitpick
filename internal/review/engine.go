@@ -2217,10 +2217,10 @@ func (e *Engine) analyzeStyle(ctx context.Context, pr *vcs.PullRequest, plan *bu
 	prContext := pullRequestContext(pr)
 
 	var (
-		mu       sync.Mutex
-		out      []Finding
-		failures int
-		wg       sync.WaitGroup
+		mu   sync.Mutex
+		out  []Finding
+		errs []error
+		wg   sync.WaitGroup
 	)
 
 	for _, b := range plan.Batches {
@@ -2245,7 +2245,7 @@ func (e *Engine) analyzeStyle(ctx context.Context, pr *vcs.PullRequest, plan *bu
 
 			if err != nil {
 				e.log().Warn("style batch failed", "files", b.Paths(), "error", err)
-				failures++
+				errs = append(errs, err)
 				return
 			}
 			for _, f := range result {
@@ -2262,16 +2262,16 @@ func (e *Engine) analyzeStyle(ctx context.Context, pr *vcs.PullRequest, plan *bu
 	if err := ctx.Err(); err != nil {
 		return out, err
 	}
-	// Mirror analyze()'s guard: a style pass where every batch failed produced
-	// nothing, and reporting that as "no style findings" is the same lie as
-	// reporting a failed review as clean.
-	if failures > 0 && failures == len(plan.Batches) {
-		return nil, fmt.Errorf("all %d style batches failed", failures)
-	}
-
 	// Batches finish in whatever order they finish; triage's prompt has to be
 	// the same on every run, as analyze()'s is.
 	sortFindings(out)
+
+	// Any failed batch is an error, not only all of them: the files it held
+	// have no style findings because nobody looked, and the caller publishes
+	// what the other batches found either way.
+	if len(errs) > 0 {
+		return out, fmt.Errorf("%d of %d style batches failed: %w", len(errs), len(plan.Batches), errors.Join(errs...))
+	}
 	return out, nil
 }
 

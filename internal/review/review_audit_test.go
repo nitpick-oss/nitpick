@@ -3,6 +3,8 @@ package review
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"strings"
 	"testing"
 
 	llms "github.com/nocturnium/llm-go-sdk/v6"
@@ -112,5 +114,38 @@ func TestAnAnswerMadeWithReasoningOffIsNotReusedForAReasoningRequest(t *testing.
 			t.Errorf("step %d (reasoning off %t): %d calls, want %d", i, step.noReasoning, model.callCount(), step.calls)
 		}
 		e.progress.prior = e.progress.current
+	}
+}
+
+// styleLLM fails the style pass for one file and answers everything else.
+type styleLLM struct{ *scriptedLLM }
+
+func (s styleLLM) GenerateContent(ctx context.Context, msgs []llms.Message, opts ...llms.CallOption) (*llms.Response, error) {
+	if strings.Contains(msgs[0].Content, "Report ONLY naming") {
+		if strings.Contains(msgs[1].Content, "### File: other.go") {
+			return nil, errors.New("upstream 503")
+		}
+		return &llms.Response{Content: `{"findings":[{"path":"app.go","line":4,"severity":"nit","category":"style","class":"style","title":"Name says nothing","rationale":"x","confidence":1}]}`}, nil
+	}
+	return s.scriptedLLM.GenerateContent(ctx, msgs, opts...)
+}
+
+func TestAPartlyFailedStylePassIsReportedAndKeepsWhatItFound(t *testing.T) {
+	e := newEngine(t, &scriptedLLM{fallback: `{"findings":[]}`}, &stubProvider{diff: incrementalDiff}, func(c *config.Config) {
+		c.Persona.Nitpick = config.NitpickPedantic
+		c.Review.MinSeverity = config.SeverityNit
+		c.Review.MaxFilesPerRequest = 1
+	})
+	e.SkipTriage = true
+	e.Roles.Review = llm.NewClientForTest(styleLLM{&scriptedLLM{fallback: `{"findings":[]}`}}, e.Config.Models.Default)
+	report, err := e.Review(context.Background(), vcs.Ref{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := titles(report); len(got) != 1 || got[0] != "Name says nothing" {
+		t.Errorf("published %v, want the style finding from the batch that answered", got)
+	}
+	if got := report.FailedStages(); len(got) != 1 || got[0] != "style" {
+		t.Errorf("failed stages = %v; the unread style batch reads as clean", got)
 	}
 }
