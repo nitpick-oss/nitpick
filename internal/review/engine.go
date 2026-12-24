@@ -2174,7 +2174,7 @@ func (e *Engine) analyze(ctx context.Context, pr *vcs.PullRequest, plan *bundle.
 		}
 		if unusable == failures {
 			return findings, unreviewed, escalated, fmt.Errorf("all %d review batches failed: the model gave no usable answer, "+
-				"even when asked again; set a fallback under models.default.fallback or choose another model", failures)
+				"even when asked again; set or change models.default.fallback, or choose another model", failures)
 		}
 		return findings, unreviewed, escalated, fmt.Errorf("all %d review batches failed; see log for details", failures)
 	}
