@@ -222,15 +222,21 @@ func TestPartitionPeerFocusFilesShardsCodeAndFlagsTrivialBatches(t *testing.T) {
 			{File: &diff.File{Path: "packages/auth/setup.test.ts"}},
 		},
 	}
-	focus, trivial := partitionPeerFocusFiles(codeBatch, 2)
+	focus, trivial := partitionPeerFocusFiles(codeBatch, 4)
 	if trivial {
 		t.Fatal("mixed code+locale batch was classified as trivialOnly")
 	}
-	if len(focus) != 2 || len(focus[0]) != 2 || len(focus[1]) != 1 {
-		t.Fatalf("focus partition = %#v, want 3 production files sharded across 2 peers", focus)
+	readers := focusReaders(focus)
+	for _, p := range []string{"packages/auth/next-auth-options.ts", "packages/auth/setup.ts", "packages/auth/disable.ts"} {
+		if readers[p] != swarmFocusReaders {
+			t.Errorf("%s has %d close readers, want %d: %v", p, readers[p], swarmFocusReaders, focus)
+		}
 	}
-	if focus[0][0] != "packages/auth/next-auth-options.ts" || focus[1][0] != "packages/auth/setup.ts" || focus[0][1] != "packages/auth/disable.ts" {
-		t.Errorf("production code files were not prioritized exclusively: %#v", focus)
+	if readers["packages/auth/setup.test.ts"] != 1 {
+		t.Errorf("test file has %d readers, want 1: %v", readers["packages/auth/setup.test.ts"], focus)
+	}
+	if n := readers["apps/web/public/static/locales/en/common.json"]; n != 0 {
+		t.Errorf("locale file took %d close readers from code: %v", n, focus)
 	}
 
 	localeOnly := bundle.Batch{
@@ -1608,5 +1614,58 @@ func TestSwarmBoardSetDigestStaysInsideItsBudgetAndFavoursBusyBoards(t *testing.
 	b, q, _ := strings.Cut(got, "[Board for quiet]")
 	if len(b) <= len(q) {
 		t.Fatalf("busy board got %d bytes and quiet %d; want the busy board favoured", len(b), len(q))
+	}
+}
+
+func focusReaders(focus [][]string) map[string]int {
+	out := map[string]int{}
+	for _, files := range focus {
+		for _, p := range files {
+			out[p]++
+		}
+	}
+	return out
+}
+
+func changedFile(path string, lines int) bundle.Entry {
+	h := diff.Hunk{NewStart: 1, NewLines: lines}
+	for i := range lines {
+		h.Lines = append(h.Lines, diff.Line{Kind: diff.LineAdded, NewLine: i + 1, Content: "x"})
+	}
+	return bundle.Entry{File: &diff.File{Path: path, Hunks: []diff.Hunk{h}}}
+}
+
+func TestPartitionPeerFocusFilesBalancesByChangedLines(t *testing.T) {
+	// Mutation: assign round-robin by file order and the peer holding both
+	// rewrites reads far more than the rest.
+	b := bundle.Batch{Entries: []bundle.Entry{
+		changedFile("big1.go", 200), changedFile("s1.go", 5), changedFile("s2.go", 5), changedFile("s3.go", 5),
+		changedFile("big2.go", 200), changedFile("s4.go", 5), changedFile("s5.go", 5), changedFile("s6.go", 5),
+	}}
+	focus, _ := partitionPeerFocusFiles(b, 4)
+	for i, files := range focus {
+		big := 0
+		for _, p := range files {
+			if strings.HasPrefix(p, "big") {
+				big++
+			}
+		}
+		if big != 1 {
+			t.Errorf("peer %d reads %d large files, want 1 each: %v", i+1, big, focus)
+		}
+	}
+}
+
+func TestPartitionPeerFocusFilesLeavesNoPeerEmptyOnASmallChange(t *testing.T) {
+	// Mutation: drop the empty-peer fill and two of four peers get no file.
+	focus, _ := partitionPeerFocusFiles(bundle.Batch{Entries: []bundle.Entry{changedFile("only.go", 40)}}, 4)
+	for i, files := range focus {
+		if !slices.Equal(files, []string{"only.go"}) {
+			t.Errorf("peer %d focus = %v, want only.go once", i+1, files)
+		}
+	}
+	// Silence proof (Rule 10): nothing to read assigns nothing.
+	if focus, trivial := partitionPeerFocusFiles(bundle.Batch{}, 4); focus != nil || trivial {
+		t.Fatalf("empty batch focus = %v trivial = %t", focus, trivial)
 	}
 }

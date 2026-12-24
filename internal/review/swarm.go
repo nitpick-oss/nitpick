@@ -1053,44 +1053,82 @@ func isTrivialNonCodePath(p string) bool {
 	return strings.HasSuffix(lower, ".lock") || strings.HasSuffix(lower, ".md")
 }
 
-// partitionPeerFocusFiles distributes batch files deterministically across
-// peers (production code files first, keeping test files out of primary focus
-// when production files exist) so every production file receives dedicated
-// top-to-bottom primary coverage while all peers still share the full batch.
+// swarmFocusReaders is how many peers read each production file closely. One
+// reader leaves a file's defects to a single model's blind spots; two gives
+// every file a second model or lens.
+const swarmFocusReaders = 2
+
+// partitionPeerFocusFiles assigns each batch file its close readers. Files go
+// largest change first to the peer with the fewest changed lines so far, so
+// one peer is not left with a rewrite while another gets a two-line edit.
+// Production files get swarmFocusReaders peers each, tests get one, and a
+// peer left empty on a small change reads its largest file as well. All peers
+// still see the full batch. The bool reports a batch of only trivial files.
 func partitionPeerFocusFiles(b bundle.Batch, peers int) ([][]string, bool) {
 	if peers <= 0 || len(b.Entries) == 0 {
 		return nil, false
 	}
-	var prodFiles, testFiles, otherFiles []string
+	type focusFile struct {
+		path  string
+		lines int
+	}
+	var prodFiles, testFiles, otherFiles []focusFile
 	for _, entry := range b.Entries {
 		if entry.File == nil || entry.File.Path == "" {
 			continue
 		}
-		p := entry.File.Path
+		stats := entry.File.Stats()
+		f := focusFile{path: entry.File.Path, lines: stats.Added + stats.Removed}
 		switch {
-		case isTrivialNonCodePath(p):
-			otherFiles = append(otherFiles, p)
-		case isSweepExcludedPath(p):
-			testFiles = append(testFiles, p)
+		case isTrivialNonCodePath(f.path):
+			otherFiles = append(otherFiles, f)
+		case isSweepExcludedPath(f.path):
+			testFiles = append(testFiles, f)
 		default:
-			prodFiles = append(prodFiles, p)
+			prodFiles = append(prodFiles, f)
 		}
 	}
 	trivialOnly := len(prodFiles) == 0 && len(testFiles) == 0 && len(otherFiles) > 0
-	var ordered []string
-	switch {
-	case len(prodFiles) > 0:
-		ordered = prodFiles
-	case len(testFiles) > 0:
-		ordered = testFiles
-	default:
-		ordered = otherFiles
-	}
+
 	out := make([][]string, peers)
-	for i, p := range ordered {
-		out[i%peers] = append(out[i%peers], p)
+	load := make([]int, peers)
+	assign := func(files []focusFile) {
+		for _, f := range files {
+			best := -1
+			for i := range peers {
+				if !slices.Contains(out[i], f.path) && (best < 0 || load[i] < load[best]) {
+					best = i
+				}
+			}
+			if best < 0 {
+				continue
+			}
+			out[best] = append(out[best], f.path)
+			// The constant is the cost of opening a file at all, so many
+			// one-line edits do not all land on one peer.
+			load[best] += f.lines + 10
+		}
 	}
-	return out, trivialOnly
+	largestFirst := func(a, b focusFile) int { return b.lines - a.lines }
+	for _, group := range [][]focusFile{prodFiles, testFiles, otherFiles} {
+		slices.SortStableFunc(group, largestFirst)
+	}
+	if trivialOnly {
+		assign(otherFiles)
+		return out, true
+	}
+	for range swarmFocusReaders {
+		assign(prodFiles)
+	}
+	assign(testFiles)
+	if primary := append(slices.Clone(prodFiles), testFiles...); len(primary) > 0 {
+		for i := range out {
+			if len(out[i]) == 0 {
+				out[i] = []string{primary[0].path}
+			}
+		}
+	}
+	return out, false
 }
 
 // swarmReviewBatch runs e.SwarmPeers independent peers concurrently on one

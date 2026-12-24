@@ -54,9 +54,9 @@ nitpick swarm-review -dump-contract > swarm-contract.json
 
 ## How a swarm review runs
 
-1. **Production-first focus sharding and specialist lenses**: Each batch's
-   production code files are partitioned round-robin across peers so every
-   production file gets top-to-bottom primary coverage while all peers still
+1. **Two-reader focus and specialist lenses**: Each production file is
+   assigned to two peers for close reading and each test file to one, balanced
+   by changed lines, and no peer is left without a file. All peers still
    see the full batch diff. Each peer also receives a complementary specialist
    lens (Correctness & Cross-File Contracts, Security/Auth, Concurrency/State,
    Edge Cases & Adversarial Board Verifier) and the full team focus map so
