@@ -4661,4 +4661,4 @@ Limits: the swarm run stopped at its spend cap with `31` matched pairs over `19`
 
 By the rules written beforehand this is neither an improvement nor a regression: the fixes are kept because they correct faults, and swarm scoring is not shown to have moved. Mean time was `98.8 s` against `103.3 s`.
 
-Limits: the bugs were injected into merged PRs by a vendor, so they are not natural defects. The run was planned for up to 100 PRs in a preset random order and stopped at 45 when the key ran low, before anything was scored. One run per version. These reviews cost about `$0.53` each, twice the `$0.255` measured on Martian PRs, and three quarters of it was the overseer.
+Limits: the bugs were injected into merged PRs by a vendor, so they are not natural defects. The run was planned for up to 100 PRs in a preset random order and stopped at 45 when the key ran low, before anything was scored. One run per version. These reviews cost about `$0.53` each, twice the `$0.255` measured on Martian PRs, with `64%` of it going to the overseer. Review spend was `$48.50`, past the `$36` stop, which an accounting mistake let through.

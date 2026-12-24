@@ -660,9 +660,9 @@ type Review struct {
 	Jev JevFilter `yaml:"jev"`
 
 	// Deep configures the multi-agent review loop used by nitpick review
-	// (defaulting to 5 turns) and nitpick deep-review
-	// (both general and security agents and 10 turns). Explicit settings here
-	// apply to both commands.
+	// (5 turns by default) and nitpick deep-review (10). Both run the general
+	// and security agents by default. Explicit settings here apply to both
+	// commands.
 	Deep DeepReview `yaml:"deep"`
 
 	// MinSeverity drops findings below this severity before publishing.
