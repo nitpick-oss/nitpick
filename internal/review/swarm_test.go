@@ -1484,3 +1484,17 @@ func TestSwarmPeerThatSplitsItsFindingsAcrossSubmitCallsKeepsThemAll(t *testing.
 		t.Fatalf("findings = %d (outcome %+v), want both split submissions", len(res.Findings), outcome)
 	}
 }
+
+func TestSwarmBoardSetDigestKeepsAQuietBoardsRefutation(t *testing.T) {
+	// Mutation: drop the minimum share and one refutation beside a busy board
+	// rounds down to no room and never reaches critique.
+	set := newSwarmBoardSet()
+	busy, quiet := set.open("busy"), set.open("quiet")
+	for i := range 40 {
+		_, _ = busy.post(fmt.Sprintf("peer-%d", i%4+1), swarmPostInput{Kind: SwarmKindClaim, Path: "a.go", Line: i + 1, Content: strings.Repeat("evidence ", 30)})
+	}
+	_, _ = quiet.post("peer-1", swarmPostInput{Kind: SwarmKindRefute, Content: "guarded at line 8"})
+	if got := set.evidenceDigest(1000); !strings.Contains(got, "guarded at line 8") {
+		t.Fatalf("digest lost the quiet board's refutation: %q", got)
+	}
+}

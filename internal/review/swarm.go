@@ -34,6 +34,7 @@ const (
 	swarmDefaultWaitSecs       = 5
 	swarmMaxWaitSecs           = 15
 	swarmCritiqueDigestChars   = 6000
+	swarmMinDigestShare        = 400
 	swarmLivePushMaxChars      = 2400
 	swarmMaxFocusFilesRendered = 20
 	swarmCorroborateLineGap    = 5
@@ -460,7 +461,9 @@ func (s *swarmBoardSet) evidenceDigest(maxChars int) string {
 			continue
 		}
 		header := fmt.Sprintf("[Board for %s]\n", b.label)
-		if d := b.evidenceDigest(maxChars*weights[i]/total - len(header)); d != "" {
+		// Every board that said something keeps room for one refutation.
+		share := max(maxChars*weights[i]/total-len(header), swarmMinDigestShare)
+		if d := b.evidenceDigest(share); d != "" {
 			parts = append(parts, header+d)
 		}
 	}
@@ -471,10 +474,6 @@ type swarmVerifiedClaim struct {
 	Path      string
 	Line      int
 	Verifiers []string
-}
-
-func cleanSwarmPath(p string) string {
-	return path.Clean(strings.ReplaceAll(strings.TrimSpace(p), "\\", "/"))
 }
 
 // claimState is one claim with the distinct peers that verified or refuted it.
