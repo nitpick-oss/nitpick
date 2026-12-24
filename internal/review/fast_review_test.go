@@ -49,12 +49,43 @@ func TestFastReviewBoundsEachModelRequest(t *testing.T) {
 	}
 }
 
+func TestFastReviewRequiresAnExplicitFindingsArray(t *testing.T) {
+	for _, tc := range []struct {
+		name, reply string
+		clean       bool
+	}{
+		{name: "clean", reply: `{"findings":[]}`, clean: true},
+		{name: "prose", reply: `No issues found.`},
+		{name: "summary only", reply: `{"summary":"No issues found."}`},
+		{name: "null findings", reply: `{"findings":null}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			model := &scriptedLLM{fallback: tc.reply}
+			cfg := config.Defaults()
+			cfg.Models.Default = config.ModelSpec{Provider: "openai", Model: "test", StructuredOutput: config.StructuredText}
+			client := llm.NewClientForTest(model, cfg.Models.Default)
+			engine := &Engine{Config: cfg, FastReview: true}
+			batch := bundle.Batch{Entries: []bundle.Entry{{File: file("one.go", 2, 0)}}}
+			findings, err := engine.analyzeBatchWith(context.Background(), client, "review", "", batch, false)
+			if tc.clean {
+				if err != nil || len(findings) != 0 || model.callCount() != 1 {
+					t.Fatalf("explicit clean reply: findings=%v error=%v calls=%d", findings, err, model.callCount())
+				}
+			} else if err == nil {
+				t.Fatalf("invalid reply %q was accepted as %v", tc.reply, findings)
+			}
+		})
+	}
+}
+
 func TestFastReviewLimitsFindingsAndDisclosesWhatItOmitted(t *testing.T) {
 	findings := make([]Finding, 0, 12)
 	for i := 0; i < 12; i++ {
 		findings = append(findings, Finding{Path: "one.go", Line: 2, Severity: "warning", Class: "correctness", Title: fmt.Sprintf("finding %02d", i), Rationale: "The changed value is wrong."})
 	}
 	findings[11].Severity = "critical"
+	confidence := 0.95
+	findings[10].Confidence = &confidence
 	model := &scriptedLLM{fallback: mustJSON(t, Result{Findings: findings})}
 	cfg := config.Defaults()
 	cfg.Models.Default = config.ModelSpec{Provider: "openai", Model: "test"}
@@ -73,6 +104,9 @@ func TestFastReviewLimitsFindingsAndDisclosesWhatItOmitted(t *testing.T) {
 	}
 	if report.Findings[0].Severity != "critical" {
 		t.Fatal("finding cap dropped the highest-severity finding")
+	}
+	if report.Findings[1].Title != findings[10].Title {
+		t.Fatalf("first warning = %q, want higher-confidence %q", report.Findings[1].Title, findings[10].Title)
 	}
 	if calls := model.callCount(); calls != 2 {
 		t.Fatalf("model calls=%d, want candidate generation and verification", calls)
@@ -276,6 +310,21 @@ func TestFastReviewVerifiesCandidatesAgainstVisibleDiff(t *testing.T) {
 	}
 	if len(report.Findings) != 0 || model.callCount() != 2 || !report.PipelineComplete() {
 		t.Fatalf("candidate verification: findings=%d calls=%d complete=%v", len(report.Findings), model.callCount(), report.PipelineComplete())
+	}
+}
+
+func TestFastReviewRejectsMissingFindingsInVerification(t *testing.T) {
+	candidate := Finding{Path: "one.go", Line: 2, Severity: "warning", Class: "correctness", Title: "invented defect", Rationale: "An unseen caller might fail."}
+	model := &scriptedLLM{fallback: mustJSON(t, Result{Findings: []Finding{candidate}}), byPrompt: map[string]string{"Check these untrusted candidate findings": `{"summary":"No issues found."}`}}
+	cfg := config.Defaults()
+	cfg.Models.Default = config.ModelSpec{Provider: "openai", Model: "test"}
+	cfg.Review.IncludeFullFiles = false
+	cfg.Review.RelatedContext = false
+	client := llm.NewClientForTest(model, cfg.Models.Default)
+	engine := &Engine{Config: cfg, Roles: &llm.Roles{Review: client, Triage: client}, FastReview: true, SkipTriage: true}
+	_, err := engine.analyzeBatchWith(t.Context(), client, "review", "", bundle.Batch{Entries: []bundle.Entry{{File: file("one.go", 2, 0)}}}, false)
+	if err == nil || model.callCount() != 2 {
+		t.Fatalf("invalid verification reply: error=%v calls=%d", err, model.callCount())
 	}
 }
 

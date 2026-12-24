@@ -13,6 +13,27 @@ import (
 	"github.com/nitpick-oss/nitpick/internal/review"
 )
 
+func TestFastReviewJSONReportsTheLimitAndOmissionCount(t *testing.T) {
+	for _, omitted := range []int{0, 2} {
+		report := &review.Report{FastReview: true, FastLimit: 10, OmittedFindings: omitted}
+		var out bytes.Buffer
+		if err := writeJSONReport(&out, resultClean, report); err != nil {
+			t.Fatal(err)
+		}
+		var got struct {
+			Complete bool `json:"complete"`
+			Limit    *int `json:"fast_limit"`
+			Omitted  *int `json:"omitted_findings"`
+		}
+		if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		if !got.Complete || got.Limit == nil || *got.Limit != 10 || got.Omitted == nil || *got.Omitted != omitted {
+			t.Fatalf("omitted=%d: missing or incorrect cap receipt: %s", omitted, out.String())
+		}
+	}
+}
+
 func TestJSONRetainsUnavailableAndSuccessfulExecutionReceipts(t *testing.T) {
 	for _, status := range []execution.Status{execution.Passed, execution.Unavailable} {
 		report := &review.Report{Execution: review.ExecutionSummary{State: "recorded", Receipts: []review.ExecutionReceipt{{FindingSHA256: strings.Repeat("a", 64), Kind: "go_build_failure", Status: status, Result: &execution.Result{Status: status, SnapshotSHA256: "source-hash", PolicySHA256: "policy-hash", OutputSHA256: "output-hash", Runtime: "runc"}}}}}

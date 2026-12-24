@@ -349,6 +349,24 @@ func sortFindings(findings []Finding) {
 	})
 }
 
+// rankFastFindings breaks severity ties by confidence when findings compete for slots.
+// With equal evidence, the preceding path and line order still holds.
+func rankFastFindings(findings []Finding) {
+	confidence := func(f Finding) float64 {
+		if f.Confidence == nil {
+			return 0
+		}
+		return *f.Confidence
+	}
+	sort.SliceStable(findings, func(i, j int) bool {
+		a, b := findings[i], findings[j]
+		if a.Sev().Rank() != b.Sev().Rank() {
+			return a.Sev().Rank() > b.Sev().Rank()
+		}
+		return confidence(a) > confidence(b)
+	})
+}
+
 // dedupe removes findings that report the same defect at the same place,
 // keeping the first occurrence.
 func dedupe(findings []Finding) []Finding {
