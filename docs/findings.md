@@ -4648,4 +4648,17 @@ None crossed the preset limit and none is shown to improve; the intervals still 
 
 **Rejected for swarm.** Two changes were tried on the four-family budget ensemble: counting a peer's `verify` or `refute` only after it had read the claimed file (with credit limited to the nearest finding), and giving each production file two close readers instead of one. On Dev 10 the pooled gain was `+1.5` Terra and `+2.3` Sol with intervals of about eight points either side. On the unused PRs they scored `+0.3` Terra (-6.1 to +5.7) and `-2.5` Sol (-10.5 to +4.2), past the limit set beforehand, so both were removed. The read rule rejected only `7` of `92` verdicts. The two changes were measured together, and that version also held the swarm bug fixes that were kept, so the result cannot be pinned on the removed changes and does not clear the kept fixes.
 
-Limits: the swarm run stopped at its spend cap with `31` matched pairs over `19` PRs, one configuration, no overseer arm. The swarm bug fixes that were kept (one board per batch, no minimum gap between posts, corroboration surviving a resume, every submit call of a turn kept) were never measured without the two rejected changes, so no score is claimed for them.
+Limits: the swarm run stopped at its spend cap with `31` matched pairs over `19` PRs, one configuration, no overseer arm. The swarm bug fixes that were kept (one board per batch, no minimum gap between posts, corroboration surviving a resume, every submit call of a turn kept) were not measured without the two rejected changes in that run; the pilot below measures them.
+
+### Pilot: the kept swarm fixes on an unused corpus (2026-12-24)
+
+`main` (`1491258`) and the kept fixes (`1bebd02`) each reviewed 45 PRs of [Qodo/PR-Review-Bench](https://huggingface.co/datasets/Qodo/PR-Review-Bench) (`a73957c`) once, with the four-family budget ensemble and the `google/gemini-helium` overseer. Nitpick had not been run on that corpus before. Only its functional bugs count (`143` in these PRs); a comment that matches one of its rule violations and no bug counts neither way.
+
+| Judge (one pass) | main F1 (P / R) | Kept fixes F1 (P / R) | Change, 95% interval |
+| --- | ---: | ---: | ---: |
+| `openai/gpt-6.1-terra` | 65.9 (79 / 57) | 65.3 (76 / 57) | `-0.5`, -5.0 to +3.6 |
+| `openai/gpt-6.2-sol` | 65.9 (79 / 57) | 66.7 (77 / 59) | `+0.8`, -2.6 to +4.3 |
+
+By the rules written beforehand this is neither an improvement nor a regression: the fixes are kept because they correct faults, and swarm scoring is not shown to have moved. Mean time was `98.8 s` against `103.3 s`.
+
+Limits: the bugs were injected into merged PRs by a vendor, so they are not natural defects. The run was planned for up to 100 PRs in a preset random order and stopped at 45 when the key ran low, before anything was scored. One run per version. These reviews cost about `$0.53` each, twice the `$0.255` measured on Martian PRs, and three quarters of it was the overseer.
