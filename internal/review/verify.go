@@ -422,9 +422,20 @@ func (e *Engine) verifyOne(ctx context.Context, system string, tools *repoTools,
 		{Role: llms.RoleUser, Content: verifyRequest(f, file)},
 	}
 	lookups := 0
+	malformed := false
 	ctx, turnFailures := withTurnFailures(ctx)
 	var trace []verdictLookup
 	var seen strings.Builder
+	// unruled ends a check that produced no verdict. A checker that tried and
+	// sent an unusable one is a failed check, which keeps the finding: calling
+	// it uncertain would withhold under review.verify: confirmed.
+	unruled := func(reason string) verifyOutcome {
+		if malformed {
+			e.log().Warn("the checker submitted no usable verdict; keeping the finding", "path", f.Path, "line", f.Line)
+			return verifyOutcome{failed: "malformed verdict"}
+		}
+		return verifyOutcome{verdict: verdictUncertain, reason: reason}
+	}
 	// found is what each return carries, so no outcome can forget the lookups.
 	found := func(o verifyOutcome) verifyOutcome {
 		o.evidence = seen.String()
@@ -439,7 +450,7 @@ func (e *Engine) verifyOne(ctx context.Context, system string, tools *repoTools,
 			return found(verifyOutcome{failed: errorKind(err)})
 		}
 		if len(resp.ToolCalls) == 0 {
-			return found(verifyOutcome{verdict: verdictUncertain, reason: "the checker stopped without a verdict"})
+			return found(unruled("the checker stopped without a verdict"))
 		}
 		msgs = append(msgs, llms.Message{Role: llms.RoleAssistant, Content: resp.Content, ToolCalls: resp.ToolCalls})
 		answers := lookupTurn(ctx, tools, resp.ToolCalls, max(0, verifyMaxLookups-lookups))
@@ -454,14 +465,13 @@ func (e *Engine) verifyOne(ctx context.Context, system string, tools *repoTools,
 			case "submit_verdict":
 				v, _ := args["verdict"].(string)
 				reason, _ := args["reason"].(string)
-				if !validVerdict(v) {
-					// Not uncertain: that withholds under review.verify:
-					// confirmed, on the word of a checker that ruled on nothing.
-					e.log().Warn("the checker submitted no usable verdict; keeping the finding",
-						"path", f.Path, "line", f.Line, "verdict", v)
-					return found(verifyOutcome{failed: "malformed verdict"})
+				v = strings.ToLower(strings.TrimSpace(v))
+				if validVerdict(v) {
+					return found(verifyOutcome{verdict: v, reason: oneLine(reason), submitted: true})
 				}
-				return found(verifyOutcome{verdict: v, reason: oneLine(reason), submitted: true})
+				malformed = true
+				result = fmt.Sprintf("that is not a verdict: call submit_verdict again with verdict set to %s, %s or %s",
+					verdictConfirmed, verdictRefuted, verdictUncertain)
 			case "read_file", "grep_repo", "list_files":
 				lookups++
 				if lookups > verifyMaxLookups {
@@ -481,7 +491,7 @@ func (e *Engine) verifyOne(ctx context.Context, system string, tools *repoTools,
 			msgs = append(msgs, llms.Message{Role: llms.RoleTool, ToolCallID: call.ID, Content: bound(result)})
 		}
 	}
-	return found(verifyOutcome{verdict: verdictUncertain, reason: "the checker never submitted a verdict"})
+	return found(unruled("the checker never submitted a verdict"))
 }
 
 // recordLookup appends one lookup and its result to the evidence and cuts the

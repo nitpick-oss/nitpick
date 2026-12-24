@@ -206,3 +206,24 @@ func TestADroppedUnplaceableClaimLeavesARecordAndAnEmptyFillerDoesNot(t *testing
 		t.Errorf("want one record, naming the claim that was dropped:\n%s", logs.String())
 	}
 }
+
+func TestACheckerIsAskedAgainAfterAMalformedVerdict(t *testing.T) {
+	// Mutation: fail on the first unusable verdict and the corrected answer is
+	// never read, so a refuted finding is published.
+	fs := twoFindings()
+	bad := llms.Response{ToolCalls: []llms.ToolCall{{ID: "v", Type: llms.ToolTypeFunction,
+		Function: &llms.FunctionCall{Name: "submit_verdict", Arguments: `{"verdict":"probably"}`}}}}
+	e, _ := verifyEngine(t, &toolLLM{script: map[string][]llms.Response{
+		fs[0].Title: {bad, verdict(verdictRefuted, "app.go:5")}, fs[1].Title: {verdict("Confirmed", "app.go:5")},
+	}}, config.VerifyConfirmed)
+	report, err := e.Review(context.Background(), vcs.Ref{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Findings) != 1 || report.Findings[0].Title != fs[1].Title || len(report.Overruled) != 1 {
+		t.Fatalf("published %v, withheld %d; want the capitalized confirmation kept and the refutation applied", titles(report), len(report.Overruled))
+	}
+	if got := report.FailedStages(); len(got) != 0 {
+		t.Fatalf("failed stages = %v, want none: both checks ended in a verdict", got)
+	}
+}

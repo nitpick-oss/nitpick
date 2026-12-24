@@ -152,7 +152,7 @@ submission tool (`submit_findings`), and three board tools:
   onto the nearest matching finding of each submitting peer (same file, within
   five lines) unless another peer refutes the claim without an
   overseer verification. Self-verifications do not count.
-- Posting `kind: "refute"` with a matching `claim_id` marks the claim `REFUTED`
+- A `refute` that counts marks the claim `REFUTED`
   (or `CONTESTED` if another peer also verified it). An author may refute their
   own earlier claim to retract a false positive.
 
