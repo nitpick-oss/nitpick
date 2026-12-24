@@ -1538,3 +1538,50 @@ func TestSwarmCacheKeyChangesWithTheOverseerModel(t *testing.T) {
 		t.Fatalf("two overseers share the key %q", key("a"))
 	}
 }
+
+type silentPeer struct {
+	llms.LLM
+	calls atomic.Int32
+}
+
+func (*silentPeer) Model() string { return "silent" }
+
+func (p *silentPeer) GenerateContent(context.Context, []llms.Message, ...llms.CallOption) (*llms.Response, error) {
+	p.calls.Add(1)
+	return &llms.Response{ToolCalls: []llms.ToolCall{{ID: "s", Function: &llms.FunctionCall{Name: submitFindings, Arguments: `{"findings":[]}`}}}}, nil
+}
+
+func TestAResumedSwarmReviewsAgainWhenTheOverseerModelChanges(t *testing.T) {
+	// Mutation: drop swarmKey from the batch's cache key and the new overseer
+	// is never asked.
+	e, _ := verifyEngine(t, &toolLLM{}, "")
+	e.Roles.Review = llm.NewClientForTest(&silentPeer{}, e.Config.Models.Default)
+	e.RepoRoot = appRepo(t)
+	e.Deep, e.SwarmPeers = true, 1
+	batch := bundle.Batch{Entries: []bundle.Entry{{File: &diff.File{Path: "app.go"}}}}
+	var prior map[string]json.RawMessage
+	run := func(model string) int32 {
+		t.Helper()
+		overseer := &silentPeer{}
+		spec := config.ModelSpec{Provider: "p", Model: model}
+		e.Config.Models.Validate = &spec
+		e.Roles.Validate = llm.NewClientForTest(overseer, spec)
+		// Keep the policy hash fixed to exercise the batch key, not policy invalidation.
+		e.progress = &reviewProgress{policy: "fixed", prior: prior, current: map[string]json.RawMessage{}}
+		findings, err := e.analyzeBatchWith(context.Background(), e.Roles.Review, "review", "", batch, false)
+		if err != nil || len(findings) != 0 {
+			t.Fatalf("batch findings = %v, error = %v; want a clean review", findings, err)
+		}
+		prior = e.progress.current
+		return overseer.calls.Load()
+	}
+	if calls := run("a"); calls != 1 {
+		t.Fatalf("first overseer made %d calls, want one", calls)
+	}
+	if calls := run("a"); calls != 0 {
+		t.Fatalf("same overseer made %d calls, want cache hit", calls)
+	}
+	if calls := run("b"); calls != 1 {
+		t.Fatalf("new overseer made %d calls, want cache miss", calls)
+	}
+}

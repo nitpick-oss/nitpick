@@ -19,6 +19,10 @@ import (
 // the split fixture, whichever model it names.
 const oneFileOnly = "one file only"
 
+// firstHalfLosesSecurity answers like oneFileOnly and also answers the first
+// two files together, except to the security agent.
+const firstHalfLosesSecurity = "first half loses security"
+
 // emptyAtTheCap serves an OpenAI-compatible endpoint where every model answers
 // with nothing at the output cap, except answering, which submits an empty list.
 func emptyAtTheCap(t *testing.T, answering string) string {
@@ -31,7 +35,11 @@ func emptyAtTheCap(t *testing.T, answering string) string {
 		}
 		_ = json.Unmarshal(body, &req)
 		message, finish := map[string]any{"role": "assistant", "content": ""}, "length"
-		if req.Model == answering || (answering == oneFileOnly && strings.Count(string(body), "splitme") == 1) {
+		text := string(body)
+		files := strings.Count(text, "splitme")
+		answers := req.Model == answering || (files == 1 && (answering == oneFileOnly || answering == firstHalfLosesSecurity)) ||
+			(answering == firstHalfLosesSecurity && files == 2 && strings.Contains(text, "splitme = 0") && !strings.Contains(text, "Your focus: security"))
+		if answers {
 			finish = "stop"
 			message["content"] = `{"summary":"s","findings":[]}`
 			if len(req.Tools) > 0 {
@@ -92,20 +100,26 @@ func TestAReviewNoModelCouldAnswerSaysWhyAndIsNotClean(t *testing.T) {
 	}
 }
 
+// splitFixture gives e a change of one-line files, named f0.go upwards.
+func splitFixture(t *testing.T, e *Engine, files int) {
+	t.Helper()
+	var patch strings.Builder
+	tree := map[string]string{}
+	for i := range files {
+		name := fmt.Sprintf("f%d.go", i)
+		fmt.Fprintf(&patch, "diff --git a/%[1]s b/%[1]s\n--- a/%[1]s\n+++ b/%[1]s\n@@ -1 +1,2 @@\n package app\n+var splitme = %[2]d\n", name, i)
+		tree[name] = "package app\n"
+	}
+	e.Provider = &stubProvider{diff: patch.String(), content: tree}
+	e.RepoRoot = gitRepo(t, tree)
+}
+
 func TestABatchReviewedInQuartersIsNotReportedAsFailed(t *testing.T) {
 	// Mutation: let a split, or a half that is split again, keep the notes of
 	// the attempt it replaced and the report says every agent failed.
 	for _, files := range []int{2, 4} {
 		e := emptyModelEngine(t, "", oneFileOnly)
-		var patch strings.Builder
-		tree := map[string]string{}
-		for i := range files {
-			name := fmt.Sprintf("f%d.go", i)
-			fmt.Fprintf(&patch, "diff --git a/%[1]s b/%[1]s\n--- a/%[1]s\n+++ b/%[1]s\n@@ -1 +1,2 @@\n package app\n+var splitme = %[2]d\n", name, i)
-			tree[name] = "package app\n"
-		}
-		e.Provider = &stubProvider{diff: patch.String(), content: tree}
-		e.RepoRoot = gitRepo(t, tree)
+		splitFixture(t, e, files)
 		report, err := e.Review(context.Background(), vcs.Ref{})
 		if err != nil {
 			t.Fatalf("%d files: %v", files, err)
@@ -113,5 +127,20 @@ func TestABatchReviewedInQuartersIsNotReportedAsFailed(t *testing.T) {
 		if got := report.FailedStages(); len(got) != 0 {
 			t.Errorf("%d files: failed stages = %v, want none: every file was reviewed", files, got)
 		}
+	}
+}
+
+func TestAnAgentThatFailedOnAnAnsweredHalfIsStillReported(t *testing.T) {
+	// Mutation: stop copying an answered half's notes into the review's and
+	// the security agent's failure on f0.go and f1.go disappears.
+	e := emptyModelEngine(t, "", firstHalfLosesSecurity)
+	e.Config.Review.Deep.Prompts = config.DeepPromptsNitpick
+	splitFixture(t, e, 4)
+	report, err := e.Review(context.Background(), vcs.Ref{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := report.FailedStages(); len(got) != 1 || got[0] != "deep-review security agent" {
+		t.Fatalf("failed stages = %v, want only the security agent of the first half", got)
 	}
 }

@@ -648,8 +648,9 @@ func (b *swarmBoard) evidenceDigest(maxChars int) string {
 
 	var sb strings.Builder
 	if ledger != "" {
-		// The ledger gets at most half the budget so the refutations and
-		// verifications below it, which carry the evidence, always fit.
+		// The ledger gets at most half the budget, to leave room for the
+		// refutations and verifications below it. A very small budget, from
+		// roughly forty batches up, can still hold the ledger alone.
 		sb.WriteString(clipBytes(defang(ledger), maxChars/2))
 		sb.WriteString("\n\n")
 	}
