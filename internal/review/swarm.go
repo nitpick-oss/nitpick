@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"path"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -204,7 +203,6 @@ type swarmBoard struct {
 	messages      []swarmMessage
 	cursors       map[string]int
 	postCounts    map[string]int
-	reads         map[string]map[string]bool
 	label         string
 	maxPerPeer    int
 	maxMsgChars   int
@@ -218,7 +216,6 @@ func newSwarmBoard() *swarmBoard {
 		notify:      make(chan struct{}),
 		cursors:     map[string]int{},
 		postCounts:  map[string]int{},
-		reads:       map[string]map[string]bool{},
 		maxPerPeer:  swarmMaxPostsPerPeer,
 		maxMsgChars: swarmMaxMessageChars,
 	}
@@ -289,10 +286,8 @@ func (b *swarmBoard) post(author string, in swarmPostInput) (swarmMessage, error
 }
 
 // claimTargetNote explains why a verify/refute post will not update the claims
-// ledger (for example, missing claim_id, self-verification, or a file the peer
-// has not read) so the peer can correct it on the next turn. Reads are
-// checked when the ledger is folded, so a verdict posted before the read
-// counts as soon as the peer opens the file; it never needs reposting.
+// ledger (for example, missing claim_id or self-verification) so the peer can
+// correct its reference on the next turn.
 func (b *swarmBoard) claimTargetNote(msg swarmMessage) string {
 	if msg.Kind != SwarmKindVerify && msg.Kind != SwarmKindRefute {
 		return ""
@@ -308,10 +303,6 @@ func (b *swarmBoard) claimTargetNote(msg swarmMessage) string {
 	}
 	if msg.Kind == SwarmKindVerify && target.Author == msg.Author {
 		return " (note: self-verification is recorded as a post but does not count as independent peer corroboration)"
-	}
-	// An author retracting their own claim needs no read, as in claimStatesLocked.
-	if target.Path != "" && msg.Author != target.Author && !b.reads[msg.Author][cleanSwarmPath(target.Path)] {
-		return fmt.Sprintf(" (note: this %s does not count until you read %s with read_file or grep_repo in this review; it will count once you have, with no need to post it again)", msg.Kind, target.Path)
 	}
 	return ""
 }
@@ -479,64 +470,19 @@ func (s *swarmBoardSet) evidenceDigest(maxChars int) string {
 type swarmVerifiedClaim struct {
 	Path      string
 	Line      int
-	Author    string
 	Verifiers []string
-}
-
-// noteRead records that author inspected path with a repository lookup, so a
-// later verify or refute of a claim on that file can be told from one posted
-// on the strength of the claim's board text alone.
-func (b *swarmBoard) noteRead(author, p string) {
-	p = cleanSwarmPath(p)
-	if p == "" || p == "." {
-		return
-	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.reads[author] == nil {
-		b.reads[author] = map[string]bool{}
-	}
-	b.reads[author][p] = true
-}
-
-// numberedLine matches how read_file prints source: a line number, a space and
-// the text.
-var numberedLine = regexp.MustCompile(`^ *\d+ `)
-
-// noteLookup records the files a repository lookup showed the peer: read_file
-// when its answer is numbered source, and grep_repo by the paths of its matches
-// (`git grep -n` prints path:line:text). Matching what success looks like keeps
-// every refusal, present or future, from counting as a read.
-func (b *swarmBoard) noteLookup(author, tool string, args map[string]any, result string) {
-	switch tool {
-	case "read_file":
-		if p, _ := args["path"].(string); p != "" && numberedLine.MatchString(result) {
-			b.noteRead(author, p)
-		}
-	case "grep_repo":
-		for line := range strings.SplitSeq(result, "\n") {
-			if file, rest, ok := strings.Cut(line, ":"); ok && file != "" && rest != "" && !strings.ContainsAny(file, " \t") {
-				b.noteRead(author, file)
-			}
-		}
-	}
 }
 
 func cleanSwarmPath(p string) string {
 	return path.Clean(strings.ReplaceAll(strings.TrimSpace(p), "\\", "/"))
 }
 
-// claimState is one claim with the verifications and refutations that count.
-// A verdict counts only from a different peer (a verify) who has read the
-// claimed file in this run: the anti-groupthink rule asks peers to inspect the
-// code, and a verdict posted without opening it is parroting, not a second
-// look. Verdicts that fail the test are kept in unbacked so the ledger can say
-// why a post did not move the claim.
+// claimState is one claim with the distinct peers that verified or refuted it.
+// A verify counts only from a peer other than the claim's author.
 type claimState struct {
 	msg      swarmMessage
 	verified []string
 	refuted  []string
-	unbacked []string
 	seen     map[string]bool
 }
 
@@ -563,10 +509,6 @@ func (b *swarmBoard) claimStatesLocked() []*claimState {
 				continue
 			}
 			st.seen[key] = true
-			if st.msg.Path != "" && m.Author != st.msg.Author && !b.reads[m.Author][cleanSwarmPath(st.msg.Path)] {
-				st.unbacked = append(st.unbacked, m.Author)
-				continue
-			}
 			if m.Kind == SwarmKindVerify {
 				st.verified = append(st.verified, m.Author)
 			} else {
@@ -577,36 +519,8 @@ func (b *swarmBoard) claimStatesLocked() []*claimState {
 	return order
 }
 
-// swarmVerdictStats counts one author's verify and refute posts by whether
-// they counted (backed) or were ignored because the author had not read the
-// claimed file (unread). A high unread share for one model means the read
-// gate is withholding that model's corroboration, not filtering parroting.
-type swarmVerdictStats struct {
-	Backed, Unread int
-}
-
-func (b *swarmBoard) verdictStats() map[string]swarmVerdictStats {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	out := map[string]swarmVerdictStats{}
-	for _, st := range b.claimStatesLocked() {
-		for _, who := range slices.Concat(st.verified, st.refuted) {
-			v := out[who]
-			v.Backed++
-			out[who] = v
-		}
-		for _, who := range st.unbacked {
-			v := out[who]
-			v.Unread++
-			out[who] = v
-		}
-	}
-	return out
-}
-
-// verifiedClaims returns claims that received at least one independent,
-// code-backed peer verification and were not refuted, with a code-backed
-// refutation, unless the overseer verified them.
+// verifiedClaims returns claims that received at least one independent peer
+// verification and were not refuted without overseer confirmation.
 func (b *swarmBoard) verifiedClaims() []swarmVerifiedClaim {
 	if b == nil {
 		return nil
@@ -624,7 +538,6 @@ func (b *swarmBoard) verifiedClaims() []swarmVerifiedClaim {
 		out = append(out, swarmVerifiedClaim{
 			Path:      st.msg.Path,
 			Line:      st.msg.Line,
-			Author:    st.msg.Author,
 			Verifiers: slices.Clone(st.verified),
 		})
 	}
@@ -632,37 +545,25 @@ func (b *swarmBoard) verifiedClaims() []swarmVerifiedClaim {
 }
 
 // applyBoardCorroboration credits independent board verifiers onto submitted
-// findings so code-backed board verifications count as multi-peer
-// corroboration in deepSelect. A verified claim credits, for each submitter,
-// only the nearest finding on its file within the line window: two different
-// defects a few lines apart must not both inherit one claim's corroboration.
+// findings matching the verified claim's file and line window so code-backed
+// board verifications count as multi-peer corroboration in deepSelect.
 func applyBoardCorroboration(findings []Finding, board *swarmBoard) {
-	// Group by who submitted each finding before any claim credits it:
-	// grouping on the live list would split one submitter's findings after the
-	// first claim and let a second nearby claim credit both.
-	submitter := make([]string, len(findings))
-	for i, f := range findings {
-		submitter[i] = strings.Join(f.deepAgents, "\x00")
+	verified := board.verifiedClaims()
+	if len(verified) == 0 {
+		return
 	}
-	for _, vc := range board.verifiedClaims() {
-		vPath := cleanSwarmPath(vc.Path)
-		nearest := map[string]int{}
-		for i := range findings {
-			f := &findings[i]
-			if cleanSwarmPath(f.Path) != vPath || vc.Line <= 0 || f.Line <= 0 {
+	for i := range findings {
+		f := &findings[i]
+		fPath := path.Clean(strings.ReplaceAll(f.Path, "\\", "/"))
+		for _, vc := range verified {
+			vPath := path.Clean(strings.ReplaceAll(vc.Path, "\\", "/"))
+			if fPath != vPath {
 				continue
 			}
-			gap := abs(f.Line - vc.Line)
-			if gap > swarmCorroborateLineGap {
+			if vc.Line <= 0 || f.Line <= 0 || abs(f.Line-vc.Line) > swarmCorroborateLineGap {
 				continue
 			}
-			who := submitter[i]
-			if best, ok := nearest[who]; !ok || gap < abs(findings[best].Line-vc.Line) {
-				nearest[who] = i
-			}
-		}
-		for _, i := range nearest {
-			findings[i].deepAgents = union(findings[i].deepAgents, vc.Verifiers)
+			f.deepAgents = union(f.deepAgents, vc.Verifiers)
 		}
 	}
 }
@@ -705,15 +606,10 @@ func (b *swarmBoard) claimsLedgerLocked() string {
 		case len(st.verified) > 0:
 			state = "VERIFIED"
 		}
-		unbacked := ""
-		if len(st.unbacked) > 0 {
-			unbacked = fmt.Sprintf(" unread=%d%s", len(st.unbacked), formatPeerList(st.unbacked))
-		}
-		fmt.Fprintf(&sb, "- #%d [%s]%s by %s | verified=%d%s refuted=%d%s%s — %s\n",
+		fmt.Fprintf(&sb, "- #%d [%s]%s by %s | verified=%d%s refuted=%d%s — %s\n",
 			st.msg.ID, state, loc, st.msg.Author,
 			len(st.verified), formatPeerList(st.verified),
 			len(st.refuted), formatPeerList(st.refuted),
-			unbacked,
 			clip(oneLine(st.msg.Content), 160))
 	}
 	return strings.TrimRight(sb.String(), "\n")
@@ -961,7 +857,7 @@ func swarmPeerAddendum(peerName string, peerIndex, peerCount, maxTurns int, focu
 ## Peer Identity, Specialist Lens & Turn Budget (%s of %d)
 
 You are %s out of %d peer reviewers sharing one asynchronous message board
-on this batch's board.
+for this batch of the pull request.
 Specialist lens: **%s** — %s
 Available repository tools: %s.
 Board tools: post_message(content, kind, claim_id, path, line),
@@ -1057,82 +953,44 @@ func isTrivialNonCodePath(p string) bool {
 	return strings.HasSuffix(lower, ".lock") || strings.HasSuffix(lower, ".md")
 }
 
-// swarmFocusReaders is how many peers read each production file closely. One
-// reader leaves a file's defects to a single model's blind spots; two gives
-// every file a second model or lens.
-const swarmFocusReaders = 2
-
-// partitionPeerFocusFiles assigns each batch file its close readers. Files go
-// largest change first to the peer with the fewest changed lines so far, so
-// one peer is not left with a rewrite while another gets a two-line edit.
-// Production files get swarmFocusReaders peers each, tests get one, and a
-// peer left empty on a small change reads its largest file as well. All peers
-// still see the full batch. The bool reports a batch of only trivial files.
+// partitionPeerFocusFiles distributes batch files deterministically across
+// peers (production code files first, keeping test files out of primary focus
+// when production files exist) so every production file receives dedicated
+// top-to-bottom primary coverage while all peers still share the full batch.
 func partitionPeerFocusFiles(b bundle.Batch, peers int) ([][]string, bool) {
 	if peers <= 0 || len(b.Entries) == 0 {
 		return nil, false
 	}
-	type focusFile struct {
-		path  string
-		lines int
-	}
-	var prodFiles, testFiles, otherFiles []focusFile
+	var prodFiles, testFiles, otherFiles []string
 	for _, entry := range b.Entries {
 		if entry.File == nil || entry.File.Path == "" {
 			continue
 		}
-		stats := entry.File.Stats()
-		f := focusFile{path: entry.File.Path, lines: stats.Added + stats.Removed}
+		p := entry.File.Path
 		switch {
-		case isTrivialNonCodePath(f.path):
-			otherFiles = append(otherFiles, f)
-		case isSweepExcludedPath(f.path):
-			testFiles = append(testFiles, f)
+		case isTrivialNonCodePath(p):
+			otherFiles = append(otherFiles, p)
+		case isSweepExcludedPath(p):
+			testFiles = append(testFiles, p)
 		default:
-			prodFiles = append(prodFiles, f)
+			prodFiles = append(prodFiles, p)
 		}
 	}
 	trivialOnly := len(prodFiles) == 0 && len(testFiles) == 0 && len(otherFiles) > 0
-
+	var ordered []string
+	switch {
+	case len(prodFiles) > 0:
+		ordered = prodFiles
+	case len(testFiles) > 0:
+		ordered = testFiles
+	default:
+		ordered = otherFiles
+	}
 	out := make([][]string, peers)
-	load := make([]int, peers)
-	assign := func(files []focusFile) {
-		for _, f := range files {
-			best := -1
-			for i := range peers {
-				if !slices.Contains(out[i], f.path) && (best < 0 || load[i] < load[best]) {
-					best = i
-				}
-			}
-			if best < 0 {
-				continue
-			}
-			out[best] = append(out[best], f.path)
-			// The constant is the cost of opening a file at all, so many
-			// one-line edits do not all land on one peer.
-			load[best] += f.lines + 10
-		}
+	for i, p := range ordered {
+		out[i%peers] = append(out[i%peers], p)
 	}
-	largestFirst := func(a, b focusFile) int { return b.lines - a.lines }
-	for _, group := range [][]focusFile{prodFiles, testFiles, otherFiles} {
-		slices.SortStableFunc(group, largestFirst)
-	}
-	if trivialOnly {
-		assign(otherFiles)
-		return out, true
-	}
-	for range swarmFocusReaders {
-		assign(prodFiles)
-	}
-	assign(testFiles)
-	if primary := append(slices.Clone(prodFiles), testFiles...); len(primary) > 0 {
-		for i := range out {
-			if len(out[i]) == 0 {
-				out[i] = []string{primary[0].path}
-			}
-		}
-	}
-	return out, false
+	return out, trivialOnly
 }
 
 // swarmReviewBatch runs e.SwarmPeers independent peers concurrently on one
@@ -1363,26 +1221,7 @@ func (e *Engine) swarmReviewBatchWith(ctx context.Context, clients []*llm.Client
 		e.notes(ctx).ranWithoutTools("every peer failed")
 		return Result{}, deepOutcome{degraded: true}
 	}
-	before := 0
-	for _, f := range merged.Findings {
-		before += len(f.deepAgents)
-	}
 	applyBoardCorroboration(merged.Findings, board)
-	credited := 0
-	for _, f := range merged.Findings {
-		credited += len(f.deepAgents)
-	}
-	stats := board.verdictStats()
-	for i := range peers {
-		name := fmt.Sprintf("peer-%d", i+1)
-		v := stats[name]
-		e.log().Info("swarm-review verdicts", "peer", name, "model", peerRoster[i], "backed", v.Backed, "unread", v.Unread)
-	}
-	if hasOverseer {
-		v := stats[swarmOverseerName]
-		e.log().Info("swarm-review verdicts", "peer", swarmOverseerName, "model", overseerClient.String(), "backed", v.Backed, "unread", v.Unread)
-	}
-	e.log().Info("swarm-review board corroboration", "verified_claims", len(board.verifiedClaims()), "agent_credits_added", credited-before)
 	return merged, deepOutcome{reviewed: true, degraded: degraded}
 }
 
@@ -1525,7 +1364,6 @@ func (e *Engine) runSwarmPeer(
 						result = "unknown tool " + fn
 					}
 				}
-				board.noteLookup(name, fn, args, result)
 			}
 
 			shown := bound(result)

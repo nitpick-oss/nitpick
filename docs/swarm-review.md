@@ -54,9 +54,9 @@ nitpick swarm-review -dump-contract > swarm-contract.json
 
 ## How a swarm review runs
 
-1. **Two-reader focus and specialist lenses**: Each production file is
-   assigned to two peers for close reading and each test file to one, balanced
-   by changed lines, and no peer is left without a file. All peers still
+1. **Production-first focus sharding and specialist lenses**: Each batch's
+   production code files are partitioned round-robin across peers so every
+   production file gets top-to-bottom primary coverage while all peers still
    see the full batch diff. Each peer also receives a complementary specialist
    lens (Correctness & Cross-File Contracts, Security/Auth, Concurrency/State,
    Edge Cases & Adversarial Board Verifier) and the full team focus map so
@@ -143,16 +143,11 @@ submission tool (`submit_findings`), and three board tools:
 
 - Posting `kind: "claim"` registers a tracked claim under its message ID
   (`claim_id`).
-- A `verify` or `refute` counts only when its author has read the claim's file
-  in this review (`read_file`, or `grep_repo` scoped to that file). Verdicts
-  posted before reading are kept on the board, shown as `unread=<n>` in the
-  ledger, and count as soon as their author reads the file, with no repost.
 - Posting `kind: "verify"` with a matching `claim_id` from a **different** peer
   increments the claim's independent verification count and credits that peer
-  onto the nearest matching finding of each submitting peer (same file, within
-  five lines) unless another peer refutes the claim without an
+  onto matching findings unless another peer refutes the claim without an
   overseer verification. Self-verifications do not count.
-- A `refute` that counts marks the claim `REFUTED`
+- Posting `kind: "refute"` with a matching `claim_id` marks the claim `REFUTED`
   (or `CONTESTED` if another peer also verified it). An author may refute their
   own earlier claim to retract a false positive.
 

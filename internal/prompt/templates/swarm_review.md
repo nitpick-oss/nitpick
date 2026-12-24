@@ -48,7 +48,6 @@ You coordinate with peer reviewers via `post_message`, `read_board`, and `swarm_
      - Check callers, upstream guards, and translation catalogs before accepting any missing-key or unhandled-null claim.
      - Check language and framework semantics before claiming an operator or API call is invalid.
    - If code evidence disproves a claim, post `kind: "refute"` with `claim_id` and exact `file:line` counter-evidence immediately so every peer drops that false positive.
-   - A `verify` or `refute` only counts after you have opened the claim's file yourself with `read_file` (or `grep_repo` on that file) in this review. Read the cited lines first, in the same turn as the post if you like; a verdict posted without reading is ignored and the board will tell you so.
    - If code evidence independently confirms a claim's runtime trigger path, post `kind: "verify"` with `claim_id` and exact evidence (counting toward corroboration on the claims ledger), and include the finding in your own `submit_findings` call.
 
 3. **Converge Cleanly**

@@ -4633,3 +4633,19 @@ Five Swarm v2 tiers ran `50/50` (`0` degraded peers) on Blind Holdout #3 (golden
 **Reverted ablation (`minCorrob=3`, Swarm v2.1):** Raising the `deepEditorialKeeps` corroboration threshold from `2` to `3` for `3+` peer swarms improved Dev 10 (`swarm-v21-budget-x-helium`: `62.3%` Terra / `61.3%` Sol at `142.9 s`, `73.1% / 70.4%` P; `swarm-v21-ds41`: `56.8%` / `57.5%`, `60.0%` R), but regressed all three arms on Blind Holdout #3 (`budget-x-helium` `46.4% → 39.7%`, `ds41` `34.4% → 28.9%`, `frontier-x-helium` `32.0% → 30.2%`) by dropping `1.2` to `3.0` true positives per arm. The `minCorrob=3` change was reverted.
 
 Reading: Swarm v2 activated the board (`0` `plan` messages, `20` to `42` claims and `9` to `45` verifications per 10-PR run vs `1` claim / `2` verifications in v1) and proved that **four-family budget diversity paired with a strict `google/gemini-helium` overseer (`swarm-v2-budget-x-helium`) beats `nitpick deep-review` on both Blind Holdout #3 judges (`45.9% / 46.9%` vs `45.2% / 46.2%`) at matching latency (`120.0 s` vs `119.0 s`) and `$0.255/PR`**, while four-family budget diversity alone (`$0.061/PR`) beats homogeneous `ds41` by `+5.9` F1. The negative results are equally instructive: homogeneous `swarm-v2-ds41` (`34.4%`) trailed `swarm v1` (`40.0%`) on Blind H3 because active peer-to-peer verification let more low-impact warnings clear `corrob >= 2`, and four frontier workers (`$1.505/PR`) over-reported warnings (`20` Warnings / `37` total posted vs `6` Warnings / `24` posted in `budget-x-helium`), losing `14.4` F1 to the `6×` cheaper budget ensemble.
+
+## Review-mode hardening and a rejected swarm change (2026-12-24)
+
+An audit of all four modes fixed defects that lost, moved or misreported findings. Each mode was then run against `main` (`1491258`) on 20 Martian PRs (`76` golden) that no earlier nitpick result file on the development machine contained. Decision rules were written before scoring: a change regresses if its F1 point estimate falls below `-1.5` on either judge, and improves only if both judges' 95% intervals exclude zero. Judges were `openai/gpt-6.1-terra` and `openai/gpt-6.2-sol`, three passes each; intervals are 10,000-resample paired bootstraps over PRs.
+
+| Mode (`deepseek-v4.1-flash-1214`) | Runs per version | Terra F1, main → fixed | Sol F1, main → fixed | Mean time |
+| --- | ---: | ---: | ---: | ---: |
+| `review` | 40 | 55.9 → 55.7 (`-0.2`, -5.5 to +4.7) | 54.9 → 56.4 (`+1.5`, -2.6 to +5.4) | 39.4 s → 36.6 s |
+| `deep-review` | 40 | 59.1 → 60.9 (`+1.8`, -3.6 to +7.4) | 58.1 → 59.8 (`+1.7`, -3.7 to +7.1) | 140.7 s → 143.8 s |
+| `fast-review` | 60 | 47.0 → 47.5 (`+0.5`, -3.4 to +4.4) | 47.0 → 47.4 (`+0.4`, -3.4 to +4.2) | 4.3 s → 4.4 s |
+
+None regressed and none is shown to improve. The fixed version was `668379f`; later commits changed verification (off by default), fallback reporting and swarm code, and were not benchmarked in these modes.
+
+**Rejected for swarm.** Two changes were tried on the four-family budget ensemble: counting a peer's `verify` or `refute` only after it had read the claimed file (with credit limited to the nearest finding), and giving each production file two close readers instead of one. On Dev 10 the pooled gain was `+1.5` Terra and `+2.3` Sol with intervals of about eight points either side. On the unused PRs they scored `+0.3` Terra (-6.1 to +5.7) and `-2.5` Sol (-10.5 to +4.2), past the limit set beforehand, so both were removed. The read rule rejected only `7` of `92` verdicts. The two changes were measured together, so neither has a number of its own.
+
+Limits: the swarm run stopped at its spend cap with `31` matched pairs over `19` PRs, one configuration, no overseer arm. The swarm bug fixes that were kept (one board per batch, no minimum gap between posts, corroboration surviving a resume, every submit call of a turn kept) were never measured without the two rejected changes, so no score is claimed for them.
