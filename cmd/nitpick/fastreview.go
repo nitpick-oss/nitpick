@@ -53,6 +53,7 @@ func applyFastReviewScope(cfg *config.Config) {
 	cfg.Review.RelatedContext = false
 	cfg.Review.RelatedContextCallers = false
 	cfg.Review.Knowledge = false
+	cfg.Review.Learnings = config.Learnings{}
 	cfg.Review.Standards = false
 	cfg.Validation.Enabled = false
 	cfg.Review.Critique = nil
@@ -79,9 +80,12 @@ func applyFastReviewScope(cfg *config.Config) {
 	// wide enough that a model that ignores the off switch can think and still
 	// answer: at 4096, deepseek-flash-latest spent every token on reasoning
 	// and returned an empty answer.
-	cfg.Models.Default.MaxTokens = fastReviewMaxTokens
-	cfg.Models.Default.Reasoning = config.ReasoningOff
-	cfg.Models.Default.StructuredOutput = config.StructuredText
+	boundFastReviewModel(&cfg.Models.Default)
+	if fallback := cfg.Models.Default.Fallback; fallback != nil {
+		bounded := *fallback
+		boundFastReviewModel(&bounded)
+		cfg.Models.Default.Fallback = &bounded
+	}
 	cfg.Models.Routes = nil
 	cfg.Models.Ensemble = nil
 	cfg.Review.Concurrency = fastReviewConcurrency(cfg.Models.Default.Provider)
@@ -89,6 +93,12 @@ func applyFastReviewScope(cfg *config.Config) {
 	// reasoning so each request returns quickly.
 	reviewModel := cfg.Models.Default
 	cfg.Models.Review = &reviewModel
+}
+
+func boundFastReviewModel(model *config.ModelSpec) {
+	model.MaxTokens = fastReviewMaxTokens
+	model.Reasoning = config.ReasoningOff
+	model.StructuredOutput = config.StructuredText
 }
 
 // fastReviewMaxTokens is the answer cap a fast review sets on its model.

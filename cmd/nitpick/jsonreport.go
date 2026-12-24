@@ -26,6 +26,8 @@ type jsonReport struct {
 	// nobody recorded.
 	IncompleteReasons []review.IncompleteCause `json:"incomplete_reasons"`
 	Findings          []jsonFinding            `json:"findings"`
+	FastLimit         *int                     `json:"fast_limit,omitempty"`
+	OmittedFindings   *int                     `json:"omitted_findings,omitempty"`
 	Withheld          []jsonWithheld           `json:"withheld"`
 	Usage             usageJSON                `json:"usage"`
 	// ElapsedMS is how long the pipeline ran, in milliseconds. It is absent when no report was
@@ -133,6 +135,10 @@ func buildJSONReport(result actionResult, report *review.Report) jsonReport {
 	if report != nil {
 		out.Usage = usageForJSON(report.ModelCalls)
 		out.Scope = report.Scope
+		if report.FastReview {
+			out.FastLimit = &report.FastLimit
+			out.OmittedFindings = &report.OmittedFindings
+		}
 		out.CommentsPosted = report.CommentsPosted
 		// A report returned before the pipeline started has no duration, and its zero is not one.
 		if report.Elapsed > 0 {

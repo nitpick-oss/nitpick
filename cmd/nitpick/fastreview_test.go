@@ -101,6 +101,29 @@ func TestFastReviewSelectsConcurrencyForEachProvider(t *testing.T) {
 	}
 }
 
+func TestFastReviewBoundsConfiguredFallbackModel(t *testing.T) {
+	cfg := config.Defaults()
+	fallback := config.ModelSpec{Provider: "openrouter", Model: "fallback", Reasoning: "high", MaxTokens: 32000, StructuredOutput: config.StructuredSchema}
+	cfg.Models.Default.Fallback = &fallback
+	applyFastReviewScope(cfg)
+	got, ok := cfg.Models.Review.ResolveFallback()
+	if !ok || got.Model != fallback.Model || got.Reasoning != config.ReasoningOff || got.MaxTokens != fastReviewMaxTokens || got.StructuredOutput != config.StructuredText {
+		t.Fatal("configured fallback escaped fast-review scope")
+	}
+	if fallback.Reasoning != "high" {
+		t.Fatal("scoping mutated the input fallback")
+	}
+}
+
+func TestFastReviewDisablesRepositoryAndAutomaticLearnings(t *testing.T) {
+	cfg := config.Defaults()
+	cfg.Review.Learnings = config.Learnings{Enabled: true, Mode: "auto"}
+	applyFastReviewScope(cfg)
+	if cfg.Review.Learnings.Enabled || cfg.Review.Learnings.Mode == "auto" {
+		t.Fatal("fast review can still load learnings from outside the diff")
+	}
+}
+
 func TestFastReviewRejectsEngineeringProfile(t *testing.T) {
 	err := runFastReview(t.Context(), []string{"-profile", "engineering"})
 	if err == nil || !strings.Contains(err.Error(), "does not support") {

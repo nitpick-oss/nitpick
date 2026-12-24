@@ -1432,6 +1432,7 @@ func (e *Engine) runReview(ctx context.Context, ref vcs.Ref) (*Report, error) {
 	// not change fills FastLimit with withheld recurrences and reports the fresh
 	// findings below them as omitted.
 	if e.FastLimit > 0 && len(findings) > e.FastLimit {
+		rankFastFindings(findings)
 		report.OmittedFindings = len(findings) - e.FastLimit
 		findings = findings[:e.FastLimit]
 	}
@@ -2481,6 +2482,9 @@ func (e *Engine) analyzeBatchClientsWithOptions(ctx context.Context, clients []*
 				return nil, err
 			}
 		}
+		if e.FastReview && !style && result.Findings == nil {
+			return nil, errors.New("fast-review response requires a findings array")
+		}
 		if e.FastReview && !style && len(result.Findings) > 0 {
 			candidates, encodeErr := json.Marshal(result.Findings)
 			if encodeErr != nil {
@@ -2496,6 +2500,9 @@ func (e *Engine) analyzeBatchClientsWithOptions(ctx context.Context, clients []*
 			result, err = llm.Extract[Result](verifyCtx, client, check, schema)
 			if err != nil {
 				return nil, fmt.Errorf("verify fast-review candidates: %w", err)
+			}
+			if result.Findings == nil {
+				return nil, errors.New("fast-review verification requires a findings array")
 			}
 		}
 		if !deep.degraded {
