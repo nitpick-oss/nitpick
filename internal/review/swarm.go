@@ -204,6 +204,7 @@ type swarmBoard struct {
 	cursors       map[string]int
 	postCounts    map[string]int
 	reads         map[string]map[string]bool
+	label         string
 	maxPerPeer    int
 	maxMsgChars   int
 	loggedUpTo    int
@@ -287,8 +288,10 @@ func (b *swarmBoard) post(author string, in swarmPostInput) (swarmMessage, error
 }
 
 // claimTargetNote explains why a verify/refute post will not update the claims
-// ledger (for example, missing claim_id or self-verification) so the peer can
-// correct its reference on the next turn.
+// ledger (for example, missing claim_id, self-verification, or a file the peer
+// has not read) so the peer can correct it on the next turn. The post itself
+// is kept and spends one of the peer's posts: a verdict given before reading
+// is the habit the post cap exists to make costly.
 func (b *swarmBoard) claimTargetNote(msg swarmMessage) string {
 	if msg.Kind != SwarmKindVerify && msg.Kind != SwarmKindRefute {
 		return ""
@@ -399,9 +402,12 @@ type swarmBoardSet struct {
 
 func newSwarmBoardSet() *swarmBoardSet { return &swarmBoardSet{} }
 
-// open registers and returns a fresh board for one batch.
-func (s *swarmBoardSet) open() *swarmBoard {
+// open registers and returns a fresh board for one batch. The label names the
+// batch by its files, which are the same on every run, so the critique digest
+// does not depend on which batch's goroutine happened to register first.
+func (s *swarmBoardSet) open(label string) *swarmBoard {
 	b := newSwarmBoard()
+	b.label = label
 	if s == nil {
 		return b
 	}
@@ -411,16 +417,28 @@ func (s *swarmBoardSet) open() *swarmBoard {
 	return b
 }
 
+// swarmBatchLabel names a batch by up to three of its paths.
+func swarmBatchLabel(paths []string) string {
+	sorted := slices.Clone(paths)
+	slices.Sort(sorted)
+	if len(sorted) > 3 {
+		sorted = append(sorted[:3], "...")
+	}
+	return defang(clip(oneLine(strings.Join(sorted, ", ")), 200))
+}
+
 func (s *swarmBoardSet) snapshot() []*swarmBoard {
 	if s == nil {
 		return nil
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	return slices.Clone(s.boards)
+	boards := slices.Clone(s.boards)
+	s.mu.Unlock()
+	slices.SortStableFunc(boards, func(a, b *swarmBoard) int { return strings.Compare(a.label, b.label) })
+	return boards
 }
 
-// evidenceDigest joins every batch's digest under a batch label, because
+// evidenceDigest joins every batch's digest under the batch's label, because
 // message and claim numbers restart at 1 on each board.
 func (s *swarmBoardSet) evidenceDigest(maxChars int) string {
 	boards := s.snapshot()
@@ -432,9 +450,9 @@ func (s *swarmBoardSet) evidenceDigest(maxChars int) string {
 	}
 	share := maxChars / len(boards)
 	var parts []string
-	for i, b := range boards {
+	for _, b := range boards {
 		if d := b.evidenceDigest(share); d != "" {
-			parts = append(parts, fmt.Sprintf("[Batch %d board]\n%s", i+1, d))
+			parts = append(parts, fmt.Sprintf("[Board for %s]\n%s", b.label, d))
 		}
 	}
 	return strings.Join(parts, "\n\n")
@@ -463,17 +481,23 @@ func (b *swarmBoard) noteRead(author, p string) {
 	b.reads[author][p] = true
 }
 
-// noteLookup records the files a repository lookup opened: read_file by its
-// path argument and grep_repo by its path_glob when that names one file.
-func (b *swarmBoard) noteLookup(author, tool string, args map[string]any) {
+// noteLookup records the files a repository lookup actually showed the peer:
+// read_file when it returned file content, and grep_repo by the paths of the
+// matches it returned (`git grep -n` prints path:line:text). A refused lookup,
+// a missing file or an empty search showed nothing, so it earns no credit.
+func (b *swarmBoard) noteLookup(author, tool string, args map[string]any, result string) {
 	switch tool {
 	case "read_file":
-		if p, ok := args["path"].(string); ok {
+		p, _ := args["path"].(string)
+		if p != "" && !strings.HasPrefix(result, "no such file: ") && !strings.HasPrefix(result, "the lookup budget is spent") &&
+			!strings.Contains(result, " byte limit for reading;") {
 			b.noteRead(author, p)
 		}
 	case "grep_repo":
-		if g, ok := args["path_glob"].(string); ok && !strings.ContainsAny(g, "*?[{") {
-			b.noteRead(author, g)
+		for line := range strings.SplitSeq(result, "\n") {
+			if file, rest, ok := strings.Cut(line, ":"); ok && file != "" && rest != "" && !strings.ContainsAny(file, " \t") {
+				b.noteRead(author, file)
+			}
 		}
 	}
 }
@@ -578,7 +602,7 @@ func applyBoardCorroboration(findings []Finding, board *swarmBoard) {
 			if gap > swarmCorroborateLineGap {
 				continue
 			}
-			who := strings.Join(f.deepAgents, ",")
+			who := strings.Join(f.deepAgents, "\x00")
 			if best, ok := nearest[who]; !ok || gap < abs(findings[best].Line-vc.Line) {
 				nearest[who] = i
 			}
@@ -743,7 +767,7 @@ func (b *swarmBoard) peerDone() {
 }
 
 // drainUnlogged returns board messages posted since the last drain so
-// concurrent batches sharing one PR-wide board log each message exactly once.
+// repeated drains of one batch's board log each message exactly once.
 func (b *swarmBoard) drainUnlogged() []swarmMessage {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -881,7 +905,7 @@ func swarmPeerAddendum(peerName string, peerIndex, peerCount, maxTurns int, focu
 ## Peer Identity, Specialist Lens & Turn Budget (%s of %d)
 
 You are %s out of %d peer reviewers sharing one asynchronous message board
-across this pull request.
+on this batch's board.
 Specialist lens: **%s** — %s
 Available repository tools: %s.
 Board tools: post_message(content, kind, claim_id, path, line),
@@ -1018,13 +1042,13 @@ func partitionPeerFocusFiles(b bundle.Batch, peers int) ([][]string, bool) {
 }
 
 // swarmReviewBatch runs e.SwarmPeers independent peers concurrently on one
-// model over one shared PR-wide asynchronous message board.
+// model over one asynchronous message board per batch.
 func (e *Engine) swarmReviewBatch(ctx context.Context, client *llm.Client, msgs []llms.Message, b bundle.Batch, classes []string) (Result, deepOutcome) {
 	return e.swarmReviewBatchWith(ctx, []*llm.Client{client}, msgs, b, classes)
 }
 
-// swarmReviewBatchWith runs e.SwarmPeers peers concurrently over one shared
-// PR-wide asynchronous message board, assigning peer models round-robin across
+// swarmReviewBatchWith runs e.SwarmPeers peers concurrently over this batch's
+// own asynchronous message board, assigning peer models round-robin across
 // clients so models.ensemble forms a heterogeneous multi-model swarm.
 func (e *Engine) swarmReviewBatchWith(ctx context.Context, clients []*llm.Client, msgs []llms.Message, b bundle.Batch, classes []string) (Result, deepOutcome) {
 	if len(clients) == 0 {
@@ -1074,7 +1098,7 @@ func (e *Engine) swarmReviewBatchWith(ctx context.Context, clients []*llm.Client
 		e.log().Warn("swarm-review prompt unavailable; extending default system prompt", "error", rawErr)
 	}
 
-	board := e.swarmBoards.open()
+	board := e.swarmBoards.open(swarmBatchLabel(b.Paths()))
 	overseerClient := e.swarmOverseerClient()
 	hasOverseer := overseerClient != nil
 	totalParticipants := peers
@@ -1374,7 +1398,6 @@ func (e *Engine) runSwarmPeer(
 				result = formatBoardMessages(msgsGot, ledger, note)
 			default:
 				run.lookups++
-				board.noteLookup(name, fn, args)
 				switch {
 				case run.bytes >= deepToolBytes:
 					result = "the lookup budget is spent: call " + submitFindings + " now"
@@ -1387,6 +1410,7 @@ func (e *Engine) runSwarmPeer(
 						result = "unknown tool " + fn
 					}
 				}
+				board.noteLookup(name, fn, args, result)
 			}
 
 			shown := bound(result)

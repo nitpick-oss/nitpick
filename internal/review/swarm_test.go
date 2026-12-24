@@ -425,7 +425,9 @@ func TestSwarmReviewBatchSharesBoardFocusFilesAndCritiqueDigest(t *testing.T) {
 	e.Config.Review.Deep.MaxTurns = 4
 	e.Deep = true
 	e.SwarmPeers = 2
-	e.RepoRoot = appRepo(t)
+	// The repository must hold the claimed file: peer-2's verify only counts
+	// because its read_file of auth.ts returned content.
+	e.RepoRoot = gitRepo(t, map[string]string{"auth.ts": "export const x = 1\n", "setup.ts": "export const y = 2\n"})
 	e.swarmBoards = newSwarmBoardSet()
 
 	provider := &swarmFakeProvider{turns: map[string]int{}, prompts: map[string]string{}}
@@ -1377,7 +1379,7 @@ func TestSwarmBoardSetKeepsSameNamedPeersOfDifferentBatchesApart(t *testing.T) {
 	// batch B's peer-1 both spends batch A's post cap and has its verify of
 	// batch A's claim discarded as self-verification.
 	set := newSwarmBoardSet()
-	a, b := set.open(), set.open()
+	a, b := set.open("a"), set.open("b")
 	if a == b {
 		t.Fatal("two batches received the same board")
 	}
@@ -1418,17 +1420,20 @@ func TestSwarmBoardSetDigestLabelsEachBatchBoard(t *testing.T) {
 		t.Fatalf("empty set digest = %q, want empty", got)
 	}
 	set := newSwarmBoardSet()
-	set.open()
+	set.open("empty")
 	if got := set.evidenceDigest(swarmCritiqueDigestChars); got != "" {
 		t.Fatalf("one empty board digest = %q, want empty", got)
 	}
-	a, b := set.open(), set.open()
+	a, b := set.open("zz-second"), set.open("aa-first")
 	_, _ = a.post("peer-1", swarmPostInput{Kind: SwarmKindNote, Path: "a.go", Line: 1, Content: "alpha fact"})
 	_, _ = b.post("peer-1", swarmPostInput{Kind: SwarmKindNote, Path: "b.go", Line: 2, Content: "beta fact"})
 	got := set.evidenceDigest(swarmCritiqueDigestChars)
-	if !strings.Contains(got, "[Batch 2 board]") || !strings.Contains(got, "[Batch 3 board]") ||
+	if !strings.Contains(got, "[Board for aa-first]") || !strings.Contains(got, "[Board for zz-second]") ||
 		!strings.Contains(got, "alpha fact") || !strings.Contains(got, "beta fact") {
 		t.Fatalf("digest does not carry both labelled batches: %q", got)
+	}
+	if strings.Index(got, "aa-first") > strings.Index(got, "zz-second") {
+		t.Fatalf("digest order follows registration, not the batch label: %q", got)
 	}
 }
 
@@ -1452,7 +1457,7 @@ func TestSwarmBoardIgnoresVerdictsFromPeersWhoNeverReadTheClaimedFile(t *testing
 		t.Fatalf("ledger = %q, want OPEN with the unread verdict named", ledger)
 	}
 
-	board.noteLookup("peer-2", "read_file", map[string]any{"path": "./auth.go"})
+	board.noteLookup("peer-2", "read_file", map[string]any{"path": "./auth.go"}, "1: package auth")
 	again, _ := board.post("peer-2", swarmPostInput{Kind: SwarmKindVerify, ClaimID: claim.ID, Content: "read it, confirmed"})
 	if note := board.claimTargetNote(again); note != "" {
 		t.Fatalf("backed verify still got a note: %q", note)
@@ -1517,5 +1522,31 @@ func TestSwarmBoardPostTruncationKeepsValidUTF8(t *testing.T) {
 	}
 	if !utf8.ValidString(msg.Content) {
 		t.Fatalf("truncated post is not valid UTF-8: %q", msg.Content)
+	}
+}
+
+func TestSwarmNoteLookupCreditsOnlyLookupsThatShowedTheFile(t *testing.T) {
+	// Mutation: record the read before the lookup resolves (the first version)
+	// and a "no such file" or budget-spent answer satisfies the read gate for a
+	// peer that never saw the code.
+	cases := []struct {
+		name, tool, result string
+		args               map[string]any
+		want               bool
+	}{
+		{"content", "read_file", "1: package a", map[string]any{"path": "a.go"}, true},
+		{"missing", "read_file", "no such file: a.go", map[string]any{"path": "a.go"}, false},
+		{"budget", "read_file", "the lookup budget is spent: call submit_findings now", map[string]any{"path": "a.go"}, false},
+		{"oversize", "read_file", "a.go is 900000 bytes, over the 262144 byte limit for reading; grep it instead", map[string]any{"path": "a.go"}, false},
+		{"grep hit", "grep_repo", "a.go:12:func Race()", map[string]any{"pattern": "Race"}, true},
+		{"grep empty", "grep_repo", "(no matches)", map[string]any{"pattern": "Race", "path_glob": "a.go"}, false},
+		{"grep directory glob", "grep_repo", "(no matches)", map[string]any{"pattern": "x", "path_glob": "internal"}, false},
+	}
+	for _, c := range cases {
+		board := newSwarmBoard()
+		board.noteLookup("peer-2", c.tool, c.args, c.result)
+		if got := board.reads["peer-2"]["a.go"]; got != c.want {
+			t.Errorf("%s: read recorded = %t, want %t", c.name, got, c.want)
+		}
 	}
 }
