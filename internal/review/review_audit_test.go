@@ -1,9 +1,11 @@
 package review
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"strings"
 	"testing"
 
@@ -184,5 +186,23 @@ func TestAVerdictFollowedByATrailingTagIsStillRead(t *testing.T) {
 	}
 	if len(report.Overruled) != 1 || !strings.Contains(report.Overruled[0].Reason, "handles it") {
 		t.Errorf("withheld %+v, want the refuted finding", report.Overruled)
+	}
+}
+
+func TestADroppedUnplaceableClaimLeavesARecordAndAnEmptyFillerDoesNot(t *testing.T) {
+	var logs bytes.Buffer
+	model := &scriptedLLM{fallback: `{"findings":[{"path":"app.go","line":0,"severity":"error","title":"Token leaks","rationale":"it is logged"},{"path":"","line":0,"title":"","rationale":""}]}`}
+	e := newEngine(t, model, &stubProvider{diff: engineDiff}, nil)
+	e.Log = slog.New(slog.NewTextHandler(&logs, nil))
+	report, err := e.Review(context.Background(), vcs.Ref{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Findings) != 0 {
+		t.Fatalf("published a finding with no line: %+v", report.Findings)
+	}
+	const record = "dropped an unusable finding"
+	if strings.Count(logs.String(), record) != 1 || !strings.Contains(logs.String(), "Token leaks") {
+		t.Errorf("want one record, naming the claim that was dropped:\n%s", logs.String())
 	}
 }

@@ -2526,6 +2526,12 @@ func (e *Engine) analyzeBatchClientsWithOptions(ctx context.Context, clients []*
 			f = recovered
 		}
 		if !f.Valid() {
+			// An entry with no words is schema filler. One that states a claim
+			// is a defect nobody will see, so the log has to say it existed.
+			if strings.TrimSpace(f.Title+f.Rationale) != "" {
+				e.log().Warn("dropped an unusable finding: it needs a path, a line and a title",
+					"path", f.Path, "line", f.Line, "title", f.Title, "model", client.String())
+			}
 			continue
 		}
 		e.recordSeverity(&f)
