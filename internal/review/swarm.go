@@ -289,9 +289,9 @@ func (b *swarmBoard) post(author string, in swarmPostInput) (swarmMessage, error
 
 // claimTargetNote explains why a verify/refute post will not update the claims
 // ledger (for example, missing claim_id, self-verification, or a file the peer
-// has not read) so the peer can correct it on the next turn. The post itself
-// is kept and spends one of the peer's posts: a verdict given before reading
-// is the habit the post cap exists to make costly.
+// has not read) so the peer can correct it on the next turn. Reads are
+// checked when the ledger is folded, so a verdict posted before the read
+// counts as soon as the peer opens the file; it never needs reposting.
 func (b *swarmBoard) claimTargetNote(msg swarmMessage) string {
 	if msg.Kind != SwarmKindVerify && msg.Kind != SwarmKindRefute {
 		return ""
@@ -309,7 +309,7 @@ func (b *swarmBoard) claimTargetNote(msg swarmMessage) string {
 		return " (note: self-verification is recorded as a post but does not count as independent peer corroboration)"
 	}
 	if target.Path != "" && !b.reads[msg.Author][cleanSwarmPath(target.Path)] {
-		return fmt.Sprintf(" (note: this %s does not count yet: you have not read %s in this review; read the cited code with read_file or grep_repo, then post it again)", msg.Kind, target.Path)
+		return fmt.Sprintf(" (note: this %s does not count until you read %s with read_file or grep_repo in this review; it will count once you have, with no need to post it again)", msg.Kind, target.Path)
 	}
 	return ""
 }
@@ -448,9 +448,25 @@ func (s *swarmBoardSet) evidenceDigest(maxChars int) string {
 	case 1:
 		return boards[0].evidenceDigest(maxChars)
 	}
-	share := maxChars / len(boards)
+	// Split the budget by how much each board holds, so a quiet batch does not
+	// starve a busy one of room for its refutations.
+	weights := make([]int, len(boards))
+	total := 0
+	for i, b := range boards {
+		b.mu.Lock()
+		weights[i] = len(b.messages)
+		b.mu.Unlock()
+		total += weights[i]
+	}
+	if total == 0 {
+		return ""
+	}
 	var parts []string
-	for _, b := range boards {
+	for i, b := range boards {
+		if weights[i] == 0 {
+			continue
+		}
+		share := maxChars * weights[i] / total
 		if d := b.evidenceDigest(share); d != "" {
 			parts = append(parts, fmt.Sprintf("[Board for %s]\n%s", b.label, d))
 		}
@@ -557,6 +573,33 @@ func (b *swarmBoard) claimStatesLocked() []*claimState {
 	return order
 }
 
+// swarmVerdictStats counts one author's verify and refute posts by whether
+// they counted (backed) or were ignored because the author had not read the
+// claimed file (unread). A high unread share for one model means the read
+// gate is withholding that model's corroboration, not filtering parroting.
+type swarmVerdictStats struct {
+	Backed, Unread int
+}
+
+func (b *swarmBoard) verdictStats() map[string]swarmVerdictStats {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	out := map[string]swarmVerdictStats{}
+	for _, st := range b.claimStatesLocked() {
+		for _, who := range slices.Concat(st.verified, st.refuted) {
+			v := out[who]
+			v.Backed++
+			out[who] = v
+		}
+		for _, who := range st.unbacked {
+			v := out[who]
+			v.Unread++
+			out[who] = v
+		}
+	}
+	return out
+}
+
 // verifiedClaims returns claims that received at least one independent,
 // code-backed peer verification and were not refuted, with a code-backed
 // refutation, unless the overseer verified them.
@@ -590,6 +633,13 @@ func (b *swarmBoard) verifiedClaims() []swarmVerifiedClaim {
 // only the nearest finding on its file within the line window: two different
 // defects a few lines apart must not both inherit one claim's corroboration.
 func applyBoardCorroboration(findings []Finding, board *swarmBoard) {
+	// Group by who submitted each finding before any claim credits it:
+	// grouping on the live list would split one submitter's findings after the
+	// first claim and let a second nearby claim credit both.
+	submitter := make([]string, len(findings))
+	for i, f := range findings {
+		submitter[i] = strings.Join(f.deepAgents, "\x00")
+	}
 	for _, vc := range board.verifiedClaims() {
 		vPath := cleanSwarmPath(vc.Path)
 		nearest := map[string]int{}
@@ -602,7 +652,7 @@ func applyBoardCorroboration(findings []Finding, board *swarmBoard) {
 			if gap > swarmCorroborateLineGap {
 				continue
 			}
-			who := strings.Join(f.deepAgents, "\x00")
+			who := submitter[i]
 			if best, ok := nearest[who]; !ok || gap < abs(findings[best].Line-vc.Line) {
 				nearest[who] = i
 			}
@@ -686,7 +736,9 @@ func (b *swarmBoard) evidenceDigest(maxChars int) string {
 
 	var sb strings.Builder
 	if ledger != "" {
-		sb.WriteString(defang(ledger))
+		// The ledger gets at most half the budget so the refutations and
+		// verifications below it, which carry the evidence, always fit.
+		sb.WriteString(clip(defang(ledger), maxChars/2))
 		sb.WriteString("\n\n")
 	}
 	// Prioritize overseer posts and refutations/verifications before general
@@ -1269,7 +1321,26 @@ func (e *Engine) swarmReviewBatchWith(ctx context.Context, clients []*llm.Client
 		e.deepNotes.ranWithoutTools("every peer failed")
 		return Result{}, deepOutcome{degraded: true}
 	}
+	before := 0
+	for _, f := range merged.Findings {
+		before += len(f.deepAgents)
+	}
 	applyBoardCorroboration(merged.Findings, board)
+	credited := 0
+	for _, f := range merged.Findings {
+		credited += len(f.deepAgents)
+	}
+	stats := board.verdictStats()
+	for i := range peers {
+		name := fmt.Sprintf("peer-%d", i+1)
+		v := stats[name]
+		e.log().Info("swarm-review verdicts", "peer", name, "model", peerRoster[i], "backed", v.Backed, "unread", v.Unread)
+	}
+	if hasOverseer {
+		v := stats[swarmOverseerName]
+		e.log().Info("swarm-review verdicts", "peer", swarmOverseerName, "model", overseerClient.String(), "backed", v.Backed, "unread", v.Unread)
+	}
+	e.log().Info("swarm-review board corroboration", "verified_claims", len(board.verifiedClaims()), "agent_credits_added", credited-before)
 	return merged, deepOutcome{reviewed: true, degraded: degraded}
 }
 

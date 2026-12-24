@@ -1446,7 +1446,7 @@ func TestSwarmBoardIgnoresVerdictsFromPeersWhoNeverReadTheClaimedFile(t *testing
 	claim, _ := board.post("peer-1", swarmPostInput{Kind: SwarmKindClaim, Path: "auth.go", Line: 10, Content: "race"})
 	verify, _ := board.post("peer-2", swarmPostInput{Kind: SwarmKindVerify, ClaimID: claim.ID, Content: "looks right"})
 
-	if note := board.claimTargetNote(verify); !strings.Contains(note, "have not read auth.go") {
+	if note := board.claimTargetNote(verify); !strings.Contains(note, "does not count until you read auth.go") {
 		t.Fatalf("unread verify note = %q, want an instruction to read the file", note)
 	}
 	if got := board.verifiedClaims(); len(got) != 0 {
@@ -1548,5 +1548,65 @@ func TestSwarmNoteLookupCreditsOnlyLookupsThatShowedTheFile(t *testing.T) {
 		if got := board.reads["peer-2"]["a.go"]; got != c.want {
 			t.Errorf("%s: read recorded = %t, want %t", c.name, got, c.want)
 		}
+	}
+}
+
+func TestSwarmApplyBoardCorroborationDoesNotDependOnClaimOrder(t *testing.T) {
+	// Mutation: group findings by their live deepAgents again and the first
+	// claim's credit splits peer-1's two findings into different groups, so
+	// the second claim credits both of them.
+	board := newSwarmBoard()
+	c1, _ := board.post("peer-3", swarmPostInput{Kind: SwarmKindClaim, Path: "a.go", Line: 50, Content: "first"})
+	c2, _ := board.post("peer-3", swarmPostInput{Kind: SwarmKindClaim, Path: "a.go", Line: 49, Content: "second"})
+	board.noteRead("peer-2", "a.go")
+	_, _ = board.post("peer-2", swarmPostInput{Kind: SwarmKindVerify, ClaimID: c1.ID, Content: "ok"})
+	_, _ = board.post("peer-2", swarmPostInput{Kind: SwarmKindVerify, ClaimID: c2.ID, Content: "ok"})
+
+	findings := []Finding{
+		{Path: "a.go", Line: 50, Title: "near first", deepAgents: []string{"peer-1"}},
+		{Path: "a.go", Line: 52, Title: "near second", deepAgents: []string{"peer-1"}},
+	}
+	applyBoardCorroboration(findings, board)
+	if corroborationsOf(findings[0]) != 2 || corroborationsOf(findings[1]) != 1 {
+		t.Fatalf("credits = %v and %v; want only the finding at 50 (nearest to both claims, at 50 and 49) credited",
+			findings[0].deepAgents, findings[1].deepAgents)
+	}
+}
+
+func TestSwarmBoardCountsAVerdictOnceItsAuthorReadsTheFileLater(t *testing.T) {
+	// The note promises a verdict counts once the file is read, with no
+	// repost; this pins that promise.
+	board := newSwarmBoard()
+	claim, _ := board.post("peer-1", swarmPostInput{Kind: SwarmKindClaim, Path: "a.go", Line: 5, Content: "bug"})
+	v, _ := board.post("peer-2", swarmPostInput{Kind: SwarmKindVerify, ClaimID: claim.ID, Content: "ok"})
+	if note := board.claimTargetNote(v); !strings.Contains(note, "no need to post it again") {
+		t.Fatalf("note = %q", note)
+	}
+	if got := board.verdictStats()["peer-2"]; got != (swarmVerdictStats{Unread: 1}) {
+		t.Fatalf("stats before read = %+v", got)
+	}
+	board.noteRead("peer-2", "a.go")
+	if len(board.verifiedClaims()) != 1 {
+		t.Fatal("verdict did not count after the read")
+	}
+	if got := board.verdictStats()["peer-2"]; got != (swarmVerdictStats{Backed: 1}) {
+		t.Fatalf("stats after read = %+v", got)
+	}
+}
+
+func TestSwarmBoardSetDigestStaysInsideItsBudgetAndFavoursBusyBoards(t *testing.T) {
+	set := newSwarmBoardSet()
+	busy, quiet := set.open("busy"), set.open("quiet")
+	for i := 0; i < 10; i++ {
+		_, _ = busy.post(fmt.Sprintf("peer-%d", i%4+1), swarmPostInput{Kind: SwarmKindClaim, Path: "a.go", Line: i + 1, Content: strings.Repeat("evidence ", 30)})
+	}
+	_, _ = quiet.post("peer-1", swarmPostInput{Kind: SwarmKindNote, Content: "one note"})
+	got := set.evidenceDigest(2000)
+	if len(got) > 2000+200 {
+		t.Fatalf("digest is %d bytes for a 2000 budget", len(got))
+	}
+	b, q, _ := strings.Cut(got, "[Board for quiet]")
+	if len(b) <= len(q) {
+		t.Fatalf("busy board got %d bytes and quiet %d; want the busy board favoured", len(b), len(q))
 	}
 }

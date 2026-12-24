@@ -145,9 +145,8 @@ submission tool (`submit_findings`), and three board tools:
   (`claim_id`).
 - A `verify` or `refute` counts only when its author has read the claim's file
   in this review (`read_file`, or `grep_repo` scoped to that file). Verdicts
-  posted without reading are kept on the board, shown as `unread=<n>` in the
-  ledger, and answered with a note telling the peer to read the code and post
-  again.
+  posted before reading are kept on the board, shown as `unread=<n>` in the
+  ledger, and count as soon as their author reads the file, with no repost.
 - Posting `kind: "verify"` with a matching `claim_id` from a **different** peer
   increments the claim's independent verification count and credits that peer
   onto the nearest matching finding of each submitting peer (same file, within
