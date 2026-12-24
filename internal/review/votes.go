@@ -8,6 +8,11 @@ import (
 	"github.com/nitpick-oss/nitpick/internal/bundle"
 )
 
+// voteKey carries which vote a request belongs to, from 1. The checkpoint keys
+// on it: the runs send identical requests, and one shared entry would give a
+// resumed review the same answer for every vote, a majority nobody reached.
+type voteKey struct{}
+
 // reviewVoted reviews one batch review.votes times at once and keeps the
 // findings a majority of the runs report. A model that is asked the same
 // question several times does not give the same findings, and the ones that
@@ -34,7 +39,8 @@ func (e *Engine) reviewVoted(ctx context.Context, r reviewers, prContext string,
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			outcomes[i].findings, outcomes[i].escalations, outcomes[i].err = e.reviewWith(ctx, r, prContext, b)
+			outcomes[i].findings, outcomes[i].escalations, outcomes[i].err = e.reviewWith(
+				context.WithValue(ctx, voteKey{}, i+1), r, prContext, b)
 		}()
 	}
 	wg.Wait()

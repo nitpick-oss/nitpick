@@ -2394,6 +2394,14 @@ func (e *Engine) analyzeBatchClientsWithOptions(ctx context.Context, clients []*
 			}
 		}
 	}
+	if vote, ok := ctx.Value(voteKey{}).(int); ok {
+		keyBase += fmt.Sprintf("\x00vote:%d", vote)
+	}
+	if noReasoning {
+		// A half reviewed without reasoning can later be planned as a batch of
+		// its own, which is owed the configured reasoning.
+		keyBase += "\x00no-reasoning"
+	}
 	key := e.progress.key(client, keyBase, body.String())
 	if bounded {
 		if e.lookups == nil {

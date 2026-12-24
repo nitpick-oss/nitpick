@@ -2,11 +2,14 @@ package review
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	llms "github.com/nocturnium/llm-go-sdk/v6"
 
+	"github.com/nitpick-oss/nitpick/internal/bundle"
 	"github.com/nitpick-oss/nitpick/internal/config"
+	"github.com/nitpick-oss/nitpick/internal/diff"
 	"github.com/nitpick-oss/nitpick/internal/llm"
 	"github.com/nitpick-oss/nitpick/internal/vcs"
 )
@@ -58,5 +61,56 @@ func TestAnEnsembleRefusedForASpendCapReportsTheRefusal(t *testing.T) {
 	}
 	if refusal, ok := llm.AsBudgetRefusal(err); !ok || refusal.Message != "day cap spent" {
 		t.Errorf("err = %v, want the spend-cap refusal", err)
+	}
+}
+
+// Three runs that disagree publish nothing. A resume that hands every run the
+// same saved answer turns one run's finding into a unanimous vote.
+func TestAResumedVoteReplaysEachRunsOwnAnswer(t *testing.T) {
+	fs := append(twoFindings(), reported("app.go", 7, "Success returned regardless of response status"))
+	model := &roundsLLM{answers: []string{
+		mustJSON(t, Result{Findings: fs[:1]}), mustJSON(t, Result{Findings: fs[1:2]}), mustJSON(t, Result{Findings: fs[2:]}),
+	}}
+	provider := &incrementalProvider{stubProvider: stubProvider{diff: engineDiff}, head: "abcdef"}
+	e := resumeEngine(t, &scriptedLLM{}, provider)
+	e.Roles.Review = llm.NewClientForTest(model, e.Config.Models.Default)
+	e.Config.Review.Votes = 3
+	e.SkipTriage = true
+	first, err := e.Review(context.Background(), vcs.Ref{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(first.Findings) != 0 || model.calls != 3 {
+		t.Fatalf("first run: %d findings from %d calls, want no majority from 3", len(first.Findings), model.calls)
+	}
+	provider.prior = &vcs.PriorReview{Progress: provider.published.Progress}
+	second, err := e.Review(context.Background(), vcs.Ref{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if model.calls != 3 || second.ReusedRequests != 3 {
+		t.Fatalf("resume made %d new calls and reused %d answers, want 0 and 3", model.calls-3, second.ReusedRequests)
+	}
+	if len(second.Findings) != 0 {
+		t.Errorf("resume published %v, which only one run reported", titles(second))
+	}
+}
+
+func TestAnAnswerMadeWithReasoningOffIsNotReusedForAReasoningRequest(t *testing.T) {
+	model := &scriptedLLM{fallback: `{"findings":[]}`}
+	e := newEngine(t, model, &stubProvider{}, nil)
+	e.progress = &reviewProgress{current: map[string]json.RawMessage{}}
+	b := bundle.Batch{Entries: []bundle.Entry{{File: &diff.File{Path: "a.go", Kind: diff.ChangeModified}}}}
+	for i, step := range []struct {
+		noReasoning bool
+		calls       int
+	}{{true, 1}, {true, 1}, {false, 2}, {false, 2}} {
+		if _, err := e.analyzeBatchWithOptions(context.Background(), e.Roles.Review, "base", "", b, false, step.noReasoning); err != nil {
+			t.Fatal(err)
+		}
+		if model.callCount() != step.calls {
+			t.Errorf("step %d (reasoning off %t): %d calls, want %d", i, step.noReasoning, model.callCount(), step.calls)
+		}
+		e.progress.prior = e.progress.current
 	}
 }
