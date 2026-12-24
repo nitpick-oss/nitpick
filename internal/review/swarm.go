@@ -497,7 +497,7 @@ func (b *swarmBoard) noteRead(author, p string) {
 	b.reads[author][p] = true
 }
 
-// noteLookup records the files a repository lookup actually showed the peer:
+// noteLookup records the files a repository lookup showed the peer:
 // read_file when it returned file content, and grep_repo by the paths of the
 // matches it returned (`git grep -n` prints path:line:text). A refused lookup,
 // a missing file or an empty search showed nothing, so it earns no credit.
