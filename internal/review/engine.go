@@ -1309,7 +1309,7 @@ func (e *Engine) runReview(ctx context.Context, ref vcs.Ref) (*Report, error) {
 		findings = dedupe(findings)
 	default:
 		triageCtx, endTriage := e.stage(ctx, "triage")
-		summary, findings, withheldByTriage, err = e.triage(triageCtx, pr, findings)
+		summary, findings, withheldByTriage, err = e.triageWithFiles(triageCtx, pr, findings, files)
 		endTriage(err)
 	}
 	switch {
@@ -1626,7 +1626,9 @@ func validateSuggestions(findings []Finding, files diff.Files) []Finding {
 // what every run did before this existed, while the cost of guessing would be
 // a review that skipped files on the strength of a request that failed.
 func (e *Engine) priorReview(ctx context.Context, ref vcs.Ref) *vcs.PriorReview {
-	if !e.Resume && (e.Full || !e.Config.Review.Incremental) {
+	// Fast-review on a pull request reads the prior review so already-posted
+	// findings are withheld rather than republished; narrowing stays off.
+	if !e.Resume && (e.Full || !e.Config.Review.Incremental) && (!e.FastReview || ref.Number <= 0) {
 		return nil
 	}
 	return e.readPriorReview(ctx, ref)
@@ -2062,6 +2064,22 @@ func withholdAlreadyReported(findings []Finding, prior *vcs.PriorReview) (publis
 // analyze reviews every batch, bounded by the configured concurrency.
 //
 // Partial results are published with failed batches recorded as incomplete.
+type batchSemKey struct{}
+
+func withBatchSem(ctx context.Context, sem chan struct{}) context.Context {
+	if sem == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, batchSemKey{}, sem)
+}
+
+func batchSemFromContext(ctx context.Context) chan struct{} {
+	if sem, ok := ctx.Value(batchSemKey{}).(chan struct{}); ok {
+		return sem
+	}
+	return nil
+}
+
 func (e *Engine) analyze(ctx context.Context, pr *vcs.PullRequest, plan *bundle.Plan, sem chan struct{}) ([]Finding, []string, []Escalation, error) {
 	e.assessedDesignTasks = nil
 	e.deepNotes = newDeepNotes()
@@ -2129,15 +2147,30 @@ func (e *Engine) analyze(ctx context.Context, pr *vcs.PullRequest, plan *bundle.
 				mu.Unlock()
 				return
 			}
-			defer release()
+			released := false
+			releaseOnce := func() {
+				if !released {
+					released = true
+					release()
+				}
+			}
+			defer releaseOnce()
 
 			started := time.Now()
 			e.log().Info("batch started", "batch", i+1, "of", total, "files", len(b.Entries), "tokens", b.Tokens, "first", firstPath(b))
 			r, err := e.reviewersFor(ctx, b)
 			var result []Finding
 			if err == nil {
+				// Release the batch slot before reviewWith so multi-client
+				// ensembles acquire slots from sem per client without
+				// exceeding review.concurrency or deadlocking at concurrency=1.
+				reviewCtx := ctx
+				if len(r.extra) > 0 && !e.isSwarmMode() {
+					releaseOnce()
+					reviewCtx = withBatchSem(ctx, sem)
+				}
 				var esc []Escalation
-				result, esc, err = e.reviewVoted(ctx, r, prContext, b)
+				result, esc, err = e.reviewVoted(reviewCtx, r, prContext, b)
 				if len(esc) > 0 {
 					mu.Lock()
 					escalated = append(escalated, esc...)
@@ -2501,7 +2534,7 @@ func (e *Engine) analyzeBatchClientsWithOptions(ctx context.Context, clients []*
 				defer cancel()
 			}
 			if bounded {
-				result, generationLookups, err = e.boundedGeneration(ctx, client, msgs, rawSchema, e.lookups)
+				result, generationLookups, err = e.boundedGenerationWith(ctx, client, msgs, rawSchema, e.lookups, noReasoning)
 			} else {
 				extractOpts := []llms.CallOption{schema}
 				if noReasoning {
@@ -2517,7 +2550,8 @@ func (e *Engine) analyzeBatchClientsWithOptions(ctx context.Context, clients []*
 			return nil, errors.New("fast-review response requires a findings array")
 		}
 		if e.FastReview && !style && len(result.Findings) > 0 {
-			candidates, encodeErr := json.Marshal(result.Findings)
+			origCandidates := result.Findings
+			candidates, encodeErr := json.Marshal(origCandidates)
 			if encodeErr != nil {
 				return nil, encodeErr
 			}
@@ -2528,13 +2562,14 @@ func (e *Engine) analyzeBatchClientsWithOptions(ctx context.Context, clients []*
 				verifyCtx, verifyCancel = context.WithTimeout(ctx, e.RequestTimeout)
 				defer verifyCancel()
 			}
-			result, err = llm.Extract[Result](verifyCtx, client, check, schema)
-			if err != nil {
-				return nil, fmt.Errorf("verify fast-review candidates: %w", err)
+			verified, verifyErr := llm.Extract[Result](verifyCtx, client, check, schema)
+			if verifyErr != nil {
+				return nil, fmt.Errorf("verify fast-review candidates: %w", verifyErr)
 			}
-			if result.Findings == nil {
+			if verified.Findings == nil {
 				return nil, errors.New("fast-review verification requires a findings array")
 			}
+			result.Findings = matchVerifiedFastCandidates(origCandidates, verified.Findings)
 		}
 		if deep.board != nil {
 			e.swarmBoards.add(deep.board)
@@ -2759,11 +2794,74 @@ func (e *Engine) filterAnchors(findings []Finding, files diff.Files) ([]Finding,
 				"path", f.Path, "from", f.Line, "to", snapped)
 		}
 
+		if f.EndLine > 0 && snapped != f.Line {
+			if shifted := f.EndLine + (snapped - f.Line); shifted >= snapped {
+				f.EndLine = shifted
+			} else {
+				f.EndLine = 0
+			}
+		}
 		f.Line = snapped
 		out = append(out, f)
 	}
 
 	return out, dropped
+}
+
+// canAnchorLine reports whether path:line lands on or within snapDistance of a
+// commentable diff line in files.
+func canAnchorLine(files diff.Files, path string, line int) bool {
+	const snapDistance = 3
+	file := files.Find(path)
+	if file == nil {
+		return false
+	}
+	if file.IsChangedLine(line) {
+		return true
+	}
+	_, ok := diff.NearestLine(file.CommentableLines(), line, snapDistance)
+	return ok
+}
+
+// matchVerifiedFastCandidates restricts fast-review verification output to a
+// subset of the original candidates, preserving each matched candidate's anchor,
+// severity, class, and confidence so verification cannot invent findings, shift
+// lines, or drop a low confidence score below FastConfidenceFloor.
+func matchVerifiedFastCandidates(candidates, verified []Finding) []Finding {
+	if len(verified) == 0 || len(candidates) == 0 {
+		return nil
+	}
+	used := make([]bool, len(candidates))
+	kept := make([]Finding, 0, len(verified))
+	for _, vf := range verified {
+		idx := -1
+		for i, c := range candidates {
+			if used[i] {
+				continue
+			}
+			if c.Path == vf.Path && c.Line == vf.Line && strings.EqualFold(strings.TrimSpace(c.Title), strings.TrimSpace(vf.Title)) {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			for i, c := range candidates {
+				if used[i] {
+					continue
+				}
+				if c.Path == vf.Path && abs(c.Line-vf.Line) <= 3 && wordOverlap(c.Title, vf.Title) >= 0.55 {
+					idx = i
+					break
+				}
+			}
+		}
+		if idx < 0 {
+			continue
+		}
+		used[idx] = true
+		kept = append(kept, candidates[idx])
+	}
+	return kept
 }
 
 // triage merges and filters findings with the cheap model, and writes the
@@ -2772,6 +2870,10 @@ func (e *Engine) filterAnchors(findings []Finding, files diff.Files) ([]Finding,
 // When triage fails the run continues with locally deduped findings: a
 // duplicated review is worth more than no review.
 func (e *Engine) triage(ctx context.Context, pr *vcs.PullRequest, findings []Finding) (string, []Finding, []Overruled, error) {
+	return e.triageWithFiles(ctx, pr, findings, nil)
+}
+
+func (e *Engine) triageWithFiles(ctx context.Context, pr *vcs.PullRequest, findings []Finding, files diff.Files) (string, []Finding, []Overruled, error) {
 	ctx = llm.WithCallRole(ctx, "triage")
 	findings = dedupe(findings)
 	e.log().Info("triaging", "findings", len(findings), "model", e.Roles.Triage.String())
@@ -2943,7 +3045,13 @@ func (e *Engine) triage(ctx context.Context, pr *vcs.PullRequest, findings []Fin
 			continue
 		}
 		if v, ok := judged[number]; ok {
+			preLine, preEnd, preSug, preFixEnd := f.Line, f.EndLine, f.Suggestion, f.FixEndLine
 			e.applyVerdict(&f, v)
+			if files != nil && f.Line != preLine && !canAnchorLine(files, f.Path, f.Line) && canAnchorLine(files, f.Path, preLine) {
+				e.log().Warn("triage moved a finding off the diff; keeping the reviewer's line",
+					"path", f.Path, "from", preLine, "to", f.Line)
+				f.Line, f.EndLine, f.Suggestion, f.FixEndLine = preLine, preEnd, preSug, preFixEnd
+			}
 		} else {
 			// Absent from both: triage neither judged it nor merged it. Three
 			// of eight misses on the benchmark repository were findings triage
@@ -3171,6 +3279,13 @@ func (e *Engine) publish(ctx context.Context, ref vcs.Ref, report *Report, files
 		// back to partial, and the next run would not be a replay.
 		report.Notary = e.notarySess.snapshot()
 	}
+	if e.ModelUsage != nil {
+		report.ModelUsage = e.ModelUsage()
+	}
+	if e.AssessPractices != nil {
+		report.Practices = e.AssessPractices(ctx, ref, report.PullRequest, report)
+		e.logPractices(report)
+	}
 	// With no batches there is no model answer to record, so a configured notary
 	// has nothing to certify. With no notary at all there is nothing to point at,
 	// and -require-notary withholds the review (an approval included).
@@ -3180,13 +3295,6 @@ func (e *Engine) publish(ctx context.Context, ref vcs.Ref, report *Report, files
 		e.log().Warn("UNOFFICIAL review: no notary kept its record, so it is not posted",
 			"notary", string(report.Notary.Mode), "error", report.Notary.Err)
 		return nil
-	}
-	if e.ModelUsage != nil {
-		report.ModelUsage = e.ModelUsage()
-	}
-	if e.AssessPractices != nil {
-		report.Practices = e.AssessPractices(ctx, ref, report.PullRequest, report)
-		e.logPractices(report)
 	}
 	// Failures stay COMMENT: ResidualApprove is set only on a parsed yes.
 	judgeRan := residualJudgeEligible(report, e.Config)

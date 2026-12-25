@@ -36,6 +36,10 @@ findings in the code you actually saw; do not invent unseen behavior.`
 // boundedGeneration permits one evidence round without the retries and fallback
 // requests used by the ordinary structured-output path.
 func (e *Engine) boundedGeneration(ctx context.Context, client *llm.Client, msgs []llms.Message, schema json.RawMessage, tools *repoTools) (Result, []verdictLookup, error) {
+	return e.boundedGenerationWith(ctx, client, msgs, schema, tools, false)
+}
+
+func (e *Engine) boundedGenerationWith(ctx context.Context, client *llm.Client, msgs []llms.Message, schema json.RawMessage, tools *repoTools, noReasoning bool) (Result, []verdictLookup, error) {
 	if client == nil || client.LLM == nil || tools == nil {
 		return Result{}, nil, fmt.Errorf("bounded generation needs a client and repository tools")
 	}
@@ -44,7 +48,11 @@ func (e *Engine) boundedGeneration(ctx context.Context, client *llm.Client, msgs
 	if err != nil {
 		return Result{}, nil, err
 	}
-	options := append(client.CallOptions(), llms.WithTools(definitions), llms.WithToolChoiceAuto())
+	baseOpts := client.CallOptions()
+	if noReasoning {
+		baseOpts = append(baseOpts, client.SplitRetryOptions()...)
+	}
+	options := append(slices.Clone(baseOpts), llms.WithTools(definitions), llms.WithToolChoiceAuto())
 	response, err := e.boundedGenerationRequest(ctx, client, msgs, options)
 	if err != nil {
 		return Result{}, nil, err
@@ -96,7 +104,7 @@ func (e *Engine) boundedGeneration(ctx context.Context, client *llm.Client, msgs
 	}
 	e.snapshot(Snapshot{Stage: "generation-lookups", Reason: fmt.Sprintf("%d operations; %d returned bytes", len(answers), boundedGenerationBytes-remaining)})
 	conversation = append(conversation, llms.Message{Role: llms.RoleUser, Content: "Submit findings now. No lookup operations remain. Empty or truncated tool messages are unavailable evidence, not proof that a file is empty or behavior is absent."})
-	options = append(client.CallOptions(), llms.WithTools(definitions[len(definitions)-1:]), llms.WithToolChoiceTool("submit_findings"))
+	options = append(slices.Clone(baseOpts), llms.WithTools(definitions[len(definitions)-1:]), llms.WithToolChoiceTool("submit_findings"))
 	response, err = e.boundedGenerationRequest(ctx, client, conversation, options)
 	if err != nil {
 		return Result{}, observations, err

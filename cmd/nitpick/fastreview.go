@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	"github.com/nitpick-oss/nitpick/internal/config"
@@ -69,15 +70,27 @@ func applyFastReviewScope(cfg *config.Config) {
 	cfg.Execution.Enabled = false
 	cfg.Review.Incremental = false
 	cfg.Review.Approve.Enabled = false
+	// Start from an explicit models.review when configured so fast-review does
+	// not discard it in favor of models.default or the OpenRouter fallback.
+	reviewModel := cfg.Models.Default
+	if cfg.Models.Review != nil && (cfg.Models.Review.Provider != "" || cfg.Models.Review.Model != "") {
+		reviewModel = cfg.Models.ResolveModel(config.RoleReview)
+	}
 	// The fallback model belongs to OpenRouter, so it is set only when the
 	// provider is also falling back. A config that names a provider without a
 	// model must be left for internal/llm to reject: substituting an OpenRouter
 	// slug here would turn that rejection into a request the named provider
 	// cannot serve.
-	if cfg.Models.Default.Provider == "" {
-		cfg.Models.Default.Provider = "openrouter"
-		if cfg.Models.Default.Model == "" {
-			cfg.Models.Default.Model = fastReviewFallbackModel
+	if reviewModel.Provider == "" {
+		reviewModel.Provider = "openrouter"
+		if reviewModel.Model == "" {
+			reviewModel.Model = fastReviewFallbackModel
+		}
+		if cfg.Models.Default.Provider == "" {
+			cfg.Models.Default.Provider = reviewModel.Provider
+			if cfg.Models.Default.Model == "" {
+				cfg.Models.Default.Model = reviewModel.Model
+			}
 		}
 	}
 	// A bounded output cap and disabled reasoning keep the pass responsive
@@ -91,12 +104,17 @@ func applyFastReviewScope(cfg *config.Config) {
 		boundFastReviewModel(&bounded)
 		cfg.Models.Default.Fallback = &bounded
 	}
+	boundFastReviewModel(&reviewModel)
+	if fallback := reviewModel.Fallback; fallback != nil {
+		bounded := *fallback
+		boundFastReviewModel(&bounded)
+		reviewModel.Fallback = &bounded
+	}
 	cfg.Models.Routes = nil
 	cfg.Models.Ensemble = nil
-	cfg.Review.Concurrency = fastReviewConcurrency(cfg.Models.Default.Provider)
+	cfg.Review.Concurrency = fastReviewConcurrency(reviewModel.Provider)
 	// Preserve the configured provider, model, and timeout; bound tokens and
 	// reasoning so each request returns quickly.
-	reviewModel := cfg.Models.Default
 	cfg.Models.Review = &reviewModel
 }
 
@@ -138,6 +156,14 @@ func (f fastReviewScoped) ResolvePolicy(ctx context.Context, ref vcs.Ref, pr *vc
 		return nil, false, nil
 	}
 	cfg, modified, err := f.inner.ResolvePolicy(ctx, ref, pr, changed)
+	if err != nil {
+		var unresolved *config.UnresolvedModelError
+		if errors.As(err, &unresolved) && unresolved.Config != nil {
+			scoped := *unresolved.Config
+			applyFastReviewScope(&scoped)
+			return &scoped, modified, nil
+		}
+	}
 	if cfg == nil {
 		return nil, modified, err
 	}

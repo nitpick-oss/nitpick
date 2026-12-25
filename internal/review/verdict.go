@@ -64,10 +64,19 @@ const anchorTolerance = 10
 // applyVerdict edits a finding without replacing its reviewer provenance.
 func (e *Engine) applyVerdict(f *Finding, v Verdict) {
 	moved := false
-	if strings.TrimSpace(v.Severity) != "" && !strings.EqualFold(v.Severity, f.Severity) {
-		moved = true
-		f.Severity = v.Severity
-		e.recordSeverity(f)
+	if raw := strings.TrimSpace(v.Severity); raw != "" {
+		if norm, ok := config.Severity(raw).Normalize(); ok && norm.IsFinding() {
+			if !strings.EqualFold(string(norm), f.Severity) {
+				moved = true
+				f.Severity = string(norm)
+				if !f.FromAnalyzer {
+					e.recordSeverity(f)
+				}
+			}
+		} else {
+			e.log().Debug("ignoring unrecognized severity from triage",
+				"path", f.Path, "triage", raw, "review", f.Severity)
+		}
 	}
 
 	// Reclassifying a security defect as style could remove it under policy filters.
@@ -256,7 +265,8 @@ func acknowledgementDecisions(findings []Finding, result TriageResult, judged ma
 		if f.FromAnalyzer || f.Sev() != config.SeverityNit || strings.TrimSpace(f.Suggestion) != "" {
 			continue
 		}
-		if strings.TrimSpace(a.Reason) == "" || strings.TrimSpace(a.Quote) == "" || a.Quote != f.Rationale {
+		if strings.TrimSpace(a.Reason) == "" || strings.TrimSpace(a.Quote) == "" ||
+			(a.Quote != f.Rationale && a.Quote != defang(oneLineTitle(f.Rationale))) {
 			continue
 		}
 		accepted[a.Number] = a

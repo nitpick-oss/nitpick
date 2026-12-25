@@ -151,3 +151,34 @@ func TestFastReviewConfiguresTheMeasuredConfidenceFloor(t *testing.T) {
 		t.Fatalf("FastConfidenceFloor = %v, want %v", got, fastReviewConfidenceFloor)
 	}
 }
+
+func TestFastReviewPreservesExplicitReviewRoleModel(t *testing.T) {
+	cfg := config.Defaults()
+	cfg.Models.Default = config.ModelSpec{}
+	cfg.Models.Review = &config.ModelSpec{Provider: "ollama", Model: "qwen2.5-coder:14b"}
+	applyFastReviewScope(cfg)
+	if cfg.Models.Review == nil || cfg.Models.Review.Provider != "ollama" || cfg.Models.Review.Model != "qwen2.5-coder:14b" {
+		t.Fatalf("models.review overwritten: %+v", cfg.Models.Review)
+	}
+	if cfg.Review.Concurrency != 2 {
+		t.Fatalf("concurrency = %d, want 2 for ollama", cfg.Review.Concurrency)
+	}
+}
+
+type unresolvedModelPolicy struct{ cfg *config.Config }
+
+func (u unresolvedModelPolicy) ResolvePolicy(context.Context, vcs.Ref, *vcs.PullRequest, []string) (*config.Config, bool, error) {
+	return nil, true, &config.UnresolvedModelError{Config: u.cfg, Err: context.DeadlineExceeded}
+}
+
+func TestFastReviewScopedUnwrapsUnresolvedModelError(t *testing.T) {
+	base := config.Defaults()
+	scoped := fastReviewScoped{inner: unresolvedModelPolicy{cfg: base}}
+	got, modified, err := scoped.ResolvePolicy(t.Context(), vcs.Ref{}, nil, []string{config.FileName})
+	if err != nil || !modified || got == nil {
+		t.Fatalf("ResolvePolicy = (cfg=%v, mod=%v, err=%v), want fallback config with nil err", got, modified, err)
+	}
+	if got.Models.Review == nil || got.Models.Review.Model != fastReviewFallbackModel {
+		t.Fatalf("fallback review model = %+v, want %q", got.Models.Review, fastReviewFallbackModel)
+	}
+}

@@ -459,6 +459,10 @@ func reviewWithScope(ctx context.Context, name string, args []string, scope func
 		}
 		return nil
 	}
+	renderCfg := cfg
+	if report != nil && report.Policy.Config != nil {
+		renderCfg = report.Policy.Config
+	}
 	var note string
 	switch {
 	case err == nil && report.Unofficial:
@@ -471,7 +475,7 @@ func reviewWithScope(ctx context.Context, name string, args []string, scope func
 			fmt.Printf("::warning::nitpick: %s\n", note)
 		}
 		if perr := (&dryRunProvider{source: provider, out: textOut(&f)}).PublishReview(ctx, ref,
-			review.Render(report, report.Files, cfg)); perr != nil {
+			review.Render(report, report.Files, renderCfg)); perr != nil {
 			log.Warn("could not print the unofficial review", "error", perr)
 		}
 	case err == nil:
@@ -490,7 +494,7 @@ func reviewWithScope(ctx context.Context, name string, args []string, scope func
 			fmt.Printf("::warning::nitpick: %s\n", reason)
 		}
 		if perr := (&dryRunProvider{source: provider, out: textOut(&f)}).PublishReview(ctx, ref,
-			review.Render(report, report.Files, cfg)); perr != nil {
+			review.Render(report, report.Files, renderCfg)); perr != nil {
 			log.Warn("could not print the review either", "error", perr)
 		}
 	case errors.Is(err, review.ErrRoundLimit) && report != nil && report.Rounds != nil:
@@ -531,7 +535,7 @@ func reviewWithScope(ctx context.Context, name string, args []string, scope func
 	if report.Rounds != nil {
 		fmt.Fprintln(os.Stderr, report.Rounds)
 	}
-	rendered := review.Render(report, report.Files, cfg)
+	rendered := review.Render(report, report.Files, renderCfg)
 	actions.setOutputs(result, report)
 	actions.writeSummary(result, report, &rendered, ref, note)
 	reportInsights(ctx, &f.insights, cfg, repo, log, result, report, ref, startedAt)

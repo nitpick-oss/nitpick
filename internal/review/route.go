@@ -78,6 +78,7 @@ func (e *Engine) reviewersFor(ctx context.Context, b bundle.Batch) (reviewers, e
 		}
 		c, err := e.Roles.For(models.ResolveRoute(*route))
 		if err != nil {
+			out.decision = d
 			return out, fmt.Errorf("%s: %w", d.Route, err)
 		}
 		out.primary = c
@@ -85,6 +86,8 @@ func (e *Engine) reviewersFor(ctx context.Context, b bundle.Batch) (reviewers, e
 	for _, spec := range models.ResolveEnsemble(route) {
 		c, err := e.Roles.For(spec)
 		if err != nil {
+			d.Reviewer = out.primary.String()
+			out.decision = d
 			return out, fmt.Errorf("ensemble: %w", err)
 		}
 		if c == out.primary {
@@ -187,6 +190,7 @@ func (e *Engine) reviewWith(ctx context.Context, r reviewers, prContext string, 
 		return out, nil, err
 	}
 
+	sem := batchSemFromContext(ctx)
 	var (
 		mu          sync.Mutex
 		wg          sync.WaitGroup
@@ -198,6 +202,16 @@ func (e *Engine) reviewWith(ctx context.Context, r reviewers, prContext string, 
 		wg.Add(1)
 		go func(c *llm.Client) {
 			defer wg.Done()
+			if sem != nil {
+				release, acqErr := acquire(ctx, sem)
+				if acqErr != nil {
+					mu.Lock()
+					errs = append(errs, fmt.Errorf("%s: %w", c, acqErr))
+					mu.Unlock()
+					return
+				}
+				defer release()
+			}
 
 			// blamed is the model an error is reported under. It moves with an
 			// escalation: attributing the fallback's failure to the primary
@@ -220,6 +234,7 @@ func (e *Engine) reviewWith(ctx context.Context, r reviewers, prContext string, 
 					out, err = e.reviewHalvesDepth(ctx, c, base, prContext, b, 0, dec.NoReasoning)
 				} else {
 					out, err = e.analyzeBatchWith(ctx, c, base, prContext, b, false)
+					primaryErr := err
 
 					// A model that ran away or could not return the schema is not
 					// answered by asking it again, so the batch escalates to a
@@ -248,7 +263,8 @@ func (e *Engine) reviewWith(ctx context.Context, r reviewers, prContext string, 
 					// batch whose answer never fit (empty at the output cap, or a
 					// stall) is usually too much input for this model, and a
 					// second identical request does not change that. Halves do.
-					if err != nil && llm.ShouldEscalate(err) && splittable(b) {
+					if err != nil && (llm.ShouldEscalate(err) || llm.ShouldEscalate(primaryErr)) && splittable(b) {
+						blamed = c
 						var split []Finding
 						splitCtx, splitNotes := attempt()
 						if split, err = e.reviewHalves(splitCtx, c, prContext, b); err == nil {
