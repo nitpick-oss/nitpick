@@ -56,30 +56,35 @@ jobs:
             cosign sign-blob --yes --bundle "$f.sigstore.json" "$f"
           done
 
-      - name: Publish
-        env:
-          GH_TOKEN: ${{ github.token }}
-        # A tag that is moved and pushed again rebuilds the release it already
-        # has rather than failing on the name: the assets are replaced, the
-        # notes are kept.
-        run: |
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" dist/* --clobber
-          else
-            gh release create "$GITHUB_REF_NAME" dist/* --generate-notes
-          fi
-
-      # The Action is used as @vN; the major tag follows every vN.x.y
-      # release so that pin gets the fixes without a rewrite. The tag ruleset
-      # lets only the nitpick App create or move a tag, and the workflow's own
-      # token cannot be added to it, so the push uses the App's token.
+      # The nitpick App owns both publishing the draft release and moving the
+      # major tag: the tag ruleset lets only the App create or move a tag, and
+      # the workflow's own token cannot be added to it.
       - id: app
-        if: ${{ !contains(github.ref_name, '-') }}
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           app-id: ${{ secrets.NITPICK_APP_ID }}
           private-key: ${{ secrets.NITPICK_APP_PRIVATE_KEY }}
 
+      # Immutable releases reject asset uploads once published, so
+      # release-please opens a draft release and this step uploads all signed
+      # assets before flipping draft=false.
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            is_draft="$(gh release view "$GITHUB_REF_NAME" --json isDraft -q .isDraft)"
+            gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+            if [ "$is_draft" = "true" ]; then
+              gh release edit "$GITHUB_REF_NAME" --draft=false
+            fi
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* --draft --generate-notes
+            gh release edit "$GITHUB_REF_NAME" --draft=false
+          fi
+
+      # The Action is used as @vN; the major tag follows every vN.x.y
+      # release so that pin gets the fixes without a rewrite.
       - name: Move the major tag
         if: ${{ !contains(github.ref_name, '-') }}
         env:
