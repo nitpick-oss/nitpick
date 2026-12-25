@@ -2061,9 +2061,6 @@ func withholdAlreadyReported(findings []Finding, prior *vcs.PriorReview) (publis
 	return publish, withheld
 }
 
-// analyze reviews every batch, bounded by the configured concurrency.
-//
-// Partial results are published with failed batches recorded as incomplete.
 type batchSemKey struct{}
 
 func withBatchSem(ctx context.Context, sem chan struct{}) context.Context {
@@ -2080,6 +2077,9 @@ func batchSemFromContext(ctx context.Context) chan struct{} {
 	return nil
 }
 
+// analyze reviews every batch, bounded by the configured concurrency.
+//
+// Partial results are published with failed batches recorded as incomplete.
 func (e *Engine) analyze(ctx context.Context, pr *vcs.PullRequest, plan *bundle.Plan, sem chan struct{}) ([]Finding, []string, []Escalation, error) {
 	e.assessedDesignTasks = nil
 	e.deepNotes = newDeepNotes()

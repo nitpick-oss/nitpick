@@ -172,10 +172,13 @@ func TestUnofficialReviewStillRunsPracticesAndModelUsage(t *testing.T) {
 }
 
 func TestEnsembleReviewRespectsReviewConcurrency(t *testing.T) {
-	var active, peak atomic.Int32
+	// Exercise analyze's release-and-reacquire wiring under concurrency=1 with
+	// a 2-client ensemble so regressions either deadlock or exceed peak=1.
+	var active, peak, calls atomic.Int32
 	var mu sync.Mutex
-	makeClient := func(name string) *llm.Client {
+	makeClient := func(spec config.ModelSpec) *llm.Client {
 		m := &fnLLM{fn: func(_ context.Context, _ []llms.Message, _ ...llms.CallOption) (*llms.Response, error) {
+			calls.Add(1)
 			cur := active.Add(1)
 			mu.Lock()
 			if cur > peak.Load() {
@@ -186,26 +189,31 @@ func TestEnsembleReviewRespectsReviewConcurrency(t *testing.T) {
 			active.Add(-1)
 			return &llms.Response{Content: `{"findings":[]}`}, nil
 		}}
-		return llm.NewClientForTest(m, config.ModelSpec{Provider: "test", Model: name})
+		return llm.NewClientForTest(m, spec)
 	}
-	primary := makeClient("m1")
-	extra := makeClient("m2")
 	cfg := config.Defaults()
 	cfg.Review.Concurrency = 1
 	cfg.Models.Default = config.ModelSpec{Provider: "test", Model: "m1"}
 	cfg.Models.Ensemble = []config.ModelSpec{{Provider: "test", Model: "m2"}}
-	roles := &llm.Roles{Review: primary, Triage: primary}
-	// Pre-populate Roles cache via NewEngine factory returning custom clients is
-	// simplest by testing reviewWith directly under a 1-slot batch semaphore.
+	primary := makeClient(cfg.Models.Default)
+	roles := &llm.Roles{
+		Review: primary,
+		Triage: primary,
+		Build: func(spec config.ModelSpec) (*llm.Client, error) {
+			return makeClient(spec), nil
+		},
+	}
 	e := NewEngine(cfg, &stubProvider{diff: engineDiff}, nil, func(*config.Config) (*llm.Roles, error) {
 		return roles, nil
 	}, nil)
 	e.Roles = roles
 	sem := make(chan struct{}, 1)
-	b := bundle.Batch{Entries: []bundle.Entry{{File: file("app.go", 2, 0)}}}
-	_, _, err := e.reviewWith(withBatchSem(t.Context(), sem), reviewers{primary: primary, extra: []*llm.Client{extra}}, "", b)
-	if err != nil {
+	plan := &bundle.Plan{Batches: []bundle.Batch{{Entries: []bundle.Entry{{File: file("app.go", 2, 0)}}}}}
+	if _, _, _, err := e.analyze(t.Context(), &vcs.PullRequest{Title: "test"}, plan, sem); err != nil {
 		t.Fatal(err)
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("ensemble calls = %d, want 2", calls.Load())
 	}
 	if peak.Load() != 1 {
 		t.Fatalf("peak concurrent ensemble calls = %d, want 1", peak.Load())

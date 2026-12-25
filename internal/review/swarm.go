@@ -1400,13 +1400,18 @@ func (e *Engine) runSwarmPeer(
 					continue
 				}
 				args := map[string]any{}
-				_ = unmarshalToolJSON(call.Function.Arguments, &args)
+				if parseErr := unmarshalToolJSON(call.Function.Arguments, &args); parseErr != nil {
+					e.log().Warn("same-turn board post arguments did not parse", "peer", name, "error", parseErr)
+					continue
+				}
 				boardPosts++
 				in := parseSwarmPostArgs(args)
 				if in.Kind == SwarmKindClaim {
 					claimPosts++
 				}
-				_, _ = board.post(name, in)
+				if _, postErr := board.post(name, in); postErr != nil {
+					e.log().Warn("same-turn board post rejected", "peer", name, "kind", in.Kind, "error", postErr)
+				}
 			}
 			if parseErr != nil {
 				e.log().Warn("one of a peer's submit calls did not parse; keeping the others", "peer", name, "error", parseErr)

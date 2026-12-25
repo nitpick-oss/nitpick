@@ -203,45 +203,73 @@ func TestSwarmExplicitZeroTemperatureIsPreservedForSingleModel(t *testing.T) {
 }
 
 func TestSwarmResumeRehydratesBoardDigestForCritique(t *testing.T) {
-	// Save a swarm batch + board into a progress checkpoint, then resume on a
-	// fresh Engine and verify the board digest is rehydrated for critique.
-	b := newSwarmBoard()
-	b.label = "app.go"
-	claim, _ := b.post("peer-1", swarmPostInput{Kind: SwarmKindClaim, Path: "app.go", Line: 4, Content: "suspected bug"})
-	_, _ = b.post(swarmOverseerName, swarmPostInput{Kind: SwarmKindRefute, ClaimID: claim.ID, Content: "disproved by guard in caller.go:12"})
-
+	// Run 1 executes analyzeBatchClientsWithOptions live, posting a board
+	// refutation and saving findings plus storedSwarmBoard into progress.
+	// Run 2 resumes from that checkpoint through the same production method
+	// (with a model that fails if called) and must rehydrate e.swarmBoards.
+	repo := appRepo(t)
 	cfg := config.Defaults()
 	cfg.Review.Incremental = true
-	client := llm.NewClientForTest(&fnLLM{fn: func(context.Context, []llms.Message, ...llms.CallOption) (*llms.Response, error) {
-		t.Fatal("cache hit should not call model")
+	cfg.Review.Deep.Critique = false
+
+	liveModel := &fnLLM{fn: func(_ context.Context, _ []llms.Message, _ ...llms.CallOption) (*llms.Response, error) {
+		args, _ := json.Marshal(map[string]any{
+			"kind":    "note",
+			"path":    "app.go",
+			"line":    4,
+			"content": "disproved by guard in caller.go:12",
+		})
+		return &llms.Response{
+			ToolCalls: []llms.ToolCall{
+				{ID: "p1", Type: "function", Function: &llms.FunctionCall{Name: swarmToolPost, Arguments: string(args)}},
+				{ID: "s1", Type: "function", Function: &llms.FunctionCall{Name: submitFindings, Arguments: `{"findings":[]}`}},
+			},
+		}, nil
+	}}
+	liveClient := llm.NewClientForTest(liveModel, config.ModelSpec{Provider: "test", Model: "m"})
+	p1 := &reviewProgress{policy: "pol", now: "head1", current: map[string]json.RawMessage{}, rank: map[string]int{}}
+	e1 := NewEngine(cfg, &stubProvider{diff: engineDiff}, nil, func(*config.Config) (*llm.Roles, error) {
+		return &llm.Roles{Review: liveClient}, nil
+	}, nil)
+	e1.Roles = &llm.Roles{Review: liveClient}
+	e1.Deep = true
+	e1.SwarmPeers = 1
+	e1.RepoRoot = repo
+	e1.deepNotes = newDeepNotes()
+	e1.swarmBoards = newSwarmBoardSet()
+	e1.progress = p1
+
+	b := bundle.Batch{Entries: []bundle.Entry{{File: file("app.go", 2, 0)}}}
+	if _, err := e1.analyzeBatchClientsWithOptions(t.Context(), []*llm.Client{liveClient}, "system", "", b, false, false); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(e1.swarmBoards.evidenceDigest(swarmCritiqueDigestChars), "disproved by guard in caller.go:12") {
+		t.Fatal("run 1 did not record board note")
+	}
+
+	// Run 2 resumes from p1.current; any live model call fails the test.
+	noCallClient := llm.NewClientForTest(&fnLLM{fn: func(context.Context, []llms.Message, ...llms.CallOption) (*llms.Response, error) {
+		t.Fatal("resumed swarm batch should reuse cached findings without calling model")
 		return nil, nil
 	}}, config.ModelSpec{Provider: "test", Model: "m"})
-
-	p1 := &reviewProgress{policy: "pol", now: "head1", current: map[string]json.RawMessage{}, rank: map[string]int{}}
-	key := "batch-key-1"
-	p1.save(key, []Finding{{Path: "app.go", Line: 4, Title: "t", deepAgents: []string{"peer-1"}}})
-	saveStage(p1, key+"\x00board", rankAnalysis, storedSwarmBoard{Label: b.label, Messages: b.snapshotMessages()})
-
 	p2 := &reviewProgress{policy: "pol", now: "head1", prior: p1.current, current: map[string]json.RawMessage{}, rank: map[string]int{}}
-	e := NewEngine(cfg, &stubProvider{diff: engineDiff}, nil, func(*config.Config) (*llm.Roles, error) {
-		return &llm.Roles{Review: client}, nil
+	e2 := NewEngine(cfg, &stubProvider{diff: engineDiff}, nil, func(*config.Config) (*llm.Roles, error) {
+		return &llm.Roles{Review: noCallClient}, nil
 	}, nil)
-	e.SwarmPeers = 2
-	e.progress = p2
-	e.swarmBoards = newSwarmBoardSet()
+	e2.Roles = &llm.Roles{Review: noCallClient}
+	e2.Deep = true
+	e2.SwarmPeers = 1
+	e2.RepoRoot = repo
+	e2.deepNotes = newDeepNotes()
+	e2.swarmBoards = newSwarmBoardSet()
+	e2.progress = p2
 
-	if _, ok := e.progress.load(key); !ok {
-		t.Fatal("expected cached findings hit")
+	if _, err := e2.analyzeBatchClientsWithOptions(t.Context(), []*llm.Client{noCallClient}, "system", "", b, false, false); err != nil {
+		t.Fatal(err)
 	}
-	if savedBoard, ok := loadStage[storedSwarmBoard](e.progress, key+"\x00board", rankAnalysis); ok {
-		rehydrated := newSwarmBoard()
-		rehydrated.label = savedBoard.Label
-		rehydrated.messages = savedBoard.Messages
-		e.swarmBoards.add(rehydrated)
-	}
-	digest := e.swarmBoards.evidenceDigest(swarmCritiqueDigestChars)
+	digest := e2.swarmBoards.evidenceDigest(swarmCritiqueDigestChars)
 	if !strings.Contains(digest, "disproved by guard in caller.go:12") {
-		t.Fatalf("rehydrated digest missing board refutation:\n%s", digest)
+		t.Fatalf("resumed run did not rehydrate board digest:\n%s", digest)
 	}
 }
 
