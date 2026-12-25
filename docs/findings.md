@@ -4662,3 +4662,28 @@ Limits: the swarm run stopped at its spend cap with `31` matched pairs over `19`
 By the rules written beforehand this is neither an improvement nor a regression: the fixes are kept because they correct faults, and swarm scoring is not shown to have moved. Mean time was `98.8 s` against `103.3 s`.
 
 Limits: the bugs were injected into merged PRs by a vendor, so they are not natural defects. The run was planned for up to 100 PRs in a preset random order and stopped at 45 when the key ran low, before anything was scored. One run per version. These reviews cost about `$0.53` each, twice the `$0.255` measured on Martian PRs, with `64%` of it going to the overseer. Review spend was `$48.50`, past the `$36` stop, which an accounting mistake let through.
+
+## Swarm ablations and `fast-review` confidence floor (2026-12-24)
+
+Three follow-up experiments tested isolated levers exposed by the runs above, each with pre-registered decision rules and paired shuffled execution.
+
+**Rejected: per-file sweep alongside swarm peers (`2cbdd2d`).** Running `deep-review`'s per-file sweep shards on `deepseek/deepseek-v4.1-flash-1214` after the swarm peers finished was measured against `main` (`1491258`) on the `54` remaining Qodo PRs (four-family budget ensemble + `google/gemini-helium` overseer, one pass each of Terra and Sol, `$49.55` review spend). Recall rose (`TP 91 → 98` Terra), while uncorroborated solo sweep drafts nearly doubled false positives (`FP 28 → 47` Terra, `26 → 46` Sol), moving Terra F1 from `64.8` to `63.8` (`-0.9`, 95% `-6.3` to `+4.5`) and Sol F1 from `66.2` to `64.1` (`-2.1`, 95% `-6.9` to `+2.7`, past the `-1.5` regression bar). On PRs with `11+` files—the slice sweep was meant to rescue—it added `1` TP and `13` FP (`-5.8` Terra F1). Rejected.
+
+**Rejected: disabling the swarm board overseer (`v3.26.1` vs `critiqueonly` vs `deephelium`).** Because the `google/gemini-helium` board overseer accounted for `63.6%` of Qodo pilot spend (`$0.338/PR`), we tested disabling the board overseer while keeping `google/gemini-helium` on `deepCritique`, alongside `deep-review` (`deepseek-v4.1-flash-1214`) paired with `google/gemini-helium` critique. All three ran shuffled on the `20` Martian `confirm` PRs (`76` golden comments, 3-pass Terra and Sol, `0` judge errors, `$13.15` total review spend):
+
+| Arm (`20` Martian `confirm` PRs, `76` golden) | Terra F1 (P / R) | Sol F1 (P / R) | Mean / Med Time | Mean / Med Cost |
+| --- | ---: | ---: | ---: | ---: |
+| **`swarm-review` (`overseer` + `helium` critique)** | **63.9%** *(60.6 / **67.5**)* | **62.9%** *(58.5 / **68.0**)* | **113.9 s / 102.0 s** | $0.347 / $0.263 |
+| `swarm-review` (`critiqueonly`, no board overseer) | 59.6% *(60.0 / 59.2)* | 61.9% *(62.5 / 61.4)* | 143.6 s / 112.2 s | **$0.137 / $0.116** |
+| `deep-review` (`ds41` + `helium` critique) | 61.6% *(59.0 / 64.5)* | 59.2% *(54.6 / 64.5)* | 143.5 s / 123.0 s | $0.155 / $0.134 |
+
+Removing the board overseer cut cost by `60.6%` (`$0.347 → $0.137/PR`), but dropped recall by `8.3` points on Terra (`-4.3` F1, 95% `-10.9` to `+2.5`, past the `-1.5` bar) and `6.6` points on Sol (`-0.9` F1, 95% `-8.5` to `+6.8`), and added `30 s` to mean wall-clock time (`113.9 s → 143.6 s`). The active overseer stays enabled. Pairing `deep-review` with `gemini-helium` critique (`$0.155/PR`) trailed `swarm-review` (`-2.3` Terra / `-3.7` Sol, intervals include zero) and matched single-model `deep-review` (`60.9 / 59.8` on this slice at `$0.051/PR`).
+
+**Shipped: `fast-review` `0.70` confidence floor.** Pooled over `120` Martian `confirm` runs, `fast-review` findings below `0.70` confidence were `19.4%` precise on Terra (`7` TP, `29` FP) and `20.5%` on Sol (`8` TP, `31` FP), below the `~23.5%` F1 breakeven. Validated held-out on `26` other Martian PRs (`2` reps × `3` passes Terra and Sol, `0` judge errors, `$0.12` review spend, `deepseek-v4.1-flash-1214`):
+
+| Judge (`26` held-out PRs, `2` reps × `3` passes) | Baseline F1 (P / R) | `0.70` floor F1 (P / R) | Δ F1 (95% CI) | Δ Precision (95% CI) |
+| --- | ---: | ---: | ---: | ---: |
+| `openai/gpt-6.1-terra` | 22.7 *(26.6 / 19.7)* | **24.9** *(**35.5** / 19.2)* | `+2.2` (-5.2 to +8.6) | **`+8.8`** (**+1.6 to +16.0**) |
+| `openai/gpt-6.2-sol` | 25.1 *(29.6 / 21.8)* | **25.7** *(**36.1** / 19.9)* | `+0.5` (-6.3 to +6.6) | `+6.5` (-0.6 to +13.9) |
+
+False positives dropped `36%` on Terra (`47.3 → 30.3`) and `32%` on Sol (`45.2 → 30.7`) at `4.88 s` mean latency (`vs 5.16 s`) and `$0.0012/PR`, with Terra's precision interval strictly above zero. Both F1 intervals still include zero, so the claim is reduced noise and higher precision rather than a proven F1 jump. Findings withheld by the floor are disclosed in `withheld` before the ten-finding cap is applied.
