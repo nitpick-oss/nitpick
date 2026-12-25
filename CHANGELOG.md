@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.26.3](https://github.com/nitpick-oss/nitpick/compare/v3.26.2...v3.26.3) (2026-12-25)
+
+
+### Fixes
+
+* **ci:** publish draft releases after uploading signed assets ([#652](https://github.com/nitpick-oss/nitpick/issues/652)) ([43adc0f](https://github.com/nitpick-oss/nitpick/commit/43adc0f06b43dfd88f52bfeab264f3342162b7c4))
+
 ## [3.26.2](https://github.com/nitpick-oss/nitpick/compare/v3.26.1...v3.26.2) (2026-12-25)
 
 
