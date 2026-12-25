@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -361,7 +362,7 @@ func (stored storedVerdict) matches(ctx context.Context, tools *repoTools) bool 
 	ctx, turnFailures := withTurnFailures(ctx)
 	for _, lookup := range stored.Lookups {
 		args := map[string]any{}
-		if json.Unmarshal([]byte(lookup.Arguments), &args) != nil {
+		if unmarshalToolJSON(lookup.Arguments, &args) != nil {
 			return false
 		}
 		result, ok := runLookup(ctx, tools, lookup.Tool, args)
@@ -454,6 +455,17 @@ func (e *Engine) verifyOne(ctx context.Context, system string, tools *repoTools,
 		}
 		msgs = append(msgs, llms.Message{Role: llms.RoleAssistant, Content: resp.Content, ToolCalls: resp.ToolCalls})
 		answers := lookupTurn(ctx, tools, resp.ToolCalls, max(0, verifyMaxLookups-lookups))
+		hasLookups := slices.ContainsFunc(resp.ToolCalls, func(c llms.ToolCall) bool {
+			if c.Function == nil {
+				return false
+			}
+			switch c.Function.Name {
+			case "read_file", "grep_repo", "list_files":
+				return true
+			default:
+				return false
+			}
+		})
 		for i, call := range resp.ToolCalls {
 			name, args := "", map[string]any{}
 			if call.Function != nil {
@@ -463,6 +475,10 @@ func (e *Engine) verifyOne(ctx context.Context, system string, tools *repoTools,
 			var result string
 			switch name {
 			case "submit_verdict":
+				if hasLookups {
+					result = "lookups were issued in the same turn; inspect their results and call submit_verdict on the next turn"
+					break
+				}
 				v, _ := args["verdict"].(string)
 				reason, _ := args["reason"].(string)
 				v = strings.ToLower(strings.TrimSpace(v))
@@ -524,10 +540,10 @@ func intArg(v any) int {
 // verifyRequest shows the checker one finding and the diff around its line.
 func verifyRequest(f Finding, file *diff.File) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "Comment: %s:%d (%s)\nTitle: %s\nClaim: %s\n", f.Path, f.Line, f.Sev(),
-		oneLineTitle(f.Title), defang(strings.TrimSpace(f.Rationale)))
+	fmt.Fprintf(&b, "Comment: %s:%d (%s)\nTitle: %s\nClaim: %s\n", defang(bundle.PromptSafe(f.Path)), f.Line, f.Sev(),
+		defang(oneLineTitle(f.Title)), defang(oneLineTitle(f.Rationale)))
 	if c := strings.TrimSpace(f.Citation); c != "" {
-		fmt.Fprintf(&b, "Cites: %s\n", defang(c))
+		fmt.Fprintf(&b, "Cites: %s\n", defang(oneLineTitle(c)))
 	}
 	if w := diffWindow(file, f.Line, verifyWindow); w != "" {
 		fmt.Fprintf(&b, "Diff around the cited line, new-file line numbers in the margin:\n```\n%s```\n", defang(w))

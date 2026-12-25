@@ -530,6 +530,9 @@ func (v *Validator) check(ctx context.Context, f Finding, code string) outcome {
 			if _, valid := config.Severity(result.RevisedSeverity).Normalize(); !valid || strings.TrimSpace(result.Reason) == "" {
 				return unusable(keep, expert, "a severity verdict with no usable level or reason")
 			}
+			if partial {
+				return outcome{finding: f, expert: expertLabel(expert), partial: fmt.Sprintf("%d file(s) left out for length", len(omitted))}
+			}
 			return keep
 		}
 		if invented() {

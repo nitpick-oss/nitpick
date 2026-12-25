@@ -2,6 +2,7 @@ package review
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"sort"
@@ -219,9 +220,9 @@ func jevState(ctx context.Context, pr *vcs.PullRequest, changed []string, f Find
 	fmt.Fprintf(&b, "Files changed in the pull request:\n%s\n\n", truncate("  "+strings.Join(safeNames, "\n  "), jevMaxFileList))
 
 	fmt.Fprintf(&b, "Review comment to check.\nFile: %s:%d\nTitle: %s\nClaim: %s\n", defang(bundle.PromptSafe(f.Path)), f.Line,
-		defang(oneLineTitle(f.Title)), defang(strings.TrimSpace(f.Rationale)))
+		defang(oneLineTitle(f.Title)), defang(oneLineTitle(f.Rationale)))
 	fmt.Fprintf(&b, "Reviewer's severity: %s, class: %s, confidence %s\n", orUnknown(f.Severity), orUnknown(f.Class), confidenceText(f.Confidence))
-	fmt.Fprintf(&b, "Reviewer's cited code:\n%s\n\n", orNone(defang(strings.TrimSpace(f.Citation))))
+	fmt.Fprintf(&b, "Reviewer's cited code:\n%s\n\n", orNone(defang(oneLineTitle(f.Citation))))
 
 	fmt.Fprintf(&b, "What an investigator found by reading and searching the repository:\n%s\n\n",
 		defang(truncate(orText(evidence, "(the check made no lookups)"), jevMaxEvidence)))
@@ -238,7 +239,10 @@ func jevState(ctx context.Context, pr *vcs.PullRequest, changed []string, f Find
 func wholeFile(ctx context.Context, tools *repoTools, path string) string {
 	data, err := tools.fileBytes(ctx, path)
 	if err != nil {
-		return "(file not readable)"
+		if errors.Is(err, vcs.ErrNotFound) || errors.Is(err, os.ErrNotExist) || errors.Is(err, errFileRefused) {
+			return "(file not readable)"
+		}
+		return "(lookup failed; file availability unknown)"
 	}
 	lines := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
 	var b strings.Builder

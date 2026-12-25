@@ -1,6 +1,8 @@
 package review
 
 import (
+	"strings"
+
 	"github.com/nitpick-oss/nitpick/internal/config"
 	"github.com/nitpick-oss/nitpick/internal/vcs"
 )
@@ -75,12 +77,11 @@ func approveCompletenessGates(report *Report, cfg *config.Config) bool {
 	if !report.Complete() || !report.PipelineComplete() {
 		return false
 	}
-	// A finding no expert checked leaves the review complete, since its evidence not
-	// fitting is a limit of the input and not a fault, and so does one whose expert answered
-	// with nothing usable. Approving over either would approve a change on a finding nobody
-	// confirmed or refuted.
+	// A finding validation left unsettled (unchecked, unusable answer, partial
+	// doubt, invented-citation demotion, or an unresolved verdict) must not be
+	// approved over.
 	for _, f := range report.Findings {
-		if f.Unchecked() || f.AnswerUnusable() {
+		if f.Unchecked() || f.AnswerUnusable() || strings.TrimSpace(f.Unresolved) != "" {
 			return false
 		}
 	}

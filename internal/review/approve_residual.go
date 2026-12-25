@@ -120,6 +120,12 @@ func renderForResidualJudge(cfg *config.Config, findings []Finding, standing []v
 			}
 			fmt.Fprintf(&b, "   %s\n", residualJudgeField(r))
 		}
+		if f.PartialView != "" {
+			fmt.Fprintf(&b, "   Validation note (partial evidence): %s\n", residualJudgeField(f.PartialView))
+		}
+		if f.Unresolved != "" {
+			fmt.Fprintf(&b, "   Validation note (unresolved): %s\n", residualJudgeField(f.Unresolved))
+		}
 	}
 	if len(standing) == 0 {
 		b.WriteString(untrustedClaimFence + "\n")

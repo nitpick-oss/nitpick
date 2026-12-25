@@ -111,9 +111,14 @@ func (e *Engine) checkRounds(ctx context.Context, ref vcs.Ref, prior *vcs.PriorR
 		// can do: a dry run wraps a local source in a provider that answers
 		// PriorReview with an error, which is not the same as a series that
 		// could not be read.
-		reader, ok := e.Provider.(vcs.PriorReviewer)
-		if !ok || ref.Number == 0 {
+		if ref.Number == 0 {
 			state.Local = true
+			return nil
+		}
+		reader, ok := e.Provider.(vcs.PriorReviewer)
+		if !ok {
+			state.Unknown = "the provider does not support reading earlier reviews"
+			e.log().Warn("provider cannot list earlier reviews; round limit and settle are not enforced")
 			return nil
 		}
 		loaded, err := reader.PriorReview(ctx, ref)
@@ -171,7 +176,7 @@ func (r *Report) Settled(stop config.Severity) bool {
 		return false
 	}
 	for _, f := range append(append([]Finding(nil), r.Findings...), r.AlreadyReported...) {
-		if f.Sev().AtLeast(stop) {
+		if sev := config.Severity(f.Severity); !sev.IsFinding() || sev.AtLeast(stop) {
 			return false
 		}
 	}
