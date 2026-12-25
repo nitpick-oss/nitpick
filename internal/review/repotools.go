@@ -121,9 +121,16 @@ func (t *repoTools) canRead() bool {
 	return t.canSearch() || (t.provider != nil && t.provider.Name() != "local" && t.pinned())
 }
 
+// errFileRefused marks paths that the tools intentionally refuse to read so
+// read() masks them as "no such file" without leaking existence, while
+// transient provider failures report an explicit lookup error.
+var errFileRefused = errors.New("file refused")
+
 // read returns a numbered window of one file. Missing, escaping and oversized
 // paths come back as text the checker can read, never as errors, because a
-// wrong guess at a path is the ordinary way to look something up.
+// wrong guess at a path is the ordinary way to look something up. Transient
+// provider failures are reported distinctly so an outage is not mistaken for a
+// missing file.
 func (t *repoTools) read(ctx context.Context, path string, start, end int) string {
 	path = filepath.ToSlash(filepath.Clean(strings.TrimSpace(path)))
 	if path == "" || path == "." || strings.HasPrefix(path, "../") || filepath.IsAbs(path) {
@@ -131,7 +138,10 @@ func (t *repoTools) read(ctx context.Context, path string, start, end int) strin
 	}
 	data, err := t.fileBytes(ctx, path)
 	if err != nil {
-		return "no such file: " + path
+		if errors.Is(err, vcs.ErrNotFound) || errors.Is(err, os.ErrNotExist) || errors.Is(err, errFileRefused) {
+			return "no such file: " + path
+		}
+		return fmt.Sprintf("could not read %s: lookup failed (file existence is unknown)", path)
 	}
 	if len(data) > toolReadBytes {
 		return fmt.Sprintf("%s is %d bytes, over the %d byte limit for reading; grep it instead", path, len(data), toolReadBytes)
@@ -190,7 +200,7 @@ func (t *repoTools) loadFile(ctx context.Context, path string) ([]byte, error) {
 			}
 		}
 		if t.provider == nil {
-			return nil, errors.New("no source to read")
+			return nil, fmt.Errorf("no source to read: %w", errFileRefused)
 		}
 		return t.provider.FileContent(ctx, t.ref, path)
 	}
@@ -206,18 +216,18 @@ func (t *repoTools) loadFile(ctx context.Context, path string) ([]byte, error) {
 			return nil, err
 		}
 		if resolved != root && !strings.HasPrefix(resolved, root+string(filepath.Separator)) {
-			return nil, errors.New("path leaves the checkout")
+			return nil, fmt.Errorf("path leaves the checkout: %w", errFileRefused)
 		}
 		// Checked on the resolved path, so a link inside the tree cannot name a
 		// file the tools refuse by its own name.
 		rel, err := filepath.Rel(root, resolved)
 		if err != nil || t.private(ctx, rel) {
-			return nil, errors.New("not a file the review may read")
+			return nil, fmt.Errorf("not a file the review may read: %w", errFileRefused)
 		}
 		return os.ReadFile(resolved)
 	}
 	if t.provider == nil {
-		return nil, errors.New("no source to read")
+		return nil, fmt.Errorf("no source to read: %w", errFileRefused)
 	}
 	return t.provider.FileContent(ctx, t.ref, path)
 }

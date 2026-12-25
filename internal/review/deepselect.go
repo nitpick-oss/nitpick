@@ -118,6 +118,7 @@ func (e *Engine) deepSelect(ctx context.Context, findings []Finding, plan *bundl
 			withheld = append(withheld, dupes...)
 		}
 		if deep.LowPriorityCap > 0 {
+			sortByRank(kept)
 			var capped []Overruled
 			kept, capped = capLowPriority(kept, deep.LowPriorityCap)
 			withheld = append(withheld, capped...)
@@ -176,6 +177,7 @@ func deepDedupeWithThresholds(kept []Finding, lineOverlap, textThreshold float64
 			return deepDuplicateWithThresholds(f, u, lineOverlap, textThreshold)
 		}); i >= 0 {
 			absorb(&unique[i], f)
+			appendDuplicateSite(&unique[i], f)
 			withheld = append(withheld, Overruled{Finding: f, Expert: deepFilterExpert,
 				Reason: fmt.Sprintf("it repeats %q at %s:%d", oneLine(unique[i].Title), unique[i].Path, unique[i].Line)})
 			continue
@@ -362,14 +364,20 @@ type critiqueGrade struct {
 	DuplicateOf *int   `json:"duplicate_of,omitempty"`
 }
 
-// isDeepMultiAgent reports whether this engine's deep-review configuration runs
-// multiple independent agents over changed files.
+// isDeepMultiAgent reports whether the deep review ran multiple independent
+// agents capable of corroborating each other. When batches have already
+// executed, it uses the recorded completed agent count rather than config alone
+// so skipping or losing an agent does not leave a solo agent facing
+// multi-agent corroboration bars.
 func (e *Engine) isDeepMultiAgent() bool {
 	if e == nil {
 		return false
 	}
 	if e.isSwarmMode() {
 		return e.SwarmPeers > 1 || e.swarmOverseerClient() != nil
+	}
+	if multi, ok := e.deepNotes.actualMultiAgent(); ok {
+		return multi
 	}
 	deep := e.Config.Review.Deep
 	return len(deep.Agents) > 1 || deep.CoverageSweep
@@ -604,7 +612,7 @@ func (e *Engine) deepCritique(ctx context.Context, findings []Finding, plan *bun
 	withheld = append(withheld, dupes...)
 	if failed == nil && len(kept) >= 2 && len(kept) <= deepCritiqueMaxChunkFindings && hasMultiChunkSurvivors(kept, chunkByFinding) {
 		e.log().Info("consolidating cross-chunk critique survivors", "findings", len(kept))
-		finalKept, finalDropped, finalFailed := e.deepCritiqueChunk(ctx, kept, files, sources, boardDigest)
+		finalKept, finalDropped, finalFailed := e.deepConsolidateCrossChunk(ctx, kept, files, sources, boardDigest)
 		if finalFailed == nil {
 			kept = finalKept
 			withheld = append(withheld, finalDropped...)
@@ -638,10 +646,30 @@ func hasMultiChunkSurvivors(kept []Finding, chunkByFinding map[critiqueFindingKe
 }
 
 func (e *Engine) deepCritiqueChunk(ctx context.Context, findings []Finding, files map[string]*diff.File, sources map[string]string, boardDigest string) ([]Finding, []Overruled, *StageStatus) {
+	grades, failed := e.gradeCritiqueChunk(ctx, findings, files, sources, boardDigest)
+	if failed != nil {
+		return findings, nil, failed
+	}
+	return applyNormalizedGradesFor(findings, grades, e.isDeepMultiAgent())
+}
+
+// deepConsolidateCrossChunk deduplicates survivors drawn from multiple
+// critique chunks without re-applying evidence, impact, or missing-grade gates
+// to findings that already passed their chunk critique.
+func (e *Engine) deepConsolidateCrossChunk(ctx context.Context, findings []Finding, files map[string]*diff.File, sources map[string]string, boardDigest string) ([]Finding, []Overruled, *StageStatus) {
+	grades, failed := e.gradeCritiqueChunk(ctx, findings, files, sources, boardDigest)
+	if failed != nil {
+		return findings, nil, failed
+	}
+	kept, withheld := applyCrossChunkConsolidation(findings, grades)
+	return kept, withheld, nil
+}
+
+func (e *Engine) gradeCritiqueChunk(ctx context.Context, findings []Finding, files map[string]*diff.File, sources map[string]string, boardDigest string) ([]critiqueGrade, *StageStatus) {
 	ctx = llm.WithCallRole(ctx, "deep_critique")
 	system, err := prompt.DeepCritique()
 	if err != nil {
-		return findings, nil, &StageStatus{Stage: "critique", Reason: "unavailable"}
+		return nil, &StageStatus{Stage: "critique", Reason: "unavailable"}
 	}
 	client := e.critiqueClient()
 	zero := 0.0
@@ -671,7 +699,7 @@ func (e *Engine) deepCritiqueChunk(ctx context.Context, findings []Finding, file
 		return hasUsableNormalizedGrades(grades, len(findings)) && len(missingGradeNumbers(grades, len(findings))) == 0
 	}); reused {
 		e.log().Info("reusing completed deep-review critique", "findings", len(findings))
-		return applyNormalizedGradesFor(findings, grades, e.isDeepMultiAgent())
+		return grades, nil
 	}
 
 	var grades []critiqueGrade
@@ -856,21 +884,21 @@ func (e *Engine) deepCritiqueChunk(ctx context.Context, findings []Finding, file
 	}
 	if lastErr != nil {
 		e.log().Warn("the critique failed; keeping every finding", "error", lastErr)
-		return findings, nil, &StageStatus{Stage: "critique", Reason: errorKind(lastErr)}
+		return nil, &StageStatus{Stage: "critique", Reason: errorKind(lastErr)}
 	}
 	e.log().Info("deep-review critique answered", "findings", len(findings), "turns", turns, "lookups", lookups,
 		"prompt_tokens", totalUsage.PromptTokens, "completion_tokens", totalUsage.CompletionTokens,
 		"reasoning_tokens", totalUsage.ReasoningTokens)
 	if !ok || !hasUsableNormalizedGrades(grades, len(findings)) {
 		e.log().Warn("the critique returned no usable grades; keeping every finding", "findings", len(findings))
-		return findings, nil, &StageStatus{Stage: "critique", Reason: "no grades"}
+		return nil, &StageStatus{Stage: "critique", Reason: "no grades"}
 	}
 	// A finding left ungraded, by an outage or an omission, was not judged. A
 	// resumed run asks again rather than withholding it for good.
 	if len(missingGradeNumbers(grades, len(findings))) == 0 {
 		saveStage(e.progress, key, rankStage, grades)
 	}
-	return applyNormalizedGradesFor(findings, grades, e.isDeepMultiAgent())
+	return grades, nil
 }
 
 // critiqueReasoning returns the reasoning level for deepCritique. Under
@@ -1033,7 +1061,23 @@ func normalizeModelGrades(grades []critiqueGrade, n int) []critiqueGrade {
 		return normalizeGradeNumbers(grades, n)
 	}
 	if slices.ContainsFunc(grades, func(g critiqueGrade) bool { return g.Number == 0 }) {
-		return grades
+		// The schema tells the model to set duplicate_of: 0 when distinct. If
+		// grade 0 itself sets duplicate_of: 0, the model used 0 as the
+		// "distinct" sentinel rather than a 0-based pointer to finding 0.
+		zeroIsSentinel := slices.ContainsFunc(grades, func(g critiqueGrade) bool {
+			return g.Number == 0 && g.DuplicateOf != nil && *g.DuplicateOf == 0
+		})
+		out := slices.Clone(grades)
+		for i, g := range out {
+			if g.DuplicateOf != nil {
+				d := *g.DuplicateOf
+				if d < 0 || d >= n || d == g.Number || (zeroIsSentinel && d == 0) {
+					g.DuplicateOf = nil
+				}
+			}
+			out[i] = g
+		}
+		return out
 	}
 	out := make([]critiqueGrade, len(grades))
 	for i, g := range grades {
@@ -1303,6 +1347,7 @@ func applyNormalizedGradesFor(findings []Finding, grades []critiqueGrade, multiA
 				absorbed := unique[idx].finding
 				absorbedGrade := unique[idx].grade
 				absorb(&f, absorbed)
+				appendDuplicateSite(&f, absorbed)
 				promoteGrade(&g, absorbedGrade)
 				unique[idx] = candidate{finding: f, grade: g}
 				withheld = append(withheld, Overruled{Finding: absorbed, Expert: deepFilterExpert,
@@ -1310,6 +1355,7 @@ func applyNormalizedGradesFor(findings []Finding, grades []critiqueGrade, multiA
 				continue
 			}
 			absorb(&unique[idx].finding, f)
+			appendDuplicateSite(&unique[idx].finding, f)
 			promoteGrade(&unique[idx].grade, g)
 			withheld = append(withheld, Overruled{Finding: f, Expert: deepFilterExpert,
 				Reason: fmt.Sprintf("it repeats %q at %s:%d", oneLine(unique[idx].finding.Title), unique[idx].finding.Path, unique[idx].finding.Line)})
@@ -1327,6 +1373,49 @@ func applyNormalizedGradesFor(findings []Finding, grades []critiqueGrade, multiA
 		kept = append(kept, c.finding)
 	}
 	return kept, withheld, nil
+}
+
+// applyCrossChunkConsolidation merges only duplicate_of relationships among
+// findings that already passed their per-chunk critique, preserving every
+// non-duplicate survivor even if the consolidation pass assigns a lower grade
+// or omits a number.
+func applyCrossChunkConsolidation(findings []Finding, grades []critiqueGrade) ([]Finding, []Overruled) {
+	byNumber := make(map[int]critiqueGrade, len(grades))
+	for _, g := range grades {
+		if g.Number >= 0 && g.Number < len(findings) {
+			byNumber[g.Number] = g
+		}
+	}
+	allSurvive := make([]bool, len(findings))
+	for i := range allSurvive {
+		allSurvive[i] = true
+	}
+	merged := slices.Clone(findings)
+	droppedAsDup := make([]bool, len(findings))
+	var withheld []Overruled
+	for i, f := range findings {
+		if target, dup := resolveCritiqueDuplicate(i, byNumber, allSurvive); dup {
+			absorb(&merged[target], merged[i])
+			appendDuplicateSite(&merged[target], merged[i])
+			droppedAsDup[i] = true
+			reason := ""
+			if g, ok := byNumber[i]; ok {
+				reason = oneLine(g.Reason)
+			}
+			withheld = append(withheld, Overruled{
+				Finding: f,
+				Expert:  deepCritiqueExpert,
+				Reason:  fmt.Sprintf("repeats %q at %s:%d (%s)", oneLine(merged[target].Title), merged[target].Path, merged[target].Line, reason),
+			})
+		}
+	}
+	kept := make([]Finding, 0, len(merged))
+	for i := range merged {
+		if !droppedAsDup[i] {
+			kept = append(kept, merged[i])
+		}
+	}
+	return kept, withheld
 }
 
 // resolveCritiqueDuplicate follows duplicate_of pointers from start and

@@ -1085,9 +1085,10 @@ func (e *Engine) runReview(ctx context.Context, ref vcs.Ref) (*Report, error) {
 		return report, err
 	}
 	// Resume keeps the full plan for downstream checks; model requests reuse
-	// matching results later. A residual-only prior read must not shrink it.
+	// matching results later. A residual-only prior read, an explicit -full
+	// run, or review.incremental=false must not narrow the file set.
 	narrowPrior := prior
-	if e.FastReview || (!e.Resume && (!e.Config.Review.Incremental || e.Full)) {
+	if e.FastReview || !e.Config.Review.Incremental || e.Full {
 		narrowPrior = nil
 	}
 	narrowStart := time.Now()
