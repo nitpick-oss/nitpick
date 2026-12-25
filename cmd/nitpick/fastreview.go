@@ -20,10 +20,10 @@ const fastReviewConfidenceFloor = 0.70
 // bounds request size, not how many files are reviewed.
 const fastReviewBatchFiles = 4
 
-// fastReviewFallbackModel is the measured fastest cheap reviewer on the
-// tuning corpus (2026-09-29 OpenRouter battery: 2/2 recall, zero noise,
-// 1-4 s per single-file request, ~$0.0007/review).
-const fastReviewFallbackModel = "deepseek/deepseek-v4.1-flash"
+// fastReviewFallbackModel is the measured default OpenRouter model for
+// fast-review (see docs/findings.md: 45.5 F1, 75.8% precision, 3.7 s mean,
+// $0.001/PR on Qodo Cohort B).
+const fastReviewFallbackModel = "deepseek/deepseek-v4.1-flash-1214"
 
 // runFastReview gives a change a bounded first pass. It is intentionally not
 // an approval path: the receipt names the stages the fast pass omitted and the

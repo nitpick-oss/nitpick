@@ -61,12 +61,13 @@ func TestFastReviewScopesSubstitutedPolicyWithoutMutation(t *testing.T) {
 }
 
 func TestFastReviewSuppliesAMeasuredFallbackModel(t *testing.T) {
+	const wantModel = "deepseek/deepseek-v4.1-flash-1214"
 	cfg := config.Defaults()
 	applyFastReviewScope(cfg)
-	if cfg.Models.Default.Provider != "openrouter" || cfg.Models.Default.Model != fastReviewFallbackModel || cfg.Models.Default.Timeout != config.Defaults().Models.Default.Timeout {
-		t.Fatalf("fallback model = %s/%s timeout %s", cfg.Models.Default.Provider, cfg.Models.Default.Model, cfg.Models.Default.Timeout)
+	if cfg.Models.Default.Provider != "openrouter" || cfg.Models.Default.Model != wantModel || cfg.Models.Default.Timeout != config.Defaults().Models.Default.Timeout {
+		t.Fatalf("fallback model = %s/%s timeout %s, want openrouter/%s", cfg.Models.Default.Provider, cfg.Models.Default.Model, cfg.Models.Default.Timeout, wantModel)
 	}
-	if cfg.Models.Review == nil || cfg.Models.Review.Provider != "openrouter" || cfg.Models.Review.Model != fastReviewFallbackModel {
+	if cfg.Models.Review == nil || cfg.Models.Review.Provider != "openrouter" || cfg.Models.Review.Model != wantModel {
 		t.Fatal("fast review did not select the fallback for the review role")
 	}
 }
