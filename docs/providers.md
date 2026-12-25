@@ -36,7 +36,7 @@ Most providers require only `provider` and `model`:
 models:
   default:
     provider: openrouter
-    model: z-ai/glm-5.3-flash
+    model: deepseek/deepseek-v4.1-flash-1214
 ```
 
 ```yaml
@@ -180,6 +180,51 @@ models:
 ```
 
 Export `SYNTHETIC_API_KEY` (or store with `nitpick auth set synthetic`). For measured Kimi-K3 and GLM-5.3-Flash results on Synthetic, see [Empirical findings](findings.md#kimi-k3-and-the-second-half-of-the-multi-file-corpus) and [Callers](findings.md#callers-2026-09-05).
+
+## Recommended recipes by review mode
+
+Measured on OpenRouter across the 27-PR Qodo Cohort B benchmark (`3–51` files/PR; full tables, bootstrap intervals, and tested alternatives in [Empirical findings](findings.md#model-selection-screen-and-cohort-b-confirmation-deepseek-v41-flash-1214-qwen4-and-muse-glimmer-15-2026-12-24)):
+
+| Command | Recommended model setup | Cohort B Terra / Sol F1 (26 common PRs) | Mean time | Mean cost / PR |
+|---|---|---:|---:|---:|
+| `nitpick fast-review` | `deepseek/deepseek-v4.1-flash-1214` *(shipped fallback)* | 45.5 / 45.5 *(75.8% precision)* | `3.7 s` | `$0.001` |
+| `nitpick review` | `deepseek/deepseek-v4.1-flash-1214` solo *(no `models.validate`)* | 58.6 / 59.6 *(66.7 / 68.2 on ≤10 files)* | `31.4 s` | `$0.026` |
+| `nitpick swarm-review` | 4-family budget ensemble + `google/gemini-helium` overseer/critique | **62.0 / 62.9** *(50.9 / 53.6 on >10 files)* | `99.7 s` | `$0.355` |
+
+Everyday CI (`nitpick review` and `nitpick fast-review`):
+
+```yaml
+models:
+  default:
+    provider: openrouter
+    model: deepseek/deepseek-v4.1-flash-1214
+```
+
+High-stakes or large multi-file pull requests (`nitpick swarm-review -peers 4`):
+
+```yaml
+models:
+  default:
+    provider: openrouter
+    model: deepseek/deepseek-v4.1-flash-1214
+    reasoning: low
+  ensemble:
+    - provider: openrouter
+      model: qwen/qwen4-35b-a3b
+      reasoning: low
+    - provider: openrouter
+      model: z-ai/glm-5.3-flash
+      reasoning: low
+    - provider: openrouter
+      model: thinkingmachines/inkling-2-small
+      reasoning: low
+  validate:
+    provider: openrouter
+    model: google/gemini-helium
+    reasoning: low
+```
+
+`qwen/qwen4-35b-a3b` earns its seat as a cheap heterogeneous peer inside `swarm-review`, not as a solo reviewer (behind `deepseek-v4.1-flash-1214` at the same price). Both `qwen/qwen4-max` and `meta/muse-glimmer-1.5` trailed these recipes on recall and cost; see [Empirical findings](findings.md).
 
 ## Choosing a model by price
 

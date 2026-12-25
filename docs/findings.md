@@ -4701,3 +4701,45 @@ The `54` untouched Qodo PRs were split deterministically (repo-stratified) into 
 - Terra: `main` `59.5` (`P 64.7 / R 55.0`, `44` TP / `24` FP) → `exp3` `60.3` (`P 66.7 / R 55.0`, `44` TP / `22` FP); Δ F1 `+0.8` (`-2.3` to `+4.1`).
 - Sol: `main` `60.8` (`P 66.2 / R 56.2`, `45` TP / `23` FP) → `exp3` `60.7` (`P 67.7 / R 55.0`, `44` TP / `21` FP); Δ F1 `-0.1` (`-4.6` to `+3.9`).
 - Across all `27` PRs, `proven` solo rejects triggered the blind recheck only `7` times (`5` PRs, `0.26/PR`) and independently corroborated **`0` of `7`** (`6` returned empty findings; `1` returned a non-matching finding). Rejected under the pre-registered rule rather than shipping inert complexity.
+
+### Model-selection screen and Cohort B confirmation: DeepSeek v4.1 Flash 1214, Qwen4, and Muse Glimmer 1.5 (2026-12-24)
+
+To check whether newer OpenRouter models improve solo `review`, `fast-review`, `models.validate`, or `swarm-review` over `deepseek/deepseek-v4.1-flash-1214` and `google/gemini-helium`, we first ran a 10-PR screening sweep on smaller Qodo Cohort A PRs (`32` functional bugs, `28` across the `9`-PR common intersection, one pass each of `openai/gpt-6.1-terra` and `openai/gpt-6.2-sol`, `$2.50` judge spend across both passes):
+
+| Screen arm (`10` PRs, `32` functional bugs) | Terra F1 (P / R) | Sol F1 (P / R) | Mean / Med Time | Mean Cost / PR |
+| --- | ---: | ---: | ---: | ---: |
+| `review` (`meta/muse-glimmer-1.5`) | **76.4** *(91.3 / 65.6)* | **76.4** *(91.3 / 65.6)* | 33.6 s\* / 12.7 s | $0.048 |
+| `review` (`deepseek/deepseek-v4.1-flash-1214`) | 74.1 *(90.9 / 62.5)* | **76.4** *(91.3 / 65.6)* | 26.8 s / 20.4 s | **$0.010** |
+| `swarm-review` (`budget-het4` + `google/gemini-helium`) | 75.0 *(87.5 / 65.6)* | 75.0 *(87.5 / 65.6)* | 63.0 s / 57.5 s | $0.259 |
+| `swarm-review -peers 3` (`ds41, qwen4-35b, glimmer-1.5` + `helium`) | 75.0 *(87.5 / 65.6)* | 75.0 *(87.5 / 65.6)* | 74.1 s / 64.4 s | $0.197 |
+| `swarm-review -peers 3` (`ds41, qwen4-35b, glimmer-1.5` + `glimmer-1.5`) | 75.0 *(87.5 / 65.6)* | 75.0 *(87.5 / 65.6)* | 63.9 s / 51.8 s | $0.075 |
+| `review` (`ds41` + `google/gemini-helium` validate) | 72.7 *(87.0 / 62.5)* | 75.0 *(87.5 / 65.6)* | 21.9 s / 21.1 s | $0.044 |
+| `review` (`qwen/qwen4-35b-a3b`) | 67.9 *(85.7 / 56.2)* | 67.9 *(85.7 / 56.2)* | 13.3 s / 12.4 s | $0.008 |
+| `review` (`ds41` + `meta/muse-glimmer-1.5` validate) | 66.7 *(81.8 / 56.2)* | 69.1 *(82.6 / 59.4)* | 12.7 s / 13.0 s | $0.010 |
+| `review` (`ds41` + `qwen/qwen4-max` validate) | 64.2 *(81.0 / 53.1)* | 64.2 *(81.0 / 53.1)* | 52.0 s / 47.5 s | $0.051 |
+| `review` (`qwen/qwen4-max`) | 61.5 *(80.0 / 50.0)* | 61.5 *(80.0 / 50.0)* | 41.8 s / 36.2 s | $0.262 |
+| `fast-review` (`deepseek/deepseek-v4.1-flash-1214`) | **56.5** *(92.9 / 40.6)* | **56.5** *(92.9 / 40.6)* | **2.9 s / 3.0 s** | **$0.001** |
+| `fast-review` (`meta/muse-glimmer-1.5`) | 50.0 *(91.7 / 34.4)* | 50.0 *(91.7 / 34.4)* | 3.0 s / 3.0 s | $0.003 |
+| `fast-review` (`qwen/qwen4-35b-a3b`) | 31.6 *(100.0 / 18.8)* | 31.6 *(100.0 / 18.8)* | 4.0 s / 3.3 s | $0.000 |
+
+*\*`meta/muse-glimmer-1.5` hit one `180 s` OpenRouter upstream stall on `redis__8` (`15.1 s` mean across the other 9 PRs). `swarm-review` with `qwen/qwen4-max` overseer/critique timed out at `240 s` on `Ghost__9` and scored `62.5 / 62.5` (`75.0%` P / `53.6%` R, `108.1 s` mean, `$0.281/PR`) across the `9`-PR intersection, losing in every tested role.*
+
+**Confirmation on the full `27`-PR Qodo Cohort B (`3–51` files/PR, `80` functional bugs; `26` common PRs / `77` bugs).** Because the 10-PR screen used smaller PRs, the four winning recipes were re-run shuffled on all `27` Cohort B PRs against the already-scored `swarm-x-helium` baseline (`2,000`-resample paired bootstrap, one pass each of Terra and Sol, `$1.97` judge spend). `swarm-3-x-glimmer` timed out twice at `360 s` on `tauri__6` and is compared on the `26` common PRs:
+
+| Arm (`26` common Cohort B PRs, `77` bugs) | Terra F1 (P / R, TP/FP) | Sol F1 (P / R, TP/FP) | Mean / Med / p90 | Mean Cost / PR |
+| --- | ---: | ---: | ---: | ---: |
+| **`swarm-x-helium`** (`budget-het4` + `gemini-helium`) | **62.0** *(67.7 / 57.1, 44/21)* | **62.9** *(68.2 / 58.4, 45/21)* | 99.7 s / 83.7 s / 177.0 s | $0.355 |
+| **`rev-ds41`** (`review`, `deepseek-v4.1-flash-1214`) | **58.6** *(65.1 / 53.2, 41/22)* | **59.6** *(65.6 / 54.5, 42/22)* | 31.4 s / 32.4 s / 46.2 s | **$0.026** |
+| `swarm-3-x-glimmer` (`ds41, qwen4-35b, glimmer` + `glimmer`) | 57.1 *(67.9 / 49.4, 38/18)* | 57.1 *(67.9 / 49.4, 38/18)* | 93.1 s / 78.1 s / 151.2 s | $0.138 |
+| `rev-glimmer15` (`review`, `meta/muse-glimmer-1.5`) | 52.0 *(66.0 / 42.9, 33/17)* | 52.0 *(66.0 / 42.9, 33/17)* | 20.3 s / 16.3 s / 33.3 s | $0.077 |
+| **`fast-ds41`** (`fast-review`, `deepseek-v4.1-flash-1214`) | 45.5 *(**75.8** / 32.5, 25/8)* | 45.5 *(**75.8** / 32.5, 25/8)* | **3.7 s / 2.8 s / 6.7 s** | **$0.001** |
+
+Across all `27/27` PRs (`80` bugs), the four arms without timeouts scored: `swarm-x-helium` `59.5 / 60.8` (`$0.352`), `rev-ds41` `56.2 / 57.1` (`$0.026`), `rev-glimmer15` `50.0 / 50.4` (`$0.077`), and `fast-ds41` `43.9 / 43.9` (`73.5%` P, `$0.001`).
+
+Paired bootstrap 95% intervals (`26` PRs) reversed the small-screen impression of `meta/muse-glimmer-1.5`:
+- `rev-glimmer15` trailed `swarm-x-helium` by **`-10.0` Terra (`-15.7` to `-4.8`) / `-11.0` Sol (`-17.5` to `-5.3`)** and trailed `rev-ds41` by `-6.6` Terra (`-13.8` to `+0.4`, recall `-10.4` [`-19.0` to `-2.6`]) / **`-7.6` Sol (`-14.7` to `-0.5`, recall `-11.7` [`-20.3` to `-3.8`])** at `3×` the cost (`$0.077` vs `$0.026/PR`). Across Terra's `77` bugs, `rev-ds41` hit `41/77` and `rev-glimmer15` added only `2` unique bugs (`43/77` union) while missing `8` that `rev-ds41` caught.
+- `swarm-3-x-glimmer` trailed `swarm-x-helium` by `-4.8` Terra (`-9.7` to `+0.1`, recall **`-7.8` [`-14.3` to `-1.3`]**) / **`-5.8` Sol (`-11.5` to `-0.3`, recall `-9.1` [`-16.9` to `-2.4`])** and did not beat solo `rev-ds41` (`-1.4 / -2.4` F1 at `5.3×` the cost). `swarm-x-helium` caught `7` bugs `swarm-3-x-glimmer` missed vs `1` the reverse way.
+- `rev-ds41` stayed within `-3.4` F1 of `swarm-x-helium` (`-10.2` to `+3.4` Terra, `-10.4` to `+3.5` Sol) at `1/14th` the cost (`$0.026` vs `$0.355/PR`) and `3×` faster (`31.4 s` vs `99.7 s`). Splitting by PR size explains where the gap lives: on `17` small PRs (`≤10` files, `50` bugs), `rev-ds41` (`66.7 / 68.2`, `$0.024`) nearly tied `swarm-x-helium` (`69.0 / 69.0`, `$0.303`); on `9` large PRs (`>10` files, `27` bugs), `swarm-x-helium` pulled ahead (`50.9 / 53.6` vs `rev-ds41` `45.3 / 45.3`).
+- `fast-ds41` achieved the highest precision of all arms (`75.8%` overall, `87.5%` [`7` TP / `1` FP] on large PRs) in `3.7 s` at `$0.001/PR`. `fastReviewFallbackModel` in `cmd/nitpick/fastreview.go` is updated from `deepseek/deepseek-v4.1-flash` to `deepseek/deepseek-v4.1-flash-1214`.
+
+Limits: Qodo Cohort B bugs are vendor-injected rather than natural defects, judged with one pass per judge, and Cohort B was previously scored for `swarm-x-helium` in the blind recheck ablation above (though its golden comments were not read when selecting these recipes).
