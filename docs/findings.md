@@ -4743,3 +4743,18 @@ Paired bootstrap 95% intervals (`26` PRs) reversed the small-screen impression o
 - `fast-ds41` achieved the highest precision of all arms (`75.8%` overall, `87.5%` [`7` TP / `1` FP] on large PRs) in `3.7 s` at `$0.001/PR`. `fastReviewFallbackModel` in `cmd/nitpick/fastreview.go` is updated from `deepseek/deepseek-v4.1-flash` to `deepseek/deepseek-v4.1-flash-1214`.
 
 Limits: Qodo Cohort B bugs are vendor-injected rather than natural defects, judged with one pass per judge, and Cohort B was previously scored for `swarm-x-helium` in the blind recheck ablation above (though its golden comments were not read when selecting these recipes).
+
+### `deep-review` audit fixes on Cohort B (2026-12-25)
+
+A full-pipeline audit of `deep-review` surfaced seven code-verified defects (and two edge cases), each fixed and pinned with a Rule 9 guard test in `internal/review/deep_fable_fixes_test.go`: `-full` and `review.incremental: false` bypassed by `engine.Resume` in `engine.go`, `deepReviewBatch` ignoring `review.concurrency`, single-rung `8,192`-token forced submission failing on length cutoffs, cross-chunk consolidation re-running the full stochastic critique gate on already-accepted survivors, `repoTools.read` masking transient provider lookup errors as `"no such file"`, heuristic duplicate merges omitting `appendDuplicateSite` on distant/cross-file sites, `isDeepMultiAgent` reading config instead of completed agent counts, `capLowPriority` running without re-sorting after in-place grade promotion, and 0-based `duplicate_of: 0` sentinel handling in `normalizeModelGrades`.
+
+Paired shuffled verification against `main` (`b3b0832`) on all `27` Qodo Cohort B PRs (`80` functional bugs, `deepseek/deepseek-v4.1-flash-1214`, `reasoning: low`, `54/54` completed, `0` timeouts, one pass each of Terra and Sol, `2,000`-resample paired bootstrap, `$1.31` judge spend):
+
+| Slice (`27` Qodo Cohort B PRs) | Arm | Terra F1 (P / R, TP/FP) | Sol F1 (P / R, TP/FP) | Mean / Med Time | Mean Cost / PR |
+| --- | --- | ---: | ---: | ---: | ---: |
+| All `27` PRs (`80` bugs) | `main` | 56.0 *(60.0 / 52.5, 42/28)* | 55.4 *(60.3 / 51.2, 41/27)* | 100.2 s / 92.2 s | $0.045 |
+| All `27` PRs (`80` bugs) | **`fixed`** | **58.7** *(62.9 / 55.0, 44/26)* | **59.6** *(63.4 / 56.2, 45/26)* | **96.5 s / 84.5 s** | **$0.044** |
+| Small PRs (`≤10` files, `17` PRs / `50` bugs) | `main` → `fixed` | 64.3 → **67.4** *(27 → 30 TP)* | 64.3 → **68.9** *(27 → 31 TP)* | 91.0 s → 84.6 s | $0.041 → $0.040 |
+| Large PRs (`>10` files, `10` PRs / `30` bugs) | `main` → `fixed` | 45.5 → **45.9** *(21 → 17 FP)* | 43.8 → **45.9** *(20 → 17 FP)* | 115.7 s → 116.7 s | $0.051 → $0.052 |
+
+Paired deltas on all `27` PRs: Terra `+2.7` F1 (`-4.0` to `+9.4`), `+2.9` P, `+2.5` R; Sol `+4.2` F1 (`-2.0` to `+10.2`), `+3.1` P, `+5.0` R. Both F1 intervals include zero, so this clears the no-regression bar rather than establishing a standalone F1 win; the fixes are kept because each corrects a verified fault. Limits: one pass per judge on vendor-injected bugs, and local Cohort B checkouts do not exercise remote `read_file` outages or `-full` incremental narrowing.
