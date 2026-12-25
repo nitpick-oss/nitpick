@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nitpick-oss/nitpick/internal/config"
+	"github.com/nitpick-oss/nitpick/internal/review"
 	"github.com/nitpick-oss/nitpick/internal/vcs"
 )
 
@@ -128,5 +129,24 @@ func TestFastReviewRejectsEngineeringProfile(t *testing.T) {
 	err := runFastReview(t.Context(), []string{"-profile", "engineering"})
 	if err == nil || !strings.Contains(err.Error(), "does not support") {
 		t.Fatalf("fast-review engineering profile error = %v", err)
+	}
+}
+
+func TestFastReviewConfiguresTheMeasuredConfidenceFloor(t *testing.T) {
+	// Mutation: stop setting FastConfidenceFloor in runFastReview and low-confidence
+	// findings reach the report unfiltered.
+	orig := scopedReview
+	t.Cleanup(func() { scopedReview = orig })
+	var got *review.Engine
+	scopedReview = func(_ context.Context, _ string, _ []string, _ func(*config.Config), configure func(*review.Engine)) error {
+		got = &review.Engine{}
+		configure(got)
+		return nil
+	}
+	if err := runFastReview(t.Context(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if got == nil || got.FastConfidenceFloor != fastReviewConfidenceFloor {
+		t.Fatalf("FastConfidenceFloor = %v, want %v", got, fastReviewConfidenceFloor)
 	}
 }

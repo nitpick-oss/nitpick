@@ -12,6 +12,10 @@ import (
 // fastReviewFindings bounds output without dropping changed files.
 const fastReviewFindings = 10
 
+// fastReviewConfidenceFloor withholds low-confidence findings before FastLimit
+// is applied; see docs/findings.md.
+const fastReviewConfidenceFloor = 0.70
+
 // fastReviewBatchFiles bounds how many diffs ride in a single request. It
 // bounds request size, not how many files are reviewed.
 const fastReviewBatchFiles = 4
@@ -25,9 +29,10 @@ const fastReviewFallbackModel = "deepseek/deepseek-v4.1-flash"
 // an approval path: the receipt names the stages the fast pass omitted and the
 // highest-ranked findings it withheld.
 func runFastReview(ctx context.Context, args []string) error {
-	return reviewWithScope(ctx, "fast-review", args, applyFastReviewScope, func(engine *review.Engine) {
+	return scopedReview(ctx, "fast-review", args, applyFastReviewScope, func(engine *review.Engine) {
 		engine.FastReview = true
 		engine.FastLimit = fastReviewFindings
+		engine.FastConfidenceFloor = fastReviewConfidenceFloor
 		engine.SkipTriage = true
 		engine.Resume = false
 		engine.AssessPractices = nil

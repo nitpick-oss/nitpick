@@ -408,3 +408,70 @@ func TestSkipReasonsAreClassifiedForTheReceiptAndForCoverageSeparately(t *testin
 		}
 	}
 }
+
+func TestFastReviewWithholdsLowConfidenceFindingsBeforeApplyingTheCap(t *testing.T) {
+	// Mutation: drop the FastConfidenceFloor filter or apply it after FastLimit
+	// and the 0.60 critical finding steals the single slot from the 0.85 warning.
+	low, high := 0.60, 0.85
+	findings := []Finding{
+		{Path: "one.go", Line: 2, Severity: "critical", Class: "correctness", Title: "low confidence claim", Rationale: "Uncertain.", Confidence: &low},
+		{Path: "one.go", Line: 2, Severity: "warning", Class: "correctness", Title: "solid warning", Rationale: "Confirmed in diff.", Confidence: &high},
+		{Path: "one.go", Line: 2, Severity: "warning", Class: "correctness", Title: "unscored finding", Rationale: "No confidence field."},
+	}
+	model := &scriptedLLM{fallback: mustJSON(t, Result{Findings: findings})}
+	cfg := config.Defaults()
+	cfg.Models.Default = config.ModelSpec{Provider: "openai", Model: "test"}
+	cfg.Review.IncludeFullFiles = false
+	cfg.Review.RelatedContext = false
+	client := llm.NewClientForTest(model, cfg.Models.Default)
+	provider := &stubProvider{diff: "diff --git a/one.go b/one.go\n--- a/one.go\n+++ b/one.go\n@@ -0,0 +1,2 @@\n+package one\n+var Value = 1\n"}
+	engine := &Engine{
+		Config: cfg, Roles: &llm.Roles{Review: client, Triage: client}, Provider: provider,
+		FastReview: true, FastLimit: 1, FastConfidenceFloor: 0.70, SkipTriage: true,
+	}
+
+	report, err := engine.Review(context.Background(), vcs.Ref{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Findings) != 1 || report.Findings[0].Title != "solid warning" {
+		t.Fatalf("findings = %+v, want only the 0.85 warning", report.Findings)
+	}
+	if report.OmittedFindings != 1 {
+		t.Fatalf("omitted = %d, want 1 (the unscored finding, not the withheld one)", report.OmittedFindings)
+	}
+	if len(report.Overruled) != 1 || report.Overruled[0].Finding.Title != "low confidence claim" ||
+		report.Overruled[0].Expert != "the fast-review filter" || !strings.Contains(report.Overruled[0].Reason, "0.60") {
+		t.Fatalf("overruled = %+v, want the 0.60 finding disclosed by the fast-review filter", report.Overruled)
+	}
+}
+
+func TestFastReviewReturnsEmptyWhenEveryFindingFallsBelowTheFloor(t *testing.T) {
+	// Mutation: skip FastConfidenceFloor and the report publishes the low-confidence
+	// finding instead of returning clean with a withheld disclosure.
+	low := 0.55
+	model := &scriptedLLM{fallback: mustJSON(t, Result{Findings: []Finding{
+		{Path: "one.go", Line: 2, Severity: "warning", Class: "correctness", Title: "speculative claim", Rationale: "Uncertain.", Confidence: &low},
+	}})}
+	cfg := config.Defaults()
+	cfg.Models.Default = config.ModelSpec{Provider: "openai", Model: "test"}
+	cfg.Review.IncludeFullFiles = false
+	cfg.Review.RelatedContext = false
+	client := llm.NewClientForTest(model, cfg.Models.Default)
+	provider := &stubProvider{diff: "diff --git a/one.go b/one.go\n--- a/one.go\n+++ b/one.go\n@@ -0,0 +1,2 @@\n+package one\n+var Value = 1\n"}
+	engine := &Engine{
+		Config: cfg, Roles: &llm.Roles{Review: client, Triage: client}, Provider: provider,
+		FastReview: true, FastLimit: 10, FastConfidenceFloor: 0.70, SkipTriage: true,
+	}
+
+	report, err := engine.Review(context.Background(), vcs.Ref{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Findings) != 0 || report.OmittedFindings != 0 {
+		t.Fatalf("findings=%d omitted=%d, want 0 and 0", len(report.Findings), report.OmittedFindings)
+	}
+	if len(report.Overruled) != 1 || report.Overruled[0].Expert != "the fast-review filter" {
+		t.Fatalf("overruled = %+v, want 1 withheld finding explaining the empty result", report.Overruled)
+	}
+}

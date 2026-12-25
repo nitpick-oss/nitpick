@@ -41,6 +41,11 @@ type Engine struct {
 	// every finding, which is the ordinary review contract.
 	FastLimit int
 
+	// FastConfidenceFloor withholds fast-review model findings whose reported
+	// confidence falls below this threshold before FastLimit is applied. Zero
+	// keeps every finding.
+	FastConfidenceFloor float64
+
 	// FastReview marks a bounded first pass. It does not provide reusable
 	// coverage, resolve prior threads, or approve a pull request.
 	FastReview bool
@@ -1431,6 +1436,21 @@ func (e *Engine) runReview(ctx context.Context, ref vcs.Ref) (*Report, error) {
 	// other way around, an incremental re-review of a file whose findings did
 	// not change fills FastLimit with withheld recurrences and reports the fresh
 	// findings below them as omitted.
+	if e.FastConfidenceFloor > 0 && len(findings) > 0 {
+		kept := make([]Finding, 0, len(findings))
+		for _, f := range findings {
+			if !f.FromAnalyzer && f.Confidence != nil && *f.Confidence < e.FastConfidenceFloor {
+				overruled = append(overruled, Overruled{
+					Finding: f,
+					Expert:  "the fast-review filter",
+					Reason:  fmt.Sprintf("its confidence of %.2f is below the floor of %.2f", *f.Confidence, e.FastConfidenceFloor),
+				})
+				continue
+			}
+			kept = append(kept, f)
+		}
+		findings = kept
+	}
 	if e.FastLimit > 0 && len(findings) > e.FastLimit {
 		rankFastFindings(findings)
 		report.OmittedFindings = len(findings) - e.FastLimit
