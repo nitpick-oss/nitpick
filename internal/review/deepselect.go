@@ -373,11 +373,11 @@ func (e *Engine) isDeepMultiAgent() bool {
 	if e == nil {
 		return false
 	}
-	if e.isSwarmMode() {
-		return e.SwarmPeers > 1 || e.swarmOverseerClient() != nil
-	}
 	if multi, ok := e.deepNotes.actualMultiAgent(); ok {
 		return multi
+	}
+	if e.isSwarmMode() {
+		return e.SwarmPeers > 1 || e.swarmOverseerClient() != nil
 	}
 	deep := e.Config.Review.Deep
 	return len(deep.Agents) > 1 || deep.CoverageSweep

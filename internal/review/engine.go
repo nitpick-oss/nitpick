@@ -2468,6 +2468,14 @@ func (e *Engine) analyzeBatchClientsWithOptions(ctx context.Context, clients []*
 	result := Result{Findings: cached}
 	if reused {
 		e.log().Info("reusing completed model review", "files", b.Paths(), "model", client.String())
+		if e.SwarmPeers > 0 && !style {
+			if savedBoard, ok := loadStage[storedSwarmBoard](e.progress, key+"\x00board", rankAnalysis); ok {
+				b := newSwarmBoard()
+				b.label = savedBoard.Label
+				b.messages = savedBoard.Messages
+				e.swarmBoards.add(b)
+			}
+		}
 	} else {
 		var deep deepOutcome
 		if e.Deep && !style {
@@ -2528,11 +2536,20 @@ func (e *Engine) analyzeBatchClientsWithOptions(ctx context.Context, clients []*
 				return nil, errors.New("fast-review verification requires a findings array")
 			}
 		}
+		if deep.board != nil {
+			e.swarmBoards.add(deep.board)
+		}
 		if !deep.degraded {
 			if bounded {
 				saveStage(e.progress, key, rankAnalysis, storedGeneration{Findings: result.Findings, Lookups: generationLookups, Complete: true})
 			} else {
 				e.progress.save(key, result.Findings)
+				if deep.board != nil {
+					saveStage(e.progress, key+"\x00board", rankAnalysis, storedSwarmBoard{
+						Label:    deep.board.label,
+						Messages: deep.board.snapshotMessages(),
+					})
+				}
 			}
 		}
 	}

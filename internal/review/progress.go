@@ -125,6 +125,13 @@ type storedFinding struct {
 	Agents []string `json:"deep_agents,omitempty"`
 }
 
+// storedSwarmBoard persists a completed swarm batch's messages so a resumed
+// run rehydrates the same board evidence digest for critique.
+type storedSwarmBoard struct {
+	Label    string         `json:"label"`
+	Messages []swarmMessage `json:"messages"`
+}
+
 type storedGeneration struct {
 	Findings []Finding       `json:"findings"`
 	Lookups  []verdictLookup `json:"lookups"`

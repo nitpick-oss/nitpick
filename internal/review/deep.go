@@ -260,6 +260,10 @@ type deepOutcome struct {
 	// fatal ends the batch without attempting a diff-only fallback when every
 	// agent failed for a non-recoverable reason such as budget exhaustion.
 	fatal error
+
+	// board carries a completed swarm batch's coordination board so the caller
+	// registers and caches it only when the attempt is adopted.
+	board *swarmBoard
 }
 
 // deepNotes collects what went wrong in one deep review, so the report names it.
@@ -973,7 +977,26 @@ func (e *Engine) runDeepAgent(ctx context.Context, client *llm.Client, name stri
 // the client's own retry layer does and a bare SDK call does not: when the model
 // takes no temperature, the call is sent again without it. The client remembers
 // the refusal, so later calls leave the temperature out from the start.
+type deepCallSemKey struct{}
+
+// withDeepCallSem bounds concurrent LLM calls made through generateDeep under
+// ctx so peers interleaving over a shared board still obey review.concurrency.
+func withDeepCallSem(ctx context.Context, sem chan struct{}) context.Context {
+	if sem == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, deepCallSemKey{}, sem)
+}
+
 func (e *Engine) generateDeep(ctx context.Context, client *llm.Client, msgs []llms.Message, opts []llms.CallOption, timeout time.Duration) (*llms.Response, error) {
+	if sem, ok := ctx.Value(deepCallSemKey{}).(chan struct{}); ok && sem != nil {
+		select {
+		case sem <- struct{}{}:
+			defer func() { <-sem }()
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 	if client.OmitsTemperature() {
 		opts = llm.WithoutTemperature(opts)
 	}
