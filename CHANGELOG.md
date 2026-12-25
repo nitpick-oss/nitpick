@@ -1,5 +1,15 @@
 # Changelog
 
+## [3.26.2](https://github.com/nitpick-oss/nitpick/compare/v3.26.1...v3.26.2) (2026-12-25)
+
+
+### Fixes
+
+* **deep-review:** resolve seven audited pipeline bugs ([#650](https://github.com/nitpick-oss/nitpick/issues/650)) ([9f74beb](https://github.com/nitpick-oss/nitpick/commit/9f74beb5c0dd70f5b13bf7f64dd7a4047bf6fd03))
+* **fast-review:** default fallback to deepseek-v4.1-flash-1214 ([#649](https://github.com/nitpick-oss/nitpick/issues/649)) ([b3b0832](https://github.com/nitpick-oss/nitpick/commit/b3b08326d3a8ed5906eb7bdddf2a6e518ad34164))
+* **review:** resolve audited defects across all review modes ([#651](https://github.com/nitpick-oss/nitpick/issues/651)) ([32e47b8](https://github.com/nitpick-oss/nitpick/commit/32e47b8cdb253839e95ae7b13070a30313471eb8))
+* **review:** withhold fast-review findings below 0.70 confidence ([#647](https://github.com/nitpick-oss/nitpick/issues/647)) ([f4428dd](https://github.com/nitpick-oss/nitpick/commit/f4428dd823744fc3abb4072b6516d291b8baba59))
+
 ## [3.26.1](https://github.com/nitpick-oss/nitpick/compare/v3.26.0...v3.26.1) (2026-12-24)
 
 
