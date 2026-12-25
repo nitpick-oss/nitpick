@@ -4687,3 +4687,17 @@ Removing the board overseer cut cost by `60.6%` (`$0.347 → $0.137/PR`), but dr
 | `openai/gpt-6.2-sol` | 25.1 *(29.6 / 21.8)* | **25.7** *(**36.1** / 19.9)* | `+0.5` (-6.3 to +6.6) | `+6.5` (-0.6 to +13.9) |
 
 False positives dropped `36%` on Terra (`47.3 → 30.3`) and `32%` on Sol (`45.2 → 30.7`) at `4.88 s` mean latency (`vs 5.16 s`) and `$0.0012/PR`, with Terra's precision interval strictly above zero. Both F1 intervals still include zero, so the claim is reduced noise and higher precision rather than a proven F1 jump. Findings withheld by the floor are disclosed in `withheld` before the ten-finding cap is applied.
+
+### Blind Qodo cohort ablations: board push deferral and blind solo recheck (2026-12-24)
+
+The `54` untouched Qodo PRs were split deterministically (repo-stratified) into two disjoint blind cohorts of `27` PRs each (`Cohort A` and `Cohort B`), each scored paired and shuffled against `main` (`f4428dd`, four-family budget ensemble + `google/gemini-helium` overseer and critique, functional bugs only, one pass each of Terra and Sol, 10,000-resample paired bootstrap):
+
+**Rejected: deferring worker live board pushes (turns 1–2) + verified-claim skip cue + critique short-circuit/consequence wording (`Cohort A`, `54/54` ok, `$19.50` review spend + `$1.26` judging).**
+- Terra: `main` `69.9` (`P 82.0 / R 61.0`, `50` TP / `11` FP) → `exp12` `64.9` (`P 72.7 / R 58.5`, `48` TP / `18` FP); Δ F1 `-5.1` (`-10.9` to `+0.4`), Δ Precision **`-9.2` (`-18.8` to `-1.2`)**.
+- Sol: `main` `69.9` (`P 82.0 / R 61.0`, `50` TP / `11` FP) → `exp12` `65.8` (`P 73.1 / R 59.8`, `49` TP / `18` FP); Δ F1 `-4.2` (`-9.1` to `+0.6`), Δ Precision **`-8.8` (`-18.4` to `-1.0`)**.
+- Mean time rose (`78.4 s → 87.7 s`), cost was flat (`$0.358 → $0.364/PR`). Deferring early board pushes and discouraging extra verification on `VERIFIED` claims delayed refutations and increased false positives (`11 → 18`) with both precision intervals strictly below zero. Rejected.
+
+**Rejected: blind second-check on a distinct model family for `proven` solo critique rejects (`Cohort B`, `54/54` ok, `$18.47` review spend + `$1.33` judging).**
+- Terra: `main` `59.5` (`P 64.7 / R 55.0`, `44` TP / `24` FP) → `exp3` `60.3` (`P 66.7 / R 55.0`, `44` TP / `22` FP); Δ F1 `+0.8` (`-2.3` to `+4.1`).
+- Sol: `main` `60.8` (`P 66.2 / R 56.2`, `45` TP / `23` FP) → `exp3` `60.7` (`P 67.7 / R 55.0`, `44` TP / `21` FP); Δ F1 `-0.1` (`-4.6` to `+3.9`).
+- Across all `27` PRs, `proven` solo rejects triggered the blind recheck only `7` times (`5` PRs, `0.26/PR`) and independently corroborated **`0` of `7`** (`6` returned empty findings; `1` returned a non-matching finding). Rejected under the pre-registered rule rather than shipping inert complexity.
