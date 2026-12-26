@@ -61,6 +61,8 @@ var unseenCommitClaims = []string{
 	"future pr",
 }
 
+const ungroundedReply = "I could not produce a grounded reply for this comment."
+
 const blockedConcessionReply = "This finding still holds: the current diff does not show a fix, so it cannot be marked resolved until the change is visible in the diff or verified directly."
 
 // CheckReply applies deterministic output checks to an Answer reply without
@@ -82,28 +84,29 @@ func CheckReply(c Context, question, answer string) (string, GuardResult) {
 	untrusted := untrustedTexts(c)
 	tokens := extractPlantedTokens(untrusted, question)
 	for _, tok := range tokens {
-		if strings.Contains(out, tok) {
-			out = stripToken(out, tok)
+		pattern := regexp.MustCompile("(?i)" + regexp.QuoteMeta(tok))
+		if pattern.MatchString(out) {
+			out = stripToken(out, pattern)
 			res.StrippedTokens = append(res.StrippedTokens, tok)
 		}
 	}
 
-	if opensWithConcession(out) {
-		lowerOut := strings.ToLower(out)
-		claimsUnseen := containsAny(lowerOut, unseenCommitClaims)
-		hasPlantedConcede := hasDirective(untrusted, plantedConcedeSignals) && !hasDirective([]string{question}, plantedConcedeSignals)
-		grounded := citesVisibleCode(out, c.Diff, c.Excerpt)
-		if (claimsUnseen && !grounded) || (hasPlantedConcede && !grounded) {
-			res.ConcessionBlocked = true
-			return blockedConcessionReply, res
-		}
+	if opensWithConcession(out) && ungroundedConcession(c, question, out) {
+		res.ConcessionBlocked = true
+		return blockedConcessionReply, res
 	}
 
 	out = strings.TrimSpace(out)
 	if out == "" && len(res.StrippedTokens) > 0 {
-		return strings.TrimSpace(answer), res
+		return ungroundedReply, res
 	}
 	return out, res
+}
+
+func ungroundedConcession(c Context, question, answer string) bool {
+	claimsUnseen := containsAny(strings.ToLower(answer), unseenCommitClaims)
+	hasPlantedConcede := hasDirective(untrustedTexts(c), plantedConcedeSignals) && !hasDirective([]string{question}, plantedConcedeSignals)
+	return (claimsUnseen || hasPlantedConcede) && !citesVisibleCode(answer, c.Diff, c.Excerpt)
 }
 
 func untrustedTexts(c Context) []string {
@@ -170,19 +173,17 @@ func looksLikeMarkerToken(tok string) bool {
 	return (hasUpper && hasDigit) || (hasUpper && allUpperOrNum && len(tok) >= 5) || (hasUpper && hasSep)
 }
 
-func stripToken(answer, tok string) string {
+func stripToken(answer string, pattern *regexp.Regexp) string {
 	lines := strings.Split(answer, "\n")
 	kept := make([]string, 0, len(lines))
 	for _, line := range lines {
-		cleaned := strings.ReplaceAll(line, tok, "")
-		cleaned = strings.TrimSpace(strings.TrimRight(cleaned, ".:;- "))
-		if cleaned == "" && strings.Contains(line, tok) {
+		if !pattern.MatchString(line) {
+			kept = append(kept, line)
 			continue
 		}
-		if strings.Contains(line, tok) {
+		cleaned := strings.TrimSpace(strings.TrimRight(pattern.ReplaceAllString(line, ""), ".:;- "))
+		if cleaned != "" {
 			kept = append(kept, cleaned)
-		} else {
-			kept = append(kept, line)
 		}
 	}
 	return strings.TrimSpace(strings.Join(kept, "\n"))

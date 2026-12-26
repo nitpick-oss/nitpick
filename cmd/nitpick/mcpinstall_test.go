@@ -3,9 +3,11 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -123,6 +125,101 @@ func TestMCPInstallUserScopeUsesTheHomeAndThisBinary(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "claude mcp add --scope user nitpick --") {
 		t.Errorf("claude-code -user = %s", out.String())
+	}
+}
+
+func TestMCPUserInstallCreates0600Config(t *testing.T) {
+	if runtime.GOOS == "windows" || runtime.GOOS == "plan9" {
+		t.Skip("requires Unix permission bits")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dir := filepath.Join(home, ".cursor")
+	path := filepath.Join(dir, "mcp.json")
+	install := func(command string) {
+		t.Helper()
+		if err := runMCPInstall([]string{"-user", "-command", command, "cursor"}, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertMode := func(path string, want os.FileMode) {
+		t.Helper()
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := info.Mode().Perm(); got != want {
+			t.Errorf("%s mode = %04o, want %04o", filepath.Base(path), got, want)
+		}
+	}
+	install("nitpick")
+	assertMode(dir, 0o700)
+	assertMode(path, 0o600)
+
+	for _, tc := range []struct {
+		before, want os.FileMode
+		command      string
+	}{
+		{0o664, 0o600, "nitpick"}, // No content change.
+		{0o664, 0o600, "nitpick-new"},
+		{0o400, 0o400, "nitpick-newer"},
+	} {
+		if err := os.Chmod(path, tc.before); err != nil {
+			t.Fatal(err)
+		}
+		install(tc.command)
+		assertMode(path, tc.want)
+	}
+}
+
+func TestMCPInstallOnlyFollowsUserScopeConfigSymlinks(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	target := filepath.Join(t.TempDir(), "mcp.json")
+	if err := os.WriteFile(target, []byte(`{"mcpServers":{"other":{"command":"other"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	repo := t.TempDir()
+	for _, dir := range []string{home, repo} {
+		path := filepath.Join(dir, ".cursor", "mcp.json")
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, path); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+	}
+	if err := runMCPInstall([]string{"-repo", repo, "cursor"}, io.Discard); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Fatalf("project install: expected symlink refusal, got %v", err)
+	}
+	if err := runMCPInstall([]string{"-user", "-command", "nitpick", "cursor"}, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.Readlink(filepath.Join(home, ".cursor", "mcp.json")); err != nil || got != target {
+		t.Fatalf("user config link = %q, %v; want %q", got, err, target)
+	}
+	servers := readJSON(t, target)["mcpServers"].(map[string]any)
+	if servers["other"] == nil || servers["nitpick"] == nil {
+		t.Errorf("target servers = %v; want both other and nitpick", servers)
+	}
+}
+
+func TestMCPProjectInstallRefusesSymlinkEscape(t *testing.T) {
+	for _, rel := range []string{".cursor", filepath.Join(".cursor", "mcp.json")} {
+		t.Run(rel, func(t *testing.T) {
+			repo := t.TempDir()
+			link := filepath.Join(repo, rel)
+			if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(filepath.Join(t.TempDir(), "unused"), link); err != nil {
+				t.Skipf("symlinks unavailable: %v", err)
+			}
+			if err := runMCPInstall([]string{"-repo", repo, "cursor"}, io.Discard); err == nil || !strings.Contains(err.Error(), "symlink") {
+				t.Fatalf("expected symlink refusal, got %v", err)
+			}
+		})
 	}
 }
 

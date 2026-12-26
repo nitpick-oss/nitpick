@@ -77,6 +77,32 @@ func run(t *testing.T, w *world, p Policy, cands ...Candidate) Report {
 	return rep
 }
 
+func TestAutofixNeverReadsDeniedPathsBeforeWriteGuards(t *testing.T) {
+	guards := DefaultGuards()
+	guards.DeniedPaths = []string{"private"}
+	deps := Deps{Guards: guards, Read: func(_ context.Context, p string) (string, error) {
+		if p != "allowed.go" {
+			t.Errorf("read refused path %q", p)
+		}
+		return "fixture", nil
+	}}
+	var rep Report
+	files, pending := readFiles(context.Background(), deps, []Candidate{
+		plain("private/fixture.go", 1), plain("./invalid.go", 1), plain("allowed.go", 1),
+	}, &rep)
+	if len(files) != 1 || files["allowed.go"] != "fixture" || len(pending) != 1 || pending[0].Finding.Path != "allowed.go" {
+		t.Errorf("files = %v, pending = %+v; want only allowed.go", files, pending)
+	}
+	if len(rep.Unfixed) != 2 {
+		t.Fatalf("unfixed = %+v, want two refusals", rep.Unfixed)
+	}
+	for i, guard := range []string{"denied:", "path:"} {
+		if !strings.HasPrefix(rep.Unfixed[i].Reason, "read refused: "+guard) {
+			t.Errorf("unfixed reason = %q, want prefix %q", rep.Unfixed[i].Reason, guard)
+		}
+	}
+}
+
 func TestWithNothingSelectedThePassSaysSoAndChangesNothing(t *testing.T) {
 	rep := run(t, &world{}, Policy{})
 	if rep.Outcome != NoneSelected || len(rep.Edits) != 0 || rep.Why == "" {
@@ -195,7 +221,7 @@ func TestAGuardRefusesAChangeToAWorkflowAndTheRestOfThePassGoesAhead(t *testing.
 	if rep.Edits["a.go"] != "y\n" {
 		t.Errorf("the allowed change was dropped with the refused one: %v", rep.Edits)
 	}
-	if len(rep.Unfixed) != 1 || !strings.Contains(rep.Unfixed[0].Reason, "refused") {
+	if len(rep.Unfixed) != 1 || !strings.HasPrefix(rep.Unfixed[0].Reason, "read refused: denied:") {
 		t.Errorf("unfixed = %+v", rep.Unfixed)
 	}
 }

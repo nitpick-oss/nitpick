@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path"
 	"sort"
 	"strings"
 
@@ -355,10 +356,15 @@ func lookup(ctx context.Context, repo Repo, name, raw string, seen map[string]st
 		seen[p] = c
 		return wrapFile(marker, p, c)
 	case toolList:
-		dir := strings.Trim(strings.TrimSpace(args.Path), "/")
+		dir := strings.TrimSpace(args.Path)
 		if dir != "" {
-			if _, ok := cleanRepoPath(dir); !ok {
+			var ok bool
+			dir, ok = cleanRepoPath(dir)
+			if !ok {
 				return "That path is not inside the repository."
+			}
+			if lim.Deny != nil && lim.Deny(dir) {
+				return "That directory is not available to an automatic fix."
 			}
 		}
 		names, err := repo.List(ctx, dir)
@@ -398,18 +404,17 @@ func wrapFile(marker, path, content string) string {
 	return bundle.PromptSafe(path) + ":\n" + marker + "\n" + content + "\n" + marker
 }
 
-// cleanRepoPath accepts a repository-relative path with no climbing and no absolute root.
+// cleanRepoPath normalizes a path that resolves to a location inside the repository.
 func cleanRepoPath(p string) (string, bool) {
 	p = strings.TrimSpace(p)
-	if p == "" || strings.HasPrefix(p, "/") || strings.ContainsRune(p, '\\') || strings.ContainsRune(p, 0) {
+	if strings.ContainsRune(p, '\\') || strings.ContainsRune(p, 0) {
 		return "", false
 	}
-	for _, part := range strings.Split(p, "/") {
-		if part == ".." {
-			return "", false
-		}
+	p = path.Clean(p)
+	if p == "." || p == ".." || strings.HasPrefix(p, "../") || path.IsAbs(p) {
+		return "", false
 	}
-	return strings.TrimPrefix(p, "./"), true
+	return p, true
 }
 
 // resultOf turns a submission into a Result. A file the model never saw is refused, a file
