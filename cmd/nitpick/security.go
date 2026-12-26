@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/nitpick-oss/nitpick/internal/bundle"
 	"github.com/nitpick-oss/nitpick/internal/config"
@@ -40,6 +41,7 @@ func runSecurity(ctx context.Context, args []string) error {
 	fs.BoolVar(&asJSON, "json", false, "print the result as JSON")
 	fs.StringVar(&failOnFlag, "fail-on", "", "override security.fail_on (nit, info, warning, error, critical, none)")
 	fs.BoolVar(&allowNone, "allow-clean-with-no-gate", false, "permit fail_on none to green a complete run (loud waiver)")
+	f.insights.register(fs)
 	fs.BoolVar(&f.verbose, "v", false, "verbose logging")
 	fs.StringVar(&f.logFormat, "log-format", "text", "log format: text or json")
 	fs.Usage = func() {
@@ -62,6 +64,9 @@ Flags:`)
 		}
 	}
 	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if err := f.insights.check(); err != nil {
 		return err
 	}
 
@@ -180,11 +185,18 @@ func securityScan(ctx context.Context, f *reviewFlags, paths []string, noModel b
 		cfg.Review.MinSeverity = failOn
 	}
 	gateWaived := failOn == config.SeverityNone && allowNone
+	f.insights.repoDir = repo
+	f.insights.useServer(cfg, log)
+	if err := f.insights.check(); err != nil {
+		log.Warn("insights unavailable for security scan", "error", err)
+		f.insights.url = ""
+	}
 
 	var (
-		report *review.Report
-		tree   *vcs.Tree
-		model  security.ModelStatus
+		report    *review.Report
+		tree      *vcs.Tree
+		model     security.ModelStatus
+		startedAt = time.Now()
 	)
 
 	switch {
@@ -197,11 +209,13 @@ func securityScan(ctx context.Context, f *reviewFlags, paths []string, noModel b
 	default:
 		report, tree, err = securityTreeReview(ctx, f, cfg, paths, log)
 		if err != nil {
+			reportInsights(ctx, &f.insights, cfg, repo, log, resultError, report, vcs.Ref{Head: vcs.Worktree}, startedAt)
 			return nil, err
 		}
 		model = modelStatusFromReport(report)
 	}
 	if err != nil {
+		reportInsights(ctx, &f.insights, cfg, repo, log, resultError, report, vcs.Ref{Head: vcs.Worktree}, startedAt)
 		return nil, err
 	}
 	if tree == nil {
@@ -211,7 +225,16 @@ func securityScan(ctx context.Context, f *reviewFlags, paths []string, noModel b
 		return nil, errors.New("security scan produced no report")
 	}
 
-	return buildSecurityResult(report, tree, securityRequiredIDs(cfg), model, failOn, gateWaived), nil
+	res := buildSecurityResult(report, tree, securityRequiredIDs(cfg), model, failOn, gateWaived)
+	result := resultClean
+	switch {
+	case !res.Complete:
+		result = resultError
+	case res.Failed:
+		result = resultFindings
+	}
+	reportInsights(ctx, &f.insights, cfg, repo, log, result, report, vcs.Ref{Head: vcs.Worktree}, startedAt)
+	return res, nil
 }
 
 func buildSecurityResult(report *review.Report, tree *vcs.Tree, required []string, model security.ModelStatus, failOn config.Severity, gateWaived bool) *SecurityResult {
@@ -426,6 +449,9 @@ func securityTreeReview(ctx context.Context, f *reviewFlags, cfg *config.Config,
 	// The person running this on their checkout is the policy's author.
 	engine.Policy = nil
 	report, err := engine.Review(ctx, ref)
+	if engine.ModelCalls != nil && report != nil {
+		report.ModelCalls = engine.ModelCalls()
+	}
 	if err != nil && (!errors.Is(err, review.ErrPublish) || report == nil) {
 		return nil, nil, err
 	}

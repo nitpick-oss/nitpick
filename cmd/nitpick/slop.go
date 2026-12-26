@@ -42,6 +42,7 @@ func runSlop(ctx context.Context, args []string) error {
 	fs.BoolVar(&asJSON, "json", false, "print the result as JSON")
 	fs.IntVar(&failOver, "fail-over", -1, "exit 1 when the tells per thousand lines exceed this (default: never)")
 	fs.BoolVar(&f.noLinters, "no-linters", false, "skip analyzers in the model's pass")
+	f.insights.register(fs)
 	fs.BoolVar(&f.verbose, "v", false, "verbose logging")
 	fs.StringVar(&f.logFormat, "log-format", "text", "log format: text or json")
 	fs.Usage = func() {
@@ -50,6 +51,14 @@ func runSlop(ctx context.Context, args []string) error {
 	}
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if noModel && (f.insights.url != "" || f.insights.repo != "" || f.insights.oidcAudience != "") {
+		return errors.New("slop rejects -insights flags with -no-model: the tells-only pass reads no credentials and does not report to a server")
+	}
+	if !noModel {
+		if err := f.insights.check(); err != nil {
+			return err
+		}
 	}
 	log := newLogger(f.verbose, f.logFormat)
 

@@ -74,3 +74,15 @@ func TestSlopWithoutAModelScoresTheTells(t *testing.T) {
 		t.Errorf("json = %s, %v", raw, err)
 	}
 }
+
+func TestSlopRefusesInsightsFlagsWithNoModel(t *testing.T) {
+	for _, args := range [][]string{
+		{"-no-model", "-insights", "https://np.example.com"},
+		{"-no-model", "-insights-repo", "acme/api"},
+		{"-no-model", "-insights-oidc-audience", "np"},
+	} {
+		if err := runSlop(context.Background(), args); err == nil || !strings.Contains(err.Error(), "-no-model") {
+			t.Errorf("runSlop(%v) = %v, want error refusing -insights with -no-model", args, err)
+		}
+	}
+}

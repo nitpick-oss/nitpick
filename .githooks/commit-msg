@@ -1,0 +1,29 @@
+#!/usr/bin/env sh
+# Validate each commit subject against the repository's commit policy.
+set -eu
+
+msg_file="${1:-}"
+[ -n "$msg_file" ] && [ -f "$msg_file" ] || exit 0
+
+subject=""
+while IFS= read -r line || [ -n "$line" ]; do
+  line=$(printf '%s' "$line" | tr -d '\r')
+  case "$line" in
+    '#'* | '') continue ;;
+    *)
+      subject="$line"
+      break
+      ;;
+  esac
+done < "$msg_file"
+
+[ -n "$subject" ] || exit 0
+
+# Unborn HEAD (initial commit) has no base revision for nitpick commits.
+git rev-parse --verify HEAD >/dev/null 2>&1 || exit 0
+
+repo=$(git --no-replace-objects rev-parse --show-toplevel)
+if command -v nitpick >/dev/null 2>&1; then
+  exec nitpick commits -repo "$repo" -base HEAD -head HEAD -title "$subject" -check
+fi
+exec go -C "$repo" run ./cmd/nitpick commits -repo "$repo" -base HEAD -head HEAD -title "$subject" -check

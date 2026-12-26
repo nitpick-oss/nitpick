@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -398,5 +399,109 @@ func TestMCPReviewRejectsFlagLikeBaseOrHeadRevisions(t *testing.T) {
 	}
 	if _, err := os.Lstat(output); !os.IsNotExist(err) {
 		t.Fatalf("unexpected output file: Lstat error = %v", err)
+	}
+}
+
+func TestMCPTreeAndSecurityScansPostLocalRepoToInsightsServer(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	model := newFakeModel(t)
+	repo := gitRepo(t, model)
+	runGitForInsightsTest(t, repo, "remote", "add", "origin", "git@github.com:nocturnium/salamander.git")
+
+	type posted struct {
+		Repo, Ref, Commit string
+		Auth              string
+	}
+	var posts []posted
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/reviews" {
+			http.NotFound(w, r)
+			return
+		}
+		var body struct {
+			Repo, Ref, Commit string
+		}
+		b, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(b, &body)
+		posts = append(posts, posted{Repo: body.Repo, Ref: body.Ref, Commit: body.Commit, Auth: r.Header.Get("Authorization")})
+		w.WriteHeader(http.StatusCreated)
+	}))
+	defer srv.Close()
+
+	signedInRig(t, srv.URL, nil)
+	userCfg := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(userCfg, []byte("server:\n  url: "+srv.URL+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("NITPICK_USER_CONFIG", userCfg)
+	t.Setenv("NITPICK_NO_USER_CONFIG", "")
+	t.Setenv("NITPICK_TRUST_CONFIG_ENDPOINTS", "1")
+	t.Setenv("GITHUB_REPOSITORY", "")
+
+	session := mcpSession(t, repo)
+	res, err := session.CallTool(context.Background(), &mcp.CallToolParams{
+		Name:      "full_review",
+		Arguments: map[string]any{"no_linters": true},
+	})
+	if err != nil {
+		t.Fatalf("MCP full_review: %v", err)
+	}
+	if res.IsError {
+		t.Fatalf("MCP full_review returned error: %s", textOf(res))
+	}
+
+	res, err = session.CallTool(context.Background(), &mcp.CallToolParams{
+		Name:      "security_scan",
+		Arguments: map[string]any{"no_model": true},
+	})
+	if err != nil {
+		t.Fatalf("MCP security_scan: %v", err)
+	}
+	if res.IsError {
+		t.Fatalf("MCP security_scan returned error: %s", textOf(res))
+	}
+
+	if len(posts) != 2 {
+		t.Fatalf("posts = %+v, want 2 (full_review and security_scan)", posts)
+	}
+	for i, p := range posts {
+		if p.Auth != "Bearer npt_STORED-I" || p.Repo != "nocturnium/salamander" || p.Ref != "main" || len(p.Commit) != 40 {
+			t.Fatalf("post %d = %+v, want stored insights token, repo=nocturnium/salamander, ref=main, and 40-char commit", i, p)
+		}
+	}
+}
+
+func TestTreeAndSecurityHelpersDowngradeInsightsCheckFailureToWarning(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	model := newFakeModel(t)
+	repo := gitRepo(t, model)
+	t.Setenv("NITPICK_NO_USER_CONFIG", "1")
+	t.Setenv("NITPICK_TRUST_CONFIG_ENDPOINTS", "1")
+	t.Setenv(EnvInsightsToken, "")
+
+	var logs bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&logs, nil))
+
+	treeFlags := &reviewFlags{repo: repo, noLinters: true, insights: insightsFlags{url: "https://np.example.com"}}
+	if _, _, err := treeReviewWithOptions(context.Background(), treeFlags, nil, 0, false, log, io.Discard); err != nil {
+		t.Fatalf("treeReviewWithOptions failed on missing insights token: %v", err)
+	}
+	if treeFlags.insights.url != "" {
+		t.Fatalf("treeReviewWithOptions kept invalid insights url %q", treeFlags.insights.url)
+	}
+
+	secFlags := &reviewFlags{repo: repo, insights: insightsFlags{url: "https://np.example.com"}}
+	if _, err := securityScan(context.Background(), secFlags, nil, true, "", false, log); err != nil {
+		t.Fatalf("securityScan failed on missing insights token: %v", err)
+	}
+	if secFlags.insights.url != "" {
+		t.Fatalf("securityScan kept invalid insights url %q", secFlags.insights.url)
+	}
+	if !strings.Contains(logs.String(), "insights unavailable for tree review") || !strings.Contains(logs.String(), "insights unavailable for security scan") {
+		t.Fatalf("expected downgrade warnings in logs:\n%s", logs.String())
 	}
 }

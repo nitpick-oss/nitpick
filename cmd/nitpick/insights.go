@@ -193,7 +193,7 @@ func (i *insightsFlags) post(ctx context.Context, report []byte, ref vcs.Ref, at
 		return errors.New("no repository name: pass -insights-repo")
 	}
 	commit := ref.Head
-	if commit == "" && i.repoDir != "" {
+	if (commit == "" || commit == vcs.Worktree) && i.repoDir != "" {
 		commit = gitOutput(i.repoDir, "rev-parse", "HEAD")
 	}
 	submission := struct {

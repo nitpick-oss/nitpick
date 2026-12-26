@@ -10,8 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-
 	"strings"
+	"time"
 
 	"github.com/nitpick-oss/nitpick/internal/config"
 
@@ -46,6 +46,7 @@ func runTreeReview(ctx context.Context, name string, args []string, score bool) 
 	fs.StringVar(&f.instruction, "instruction", "", "extra instruction for this run only")
 	fs.IntVar(&budget, "budget", 0, "stop after this many estimated tokens of source (0: the whole tree)")
 	fs.BoolVar(&f.noLinters, "no-linters", false, "skip analyzers even when configured")
+	f.insights.register(fs)
 	fs.BoolVar(&f.verbose, "v", false, "verbose logging")
 	fs.StringVar(&f.logFormat, "log-format", "text", "log format: text or json")
 	fs.Usage = func() {
@@ -57,6 +58,9 @@ func runTreeReview(ctx context.Context, name string, args []string, score bool) 
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if err := f.insights.check(); err != nil {
 		return err
 	}
 
@@ -148,6 +152,12 @@ func treeReviewWithOptions(ctx context.Context, f *reviewFlags, paths []string, 
 		return !isLockfilePath(p)
 	}
 	ref := vcs.Ref{Head: vcs.Worktree}
+	f.insights.repoDir = repo
+	f.insights.useServer(cfg, log)
+	if err := f.insights.check(); err != nil {
+		log.Warn("insights unavailable for tree review", "error", err)
+		f.insights.url = ""
+	}
 
 	log.Info("reviewing the tree", "repo", repo, "paths", strings.Join(paths, ","), "budget", budget)
 	engine, err := newEngine(ctx, f, repo, cfg, tree, ref, log)
@@ -161,10 +171,20 @@ func treeReviewWithOptions(ctx context.Context, f *reviewFlags, paths []string, 
 	// policy's author; the loaded configuration, with the overrides above,
 	// is the policy.
 	engine.Policy = nil
+	startedAt := time.Now()
 	report, err := engine.Review(ctx, ref)
+	if engine.ModelCalls != nil && report != nil {
+		report.ModelCalls = engine.ModelCalls()
+	}
 	if err != nil && (!errors.Is(err, review.ErrPublish) || report == nil) {
+		reportInsights(ctx, &f.insights, cfg, repo, log, resultError, report, ref, startedAt)
 		return nil, nil, err
 	}
+	result := classify(report, gate(report, f.failOn, cfg), f.allowDegradedTriage)
+	if _, failed := fullreview.Reviewed(report, tree); len(failed) > 0 && result != resultError {
+		result = resultError
+	}
+	reportInsights(ctx, &f.insights, cfg, repo, log, result, report, ref, startedAt)
 	return report, tree, nil
 }
 

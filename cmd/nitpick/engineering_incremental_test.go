@@ -13,6 +13,7 @@ import (
 	"github.com/nitpick-oss/nitpick/internal/diff"
 	"github.com/nitpick-oss/nitpick/internal/practices"
 	"github.com/nitpick-oss/nitpick/internal/review"
+	"github.com/nitpick-oss/nitpick/internal/standards"
 	"github.com/nitpick-oss/nitpick/internal/vcs"
 )
 
@@ -198,4 +199,49 @@ func TestADocumentationOnlyChangeStillHasNoBoundariesToCheck(t *testing.T) {
 	if check.State != practices.NotApplicable {
 		t.Fatalf("a change with no Go was %s, want not applicable: %+v", check.State, check)
 	}
+}
+
+// Incremental non-Go push under the engineering profile where DesignExecution is
+// populated from the design snapshot: unread Go files from the wider PR change
+// must still be checked for boundaries instead of leaving design-boundaries
+// unavailable.
+func TestIncrementalNonGoPushWithDesignExecutionStillChecksGoBoundaries(t *testing.T) {
+	t.Run("reuses frozen Go snapshot without extra provider reads", func(t *testing.T) {
+		root, cfg := boundaryRepo(t, violating)
+		provider := &countingProvider{Provider: vcs.NewLocal(root, nil)}
+		report := incremental([]*diff.File{api, readme}, []*diff.File{readme})
+		report.DesignExecution = &review.DesignExecution{
+			Sources: []standards.File{
+				{Path: "go.mod", Src: []byte("module example.com/app\ngo 1.25\n")},
+				{Path: "api/api.go", Src: []byte(violating)},
+				{Path: "README.md", Src: []byte("Project documentation.\n")},
+			},
+		}
+		check := boundaryOf(t, assess(t, root, cfg, report, provider))
+		if check.State != practices.Completed || !check.Required {
+			t.Fatalf("design-boundaries state = %s, want completed: %+v", check.State, check)
+		}
+		if len(check.Findings) != 1 || check.Findings[0].Target.ID != "api/api.go" {
+			t.Fatalf("findings = %+v, want blocking boundary violation on api/api.go", check.Findings)
+		}
+		if provider.reads["api/api.go"] != 0 {
+			t.Fatalf("api/api.go read %d times from provider, want 0 (reused frozen snapshot)", provider.reads["api/api.go"])
+		}
+	})
+
+	t.Run("fetches unread Go file from provider when absent from snapshot", func(t *testing.T) {
+		root, cfg := boundaryRepo(t, clean)
+		provider := &countingProvider{Provider: vcs.NewLocal(root, nil)}
+		report := incremental([]*diff.File{api, readme}, []*diff.File{readme})
+		report.DesignExecution = &review.DesignExecution{
+			Sources: []standards.File{
+				{Path: "go.mod", Src: []byte("module example.com/app\ngo 1.25\n")},
+				{Path: "README.md", Src: []byte("Project documentation.\n")},
+			},
+		}
+		check := boundaryOf(t, assess(t, root, cfg, report, provider))
+		if check.State != practices.Completed || len(check.Examined) != 1 || check.Examined[0].ID != "api/api.go" || len(check.Findings) != 0 {
+			t.Fatalf("clean unread Go file with DesignExecution = %+v, want completed with api/api.go examined", check)
+		}
+	})
 }

@@ -318,6 +318,9 @@ comment.
 | `-budget` | Stop the model pass after this many estimated source tokens; `0` reviews the whole tree. The report names omitted work. |
 | `-instruction` | Extra instruction for this run. |
 | `-no-linters` | Do not run configured linters. |
+| `-insights` | URL of a `nitpick-server` with the [insights](../insights.md) component (`NITPICK_INSIGHTS_TOKEN` or `-insights-oidc-audience`). Defaults to the signed-in server when configured. |
+| `-insights-repo` | Repository name to report under. Defaults to `GITHUB_REPOSITORY`, git remote, or directory name. Needs `-insights`. |
+| `-insights-oidc-audience` | Authenticate to the insights server with a GitHub Actions identity token for this audience instead of `NITPICK_INSIGHTS_TOKEN`. Needs `-insights`. |
 | `-log-format` | Log format: `text` (default) or `json`. |
 | `-v` | Print verbose logs. |
 
@@ -441,6 +444,9 @@ and does not read credentials.
 | `-log-format` | Log format: `text` (default) or `json`. |
 | `-no-linters` | Skip analyzers during the model pass. |
 | `-no-model` | Run deterministic tells only; no credential is read. |
+| `-insights` | URL of a `nitpick-server` with the [insights](../insights.md) component (`NITPICK_INSIGHTS_TOKEN` or `-insights-oidc-audience`). Defaults to the signed-in server when the model pass runs. |
+| `-insights-repo` | Repository name to report under. Defaults to `GITHUB_REPOSITORY`, git remote, or directory name. Needs `-insights`. |
+| `-insights-oidc-audience` | Authenticate to the insights server with a GitHub Actions identity token for this audience instead of `NITPICK_INSIGHTS_TOKEN`. Needs `-insights`. |
 | `-v` | Print verbose logs. |
 
 ## `security`
@@ -464,6 +470,9 @@ only the optional model pass.
 | `-json` | Print the result as JSON. |
 | `-log-format` | Log format: `text` (default) or `json`. |
 | `-no-model` | Use deterministic scanners only. |
+| `-insights` | URL of a `nitpick-server` with the [insights](../insights.md) component (`NITPICK_INSIGHTS_TOKEN` or `-insights-oidc-audience`). Defaults to the signed-in server when configured. |
+| `-insights-repo` | Repository name to report under. Defaults to `GITHUB_REPOSITORY`, git remote, or directory name. Needs `-insights`. |
+| `-insights-oidc-audience` | Authenticate to the insights server with a GitHub Actions identity token for this audience instead of `NITPICK_INSIGHTS_TOKEN`. Needs `-insights`. |
 | `-v` | Print verbose logs. |
 
 ## `autofix`
