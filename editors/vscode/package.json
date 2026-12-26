@@ -99,11 +99,11 @@
     "package": "vsce package --no-dependencies"
   },
   "devDependencies": {
-    "@types/node": "^22.10.0",
+    "@types/node": "^26.6.12",
     "@types/vscode": "^1.85.0",
     "@vscode/vsce": "^4.1.1",
-    "typescript": "^5.7.3",
-    "vitest": "^4.1.12"
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
   },
   "overrides": {
     "minimatch": "^11.0.8"
