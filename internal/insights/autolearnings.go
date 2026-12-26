@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"path"
 	"strings"
 	"time"
 
@@ -82,6 +83,31 @@ func (row storedAutoLearning) toPublic(now time.Time) AutoLearning {
 	}
 }
 
+func autoLearningPath(p string) string {
+	if p = strings.TrimSpace(p); p != "" {
+		return path.Clean(strings.ReplaceAll(p, `\`, "/"))
+	}
+	return ""
+}
+
+type autoLearningKey struct{ kind, path, class, probe string }
+
+func autoKey(kind, path, class, probe string) autoLearningKey {
+	return autoLearningKey{strings.ToLower(strings.TrimSpace(kind)), autoLearningPath(path), strings.ToLower(strings.TrimSpace(class)), strings.TrimSpace(probe)}
+}
+
+func (k autoLearningKey) id(repo string) string {
+	return learnings.AutoEntryID(repo, k.kind, k.path, k.class, k.probe)
+}
+
+func (k autoLearningKey) revocationKey() autoLearningKey {
+	if k.kind == learnings.AutoKindException {
+		// The exception applies to the path and class irrespective of its evidence.
+		k.probe = ""
+	}
+	return k
+}
+
 // UpsertAutoLearnings persists automatic learnings for repo while enforcing
 // hard server-side guardrails: protected classes (security, data-loss) are
 // rejected, existing revocations stay revoked, and active per-repo / per-file
@@ -91,7 +117,7 @@ func (s *Store) UpsertAutoLearnings(ctx context.Context, repo string, entries []
 		return nil, err
 	}
 	repo = strings.TrimSpace(repo)
-	if repo == "" || len(repo) > maxRepo {
+	if repo == "" || len(repo) > maxRepo || hasControl(repo) {
 		return nil, invalid("repository name is required")
 	}
 	if maxPerRepo <= 0 || maxPerRepo > learnings.DefaultMaxAutoPerRepo {
@@ -106,44 +132,69 @@ func (s *Store) UpsertAutoLearnings(ctx context.Context, repo string, entries []
 	var saved []AutoLearning
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var existing []storedAutoLearning
-		if err := tx.Where("repo = ?", repo).Find(&existing).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("LOWER(repo) = ?", strings.ToLower(repo)).Order("id ASC").Find(&existing).Error; err != nil {
 			return fmt.Errorf("load auto-learnings for %s: %w", repo, err)
 		}
-		byID := make(map[string]storedAutoLearning, len(existing))
+		byKey := make(map[autoLearningKey]storedAutoLearning, len(existing))
+		revoked := make(map[autoLearningKey]bool)
 		activeRepo := 0
 		activeFile := map[string]int{}
 		for _, row := range existing {
-			byID[row.ID] = row
-			if row.RevokedAt == nil && row.ExpiresAt.After(now) {
+			if !strings.EqualFold(row.Repo, repo) {
+				continue
+			}
+			var prov learnings.AutoProvenance
+			_ = json.Unmarshal(row.Provenance, &prov)
+			key := autoKey(row.Kind, row.Path, row.Class, prov.ProbeID)
+			if row.RevokedAt != nil {
+				revoked[key.revocationKey()] = true
+				continue
+			}
+			if _, exists := byKey[key]; strings.EqualFold(row.Repo, repo) && (!exists || row.ID == key.id(repo)) {
+				byKey[key] = row
+			}
+			if row.ExpiresAt.After(now) {
 				activeRepo++
-				if row.Path != "" {
-					activeFile[row.Path]++
+				if key.path != "" {
+					activeFile[key.path]++
 				}
 			}
 		}
 
 		for _, e := range entries {
-			if e.Kind == learnings.AutoKindException && learnings.IsProtectedClass(e.Class) {
-				return invalid("class %q cannot be suppressed automatically", e.Class)
+			key := autoKey(e.Kind, e.Path, e.Class, e.Provenance.ProbeID)
+			switch key.kind {
+			case learnings.AutoKindException:
+				if learnings.IsProtectedClass(key.class) {
+					return invalid("protected classes cannot be suppressed automatically")
+				}
+			case learnings.AutoKindConvention:
+			default:
+				return invalid("unknown automatic learning kind")
 			}
-			id := strings.TrimSpace(e.ID)
-			if id == "" {
-				id = learnings.AutoEntryID(repo, e.Kind, e.Path, e.Class, e.Provenance.ProbeID)
+			if len(key.path) > maxPath || len(key.class) > 64 || hasControl(key.path) || hasControl(key.class) || hasControl(key.probe) ||
+				key.path == "." || key.path == ".." || strings.HasPrefix(key.path, "../") || strings.HasPrefix(key.path, "/") {
+				return invalid("invalid automatic learning identity")
 			}
-			prev, exists := byID[id]
-			if exists && prev.RevokedAt != nil {
-				// Never silently re-activate a revoked entry.
+			if revoked[key.revocationKey()] {
 				continue
+			}
+			id := key.id(repo)
+			prev, exists := byKey[key]
+			if exists {
+				// Preserve links to active entries written under legacy IDs.
+				id = prev.ID
 			}
 			isNewActive := !exists || !prev.ExpiresAt.After(now)
 			if isNewActive {
 				if activeRepo >= maxPerRepo {
 					continue
 				}
-				if e.Path != "" && activeFile[e.Path] >= maxPerFile {
+				if key.path != "" && activeFile[key.path] >= maxPerFile {
 					continue
 				}
 			}
+			e.Provenance.ProbeID = key.probe
 			provRaw, err := json.Marshal(e.Provenance)
 			if err != nil {
 				return fmt.Errorf("encode provenance: %w", err)
@@ -165,25 +216,45 @@ func (s *Store) UpsertAutoLearnings(ctx context.Context, repo string, entries []
 			row := storedAutoLearning{
 				ID:         id,
 				Repo:       repo,
-				Kind:       e.Kind,
-				Path:       strings.TrimSpace(e.Path),
-				Class:      strings.ToLower(strings.TrimSpace(e.Class)),
+				Kind:       key.kind,
+				Path:       key.path,
+				Class:      key.class,
 				Title:      text(strings.TrimSpace(e.Title), 300),
 				Guidance:   text(strings.TrimSpace(e.Guidance), maxText),
 				Provenance: provRaw,
 				CreatedAt:  created,
 				ExpiresAt:  expires,
 			}
-			if err := tx.Clauses(clause.OnConflict{
-				Columns:   []clause.Column{{Name: "id"}},
-				DoUpdates: clause.AssignmentColumns([]string{"title", "guidance", "provenance", "expires_at"}),
-			}).Create(&row).Error; err != nil {
-				return fmt.Errorf("upsert auto-learning %s: %w", id, err)
+			if exists {
+				row.Repo = prev.Repo
+			} else {
+				if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&row).Error; err != nil {
+					return fmt.Errorf("insert auto-learning: %w", err)
+				}
+				var owner storedAutoLearning
+				if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&owner, "id = ?", id).Error; err != nil {
+					return fmt.Errorf("read automatic learning owner: %w", err)
+				}
+				var prov learnings.AutoProvenance
+				_ = json.Unmarshal(owner.Provenance, &prov)
+				if !strings.EqualFold(owner.Repo, repo) || autoKey(owner.Kind, owner.Path, owner.Class, prov.ProbeID) != key {
+					return invalid("automatic learning identity is already in use")
+				}
+				if owner.RevokedAt != nil {
+					continue
+				}
+				row.Repo = owner.Repo
+				row.CreatedAt = owner.CreatedAt
 			}
+			if err := tx.Model(&storedAutoLearning{}).Where("id = ? AND repo = ? AND revoked_at IS NULL", id, row.Repo).
+				Updates(map[string]any{"title": row.Title, "guidance": row.Guidance, "provenance": row.Provenance, "expires_at": row.ExpiresAt}).Error; err != nil {
+				return fmt.Errorf("update auto-learning: %w", err)
+			}
+			byKey[key] = row
 			if isNewActive {
 				activeRepo++
-				if row.Path != "" {
-					activeFile[row.Path]++
+				if key.path != "" {
+					activeFile[key.path]++
 				}
 			}
 			saved = append(saved, row.toPublic(now))
@@ -223,6 +294,10 @@ func (s *Store) ListAutoLearnings(ctx context.Context, repo string, includeInact
 
 // RevokeAutoLearning marks an automatic learning revoked with actor and reason.
 func (s *Store) RevokeAutoLearning(ctx context.Context, id, actor, reason string, now time.Time) (AutoLearning, error) {
+	return s.revokeAutoLearning(ctx, id, "", actor, reason, now)
+}
+
+func (s *Store) revokeAutoLearning(ctx context.Context, id, repoScope, actor, reason string, now time.Time) (AutoLearning, error) {
 	if err := ctx.Err(); err != nil {
 		return AutoLearning{}, err
 	}
@@ -234,6 +309,9 @@ func (s *Store) RevokeAutoLearning(ctx context.Context, id, actor, reason string
 	var row storedAutoLearning
 	if err := s.db.WithContext(ctx).First(&row, "id = ?", id).Error; err != nil {
 		return AutoLearning{}, fmt.Errorf("find auto-learning %s: %w", id, err)
+	}
+	if repoScope != "" && row.Repo != repoScope {
+		return AutoLearning{}, gorm.ErrRecordNotFound
 	}
 	if row.RevokedAt == nil {
 		row.RevokedAt = &now
@@ -259,7 +337,7 @@ func (s *Store) RetractAutoLearnings(ctx context.Context, repo, filePath, class,
 	now = now.UTC()
 	res := s.db.WithContext(ctx).Model(&storedAutoLearning{}).
 		Where("repo = ? AND path = ? AND class = ? AND kind = ? AND revoked_at IS NULL",
-			strings.TrimSpace(repo), strings.TrimSpace(filePath), strings.ToLower(strings.TrimSpace(class)), learnings.AutoKindException).
+			strings.TrimSpace(repo), autoLearningPath(filePath), strings.ToLower(strings.TrimSpace(class)), learnings.AutoKindException).
 		Updates(map[string]any{
 			"revoked_at":     now,
 			"revoked_by":     "auto-retract",
@@ -301,12 +379,16 @@ func (c *Component) listAutoLearnings(w http.ResponseWriter, r *http.Request) {
 }
 
 func (c *Component) syncAutoLearnings(w http.ResponseWriter, r *http.Request) {
-	if _, ok := c.need(w, r, true); !ok {
+	who, ok := c.need(w, r, true)
+	if !ok {
 		return
 	}
 	var req autoLearningsSyncRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody)).Decode(&req); err != nil {
 		http.Error(w, "invalid JSON payload", http.StatusBadRequest)
+		return
+	}
+	if !who.requireRepo(w, req.Repo) {
 		return
 	}
 	now := c.now()
@@ -337,7 +419,7 @@ func (c *Component) syncAutoLearnings(w http.ResponseWriter, r *http.Request) {
 }
 
 func (c *Component) revokeAutoLearning(w http.ResponseWriter, r *http.Request) {
-	var actor string
+	var actor, repoScope string
 	if r.Header.Get("Authorization") != "" {
 		who, ok := c.authenticate(r)
 		if !ok {
@@ -349,7 +431,7 @@ func (c *Component) revokeAutoLearning(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "admin or insights:write role required to revoke automatic learnings", http.StatusForbidden)
 			return
 		}
-		actor = who.Name
+		actor, repoScope = who.Name, who.RepoScope
 	} else if id, ok := server.IdentityFrom(r.Context()); ok {
 		if !id.Has(server.Role("admin")) {
 			http.Error(w, "admin or insights:write role required to revoke automatic learnings", http.StatusForbidden)
@@ -372,7 +454,7 @@ func (c *Component) revokeAutoLearning(w http.ResponseWriter, r *http.Request) {
 	if reason == "" {
 		reason = "revoked by operator"
 	}
-	item, err := c.store.RevokeAutoLearning(r.Context(), r.PathValue("id"), actor, reason, c.now())
+	item, err := c.store.revokeAutoLearning(r.Context(), r.PathValue("id"), repoScope, actor, reason, c.now())
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			http.Error(w, "automatic learning not found", http.StatusNotFound)

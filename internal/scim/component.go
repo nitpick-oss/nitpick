@@ -196,6 +196,8 @@ func (c *Component) fault(w http.ResponseWriter, r *http.Request, err error) {
 		writeError(w, http.StatusNotFound, "", "the resource does not exist")
 	case errors.Is(err, ErrUniqueness):
 		writeError(w, http.StatusConflict, "uniqueness", err.Error())
+	case errors.Is(err, errInvalidMemberPath):
+		writeError(w, http.StatusBadRequest, "invalidPath", errInvalidMemberPath.Error())
 	case errors.Is(err, ErrInvalid):
 		writeError(w, http.StatusBadRequest, "invalidValue", strings.TrimPrefix(err.Error(), ErrInvalid.Error()+": "))
 	case errors.As(err, &fe):
@@ -297,7 +299,7 @@ func (c *Component) createUser(w http.ResponseWriter, r *http.Request) {
 }
 
 func outcomeOf(err error) string {
-	if errors.Is(err, ErrUniqueness) || errors.Is(err, ErrInvalid) || errors.Is(err, ErrNotFound) {
+	if errors.Is(err, ErrUniqueness) || errors.Is(err, ErrInvalid) || errors.Is(err, errInvalidMemberPath) || errors.Is(err, ErrNotFound) {
 		return "denied"
 	}
 	return "error"

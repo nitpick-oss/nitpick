@@ -28,7 +28,7 @@ func NewHTTPStore(base, token string) (*HTTPStore, error) {
 	if base == "" || token == "" {
 		return nil, errors.New("notary needs a URL and a token")
 	}
-	return &HTTPStore{base: strings.TrimRight(base, "/"), token: token, http: &http.Client{Timeout: 15 * time.Second}}, nil
+	return &HTTPStore{base: strings.TrimRight(base, "/"), token: token, http: newNotaryHTTPClient()}, nil
 }
 
 // NewHTTPStoreWithSource builds a client whose token is fetched for every
@@ -37,8 +37,17 @@ func NewHTTPStoreWithSource(base string, source func(context.Context) (string, e
 	if base == "" || source == nil {
 		return nil, errors.New("notary needs a URL and a token source")
 	}
-	return &HTTPStore{base: strings.TrimRight(base, "/"), source: source, http: &http.Client{Timeout: 15 * time.Second}}, nil
+	return &HTTPStore{base: strings.TrimRight(base, "/"), source: source, http: newNotaryHTTPClient()}, nil
 }
+
+func newNotaryHTTPClient() *http.Client {
+	return &http.Client{
+		Timeout:       15 * time.Second,
+		CheckRedirect: refuseRedirect,
+	}
+}
+
+func refuseRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
 func (s *HTTPStore) do(ctx context.Context, method, hash string, body []byte, query string) (*http.Response, error) {
 	u := s.base + "/v1/records/" + hash + query
@@ -99,7 +108,7 @@ func (s *HTTPStore) Put(ctx context.Context, rec Record) error {
 		return err
 	}
 	defer closeBody(resp)
-	if resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusNoContent {
+	if resp.StatusCode == http.StatusNoContent {
 		return nil
 	}
 	return statusErr(resp)
@@ -112,7 +121,7 @@ func (s *HTTPStore) Clear(ctx context.Context, hash, by string) error {
 		return err
 	}
 	defer closeBody(resp)
-	if resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusNoContent {
+	if resp.StatusCode == http.StatusNoContent {
 		return nil
 	}
 	return statusErr(resp)

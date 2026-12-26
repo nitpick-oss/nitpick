@@ -249,10 +249,20 @@ func (s *Store) groupsOf(ctx context.Context, ids []string) (map[string][]Ref, e
 	return out, nil
 }
 
+func (s *Store) validateFullUser(in userInput) error {
+	if err := validateUser(in, true); err != nil {
+		return invalid("%v", err)
+	}
+	if s.cfg.match() == "externalId" && nonEmpty(in.ExternalID) == nil {
+		return invalid("externalId is required when it is the match attribute")
+	}
+	return nil
+}
+
 // CreateUser adds a person.
 func (s *Store) CreateUser(ctx context.Context, in userInput) (User, string, error) {
-	if err := validateUser(in, true); err != nil {
-		return User{}, "", invalid("%v", err)
+	if err := s.validateFullUser(in); err != nil {
+		return User{}, "", err
 	}
 	now := s.now()
 	row := userRow{ID: newID(), UserName: strings.TrimSpace(in.UserName), UserKey: userKey(in.UserName), ExternalID: nonEmpty(in.ExternalID), Active: true, CreatedAt: now, UpdatedAt: now}
@@ -356,8 +366,8 @@ func (s *Store) ListUsers(ctx context.Context, filter string, start, count int) 
 // ReplaceUser sets every writable attribute of a person to what the client sent. It
 // returns the user, the actions the change amounts to, and the user's name.
 func (s *Store) ReplaceUser(ctx context.Context, id string, in userInput) (User, []string, error) {
-	if err := validateUser(in, true); err != nil {
-		return User{}, nil, invalid("%v", err)
+	if err := s.validateFullUser(in); err != nil {
+		return User{}, nil, err
 	}
 	// A replace clears what the client left out.
 	if in.DisplayName == nil {
@@ -690,7 +700,7 @@ func (s *Store) changeGroup(ctx context.Context, id string, fn func(*gorm.DB, *g
 		return nil
 	})
 	if err != nil {
-		if errors.Is(err, ErrNotFound) || errors.Is(err, ErrUniqueness) || errors.Is(err, ErrInvalid) {
+		if errors.Is(err, ErrNotFound) || errors.Is(err, ErrUniqueness) || errors.Is(err, ErrInvalid) || errors.Is(err, errInvalidMemberPath) {
 			return Group{}, err
 		}
 		return Group{}, fmt.Errorf("change the group: %w", err)

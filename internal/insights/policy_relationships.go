@@ -468,12 +468,16 @@ func (c *Component) listRules(w http.ResponseWriter, r *http.Request) {
 }
 
 func (c *Component) syncPolicy(w http.ResponseWriter, r *http.Request) {
-	if _, ok := c.need(w, r, true); !ok {
+	who, ok := c.need(w, r, true)
+	if !ok {
 		return
 	}
 	var req RepoPolicy
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody)).Decode(&req); err != nil {
 		http.Error(w, "invalid JSON payload", http.StatusBadRequest)
+		return
+	}
+	if !who.requireRepo(w, req.Repo) {
 		return
 	}
 	saved, err := c.store.UpsertRepoPolicy(r.Context(), req, c.now())
@@ -509,12 +513,16 @@ type relationshipsSyncRequest struct {
 }
 
 func (c *Component) syncRelationships(w http.ResponseWriter, r *http.Request) {
-	if _, ok := c.need(w, r, true); !ok {
+	who, ok := c.need(w, r, true)
+	if !ok {
 		return
 	}
 	var req relationshipsSyncRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody)).Decode(&req); err != nil {
 		http.Error(w, "invalid JSON payload", http.StatusBadRequest)
+		return
+	}
+	if !who.requireRepo(w, req.SourceRepo) {
 		return
 	}
 	stored, err := c.store.ReplaceRepoRelationships(r.Context(), req.SourceRepo, req.Edges, c.now())

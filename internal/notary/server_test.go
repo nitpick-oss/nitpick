@@ -9,7 +9,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/nitpick-oss/nitpick/internal/wire"
 )
@@ -69,8 +68,8 @@ func TestProvisionalWritesOnlyWhereNoCompleteRecordExists(t *testing.T) {
 	if err := as("dev-secret").Put(ctx, rec(true)); err != nil {
 		t.Fatalf("provisional write to an empty slot: %v", err)
 	}
-	got, _, _ := as("ci-secret").Get(ctx, hash)
-	if got.Source != "provisional:dev" {
+	got, found, err := as("view-secret").Get(ctx, hash)
+	if err != nil || !found || !got.Provisional || got.Source != "provisional:dev" {
 		t.Fatalf("source %q", got.Source)
 	}
 	// CI may replace a provisional record.
@@ -118,7 +117,7 @@ func TestClearedRecordIsGoneButTheCountSurvives(t *testing.T) {
 	}
 	_ = as("ci-secret").Put(ctx, rec(true))
 	got, ok, _ := as("ci-secret").Get(ctx, hash)
-	if !ok || got.Clears != 1 || len(got.ClearedBy) != 1 || got.ClearedBy[0] != "alice" {
+	if !ok || got.Clears != 1 || len(got.ClearedBy) != 1 || got.ClearedBy[0] != "ci" {
 		t.Fatalf("%+v", got)
 	}
 }
@@ -252,74 +251,93 @@ func TestAStoreFaultReadsAsAnUnreachableNotaryNotABadRequest(t *testing.T) {
 	}
 }
 
-// gatedStore holds a provisional write between its read and its write so a test
-// can land an authoritative write in the gap.
-type gatedStore struct {
-	wire.Store
-	inGet   chan struct{}
-	release chan struct{}
-	putSeen chan string
+func TestTwoReplicasNeverLetAProvisionalWriteReplaceAnAuthoritativeOne(t *testing.T) {
+	db := testDB(t)
+	ciStore, devStore := NewDBStore(db), NewDBStore(db)
+	ctx := t.Context()
+	for i := range 16 {
+		authoritative := rec(true)
+		authoritative.Hash = fmt.Sprintf("%064x", i)
+		provisional := authoritative
+		provisional.Provisional = true
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			<-start
+			if err := ciStore.Put(ctx, authoritative); err != nil {
+				t.Errorf("authoritative write: %v", err)
+			}
+		})
+		wg.Go(func() {
+			<-start
+			if err := devStore.Put(ctx, provisional); err != nil && !errors.Is(err, wire.ErrConflict) {
+				t.Errorf("provisional write: %v", err)
+			}
+		})
+		close(start)
+		wg.Wait()
+		if err := devStore.Put(ctx, provisional); !errors.Is(err, wire.ErrConflict) {
+			t.Fatalf("provisional write after the race: %v, want conflict", err)
+		}
+		got, found, err := ciStore.Get(ctx, authoritative.Hash)
+		if err != nil || !found || got.Provisional || !got.Complete {
+			t.Fatalf("record: %+v, found=%t, err=%v", got, found, err)
+		}
+	}
 }
 
-func (g *gatedStore) Get(ctx context.Context, h string) (wire.Record, bool, error) {
-	rec, ok, err := g.Store.Get(ctx, h)
-	select {
-	case g.inGet <- struct{}{}:
-		<-g.release
-	default:
+func TestAnAuthoritativeReaderIsNotServedAProvisionalRecord(t *testing.T) {
+	_, as := setup(t, false)
+	for _, complete := range []bool{false, true} {
+		if err := as("dev-secret").Put(t.Context(), rec(complete)); err != nil {
+			t.Fatal(err)
+		}
+		if _, found, err := as("ci-secret").Get(t.Context(), hash); err != nil || found {
+			t.Fatalf("authoritative GET: found=%t, err=%v", found, err)
+		}
+		got, found, err := as("view-secret").Get(t.Context(), hash)
+		if err != nil || !found || !got.Provisional || got.Complete != complete {
+			t.Fatalf("read GET: %+v, found=%t, err=%v", got, found, err)
+		}
 	}
-	return rec, ok, err
 }
 
-func (g *gatedStore) Put(ctx context.Context, rec wire.Record) error {
-	if err := g.Store.Put(ctx, rec); err != nil {
-		return err
+func TestAClearAlwaysRecordsTheAuthenticatedToken(t *testing.T) {
+	_, as := setup(t, false)
+	ci := as("ci-secret")
+	forged := rec(true)
+	forged.Provisional, forged.Clears, forged.ClearedBy = true, 900, []string{"other"}
+	if err := ci.Put(t.Context(), forged); err != nil {
+		t.Fatal(err)
 	}
-	select {
-	case g.putSeen <- rec.Source:
-	default:
+	if err := ci.Clear(t.Context(), hash, "other"); err != nil {
+		t.Fatal(err)
 	}
-	return nil
+	if err := ci.Put(t.Context(), forged); err != nil {
+		t.Fatal(err)
+	}
+	got, found, err := ci.Get(t.Context(), hash)
+	if err != nil || !found || got.Provisional || got.Clears != 1 || len(got.ClearedBy) != 1 || got.ClearedBy[0] != "ci" {
+		t.Fatalf("record: %+v, found=%t, err=%v", got, found, err)
+	}
 }
 
-func TestAnAuthoritativeWriteDuringAProvisionalWriteIsNotReplacedByIt(t *testing.T) {
-	fs, err := wire.NewFileStore(t.TempDir())
+func TestAProvisionalWriteIsRefusedWhenTheExistingRecordCannotBeRead(t *testing.T) {
+	db := testDB(t)
+	store := NewDBStore(db)
+	if err := db.Create(&recordRow{Hash: hash, Body: []byte("invalid"), Created: epoch, Written: epoch}).Error; err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(New(db, store, []Token{NewToken("dev", RoleProvisional, "dev-secret")}, false))
+	defer srv.Close()
+	client, err := wire.NewHTTPStore(srv.URL, "dev-secret")
 	if err != nil {
 		t.Fatal(err)
 	}
-	g := &gatedStore{Store: fs, inGet: make(chan struct{}, 1), release: make(chan struct{}), putSeen: make(chan string, 4)}
-	srv := httptest.NewServer(New(testDB(t), g, []Token{
-		NewToken("ci", RoleAuthoritative, "ci-secret"),
-		NewToken("dev", RoleProvisional, "dev-secret"),
-	}, false))
-	defer srv.Close()
-	client := func(tok string) *wire.HTTPStore {
-		c, err := wire.NewHTTPStore(srv.URL, tok)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return c
+	if err := client.Put(t.Context(), rec(true)); !errors.Is(err, wire.ErrUnreachable) {
+		t.Fatalf("provisional write: %v, want store failure", err)
 	}
-
-	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() { defer wg.Done(); _ = client("dev-secret").Put(context.Background(), rec(true)) }()
-	<-g.inGet
-	go func() { defer wg.Done(); _ = client("ci-secret").Put(context.Background(), rec(true)) }()
-	// Without serialization the authoritative write lands while the provisional
-	// one is still between its read and its write.
-	select {
-	case <-g.putSeen:
-	case <-time.After(300 * time.Millisecond):
-	}
-	close(g.release)
-	wg.Wait()
-
-	got, ok, err := fs.Get(context.Background(), hash)
-	if err != nil || !ok {
-		t.Fatalf("record: ok=%v err=%v", ok, err)
-	}
-	if got.Source != "ci" {
-		t.Fatalf("source = %q, want the authoritative write to be the one that stands", got.Source)
+	if _, found, err := store.Get(t.Context(), hash); found || !errors.Is(err, errCorrupt) {
+		t.Fatalf("existing record: found=%t, err=%v", found, err)
 	}
 }

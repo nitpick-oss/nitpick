@@ -78,7 +78,10 @@ func TestADirectoryMatchesUserNameWithoutRegardToCaseAndExternalIDExactly(t *tes
 	if e := lookup(t, byExt, "fake", "ana"); e.Known {
 		t.Error("the userName matched when externalId is the match")
 	}
-	byExt.mustUser("bob", nil) // no externalId: it cannot be matched by one
+	legacy := NewStore(byExt.db, Config{})
+	if _, _, err := legacy.CreateUser(bg, userInput{UserName: "bob"}); err != nil {
+		t.Fatal(err)
+	}
 	if e := lookup(t, byExt, "fake", ""); e.Known {
 		t.Error("an empty subject matched a user with no externalId")
 	}

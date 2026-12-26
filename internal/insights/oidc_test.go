@@ -8,10 +8,14 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/golang-jwt/jwt/v4"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/nitpick-oss/nitpick/internal/learnings"
 
 	"github.com/nitpick-oss/nitpick/internal/server"
 )
@@ -114,5 +118,47 @@ func TestInsightsOIDCEnforcesWriteReadAndComponentIsolation(t *testing.T) {
 		if got, body := do(t, "GET", ts.URL+"/v1/reviews", tok, ""); got != http.StatusUnauthorized {
 			t.Errorf("%s GET = %d (%s), want 401", name, got, body)
 		}
+	}
+}
+
+func TestAWorkflowTokenCannotWriteAnotherRepositorysInsights(t *testing.T) {
+	idp := newTestInsightsIDP(t)
+	verifier := server.NewOIDCVerifier("https://issuer.test", "insights.test", idp.srv.URL, nil)
+	auth := server.NewOIDCAuthorizer(verifier, []server.OIDCRule{mustInsightsOIDCRule(t, "insights:write:repo:acme/api:*")})
+	store, db := openServerStore(t)
+	c := NewComponent(store, nil, nil).WithOIDC(auth)
+	c.now = func() time.Time { return t0 }
+	h, err := server.New(server.Config{DB: db, Components: []server.Component{c}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(h)
+	t.Cleanup(ts.Close)
+	tok := idp.sign(t, "repo:acme/api:pull_request", "insights.test")
+	for _, tc := range []struct{ path, body string }{
+		{"/v1/reviews", strings.Replace(goodSubmission, "acme/api", "acme/other", 1)},
+		{"/v1/insights/inventory", `{"repo":"acme/other","packages":[]}`},
+		{"/v1/insights/policies", `{"repo":"acme/other"}`},
+		{"/v1/insights/relationships", `{"source_repo":"acme/other","edges":[]}`},
+		{"/v1/insights/auto-learnings", `{"repo":"acme/other","entries":[]}`},
+	} {
+		if code, body := do(t, http.MethodPost, ts.URL+tc.path, tok, tc.body); code != http.StatusForbidden {
+			t.Errorf("%s: got %d (%s), want 403", tc.path, code, body)
+		}
+	}
+	rows, err := store.UpsertAutoLearnings(t.Context(), "acme/other", []learnings.AutoEntry{{Kind: learnings.AutoKindConvention, Class: "conventions"}}, 0, 0, t0)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("seed other repo: %+v, %v", rows, err)
+	}
+	if code, body := do(t, http.MethodPost, ts.URL+"/v1/insights/auto-learnings/"+rows[0].ID+"/revoke", tok, `{}`); code != http.StatusNotFound {
+		t.Errorf("another repo's learning: got %d (%s), want 404", code, body)
+	}
+	cs := connect(t, ts, tok)
+	res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "submit_review", Arguments: map[string]any{"repo": "acme/other", "report": map[string]any{"result": "ok", "complete": true, "findings": []Finding{}}}})
+	if err != nil || !res.IsError || !strings.Contains(res.Content[0].(*mcp.TextContent).Text, "cannot write insights") {
+		t.Fatalf("MCP scope check: %+v, %v", res, err)
+	}
+	if code, body := do(t, http.MethodPost, ts.URL+"/v1/reviews", tok, goodSubmission); code != http.StatusCreated {
+		t.Errorf("own repo: got %d (%s), want 201", code, body)
 	}
 }

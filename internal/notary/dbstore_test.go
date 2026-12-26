@@ -178,3 +178,23 @@ func TestImportOfADirectoryThatIsNotThereIsAnErrorAndNotAnEmptySuccess(t *testin
 		t.Fatal("a mistyped data directory imported zero records and reported success")
 	}
 }
+
+func TestAuthoritativeWriteReplacesAProvisionalCompleteRecord(t *testing.T) {
+	databasetest.Each(t, Models(), func(t *databasetest.Sub) {
+		store := NewDBStore(t.DB)
+		for i, complete := range []bool{false, true} {
+			provisional := wire.Record{Hash: storetest.Hash(i + 1), Complete: true, Provisional: true}
+			if err := store.Put(t.Context(), provisional); err != nil {
+				t.Fatal(err)
+			}
+			want := wire.Record{Hash: provisional.Hash, Complete: complete, Source: "ci"}
+			if err := store.Put(t.Context(), want); err != nil {
+				t.Fatal(err)
+			}
+			got, found, err := store.Get(t.Context(), want.Hash)
+			if err != nil || !found || got.Provisional || got.Complete != complete || got.Source != want.Source {
+				t.Fatalf("record: %+v, found=%t, err=%v", got, found, err)
+			}
+		}
+	})
+}

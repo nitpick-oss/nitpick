@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -565,6 +566,77 @@ func TestPatchingGroupMembersAddsRemovesAndReplaces(t *testing.T) {
 	}
 	if code, out, _ := a.do("PATCH", "/Groups/"+g, patch(map[string]any{"op": "replace", "path": "displayName", "value": "platform"})); code != 200 || out["displayName"] != "platform" {
 		t.Errorf("rename = %d %v", code, out)
+	}
+}
+
+func TestAUserWithoutTheMatchAttributeIsRefused(t *testing.T) {
+	a := newAPI(t, Config{Match: "externalId"})
+	user := "/Users/" + a.mustUser("ana", map[string]any{"externalId": "subject-ana"})
+	status, before, _ := a.do("GET", user, nil)
+	if status != http.StatusOK || before["externalId"] != "subject-ana" {
+		t.Fatalf("initial user = %d %v", status, before)
+	}
+	for _, fields := range []map[string]any{
+		{}, {"externalId": nil}, {"externalId": ""}, {"externalId": " \t"},
+	} {
+		fields["userName"] = "bob"
+		for _, op := range []struct{ method, path string }{{"POST", "/Users"}, {"PUT", user}} {
+			status, body, _ := a.do(op.method, op.path, fields)
+			if status != http.StatusBadRequest || body["scimType"] != "invalidValue" {
+				t.Errorf("%s without a usable externalId (%v) = %d %v, want 400 invalidValue", op.method, fields, status, body)
+			}
+		}
+	}
+	status, users, _ := a.do("GET", "/Users", nil)
+	if status != http.StatusOK || users["totalResults"] != float64(1) {
+		t.Errorf("users after refused creates = %d %v, want exactly one user", status, users)
+	}
+	status, after, _ := a.do("GET", user, nil)
+	if status != http.StatusOK || !reflect.DeepEqual(before, after) {
+		t.Errorf("user after refused replacements = %d %v, want unchanged %v", status, after, before)
+	}
+}
+
+func TestAnUnsupportedMemberPathIsRefusedAndChangesNothing(t *testing.T) {
+	a := newAPI(t, Config{})
+	ana, bob := a.mustUser("ana", nil), a.mustUser("bob", nil)
+	group := "/Groups/" + a.mustGroup("eng", ana)
+	status, before, _ := a.do("GET", group, nil)
+	if status != http.StatusOK || len(asList(before["members"])) != 1 {
+		t.Fatalf("initial group = %d %v", status, before)
+	}
+	for _, path := range []string{"members.display", "MeMbErSExtra", SchemaGroup + ":MEMBERS.value"} {
+		status, body, _ := a.do("PATCH", group, patch(
+			map[string]any{"op": "add", "path": "members", "value": []map[string]string{{"value": bob}}},
+			map[string]any{"op": "remove", "path": path},
+		))
+		if status != http.StatusBadRequest || body["scimType"] != "invalidPath" {
+			t.Errorf("PATCH path %q = %d %v, want 400 invalidPath", path, status, body)
+		}
+		status, after, _ := a.do("GET", group, nil)
+		if status != http.StatusOK || !reflect.DeepEqual(before, after) {
+			t.Fatalf("group after path %q = %d %v, want unchanged %v", path, status, after, before)
+		}
+	}
+}
+
+func TestAnEmptyMemberFilterDoesNotRemoveEveryone(t *testing.T) {
+	a := newAPI(t, Config{})
+	ana, bob := a.mustUser("ana", nil), a.mustUser("bob", nil)
+	group := "/Groups/" + a.mustGroup("eng", ana, bob)
+	status, before, _ := a.do("GET", group, nil)
+	if status != http.StatusOK || len(asList(before["members"])) != 2 {
+		t.Fatalf("initial group = %d %v", status, before)
+	}
+	for _, path := range []string{"members[]", `MeMbErS[VaLuE EQ ""]`, `members[value eq " "]`} {
+		status, body, _ := a.do("PATCH", group, patch(map[string]any{"op": "remove", "path": path}))
+		if status != http.StatusBadRequest || body["scimType"] != "invalidPath" {
+			t.Errorf("PATCH path %q = %d %v, want 400 invalidPath", path, status, body)
+		}
+		status, after, _ := a.do("GET", group, nil)
+		if status != http.StatusOK || !reflect.DeepEqual(before, after) {
+			t.Fatalf("group after path %q = %d %v, want unchanged %v", path, status, after, before)
+		}
 	}
 }
 

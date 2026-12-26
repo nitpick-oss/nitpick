@@ -11,13 +11,16 @@ import (
 // from every question.
 type View struct{ reviews []Review }
 
-// View loads what a Query can ask about: every repository, from the start of the
+// View loads what a Query can ask about, from the start of the
 // window before the one asked for, because a card's change against the period
 // before it and a hotspot's trend read both. Reviews dated after q.Now are left
 // out, as the analytics leave them out.
 func (s *Store) View(ctx context.Context, q Query) (*View, error) {
+	if q.Days < 1 || q.Days > MaxDays || q.Now.IsZero() {
+		return nil, invalid("review windows require an end date and 1 to %d days", MaxDays)
+	}
 	_, priorFrom := q.window()
-	reviews, err := s.load(ctx, Filter{Since: priorFrom, Until: q.Now})
+	reviews, err := s.load(ctx, Filter{Since: priorFrom, Until: q.Now, Repo: q.Repo})
 	if err != nil {
 		return nil, err
 	}

@@ -60,6 +60,69 @@ func TestGitHubOIDCTokenMintsForRequestedAudience(t *testing.T) {
 	}
 }
 
+func TestTheTokenRequestRefusesPlainHTTPAndRedirects(t *testing.T) {
+	t.Setenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "fixture")
+	for _, endpoint := range []string{"http://issuer.invalid/token", "https://:443/token"} {
+		t.Run(endpoint, func(t *testing.T) {
+			t.Setenv("ACTIONS_ID_TOKEN_REQUEST_URL", endpoint)
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel() // A validation failure must occur before any network request.
+			if token, err := GitHubOIDCToken("audience")(ctx); token != "" || err == nil || !strings.Contains(err.Error(), "HTTPS URL with a host") {
+				t.Errorf("token = %q, err = %v; want an HTTPS URL validation error", token, err)
+			}
+		})
+	}
+
+	var initial, redirected atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/next" {
+			redirected.Add(1)
+			w.WriteHeader(http.StatusTeapot)
+			return
+		}
+		initial.Add(1)
+		http.Redirect(w, r, "/next", http.StatusTemporaryRedirect)
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("ACTIONS_ID_TOKEN_REQUEST_URL", srv.URL)
+	if token, err := GitHubOIDCToken("audience")(t.Context()); token != "" || err == nil || !strings.Contains(err.Error(), "307") {
+		t.Errorf("token = %q, err = %v; want no token and the original 307", token, err)
+	}
+	if got := initial.Load(); got != 1 {
+		t.Errorf("initial requests = %d, want 1", got)
+	}
+	if got := redirected.Load(); got != 0 {
+		t.Errorf("redirected requests = %d, want 0", got)
+	}
+}
+
+func TestInjectedTokenClientKeepsItsRedirectPolicy(t *testing.T) {
+	var redirected atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/next" {
+			redirected.Add(1)
+			w.WriteHeader(http.StatusTeapot)
+			return
+		}
+		http.Redirect(w, r, "/next", http.StatusTemporaryRedirect)
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("ACTIONS_ID_TOKEN_REQUEST_URL", srv.URL)
+	t.Setenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "fixture")
+	client := srv.Client()
+	originalPolicy := errors.New("fixture redirect policy")
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return originalPolicy }
+	if token, err := githubOIDCToken("audience", client)(t.Context()); token != "" || err == nil || !strings.Contains(err.Error(), "307") {
+		t.Errorf("token = %q, err = %v; want no token and the original 307", token, err)
+	}
+	if got := redirected.Load(); got != 0 {
+		t.Errorf("redirected requests = %d, want 0", got)
+	}
+	if client.CheckRedirect == nil || !errors.Is(client.CheckRedirect(nil, nil), originalPolicy) {
+		t.Error("the supplied client lost its redirect policy")
+	}
+}
+
 func TestCachedTokenSourceReusesTokenAndRefreshesBeforeExpiry(t *testing.T) {
 	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
 	var mu sync.Mutex

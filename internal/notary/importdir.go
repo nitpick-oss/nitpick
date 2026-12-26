@@ -3,16 +3,19 @@ package notary
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
+	"strings"
 
 	"gorm.io/gorm"
 
 	"github.com/nitpick-oss/nitpick/internal/database"
-
 	"github.com/nitpick-oss/nitpick/internal/wire"
 )
 
@@ -46,52 +49,99 @@ var historyName = regexp.MustCompile(`^([0-9a-f]{64})\.([0-9]+)\.json$`)
 // copy over a newer one. The directory is only read.
 func (s *DBStore) ImportDir(ctx context.Context, dir string) (ImportCounts, error) {
 	var c ImportCounts
-	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
-		return c, fmt.Errorf("%s is not a directory", dir)
-	}
-	files, err := filepath.Glob(filepath.Join(dir, "*.json"))
+	root, err := os.OpenRoot(dir)
 	if err != nil {
+		return c, fmt.Errorf("open import directory: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+	if err := importFiles(ctx, root, ".", &c, s.importRecord); err != nil {
 		return c, err
 	}
-	for _, p := range files {
-		if err := ctx.Err(); err != nil {
-			return c, err
-		}
-		if err := s.importRecord(ctx, p, &c); err != nil {
-			return c, err
-		}
+	info, err := root.Lstat("history")
+	if errors.Is(err, os.ErrNotExist) {
+		return c, nil
 	}
-	hist, err := filepath.Glob(filepath.Join(dir, "history", "*.json"))
 	if err != nil {
-		return c, err
+		return c, fmt.Errorf("stat import history: %w", err)
 	}
-	for _, p := range hist {
-		if err := ctx.Err(); err != nil {
-			return c, err
-		}
-		if err := s.importHistory(ctx, p, &c); err != nil {
-			return c, err
-		}
+	if !info.IsDir() {
+		c.skip("history")
+		return c, nil
 	}
-	return c, nil
+	err = importFiles(ctx, root, "history", &c, s.importHistory)
+	return c, err
 }
 
-func (s *DBStore) importRecord(ctx context.Context, p string, c *ImportCounts) error {
-	name := filepath.Base(p)
-	hash := name[:len(name)-len(".json")]
-	b, err := os.ReadFile(p)
+const maxRecordBytes = 32 << 20
+
+func importFiles(ctx context.Context, root *os.Root, dir string, c *ImportCounts, importFile func(context.Context, string, []byte, os.FileInfo, *ImportCounts) error) error {
+	entries, err := fs.ReadDir(root.FS(), filepath.ToSlash(dir))
 	if err != nil {
-		return fmt.Errorf("read %s: %w", name, err)
+		return fmt.Errorf("read import directory %q: %w", dir, err)
 	}
+	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		name := filepath.Join(dir, entry.Name())
+		b, info, err := readImportFile(root, name, entry)
+		if err != nil {
+			return fmt.Errorf("read import file %q: %w", name, err)
+		}
+		if info == nil {
+			c.skip(name)
+			continue
+		}
+		if err := importFile(ctx, name, b, info, c); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func readImportFile(root *os.Root, name string, entry os.DirEntry) ([]byte, os.FileInfo, error) {
+	if !entry.Type().IsRegular() {
+		return nil, nil, nil
+	}
+	before, err := entry.Info()
+	if err != nil {
+		return nil, nil, err
+	}
+	if !before.Mode().IsRegular() || before.Size() > maxRecordBytes {
+		return nil, nil, nil
+	}
+	f, err := root.Open(name)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, nil, err
+	}
+	if !info.Mode().IsRegular() || !os.SameFile(before, info) {
+		return nil, nil, nil
+	}
+	// The directory entry size does not bound a file that grows after opening.
+	b, err := io.ReadAll(io.LimitReader(f, maxRecordBytes+1))
+	if err != nil || len(b) > maxRecordBytes {
+		return nil, nil, err
+	}
+	return b, info, nil
+}
+
+func (s *DBStore) importRecord(ctx context.Context, p string, b []byte, info os.FileInfo, c *ImportCounts) error {
+	name := filepath.Base(p)
+	hash := strings.TrimSuffix(name, ".json")
 	var rec wire.Record
 	if !wire.ValidHash(hash) || json.Unmarshal(b, &rec) != nil || rec.Hash != hash {
 		c.skip(name)
 		return nil
 	}
-	info, err := os.Stat(p)
-	if err != nil {
-		return fmt.Errorf("stat %s: %w", name, err)
-	}
+	rec.Provisional = rec.Provisional || strings.HasPrefix(rec.Source, "provisional:")
 	body, err := json.Marshal(rec)
 	if err != nil {
 		c.skip(name)
@@ -132,23 +182,20 @@ func (s *DBStore) importRecord(ctx context.Context, p string, c *ImportCounts) e
 	return nil
 }
 
-func (s *DBStore) importHistory(ctx context.Context, p string, c *ImportCounts) error {
+func (s *DBStore) importHistory(ctx context.Context, p string, b []byte, info os.FileInfo, c *ImportCounts) error {
 	name := filepath.Base(p)
 	m := historyName.FindStringSubmatch(name)
-	b, err := os.ReadFile(p)
-	if err != nil {
-		return fmt.Errorf("read history/%s: %w", name, err)
-	}
 	var rec wire.Record
 	if m == nil || json.Unmarshal(b, &rec) != nil || rec.Hash != m[1] {
 		c.skip("history/" + name)
 		return nil
 	}
-	n, _ := strconv.Atoi(m[2])
-	info, err := os.Stat(p)
+	n, err := strconv.Atoi(m[2])
 	if err != nil {
-		return fmt.Errorf("stat history/%s: %w", name, err)
+		c.skip(p)
+		return nil
 	}
+	rec.Provisional = rec.Provisional || strings.HasPrefix(rec.Source, "provisional:")
 	var moved bool
 	err = s.db.Transact(ctx, func(tx *gorm.DB) error {
 		moved = false

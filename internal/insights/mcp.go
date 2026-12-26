@@ -173,7 +173,7 @@ func (c *Component) mcpServer(who caller) *mcp.Server {
 			}
 			v, err := c.store.View(ctx, q)
 			if err != nil {
-				return nil, OverviewOutput{}, err
+				return nil, OverviewOutput{}, c.mcpStoreError("load review window", err)
 			}
 			series := v.Series(q)
 			if series == nil {
@@ -199,7 +199,7 @@ func (c *Component) mcpServer(who caller) *mcp.Server {
 			q = asOf(q, as)
 			v, err := c.store.View(ctx, q)
 			if err != nil {
-				return nil, HotspotsOutput{}, err
+				return nil, HotspotsOutput{}, c.mcpStoreError("load review window", err)
 			}
 			rows, next := cutPage(v.Hotspots(q), off, n, q.Now)
 			return nil, HotspotsOutput{Hotspots: rows, Total: next.total, NextCursor: next.cursor}, nil
@@ -225,7 +225,7 @@ func (c *Component) mcpServer(who caller) *mcp.Server {
 			}
 			v, err := c.store.View(ctx, q)
 			if err != nil {
-				return nil, FindingsOutput{}, err
+				return nil, FindingsOutput{}, c.mcpStoreError("load review window", err)
 			}
 			rows, next := cutPage(v.AllFindings(FindingQuery{Query: q, Path: in.Path, Class: in.Class, MinSeverity: in.MinSeverity}), off, n, q.Now)
 			return nil, FindingsOutput{Findings: rows, Total: next.total, NextCursor: next.cursor}, nil
@@ -235,7 +235,7 @@ func (c *Component) mcpServer(who caller) *mcp.Server {
 		func(ctx context.Context, _ *mcp.CallToolRequest, in ReviewInput) (*mcp.CallToolResult, Review, error) {
 			rv, ok, err := c.store.Review(ctx, in.ID)
 			if err != nil {
-				return nil, Review{}, err
+				return nil, Review{}, c.mcpStoreError("read review", err)
 			}
 			if !ok {
 				return nil, Review{}, errors.New("no such review: pass an id from list_findings")
@@ -251,15 +251,29 @@ func (c *Component) mcpServer(who caller) *mcp.Server {
 			Annotations: &mcp.ToolAnnotations{Title: "Report a review that ran", DestructiveHint: &notDestructive, IdempotentHint: true, OpenWorldHint: &open},
 			Description: "Report a review that ran, as `nitpick review -format json` printed it. The same review sent twice is kept once. It adds to the hub's record and changes nothing already there."},
 			func(ctx context.Context, _ *mcp.CallToolRequest, in Submission) (*mcp.CallToolResult, SubmittedOutput, error) {
+				if !who.canWriteRepo(in.Repo) {
+					return nil, SubmittedOutput{}, errors.New("token cannot write insights for this repository")
+				}
+				if who.RepoScope != "" {
+					in.Repo = who.RepoScope
+				}
 				kept, err := c.store.Add(ctx, in.Review(who.Name))
 				if err != nil {
-					return nil, SubmittedOutput{}, err
+					return nil, SubmittedOutput{}, c.mcpStoreError("submit review", err)
 				}
 				c.recordReviewTelemetry(ctx, "mcp review", kept, in.Report)
 				return nil, SubmittedOutput{ID: kept.ID, Findings: len(kept.Findings), Truncated: kept.Truncated}, nil
 			})
 	}
 	return s
+}
+
+func (c *Component) mcpStoreError(operation string, err error) error {
+	if errors.Is(err, ErrInvalid) {
+		return err
+	}
+	c.log.Error("insights: MCP request failed", "operation", operation, "error", err)
+	return errors.New("insights request could not be completed")
 }
 
 // pageTail is where a page stopped: how many matched, and the cursor to resume.

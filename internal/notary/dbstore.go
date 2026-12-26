@@ -21,17 +21,18 @@ import (
 // read, so a page of summaries never loads an answer, which is the size of the
 // review.
 type recordRow struct {
-	Hash     string    `gorm:"primaryKey;size:64"`
-	Model    string    `gorm:"size:400;index:idx_notary_model"`
-	Tool     string    `gorm:"size:400;index:idx_notary_tool"`
-	Provider string    `gorm:"size:400"`
-	Source   string    `gorm:"size:400"`
-	Effort   string    `gorm:"size:100"`
-	Complete bool      `gorm:"not null"`
-	Batches  int       `gorm:"not null"`
-	Answers  int       `gorm:"not null"`
-	Clears   int       `gorm:"not null"`
-	Created  time.Time `gorm:"precision:6;not null;index:idx_notary_created"`
+	Hash        string `gorm:"primaryKey;size:64"`
+	Model       string `gorm:"size:400;index:idx_notary_model"`
+	Tool        string `gorm:"size:400;index:idx_notary_tool"`
+	Provider    string `gorm:"size:400"`
+	Source      string `gorm:"size:400"`
+	Effort      string `gorm:"size:100"`
+	Provisional *bool
+	Complete    bool      `gorm:"not null"`
+	Batches     int       `gorm:"not null"`
+	Answers     int       `gorm:"not null"`
+	Clears      int       `gorm:"not null"`
+	Created     time.Time `gorm:"precision:6;not null;index:idx_notary_created"`
 	// Written is when the row was last written, which is what a listing orders by.
 	Written time.Time `gorm:"precision:6;not null;index:idx_notary_order,priority:1"`
 	Body    []byte
@@ -90,7 +91,7 @@ func rowFor(rec wire.Record, body []byte, now time.Time) recordRow {
 	}
 	return recordRow{
 		Hash: rec.Hash, Model: clip(rec.Model, 400), Tool: clip(rec.Tool, 400), Provider: clip(rec.Provider, 400),
-		Source: clip(rec.Source, 400), Effort: clip(rec.Effort, 100), Complete: rec.Complete, Batches: rec.Batches,
+		Source: clip(rec.Source, 400), Effort: clip(rec.Effort, 100), Complete: rec.Complete, Provisional: &rec.Provisional, Batches: rec.Batches,
 		Answers: len(rec.Answers), Clears: rec.Clears, Created: created, Written: now, Body: body,
 	}
 }
@@ -99,6 +100,12 @@ func decode(row recordRow) (wire.Record, error) {
 	var rec wire.Record
 	if err := json.Unmarshal(row.Body, &rec); err != nil || rec.Hash != row.Hash {
 		return wire.Record{}, fmt.Errorf("decode record %s: %w", row.Hash, errCorrupt)
+	}
+	if row.Provisional != nil {
+		rec.Provisional = *row.Provisional
+	} else {
+		// Old servers only recorded the token role in Source.
+		rec.Provisional = rec.Provisional || strings.HasPrefix(rec.Source, "provisional:")
 	}
 	return rec, nil
 }
@@ -131,8 +138,8 @@ func (s *DBStore) Get(ctx context.Context, hash string) (wire.Record, bool, erro
 	return rec, true, nil
 }
 
-// Put implements wire.Store. A complete record is never replaced by an incomplete
-// one, and a record keeps the clears it has had, whichever server wrote it.
+// Put implements wire.Store. Only higher authority can replace a complete record
+// with an incomplete one. Clears survive a replacement.
 func (s *DBStore) Put(ctx context.Context, rec wire.Record) error {
 	if !wire.ValidHash(rec.Hash) {
 		return fmt.Errorf("%q is not a record hash", rec.Hash)
@@ -146,7 +153,7 @@ func (s *DBStore) Put(ctx context.Context, rec wire.Record) error {
 		if found {
 			old, derr := decode(row)
 			switch {
-			case errors.Is(derr, errCorrupt):
+			case errors.Is(derr, errCorrupt) && !rec.Provisional:
 				// Reading it stays an error. Writing over it must not be, or the hash
 				// would be stuck until someone repaired the table by hand.
 				if err := tx.Create(&historyRow{Hash: rec.Hash, Kind: "corrupt", At: time.Now().UTC(), Body: row.Body}).Error; err != nil {
@@ -155,7 +162,10 @@ func (s *DBStore) Put(ctx context.Context, rec wire.Record) error {
 			case derr != nil:
 				return derr
 			default:
-				if old.Complete && !rec.Complete {
+				if old.Complete && !old.Provisional && rec.Provisional {
+					return wire.ErrConflict
+				}
+				if old.Complete && !rec.Complete && (!old.Provisional || rec.Provisional) {
 					return nil
 				}
 				if rec.Clears < old.Clears {

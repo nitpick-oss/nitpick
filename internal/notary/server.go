@@ -16,7 +16,6 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
-	"sync"
 
 	"github.com/nitpick-oss/nitpick/internal/database"
 	"github.com/nitpick-oss/nitpick/internal/server"
@@ -29,7 +28,7 @@ var hashRE = regexp.MustCompile(`^[0-9a-f]{64}$`)
 type Role string
 
 // Roles. Authoritative tokens write the record CI trusts. Provisional tokens
-// write only where no complete record exists and never replace one. Read
+// never replace a complete authoritative record. Read
 // tokens only read.
 const (
 	RoleAuthoritative Role = "authoritative"
@@ -53,7 +52,7 @@ func NewToken(name string, role Role, secret string) Token {
 // names the directory the records are kept in, which a client has no use for;
 // the operator reads the detail in the server's log.
 func storeFault(w http.ResponseWriter, r *http.Request, err error) {
-	log.Printf("notary: %s %s: %v", r.Method, r.URL.Path, err)
+	log.Printf("notary: %q %q: %q", r.Method, r.URL.Path, err)
 	http.Error(w, "the notary could not use its store", http.StatusInternalServerError)
 }
 
@@ -77,10 +76,7 @@ func HashSecret(secret string) string {
 
 // Component is the notary as a component of the nitpick server.
 type Component struct {
-	store wire.Store
-	// writes serializes PUTs. The provisional rule reads a record and then writes
-	// one, and an authoritative write landing between the two would be replaced.
-	writes sync.Mutex
+	store  wire.Store
 	tokens []Token
 	// AllowProvisionalClear lets provisional tokens clear a record, for
 	// organisations that let a PR author re-review.
@@ -219,7 +215,7 @@ func (c *Component) record(w http.ResponseWriter, r *http.Request) {
 			storeFault(w, r, err)
 			return
 		}
-		if !found {
+		if !found || (tok.Role == RoleAuthoritative && rec.Provisional) {
 			http.NotFound(w, r)
 			return
 		}
@@ -232,11 +228,7 @@ func (c *Component) record(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "this token may not clear records", http.StatusForbidden)
 			return
 		}
-		by := r.URL.Query().Get("by")
-		if by == "" {
-			by = tok.Name
-		}
-		if err := c.store.Clear(r.Context(), hash, by); err != nil {
+		if err := c.store.Clear(r.Context(), hash, tok.Name); err != nil {
 			storeFault(w, r, err)
 			return
 		}
@@ -265,17 +257,17 @@ func (c *Component) put(w http.ResponseWriter, r *http.Request, tok Token, hash 
 		http.Error(w, "record hash does not match the URL", http.StatusBadRequest)
 		return
 	}
-	c.writes.Lock()
-	defer c.writes.Unlock()
 	rec.Source = tok.Name
-	if tok.Role == RoleProvisional {
+	rec.Provisional = tok.Role == RoleProvisional
+	rec.Clears, rec.ClearedBy = 0, nil
+	if rec.Provisional {
 		rec.Source = "provisional:" + tok.Name
-		if old, found, err := c.store.Get(r.Context(), hash); err == nil && found && old.Complete {
-			http.Error(w, "a complete record exists; provisional tokens do not replace it", http.StatusConflict)
-			return
-		}
 	}
 	if err := c.store.Put(r.Context(), rec); err != nil {
+		if errors.Is(err, wire.ErrConflict) {
+			http.Error(w, "a complete authoritative record already exists", http.StatusConflict)
+			return
+		}
 		storeFault(w, r, err)
 		return
 	}
