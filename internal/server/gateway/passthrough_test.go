@@ -256,6 +256,7 @@ func TestAPassThroughCallWithNoPriceIsRefusedAs403AndNeverReachesTheProvider(t *
 
 func TestAPassThroughNameWrittenWithAColonIsRoutedLikeOneWrittenWithASlash(t *testing.T) {
 	for _, tc := range []struct{ asked, upstream string }{
+		{"gw:qwen/qwen3.8-27b:free", "qwen/qwen3.8-27b:free"},
 		{"gw:qwen/qwen3.8-27b", "qwen/qwen3.8-27b"},
 		{"gw/qwen/qwen3.8-27b", "qwen/qwen3.8-27b"},
 		{"GW:Z-AI/GLM-5.3-Flash", "Z-AI/GLM-5.3-Flash"},
@@ -263,7 +264,11 @@ func TestAPassThroughNameWrittenWithAColonIsRoutedLikeOneWrittenWithASlash(t *te
 	} {
 		t.Run(tc.asked, func(t *testing.T) {
 			eachRig(t, func(t *databasetest.Sub, r *rig) {
-				p := openProvider(t, r, "gw", KindOpenRouter, defaultCard, nil)
+				kind := KindOpenRouter
+				if strings.Contains(tc.asked, "llama3") {
+					kind = KindTogether // a colon is only part of the name where it is not a variant
+				}
+				p := openProvider(t, r, "gw", kind, defaultCard, nil)
 				got, err := r.store.Resolve(bg, tc.asked)
 				if err != nil {
 					t.Fatal(err)

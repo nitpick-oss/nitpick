@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { resolveBinary } from "./binary";
 import { buildCommandArgs, parseReviewJSON, parseSecurityJSON, parseSlopJSON } from "./parser";
 import type { CommandOptions, RunMode, RunSummary } from "./types";
 
@@ -17,9 +18,13 @@ export async function runNitpick(
   signal?: AbortSignal,
 ): Promise<RunResult> {
   const args = buildCommandArgs(mode, opts);
+  const binary = resolveBinary(binaryPath, {
+    workspaceRoots: [opts.repoRoot, ...(opts.workspaceRoots ?? [])],
+    cwd: opts.repoRoot,
+  });
 
   const { stdout, stderr, exitCode } = await execFileSafe(
-    binaryPath,
+    binary,
     args,
     opts.repoRoot,
     signal,

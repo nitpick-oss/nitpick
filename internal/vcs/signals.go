@@ -57,6 +57,10 @@ func (g *GitHub) MergedThreadFacts(ctx context.Context, owner, repo string, last
 	if last <= 0 || last > maxFactPullRequests {
 		return nil, fmt.Errorf("github: read between 1 and %d pull requests", maxFactPullRequests)
 	}
+	actor, err := g.postingActor(ctx)
+	if err != nil {
+		return nil, classifyForgeError(err)
+	}
 	var resp struct {
 		Repository struct {
 			PullRequests struct {
@@ -81,7 +85,7 @@ func (g *GitHub) MergedThreadFacts(ctx context.Context, owner, repo string, last
 								Nodes []struct {
 									Body   string `json:"body"`
 									Author *struct {
-										Login string `json:"login"`
+										DatabaseID int64 `json:"databaseId"`
 									} `json:"author"`
 								} `json:"nodes"`
 							} `json:"comments"`
@@ -94,7 +98,7 @@ func (g *GitHub) MergedThreadFacts(ctx context.Context, owner, repo string, last
 	const query = `query($owner:String!,$name:String!,$last:Int!){repository(owner:$owner,name:$name){
 pullRequests(states:MERGED,last:$last){nodes{number isCrossRepository author{login}
 reviewThreads(first:100){pageInfo{hasNextPage} nodes{isResolved isOutdated path resolvedBy{login}
-comments(first:1){nodes{body author{login}}}}}}}}}`
+comments(first:1){nodes{body author{__typename login ... on User{databaseId} ... on Bot{databaseId}}}}}}}}}}`
 	if err := g.graphql(ctx, query, map[string]any{"owner": owner, "name": repo, "last": last}, &resp); err != nil {
 		return nil, classifyForgeError(err)
 	}
@@ -117,7 +121,7 @@ comments(first:1){nodes{body author{login}}}}}}}}}`
 			}
 			if len(t.Comments.Nodes) > 0 {
 				root := t.Comments.Nodes[0]
-				if root.Author != nil && sameAccount(root.Author.Login, g.actorLogin) {
+				if root.Author != nil && root.Author.DatabaseID == actor && strings.Contains(root.Body, g.Bot) {
 					if fingerprint, class, ok := parseFingerprint(root.Body); ok {
 						fact.Ours, fact.Fingerprint, fact.Class = true, fingerprint, class
 					}

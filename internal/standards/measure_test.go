@@ -203,3 +203,25 @@ func TestReadTreeNamesTheLanguagesItCannotProbe(t *testing.T) {
 		}
 	}
 }
+
+func TestReadTreeSkipsLinkedEntries(t *testing.T) {
+	root := t.TempDir()
+	fixture := filepath.Join(t.TempDir(), "fixture.go")
+	src := "package fixture\n"
+	if err := os.WriteFile(fixture, []byte(src), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(fixture, filepath.Join(root, "linked.go")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if err := os.Symlink(fixture, filepath.Join(root, "linked.ts")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "regular.go"), []byte(src), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	files, err := ReadTree(root, nil)
+	if err != nil || len(files) != 1 || files[0].Path != "regular.go" || string(files[0].Src) != src {
+		t.Fatalf("ReadTree = %v, %v; want only regular.go with its contents", files, err)
+	}
+}

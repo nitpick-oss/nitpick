@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -218,7 +219,7 @@ func (o *OAuth2) Mount(mux *http.ServeMux, host server.Host) {
 }
 
 func (o *OAuth2) login(w http.ResponseWriter, r *http.Request) {
-	if !o.flows.admit(r.Context(), clientAddress(r, o.cfg.TrustForwardedFor)) {
+	if !o.flows.admit(r.Context(), server.ClientAddress(r, o.cfg.TrustForwardedFor)) {
 		tooManyStarts(w)
 		return
 	}
@@ -347,21 +348,31 @@ func getJSON(ctx context.Context, c *http.Client, rawURL string, v any) error {
 	if len(body) > maxAPIBody {
 		return fmt.Errorf("%s sent more than %d bytes", req.URL.Host, maxAPIBody)
 	}
-	if err := json.Unmarshal(body, v); err != nil {
+	// A number read as a float64 is rounded past 2^53, which would make two people's ids one.
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber()
+	if err := dec.Decode(v); err != nil {
 		return fmt.Errorf("%s sent something that is not the expected JSON", req.URL.Host)
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return fmt.Errorf("%s sent more than one JSON value", req.URL.Host)
 	}
 	return nil
 }
 
-// fieldString reads a field as text. A number is written as an integer, so an id of
-// 12345 is "12345" and not "1.2345e+04".
+// fieldString reads a field as text. A number must be a 64-bit integer written as one; a
+// fraction, an exponent or a larger number gives "", since no two spellings of an id may
+// be read as different people, nor two ids as one.
 func fieldString(m map[string]any, field string) string {
 	switch v := m[field].(type) {
 	case string:
 		return strings.TrimSpace(v)
-	case float64:
-		if v == float64(int64(v)) {
-			return strconv.FormatInt(int64(v), 10)
+	case json.Number:
+		if n, err := strconv.ParseInt(v.String(), 10, 64); err == nil {
+			return strconv.FormatInt(n, 10)
+		}
+		if n, err := strconv.ParseUint(v.String(), 10, 64); err == nil {
+			return strconv.FormatUint(n, 10)
 		}
 	}
 	return ""

@@ -404,7 +404,7 @@ func TestAPersonCannotFillTheListWithRequests(t *testing.T) {
 		if _, err := r.store.AskForMore(bg, "bob", WindowDay, usd, ""); err != nil {
 			t.Errorf("one person's limit stopped another: %v", err)
 		}
-		mine, _ := r.store.MyRequests(bg, "ana")
+		mine, _ := r.store.MyRequests(bg, Payer{Subject: "ana"})
 		if len(mine) != MaxOpenRequests {
 			t.Errorf("ana sees %d requests", len(mine))
 		}

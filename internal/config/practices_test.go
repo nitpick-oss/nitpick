@@ -188,3 +188,63 @@ func TestIgnoredPolicyKeysRemainVisibleInAcceptedProvenance(t *testing.T) {
 		t.Fatalf("ignored policy became invisible: %+v %v", policy, err)
 	}
 }
+
+func TestPracticePolicyPrunesRepositoryPrivilegesAndPreservesUserPolicy(t *testing.T) {
+	t.Setenv(EnvTrustConfigEndpoints, "0")
+	t.Setenv(EnvNoUserConfig, "1")
+	root := writeRepo(t, `
+linters: {trusted: [cargo-clippy], semgrep_config: p/python}
+review:
+  knowledge_index: /repo/index.json
+  jev: {threshold: 0.2}
+  learnings: {enabled: true, repository: example/repo}
+practices: {commits: {types: [fix]}}
+`)
+	practiceGit(t, root, "init", "-q")
+	practiceGit(t, root, "add", ".")
+	practiceGit(t, root, "commit", "-qm", "fix: initial")
+	policy, err := ReadPracticePolicy(t.Context(), root, "", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if policy.Linters.Trusted != nil || policy.Linters.SemgrepConfig != "" || policy.Review.KnowledgeIndex != "" || policy.Review.Jev.Enabled() || policy.Review.Learnings.Enabled || policy.Practices.Commits.Types[0] != "fix" {
+		t.Fatalf("untrusted policy = %+v", policy)
+	}
+
+	writeUser(t, `
+linters: {trusted: [phpstan], semgrep_config: p/golang}
+review:
+  knowledge_index: /operator/index.json
+  jev: {threshold: 0.4}
+  learnings: {enabled: true, repository: example/operator}
+`)
+	t.Setenv(EnvNoUserConfig, "0")
+	policy, err = ReadPracticePolicy(t.Context(), root, "", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(policy.Linters.Trusted, ",") != "phpstan" || policy.Linters.SemgrepConfig != "p/golang" || policy.Review.KnowledgeIndex != "/operator/index.json" || policy.Review.Jev.Threshold != 0.4 || policy.Review.Learnings.Repository != "example/operator" {
+		t.Fatalf("repository policy overlaid operator settings: %+v", policy)
+	}
+}
+
+func TestPracticePolicyRejectsMergedRepositoryPrivileges(t *testing.T) {
+	t.Setenv(EnvTrustConfigEndpoints, "0")
+	t.Setenv(EnvNoUserConfig, "1")
+	for _, tt := range []struct{ block, key, value string }{
+		{"linters", "trusted", "[cargo-clippy]"},
+		{"review", "knowledge_index", "/repo/index.json"},
+		{"review", "knowledge_index", "''"},
+	} {
+		t.Run(tt.block+"."+tt.key+"/"+tt.value, func(t *testing.T) {
+			root := writeRepo(t, tt.block+": {<<: {"+tt.key+": "+tt.value+"}}\n")
+			practiceGit(t, root, "init", "-q")
+			practiceGit(t, root, "add", ".")
+			practiceGit(t, root, "commit", "-qm", "fix: initial")
+			_, err := ReadPracticePolicy(t.Context(), root, "", "HEAD")
+			if err == nil || !strings.Contains(err.Error(), tt.block+"."+tt.key) {
+				t.Fatalf("merged repository setting was not refused: %v", err)
+			}
+		})
+	}
+}

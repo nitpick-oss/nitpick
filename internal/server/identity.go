@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"slices"
 )
 
@@ -22,7 +23,23 @@ type Identity struct {
 	// DirectoryGen is the directory's revocation count when the person signed in. The
 	// server sets it; a provider does not.
 	DirectoryGen uint64
+
+	// VerifiedGen is the account's revocation count as it was read with the credential
+	// that was checked. A sign-in is refused when the directory's count has passed it,
+	// since a password reset or a revocation landed while the old password was being
+	// hashed. Nil is a provider that has no count to compare.
+	VerifiedGen *uint64 `json:"-"`
+
+	// LocalAccount is true for a password account this server keeps in its database, whose
+	// user name the person may have chosen on an invite. The server sets it on each request
+	// from the directory, so nothing may read that name as something an operator wrote.
+	LocalAccount bool `json:"-"`
 }
+
+// ErrOperatorNamed is how an email lookup answers for an account whose user name an
+// operator or administrator wrote, and which has no address of its own on record. The
+// name may then stand for an address.
+var ErrOperatorNamed = errors.New("the user name was written by an operator")
 
 // directoryName is what the directory is asked about.
 func (i Identity) directoryName() string {

@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -53,6 +54,34 @@ func TestInsightsPostSendsTheReportAndWhereItRan(t *testing.T) {
 	}
 	if got.Report.Result != "findings" || len(got.Report.Findings) != 1 || got.Report.Findings[0].Path != "a.go" {
 		t.Fatalf("the report was not carried: %+v", got.Report)
+	}
+}
+
+func TestInsightsClientNeverFollowsARedirect(t *testing.T) {
+	var initial, redirected atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/next" {
+			redirected.Add(1)
+			w.WriteHeader(http.StatusTeapot)
+			return
+		}
+		initial.Add(1)
+		http.Redirect(w, r, "/next", http.StatusTemporaryRedirect)
+	}))
+	t.Cleanup(srv.Close)
+
+	f := insightsFlags{url: srv.URL, repo: "a/b", token: "fixture"}
+	if err := f.post(t.Context(), []byte(`{}`), vcs.Ref{}, time.Now()); err == nil || !strings.Contains(err.Error(), "307") {
+		t.Errorf("post error = %v, want the original 307", err)
+	}
+	if entries, err := f.fetchAutoLearnings(t.Context(), "a/b"); entries != nil || err == nil || !strings.Contains(err.Error(), "307") {
+		t.Errorf("fetchAutoLearnings returned (%v, %v), want no entries and the original 307", entries, err)
+	}
+	if got := initial.Load(); got != 2 {
+		t.Errorf("initial requests = %d, want 2", got)
+	}
+	if got := redirected.Load(); got != 0 {
+		t.Errorf("redirected requests = %d, want 0", got)
 	}
 }
 

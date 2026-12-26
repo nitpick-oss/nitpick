@@ -66,7 +66,8 @@ func (t *tokenFlags) Set(v string) error {
 		}
 		*t = append(*t, notary.NewToken(p[0], r, p[2]))
 	default:
-		return fmt.Errorf("unknown role %q: use authoritative, provisional or read", p[1])
+		// The role is not repeated: with the parts out of order it is the secret.
+		return errors.New("the second part must be a role: authoritative, provisional or read")
 	}
 	return nil
 }
@@ -84,7 +85,7 @@ func (t *insightsTokens) Set(v string) error {
 	}
 	role := insights.Role(p[1])
 	if role != insights.RoleWrite && role != insights.RoleRead {
-		return fmt.Errorf("unknown role %q: use write or read", p[1])
+		return errors.New("the second part must be a role: write or read")
 	}
 	if h, ok := strings.CutPrefix(p[2], hashPrefix); ok {
 		tok, err := insights.TokenFromHash(p[0], role, h)
@@ -153,6 +154,63 @@ type options struct {
 	insightsTokens                                                                      insightsTokens
 	scimTokens                                                                          scimTokens
 	rules                                                                               oidcRules
+
+	// The token flags as they were typed, for finish to parse.
+	rawTokens, rawInsightsTokens, rawSCIMTokens secretFlags
+}
+
+// databaseURLEnv names the variable the database URL may come from. It is read after the flags and
+// never as a flag's default: the flag package prints defaults in the usage text, and this one
+// holds a password.
+const databaseURLEnv = "NITPICK_DATABASE_URL"
+
+func databaseURL(flagged string) string {
+	if flagged != "" {
+		return flagged
+	}
+	return os.Getenv(databaseURLEnv)
+}
+
+// secretFlags keeps values that hold a secret as they were typed. It takes anything, because the
+// flag package answers a value a flag refuses by printing it.
+type secretFlags []string
+
+func (s *secretFlags) String() string { return fmt.Sprint(len(*s)) }
+
+// Set implements flag.Value.
+func (s *secretFlags) Set(v string) error {
+	*s = append(*s, v)
+	return nil
+}
+
+// finish reads what parsing the flags left: the token flags, and what the environment supplies. A
+// token that is refused is named by where it stands and never by what it says.
+func (o *options) finish() error {
+	o.databaseURL = databaseURL(o.databaseURL)
+	for _, from := range []struct {
+		name  string
+		typed []string
+		env   string
+		into  flag.Value
+	}{
+		{"-token", o.rawTokens, "NITPICK_NOTARY_TOKENS", &o.tokens},
+		{"-scim-token", o.rawSCIMTokens, "NITPICK_SCIM_TOKENS", &o.scimTokens},
+		{"-insights-token", o.rawInsightsTokens, "NITPICK_INSIGHTS_TOKENS", &o.insightsTokens},
+	} {
+		for i, v := range from.typed {
+			if err := from.into.Set(v); err != nil {
+				return fmt.Errorf("%s number %d: %w", from.name, i+1, err)
+			}
+		}
+		// The variables carry whitespace-separated entries, so a container orchestrator can supply
+		// them from a secret and not from argv.
+		for i, v := range strings.Fields(os.Getenv(from.env)) {
+			if err := from.into.Set(v); err != nil {
+				return fmt.Errorf("%s: entry %d: %w", from.env, i+1, err)
+			}
+		}
+	}
+	return nil
 }
 
 // parseFlags reads the command line. The notary's flags are the ones its old command
@@ -162,13 +220,13 @@ func parseFlags(args []string, stderr io.Writer) (*options, *flag.FlagSet, error
 	fs := flag.NewFlagSet("nitpick-server", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.StringVar(&o.addr, "addr", "127.0.0.1:8484", "listen address")
-	fs.StringVar(&o.databaseURL, "database-url", os.Getenv("NITPICK_DATABASE_URL"), "the database the server keeps its state in, postgres:// or mysql:// (default $NITPICK_DATABASE_URL)")
+	fs.StringVar(&o.databaseURL, "database-url", "", "the database the server keeps its state in, postgres:// or mysql:// (default $NITPICK_DATABASE_URL)")
 	fs.StringVar(&o.secretsDir, "secrets-dir", settings.DefaultPolicy().SecretDir, "the directory a secret reference stored in the database may point inside (a variable with the prefix "+settings.DefaultPolicy().SecretEnvPrefix+" is also allowed); references in the configuration file are not bounded")
 	fs.BoolVar(&o.allowClear, "author-clear", false, "let provisional tokens clear records")
 	fs.BoolVar(&o.allowInexactTables, "allow-inexact-tables", false, "start although MySQL tables for role bindings or SCIM compare strings without regard to case (convert them instead)")
-	fs.Var(&o.tokens, "token", "name:role:secret (repeatable); the secret is hashed on load and never stored")
-	fs.Var(&o.insightsTokens, "insights-token", "name:write|read:secret for the insights component (repeatable; also NITPICK_INSIGHTS_TOKENS)")
-	fs.Var(&o.scimTokens, "scim-token", "name:secret or name:sha256:<hex> for the SCIM component (repeatable; also NITPICK_SCIM_TOKENS); a secret is at least 32 characters")
+	fs.Var(&o.rawTokens, "token", "name:role:secret (repeatable); the secret is hashed on load and never stored")
+	fs.Var(&o.rawInsightsTokens, "insights-token", "name:write|read:secret for the insights component (repeatable; also NITPICK_INSIGHTS_TOKENS)")
+	fs.Var(&o.rawSCIMTokens, "scim-token", "name:secret or name:sha256:<hex> for the SCIM component (repeatable; also NITPICK_SCIM_TOKENS); a secret is at least 32 characters")
 	fs.StringVar(&o.oidcAudience, "oidc-audience", "", "accept GitHub Actions identity tokens minted for this audience")
 	fs.StringVar(&o.oidcIssuer, "oidc-issuer", notary.GitHubIssuer, "issuer the identity tokens must name")
 	fs.StringVar(&o.oidcJWKS, "oidc-jwks-url", "", "where the issuer publishes its keys (default: issuer/.well-known/jwks)")
@@ -242,27 +300,9 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 		return 2
 	}
-	// NITPICK_NOTARY_TOKENS carries whitespace-separated -token entries, so a
-	// container orchestrator can supply them from a secret and not from argv.
-	for _, entry := range strings.Fields(os.Getenv("NITPICK_NOTARY_TOKENS")) {
-		if err := o.tokens.Set(entry); err != nil {
-			_, _ = fmt.Fprintf(stderr, "nitpick-server: NITPICK_NOTARY_TOKENS: %v\n", err)
-			return 2
-		}
-	}
-
-	for _, entry := range strings.Fields(os.Getenv("NITPICK_SCIM_TOKENS")) {
-		if err := o.scimTokens.Set(entry); err != nil {
-			_, _ = fmt.Fprintf(stderr, "nitpick-server: NITPICK_SCIM_TOKENS: %v\n", err)
-			return 2
-		}
-	}
-
-	for _, entry := range strings.Fields(os.Getenv("NITPICK_INSIGHTS_TOKENS")) {
-		if err := o.insightsTokens.Set(entry); err != nil {
-			_, _ = fmt.Fprintf(stderr, "nitpick-server: NITPICK_INSIGHTS_TOKENS: %v\n", err)
-			return 2
-		}
+	if err := o.finish(); err != nil {
+		_, _ = fmt.Fprintln(stderr, "nitpick-server:", err)
+		return 2
 	}
 
 	log := slog.New(slog.NewTextHandler(stderr, nil))
@@ -276,20 +316,39 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	defer closeStore()
 
-	srv := newServer(o.addr, h, defaultLimits)
-	errc := make(chan error, 1)
-	go func() { errc <- srv.ListenAndServe() }()
 	log.Info("nitpick-server listening", "addr", o.addr)
-	select {
-	case err := <-errc:
+	if err := serveUntil(ctx, newServer(o.addr, h, defaultLimits), h, log); err != nil {
 		_, _ = fmt.Fprintln(stderr, "nitpick-server:", err)
 		return 1
-	case <-ctx.Done():
-		shutdown, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		defer cancel()
-		_ = srv.Shutdown(shutdown)
-		return 0
 	}
+	return 0
+}
+
+// shutdownTimeout bounds the HTTP request drain.
+const shutdownTimeout = 20 * time.Second
+
+// serveUntil answers requests until ctx ends or the listener fails. It returns once nothing it started
+// still needs the database, so the caller may close that: the requests end first, and then what
+// they left to be done, such as a password reset email.
+func serveUntil(ctx context.Context, srv *http.Server, app interface{ Close(context.Context) error }, log *slog.Logger) error {
+	errc := make(chan error, 1)
+	go func() { errc <- srv.ListenAndServe() }()
+	var failed error
+	select {
+	case failed = <-errc:
+	case <-ctx.Done():
+	}
+	shutdown, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	defer cancel()
+	if err := srv.Shutdown(shutdown); err != nil {
+		log.Warn("some requests were cut off at shutdown", "error", err)
+	}
+	closeCtx, closeCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer closeCancel()
+	if err := app.Close(closeCtx); err != nil {
+		log.Warn("some background work was cut off at shutdown", "error", err)
+	}
+	return failed
 }
 
 // healthcheck is -healthcheck: probe /healthz on -addr and exit 0 if the server
@@ -315,7 +374,7 @@ func healthcheck(args []string, stderr io.Writer) int {
 // returns what to call to close the database. Every check that can fail before the
 // first request does so here, including reaching the database and migrating its
 // schema, which runs once however many servers start together.
-func build(ctx context.Context, o *options, log *slog.Logger) (http.Handler, func(), error) {
+func build(ctx context.Context, o *options, log *slog.Logger) (*server.Server, func(), error) {
 	sc, closeStore, err := assemble(ctx, o, log)
 	if err != nil {
 		return nil, nil, err
@@ -329,7 +388,7 @@ func build(ctx context.Context, o *options, log *slog.Logger) (http.Handler, fun
 }
 
 // newServerFrom makes the server from an assembled configuration.
-func newServerFrom(sc server.Config) (http.Handler, error) { return server.New(sc) }
+func newServerFrom(sc server.Config) (*server.Server, error) { return server.New(sc) }
 
 // assemble is everything build does short of making the server, so what it wired
 // can be looked at.
@@ -381,7 +440,14 @@ func assemble(ctx context.Context, o *options, log *slog.Logger) (server.Config,
 			notifySealer = s
 		}
 	}
-	notifyDisp := notify.NewDispatcher(notify.NewStore(db, notifySealer), log)
+	notifyStore := notify.NewStore(db, notifySealer)
+	if notifySealer != nil {
+		if err := warnUnreadableSecrets(ctx, notifyStore, notifySealer, log); err != nil {
+			_ = db.Close()
+			return zero, nil, err
+		}
+	}
+	notifyDisp := notify.NewDispatcher(notifyStore, log)
 	closeNotify := closeStore
 	closeStore = func() {
 		notifyDisp.Close()
@@ -504,9 +570,19 @@ func assemble(ctx context.Context, o *options, log *slog.Logger) (server.Config,
 		closeStore()
 		return zero, nil, err
 	}
+	userStore.WithReservedUsernames(acc.ReservedUsername(roles))
 	cfg.warnAboutGroupRules(log)
+	if cfg.localUsersEnabled() {
+		var hasStatic func(string) bool
+		if built.staticUsers != nil {
+			hasStatic = built.staticUsers.Has
+		}
+		directory = server.CombineDirectories(users.NewDirectory(userStore, hasStatic), directory)
+	}
+	// A token a person signed in for stops working when they may no longer sign in.
+	acc.WithOwnerCheck(access.DirectoryOwnerCheck(directory))
 	if enabled["device"] {
-		c, err := buildDevice(cfg, enabled, providers, db, acc, log)
+		c, err := buildDevice(cfg, enabled, providers, db, acc, directory, trustForwardedFor(resolved), log)
 		if err != nil {
 			closeStore()
 			return zero, nil, err
@@ -514,19 +590,12 @@ func assemble(ctx context.Context, o *options, log *slog.Logger) (server.Config,
 		components = append(components, c)
 	}
 	if enabled["idp"] {
-		c, err := buildIDP(cfg, providers, db, acc, log)
+		c, err := buildIDP(cfg, providers, db, acc, userStore, log)
 		if err != nil {
 			closeStore()
 			return zero, nil, err
 		}
 		components = append(components, c)
-	}
-	if cfg.localUsersEnabled() {
-		var hasStatic func(string) bool
-		if built.staticUsers != nil {
-			hasStatic = built.staticUsers.Has
-		}
-		directory = server.CombineDirectories(users.NewDirectory(userStore, hasStatic), directory)
 	}
 	if enabled["access"] {
 		if (!cfg.grantsRole(string(access.RoleAdmin)) && !cfg.localUsersEnabled()) || len(providers) == 0 {
@@ -592,8 +661,9 @@ func assemble(ctx context.Context, o *options, log *slog.Logger) (server.Config,
 		DB:         db,
 		Components: components, Providers: providers, Roles: roles,
 		Rules: acc, Audit: acc, Directory: directory, Onboarding: onboarding,
-		Sessions: sessionConfig(resolved),
-		Logger:   log,
+		TrustForwardedFor: trustForwardedFor(resolved),
+		Sessions:          sessionConfig(resolved),
+		Logger:            log,
 	}, closeStore, nil
 }
 
@@ -602,7 +672,7 @@ func assemble(ctx context.Context, o *options, log *slog.Logger) (server.Config,
 // that will not start. The tokens it makes are the least that let a person's machine use what
 // is on: an insights writer, and a provisional notary client, which cannot clear a record or
 // replace a complete one.
-func buildDevice(cfg *fileConfig, enabled map[string]bool, providers []server.Provider, db *database.DB, acc *access.Store, log *slog.Logger) (*device.Component, error) {
+func buildDevice(cfg *fileConfig, enabled map[string]bool, providers []server.Provider, db *database.DB, acc *access.Store, directory server.Directory, trustForwarded bool, log *slog.Logger) (*device.Component, error) {
 	var approver server.Role
 	switch {
 	case enabled["insights"]:
@@ -625,12 +695,16 @@ func buildDevice(cfg *fileConfig, enabled map[string]bool, providers []server.Pr
 	if enabled["gateway"] {
 		grants = append(grants, device.Grant{Component: "gateway", Role: string(gateway.RoleUse)})
 	}
-	return device.NewComponent(state.New(db), acc, acc, device.Options{Approver: approver, Grants: grants, TokenDays: cfg.Device.TokenDays, Investigation: device.Investigation{URL: cfg.Device.Investigation.URL, IssuerKeyFile: cfg.Device.Investigation.IssuerKeyFile}}, log)
+	return device.NewComponent(state.New(db), acc, acc, device.Options{
+		Approver: approver, Grants: grants, TokenDays: cfg.Device.TokenDays,
+		Investigation: device.Investigation{URL: cfg.Device.Investigation.URL, IssuerKeyFile: cfg.Device.Investigation.IssuerKeyFile},
+		Directory:     directory, TrustForwardedFor: trustForwarded,
+	}, log)
 }
 
 // buildIDP builds the identity provider. A client whose role no rule grants is refused:
 // it would start, answer, and let no one in.
-func buildIDP(cfg *fileConfig, providers []server.Provider, db *database.DB, acc *access.Store, log *slog.Logger) (*idp.Component, error) {
+func buildIDP(cfg *fileConfig, providers []server.Provider, db *database.DB, acc *access.Store, userStore *users.Store, log *slog.Logger) (*idp.Component, error) {
 	if len(providers) == 0 {
 		return nil, errors.New("idp: configure a sign-in under auth, or no one could sign in to a client")
 	}
@@ -645,7 +719,9 @@ func buildIDP(cfg *fileConfig, providers []server.Provider, db *database.DB, acc
 		}
 		clients = append(clients, idp.Client{ID: c.ID, SecretHash: c.SecretHash, RedirectURIs: c.RedirectURIs, Role: server.Role(c.Role), Name: c.Name, LaunchURL: c.LaunchURL})
 	}
-	return idp.NewComponent(state.New(db), acc, idp.Options{Issuer: cfg.IDP.Issuer, Keys: keys, Clients: clients, EmailDomain: cfg.IDP.EmailDomain}, log)
+	return idp.NewComponent(state.New(db), acc, idp.Options{
+		Issuer: cfg.IDP.Issuer, Keys: keys, Clients: clients, EmailDomain: cfg.IDP.EmailDomain, EmailResolver: userStore.TrustedEmail,
+	}, log)
 }
 
 // buildSCIM builds the SCIM component and the directory the server asks about the

@@ -123,7 +123,7 @@ func assetPath(version string) string {
 // else.
 type fakeVerifier struct{ calls int }
 
-func (v *fakeVerifier) Verify(bundle, digest []byte) error {
+func (v *fakeVerifier) Verify(bundle, digest []byte, _ string) error {
 	v.calls++
 	if string(bundle) != "signed:"+hex.EncodeToString(digest) {
 		return errors.New("signature verification failed: the bundle does not vouch for this file")

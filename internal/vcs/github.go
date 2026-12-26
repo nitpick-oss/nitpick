@@ -99,6 +99,35 @@ func (b bearerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return http.DefaultTransport.RoundTrip(clone)
 }
 
+type githubOriginTransport struct {
+	origin *url.URL
+	next   http.RoundTripper
+}
+
+func (t githubOriginTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if sameHTTPOrigin(req.URL, t.origin) {
+		return t.next.RoundTrip(req)
+	}
+	// Raw file downloads can be on another origin, without API credentials.
+	clone := req.Clone(req.Context())
+	clone.Header.Del("Authorization")
+	return http.DefaultTransport.RoundTrip(clone)
+}
+
+func sameHTTPOrigin(a, b *url.URL) bool {
+	return strings.EqualFold(a.Scheme, b.Scheme) && strings.EqualFold(a.Host, b.Host)
+}
+
+func rejectRedirectDowngrade(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	if strings.EqualFold(via[len(via)-1].URL.Scheme, "https") && strings.EqualFold(req.URL.Scheme, "http") {
+		return errors.New("HTTPS to HTTP redirect refused")
+	}
+	return nil
+}
+
 // timeSleep is the clock the abuse retry waits on; tests replace it.
 var timeSleep = time.Sleep
 
@@ -140,7 +169,7 @@ func NewGitHub(opts GitHubOptions) (*GitHub, error) {
 	// The credential transport is attached before NewClient because go-github
 	// copies the client it is given: a transport attached later lands on a
 	// discarded copy, which is how the retry once silently disappeared.
-	base := &http.Client{Timeout: requestTimeout}
+	base := &http.Client{Timeout: requestTimeout, CheckRedirect: rejectRedirectDowngrade}
 	var client *github.Client
 	var enterpriseURL *url.URL
 
@@ -162,11 +191,16 @@ func NewGitHub(opts GitHubOptions) (*GitHub, error) {
 		enterpriseURL = parsed
 	}
 
+	origin := enterpriseURL
+	if origin == nil {
+		origin = &url.URL{Scheme: "https", Host: "api.github.com"}
+	}
+
 	if opts.Installations != nil {
 		// Self-refreshing installation credentials own the Authorization
 		// header; the transport minted the token and renews it before it
 		// expires, so no static token is required or used here.
-		base.Transport = &retryOnAbuse{next: opts.Installations}
+		base.Transport = &retryOnAbuse{next: githubOriginTransport{origin: origin, next: opts.Installations}}
 		client = github.NewClient(base)
 		if enterpriseURL != nil {
 			// Assigning nil would overwrite the default BaseURL that
@@ -185,7 +219,7 @@ func NewGitHub(opts GitHubOptions) (*GitHub, error) {
 		if token == "" {
 			return nil, errors.New("github: a token is required (set GITHUB_TOKEN)")
 		}
-		base.Transport = &retryOnAbuse{next: bearerTransport{token: token}}
+		base.Transport = &retryOnAbuse{next: githubOriginTransport{origin: origin, next: bearerTransport{token: token}}}
 		client = github.NewClient(base)
 		if enterpriseURL != nil {
 			client.BaseURL = enterpriseURL
@@ -282,7 +316,12 @@ func (g *GitHub) Diff(ctx context.Context, ref Ref) ([]byte, error) {
 // localDiff is the pull request's diff from a checkout: head against the
 // merge base with base, which is what the API's diff shows.
 func localDiff(ctx context.Context, checkout, base, head string) ([]byte, error) {
-	return (&Local{Dir: checkout}).gitRaw(ctx, "diff", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", "--find-renames", base+"..."+head)
+	for _, rev := range []string{base, head} {
+		if err := validateGitRef(rev); err != nil {
+			return nil, err
+		}
+	}
+	return NewLocal(checkout, nil).Diff(ctx, Ref{Base: base, Head: head})
 }
 
 // BaseRevision returns the commit the pull request is measured against.

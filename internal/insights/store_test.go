@@ -3,6 +3,7 @@ package insights
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -41,7 +42,7 @@ func viewAt(t *testing.T, s *Store, q Query) *View {
 // all is every review in the store, as a View over a window wide enough to hold them.
 func all(t *testing.T, s *Store) []Review {
 	t.Helper()
-	return viewAt(t, s, Query{Now: time.Now().UTC().Add(maxSkew), Days: 3650}).Reviews(Filter{})
+	return viewAt(t, s, Query{Now: time.Now().UTC().Add(maxSkew), Days: MaxDays}).Reviews(Filter{})
 }
 
 var t0 = time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
@@ -341,11 +342,9 @@ func TestStoreDropsAWithheldFindingItCannotReadAndKeepsTheReview(t *testing.T) {
 	}
 }
 
-// There is no cap of its own. A review that drops more than any fixed number is read back
-// whole, a page at a time, and nothing is lost between pages.
 func TestAReviewThatDroppedManyIsReadBackWholeAPageAtATime(t *testing.T) {
 	s := openStore(t)
-	const n = 1234 // past one insert batch, and not a round number of pages
+	const n = 413 // not a round number of pages
 	var list []WithheldFinding
 	for i := 0; i < n; i++ {
 		w := withheld(fmt.Sprintf("f%04d.go", i), "nit", "Filter", "below the floor")
@@ -365,7 +364,7 @@ func TestAReviewThatDroppedManyIsReadBackWholeAPageAtATime(t *testing.T) {
 	seen := map[string]bool{}
 	var order []string
 	first := pageOf(t, s, got.ID, ListParams{PageSize: 100})
-	if first.Total != n || first.Pages != 13 {
+	if first.Total != n || first.Pages != 5 {
 		t.Fatalf("total %d over %d pages", first.Total, first.Pages)
 	}
 	for p := 1; p <= first.Pages; p++ {
@@ -381,8 +380,8 @@ func TestAReviewThatDroppedManyIsReadBackWholeAPageAtATime(t *testing.T) {
 	if len(seen) != n {
 		t.Fatalf("pages held %d of %d", len(seen), n)
 	}
-	// Severity first, and the order the client sent breaks the tie: the 13 criticals, then the rest.
-	if order[0] != "f0000.go" || order[12] != "f1200.go" || order[13] != "f0001.go" {
+	// Severity first, and the order the client sent breaks the tie: the five criticals, then the rest.
+	if order[0] != "f0000.go" || order[4] != "f0400.go" || order[5] != "f0001.go" {
 		t.Errorf("order starts %v", order[:15])
 	}
 }
@@ -412,9 +411,7 @@ func TestEachReviewReadsBackOnlyWhatItDropped(t *testing.T) {
 	}
 }
 
-// One insert statement carries at most 65535 placeholders on either engine, and a row uses
-// seven. A review that dropped more than a statement can hold is still kept whole.
-func TestAReviewThatDroppedMoreThanOneStatementCanCarryIsStillKept(t *testing.T) {
+func TestWithheldDetailIsCappedWithoutReducingTheTotal(t *testing.T) {
 	s := openStore(t)
 	const n = 65535/7 + 600
 	list := make([]WithheldFinding, n)
@@ -425,8 +422,11 @@ func TestAReviewThatDroppedMoreThanOneStatementCanCarryIsStillKept(t *testing.T)
 	if err != nil {
 		t.Fatalf("a large review was refused: %v", err)
 	}
-	if page := pageOf(t, s, got.ID, ListParams{Page: 1, PageSize: 1}); page.Total != n {
-		t.Fatalf("kept %d of %d", page.Total, n)
+	if got.Withheld != n || got.WithheldListed != MaxFindings {
+		t.Fatalf("counted %d, listed %d; want %d and %d", got.Withheld, got.WithheldListed, n, MaxFindings)
+	}
+	if page := pageOf(t, s, got.ID, ListParams{Page: 1, PageSize: 1}); page.Total != MaxFindings {
+		t.Fatalf("stored %d details, want %d", page.Total, MaxFindings)
 	}
 }
 
@@ -807,5 +807,69 @@ func TestRewordingWhyAReviewDidNotFinishDoesNotMakeItADifferentReview(t *testing
 	other := cleaned(t, incomplete(review("acme/other", t0), IncompleteReason{Kind: "stage", Name: "triage", Detail: "timeout"}))
 	if other.ID == a.ID {
 		t.Fatal("a different repository must be a different review")
+	}
+}
+
+func TestReviewWindowExcludesUnrelatedRowsBeforeDecoding(t *testing.T) {
+	s := openStore(t)
+	ctx := t.Context()
+	if _, err := s.Add(ctx, review("acme/api", t0)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.WithContext(ctx).Create(&storedReview{ID: "invalid-body", Repo: "acme/other", At: t0, Body: []byte("invalid JSON")}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if v, err := s.View(ctx, Query{Repo: "acme/api", Now: t0, Days: 1}); err != nil || v.Len() != 1 {
+		t.Fatalf("repo window: %+v, %v", v, err)
+	}
+	if _, err := s.View(ctx, Query{Now: t0, Days: 1}); err == nil {
+		t.Fatal("unfiltered query did not report the corrupt row")
+	}
+}
+
+func TestReviewWindowRefusesUnboundedRanges(t *testing.T) {
+	var store Store
+	for _, q := range []Query{{Days: 1}, {Now: t0, Days: MaxDays + 1}, {Now: t0, Days: -1}} {
+		if _, err := store.View(t.Context(), q); !errors.Is(err, ErrInvalid) {
+			t.Errorf("View(%+v) = %v, want validation error before opening SQL", q, err)
+		}
+	}
+}
+
+func TestFindingFieldsRedactBeforeTruncating(t *testing.T) {
+	value := func(n int) string { return strings.Repeat("x", n-10) + " ghp_" + strings.Repeat("Z", 36) }
+	f := Finding{Path: "main.go", Severity: "warning", Title: value(300), Rationale: value(maxText), Unresolved: value(300), Class: value(60), Category: value(60)}
+	r, err := clean(Review{Repo: "acme/api", WithheldFindings: []WithheldFinding{{Finding: f, By: value(100), Reason: value(maxText)}}})
+	if err != nil || len(r.WithheldFindings) != 1 {
+		t.Fatalf("review: %+v, %v", r, err)
+	}
+	w := r.WithheldFindings[0]
+	for field, got := range map[string]string{"title": w.Title, "rationale": w.Rationale, "unresolved": w.Unresolved, "class": w.Class, "category": w.Category, "by": w.By, "reason": w.Reason} {
+		if strings.Contains(got, "ghp_") || !strings.Contains(got, "REDACTED") {
+			t.Errorf("%s was not redacted before truncation", field)
+		}
+	}
+}
+
+func TestReviewWindowRefusesTooManyRowsInsteadOfReturningPartialResults(t *testing.T) {
+	s := openStore(t)
+	ctx := t.Context()
+	rows := make([]storedReview, 10_001)
+	for i := range rows {
+		id := fmt.Sprint(i)
+		rows[i] = storedReview{ID: id, Repo: "acme/api", At: t0, Body: fmt.Appendf(nil, `{"id":%q}`, id)}
+	}
+	if err := s.db.WithContext(ctx).CreateInBatches(rows, 250).Error; err != nil {
+		t.Fatal(err)
+	}
+	q := Query{Repo: "acme/api", Now: t0, Days: 1}
+	if v, err := s.View(ctx, q); v != nil || !errors.Is(err, ErrInvalid) {
+		t.Fatalf("oversized window: view returned = %t, error = %v", v != nil, err)
+	}
+	if err := s.db.WithContext(ctx).Delete(&rows[0]).Error; err != nil {
+		t.Fatal(err)
+	}
+	if v, err := s.View(ctx, q); err != nil || v.Len() != 10_000 {
+		t.Fatalf("window at cap: view returned = %t, error = %v", v != nil, err)
 	}
 }

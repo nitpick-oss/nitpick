@@ -9,16 +9,20 @@
 package gomod
 
 import (
+	"errors"
+	"go/version"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
-
-	"go/version"
 )
 
 // AssumedLanguage is what the go tool assumes for a module whose go.mod
 // carries no `go` directive at all.
 const AssumedLanguage = "1.16"
+
+const maxModBytes = 1 << 20
 
 // BelowAnalyzed reports whether a module's declared Go language version is
 // below the toolchain analyzing it, so that version-gated checks this run
@@ -32,9 +36,24 @@ func BelowAnalyzed(declared, ceiling string) bool {
 }
 
 // LanguageVersion reads the Go language version a go.mod declares, with the
-// 1-based line of the `go` directive.
+// 1-based line of the `go` directive. For checkout-relative paths, use
+// LanguageVersionInRoot with the checkout root.
 func LanguageVersion(modFile string) (declared string, line int, ok bool) {
-	f, ok := scanMod(modFile)
+	return LanguageVersionInRoot(filepath.Dir(modFile), filepath.Base(modFile))
+}
+
+// LanguageVersionInRoot reads a repository-relative go.mod without leaving repoRoot.
+func LanguageVersionInRoot(repoRoot, modFile string) (declared string, line int, ok bool) {
+	modFile = filepath.FromSlash(modFile)
+	if repoRoot == "" || !filepath.IsLocal(modFile) {
+		return "", 0, false
+	}
+	root, err := os.OpenRoot(repoRoot)
+	if err != nil {
+		return "", 0, false
+	}
+	defer func() { _ = root.Close() }()
+	f, ok := scanMod(root, modFile)
 	switch {
 	case !ok:
 		return "", 0, false
@@ -63,9 +82,22 @@ type modFacts struct {
 //
 // False means the file could not be read or does not parse, which the callers
 // answer with an abstention.
-func scanMod(modFile string) (modFacts, bool) {
-	src, err := os.ReadFile(modFile)
+func scanMod(root *os.Root, modFile string) (modFacts, bool) {
+	info, err := root.Lstat(modFile)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxModBytes {
+		return modFacts{}, false
+	}
+	file, err := root.Open(modFile)
 	if err != nil {
+		return modFacts{}, false
+	}
+	defer func() { _ = file.Close() }()
+	opened, err := file.Stat()
+	if err != nil || !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
+		return modFacts{}, false
+	}
+	src, err := io.ReadAll(io.LimitReader(file, maxModBytes+1))
+	if err != nil || len(src) > maxModBytes {
 		return modFacts{}, false
 	}
 
@@ -133,13 +165,22 @@ func Versions(repoRoot string) map[string]string {
 		// against whatever module the binary happens to be run from.
 		return nil
 	}
+	root, err := os.OpenRoot(repoRoot)
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = root.Close() }()
+	return moduleVersion(root, "go.mod")
+}
+
+func moduleVersion(root *os.Root, modFile string) map[string]string {
 	// A file with no `module` directive is not a loadable module, whatever else
 	// it holds. LanguageVersion still answers for it, because the go tool's
 	// assumed version is what the linter roster's coverage note needs and that
 	// question is different: an entry bounded to a version must not be judged
 	// against a number read out of a file the go tool would refuse, so this
 	// abstains and the caller keeps every entry.
-	f, ok := scanMod(filepath.Join(repoRoot, "go.mod"))
+	f, ok := scanMod(root, modFile)
 	if !ok || !f.hasModule {
 		return nil
 	}
@@ -166,9 +207,15 @@ func VersionsFor(repoRoot string, paths []string) map[string]string {
 		return nil
 	}
 
+	root, err := os.OpenRoot(repoRoot)
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = root.Close() }()
+
 	var found string
 	for i, p := range paths {
-		mod, ok := moduleDir(repoRoot, p)
+		mod, ok := moduleDir(root, p)
 		if !ok {
 			return nil
 		}
@@ -177,63 +224,35 @@ func VersionsFor(repoRoot string, paths []string) map[string]string {
 		}
 		found = mod
 	}
-	return Versions(found)
+	return moduleVersion(root, filepath.Join(found, "go.mod"))
 }
 
-// moduleDir walks up from a repository-relative path to the nearest directory
-// holding a go.mod, stopping at repoRoot.
-//
-// The root itself counts, so a single-module repository answers the way it
-// always did. A path with no go.mod anywhere above it is not in a module, and
-// reporting one for it would be an invention.
-func moduleDir(repoRoot, rel string) (string, bool) {
-	// Symlinks resolved on both sides before comparing, so a link inside the
-	// checkout pointing outward cannot walk up into a go.mod this repository
-	// does not contain. An unresolvable path keeps its cleaned form, which the
-	// containment check below then judges.
-	root := resolved(filepath.Clean(repoRoot))
-	dir := resolved(filepath.Dir(filepath.Join(filepath.Clean(repoRoot), filepath.FromSlash(rel))))
-
-	// Refuse anything that climbed out of the repository rather than searching
-	// upward from it: a "../" in a diff path must not read a go.mod the
-	// repository does not contain.
-	if dir != root && !strings.HasPrefix(dir, root+string(filepath.Separator)) {
+// moduleDir walks up to the nearest go.mod. Only absence allows inheriting
+// a parent's version; a present but rejected file still marks a boundary.
+func moduleDir(root *os.Root, rel string) (string, bool) {
+	rel = filepath.FromSlash(rel)
+	if !filepath.IsLocal(rel) {
 		return "", false
 	}
-
+	dir := filepath.Dir(rel)
+	if info, err := root.Stat(dir); err == nil {
+		if !info.IsDir() {
+			return "", false
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return "", false
+	}
 	for {
 		mod := filepath.Join(dir, "go.mod")
-		if _, _, ok := LanguageVersion(mod); ok {
+		_, err := root.Lstat(mod)
+		switch {
+		case err == nil:
 			return dir, true
-		}
-		// A go.mod that is here and unreadable ends the search rather than
-		// handing the parent's version to this module's files. That is the
-		// confident wrong answer this package exists to avoid: a submodule
-		// whose go.mod does not parse is a module nothing is known about, and
-		// nothing known keeps every entry.
-		if _, err := os.Stat(mod); err == nil {
+		case !errors.Is(err, fs.ErrNotExist), dir == ".":
 			return "", false
 		}
-		if dir == root {
-			return "", false
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			return "", false
-		}
-		dir = parent
+		dir = filepath.Dir(dir)
 	}
-}
-
-// resolved follows symlinks, falling back to the path as given.
-//
-// The fallback is not a weakening: a path that does not exist cannot be read
-// either, so the walk finds no go.mod and the caller keeps every entry.
-func resolved(p string) string {
-	if real, err := filepath.EvalSymlinks(p); err == nil {
-		return real
-	}
-	return p
 }
 
 // parenDelta counts a line's unquoted parentheses.

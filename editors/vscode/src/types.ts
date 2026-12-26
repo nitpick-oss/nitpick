@@ -31,6 +31,8 @@ export interface RunSummary {
 
 export interface CommandOptions {
   repoRoot: string;
+  /** Every open workspace folder; repoRoot alone when unset. */
+  workspaceRoots?: string[];
   configPath?: string;
   baseBranch?: string;
   targetPaths?: string[];

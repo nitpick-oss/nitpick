@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -286,6 +287,13 @@ func (t *mcpTools) repoFor(repo string) string {
 }
 
 func (t *mcpTools) review(ctx context.Context, req *mcp.CallToolRequest, in ReviewIn) (*mcp.CallToolResult, ReviewOut, error) {
+	for _, input := range []struct{ name, revision string }{{"base", in.Base}, {"head", in.Head}} {
+		if strings.HasPrefix(input.revision, "-") || strings.ContainsFunc(input.revision, func(r rune) bool {
+			return unicode.IsSpace(r) || unicode.IsControl(r)
+		}) {
+			return nil, ReviewOut{}, fmt.Errorf("invalid %s revision", input.name)
+		}
+	}
 	if in.TimeoutSeconds < 0 || in.TimeoutSeconds > 86400 {
 		return nil, ReviewOut{}, fmt.Errorf("timeout_seconds must be between 0 and 86400")
 	}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -85,46 +86,53 @@ func renameSkill(text, name string, all []string) string {
 	return text
 }
 
-// skillDir returns the folder a client reads skills from, or "" when it has
-// none in that scope.
-func skillDir(c mcpClient, user bool, repo string) (string, error) {
-	if user {
+// skillLocation leaves the root and relative folder empty for unsupported scopes.
+func skillLocation(c mcpClient, req mcpInstall) (base, rel string, err error) {
+	if req.user {
 		if len(c.skillsUser) == 0 {
-			return "", nil
+			return "", "", nil
 		}
-		return homePath(c.skillsUser...)
+		base, err = homePath()
+		return base, filepath.Join(c.skillsUser...), err
 	}
 	if len(c.skillsProject) == 0 {
-		return "", nil
+		return "", "", nil
 	}
-	root, err := filepath.Abs(repo)
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(append([]string{root}, c.skillsProject...)...), nil
+	base, err = filepath.Abs(req.repo)
+	return base, filepath.Join(c.skillsProject...), err
 }
 
 // skillPlan is what installing the bundled skills into one client would do:
 // which are absent or differ from the bundled text, and which already match.
 type skillPlan struct {
 	dir      string // "" when the client has no skills folder in this scope
+	repo     string
+	rel      string
 	pending  []skillSet
 	replaced int // pending skills that exist on disk with other contents
 	current  int // skills already identical to the bundled ones
 }
 
 func planSkills(c mcpClient, req mcpInstall) (skillPlan, error) {
-	dir, err := skillDir(c, req.user, req.repo)
-	if err != nil || dir == "" {
+	base, rel, err := skillLocation(c, req)
+	if err != nil || rel == "" {
 		return skillPlan{}, err
 	}
+	root, err := os.OpenRoot(base)
+	if err != nil {
+		return skillPlan{}, err
+	}
+	defer func() { _ = root.Close() }()
 	sets, err := bundledSkills()
 	if err != nil {
 		return skillPlan{}, err
 	}
-	p := skillPlan{dir: dir}
+	p := skillPlan{dir: filepath.Join(base, rel), repo: base, rel: rel}
 	for _, s := range sets {
-		state := skillState(filepath.Join(dir, s.name), s)
+		state, err := skillState(root, filepath.Join(rel, s.name), s)
+		if err != nil {
+			return skillPlan{}, err
+		}
 		switch state {
 		case skillCurrent:
 			p.current++
@@ -147,17 +155,28 @@ const (
 // skillState compares a skill folder on disk with the bundled files. A file
 // the bundle does not carry is ignored, since the folder may hold the user's
 // own additions; a missing or different bundled file makes it outdated.
-func skillState(folder string, s skillSet) int {
-	if _, err := os.Stat(folder); err != nil {
-		return skillMissing
-	}
+func skillState(root *os.Root, folder string, s skillSet) (int, error) {
+	state := skillCurrent
 	for rel, want := range s.files {
-		got, err := os.ReadFile(filepath.Join(folder, filepath.FromSlash(rel)))
+		name := filepath.Join(folder, filepath.FromSlash(rel))
+		_, err := installFileInfo(root, name)
+		var got []byte
+		if err == nil {
+			got, err = root.ReadFile(name)
+		}
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return skillMissing, err
+		}
 		if err != nil || !bytes.Equal(got, want) {
-			return skillOutdated
+			state = skillOutdated
 		}
 	}
-	return skillCurrent
+	if _, err := root.Stat(folder); errors.Is(err, os.ErrNotExist) {
+		return skillMissing, nil
+	} else if err != nil {
+		return skillMissing, err
+	}
+	return state, nil
 }
 
 func (p skillPlan) apply(c mcpClient, req mcpInstall, stdout io.Writer) error {
@@ -178,13 +197,15 @@ func (p skillPlan) apply(c mcpClient, req mcpInstall, stdout io.Writer) error {
 		say("  would write %d skills to %s\n", len(p.pending), p.dir)
 		return nil
 	}
+	root, err := os.OpenRoot(p.repo)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
 	for _, s := range p.pending {
 		for rel, data := range s.files {
-			path := filepath.Join(p.dir, s.name, filepath.FromSlash(rel))
-			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-				return err
-			}
-			if err := os.WriteFile(path, data, 0o644); err != nil {
+			name := filepath.Join(p.rel, s.name, filepath.FromSlash(rel))
+			if err := writeInstallFile(root, name, data, 0o644, false); err != nil {
 				return err
 			}
 		}

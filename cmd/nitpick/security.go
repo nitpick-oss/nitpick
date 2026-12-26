@@ -211,31 +211,39 @@ func securityScan(ctx context.Context, f *reviewFlags, paths []string, noModel b
 		return nil, errors.New("security scan produced no report")
 	}
 
-	required := securityRequiredIDs(cfg)
+	return buildSecurityResult(report, tree, securityRequiredIDs(cfg), model, failOn, gateWaived), nil
+}
+
+func buildSecurityResult(report *review.Report, tree *vcs.Tree, required []string, model security.ModelStatus, failOn config.Severity, gateWaived bool) *SecurityResult {
 	roster := security.BuildRoster(report.Linters, required, model, gateWaived)
+	for i := range roster.Scanners {
+		roster.Scanners[i].Reason = security.RedactSecrets(roster.Scanners[i].Reason)
+	}
+	roster.Model.Reason = security.RedactSecrets(roster.Model.Reason)
+	for i, stage := range roster.FailedStages {
+		roster.FailedStages[i] = security.RedactSecrets(stage)
+	}
 
 	out := &SecurityResult{
 		Scanners:     roster.Scanners,
 		Model:        roster.Model,
 		Complete:     roster.Complete,
-		FailedStages: append([]string(nil), roster.FailedStages...),
+		FailedStages: roster.FailedStages,
 		FailOn:       string(failOn),
 		GateWaived:   gateWaived,
 		CoverageNote: "complete means required instruments finished, not that every language had a SAST; Python/JS need Semgrep configured for required SAST coverage",
 	}
 	for _, s := range tree.Skipped {
-		out.Skipped = append(out.Skipped, bundle.PromptSafe(s.Path)+": "+s.Reason)
+		detail := security.RedactSecrets(bundle.PromptSafe(s.Path) + ": " + s.Reason)
+		out.Skipped = append(out.Skipped, detail)
 		// Oversized or unreadable files never reach scanners; treating the run as complete
 		// would greenwash a secret or vuln that lived only in the omitted file.
 		if strings.Contains(s.Reason, "larger than") || strings.HasPrefix(s.Reason, "unreadable:") {
 			out.Complete = false
-			out.FailedStages = append(out.FailedStages, bundle.PromptSafe(s.Path)+": "+s.Reason)
+			out.FailedStages = append(out.FailedStages, detail)
 		}
 	}
 
-	for i := range report.Findings {
-		security.RedactFinding(&report.Findings[i])
-	}
 	kept, hidden := partitionSecurityFindings(report.Findings)
 	for _, fd := range hidden {
 		out.Hidden = append(out.Hidden, findingFromReview(fd))
@@ -243,7 +251,7 @@ func securityScan(ctx context.Context, f *reviewFlags, paths []string, noModel b
 	// Failed is independent of Complete. An incomplete roster used to leave
 	// Failed false, so a JSON consumer read a clean gate beside a critical finding.
 	finalizeSecurityGate(out, failOn, kept)
-	return out, nil
+	return out
 }
 
 // finalizeSecurityGate records the kept findings and whether they meet failOn.
@@ -273,6 +281,7 @@ func partitionSecurityFindings(in []review.Finding) (kept, hidden []review.Findi
 }
 
 func findingFromReview(fd review.Finding) Finding {
+	security.RedactFinding(&fd)
 	return Finding{
 		Path: fd.Path, Line: fd.Line, Severity: fd.Severity, Class: fd.Class,
 		Title: fd.Title, Rationale: fd.Rationale, Suggestion: fd.Suggestion,

@@ -398,3 +398,41 @@ func TestPlainHTTPIsAllowedOnlyToThisMachine(t *testing.T) {
 		}
 	}
 }
+
+func TestGatewayRefusesCrossOriginCredentialRedirect(t *testing.T) {
+	for _, dynamic := range []bool{false, true} {
+		t.Run(fmt.Sprintf("dynamic=%t", dynamic), func(t *testing.T) {
+			target := newFakeGateway(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Authorization") != "" {
+					t.Error("off-origin gateway request carried Authorization")
+				}
+				okAnswer(w, r)
+			})
+			api := newFakeGateway(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Authorization") != "Bearer fixture" {
+					t.Error("gateway API did not receive its credential")
+				}
+				http.Redirect(w, r, target.URL, http.StatusFound)
+			})
+			route := routeTo(api, "fixture")
+			var minted atomic.Int32
+			if dynamic {
+				route.Token = ""
+				route.TokenSource = func(context.Context) (string, error) {
+					minted.Add(1)
+					return "fixture", nil
+				}
+			}
+			_, err := generate(WithGateway(t.Context(), route), t, config.ModelSpec{Provider: "openai", Model: "fixture"})
+			if err == nil || !strings.Contains(err.Error(), "cross-origin gateway") {
+				t.Fatalf("expected cross-origin gateway refusal, got %v", err)
+			}
+			if got := target.hits.Load(); got != 0 {
+				t.Errorf("requests to other origin = %d, want 0", got)
+			}
+			if got := api.hits.Load(); got == 0 || (dynamic && minted.Load() != got) {
+				t.Errorf("gateway requests = %d, mints = %d", got, minted.Load())
+			}
+		})
+	}
+}

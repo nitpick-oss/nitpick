@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -133,7 +134,7 @@ var errFileRefused = errors.New("file refused")
 // missing file.
 func (t *repoTools) read(ctx context.Context, path string, start, end int) string {
 	path = filepath.ToSlash(filepath.Clean(strings.TrimSpace(path)))
-	if path == "" || path == "." || strings.HasPrefix(path, "../") || filepath.IsAbs(path) {
+	if path == "" || path == "." || path == ".." || strings.HasPrefix(path, "../") || filepath.IsAbs(path) {
 		return "no such file: " + path
 	}
 	data, err := t.fileBytes(ctx, path)
@@ -144,6 +145,9 @@ func (t *repoTools) read(ctx context.Context, path string, start, end int) strin
 		return fmt.Sprintf("could not read %s: lookup failed (file existence is unknown)", path)
 	}
 	if len(data) > toolReadBytes {
+		if t.root != "" && !t.pinned() {
+			return fmt.Sprintf("%s is over the %d byte limit for reading; grep it instead", path, toolReadBytes)
+		}
 		return fmt.Sprintf("%s is %d bytes, over the %d byte limit for reading; grep it instead", path, len(data), toolReadBytes)
 	}
 	lines, err := t.lines.GetIf(ctx, path, func() ([]string, error) {
@@ -224,7 +228,24 @@ func (t *repoTools) loadFile(ctx context.Context, path string) ([]byte, error) {
 		if err != nil || t.private(ctx, rel) {
 			return nil, fmt.Errorf("not a file the review may read: %w", errFileRefused)
 		}
-		return os.ReadFile(resolved)
+		checkout, err := os.OpenRoot(root)
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = checkout.Close() }()
+		info, err := checkout.Stat(rel)
+		if err != nil {
+			return nil, err
+		}
+		if !info.Mode().IsRegular() {
+			return nil, fmt.Errorf("not a regular file: %w", errFileRefused)
+		}
+		f, err := checkout.Open(rel)
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = f.Close() }()
+		return io.ReadAll(io.LimitReader(f, toolReadBytes+1))
 	}
 	if t.provider == nil {
 		return nil, fmt.Errorf("no source to read: %w", errFileRefused)
@@ -273,7 +294,16 @@ func (t *repoTools) private(ctx context.Context, rel string) bool {
 	}
 	ctx, cancel := context.WithTimeout(ctx, toolGrepTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", "check-ignore", "-q", "--", filepath.ToSlash(rel))
+	rel = filepath.ToSlash(rel)
+	if credentialPath(rel) {
+		// The working-tree ignore rules are not a source of trust for credentials.
+		cmd := exec.CommandContext(ctx, "git", "--literal-pathspecs", "ls-files", "--error-unmatch", "--", rel)
+		cmd.Dir = t.root
+		if cmd.Run() != nil {
+			return true
+		}
+	}
+	cmd := exec.CommandContext(ctx, "git", "check-ignore", "-q", "--", rel)
 	cmd.Dir = t.root
 	// Exit 1 is git saying the path is not ignored. Exit 0 says it is, and any
 	// other outcome means git could not tell, which is refused.
@@ -281,6 +311,14 @@ func (t *repoTools) private(ctx context.Context, rel string) bool {
 	var exit *exec.ExitError
 	notIgnored := errors.As(err, &exit) && exit.ExitCode() == 1
 	return !notIgnored
+}
+
+func credentialPath(rel string) bool {
+	name := strings.ToLower(filepath.Base(rel))
+	return name == ".env" || strings.HasPrefix(name, ".env.") ||
+		strings.HasSuffix(name, ".pem") || strings.HasSuffix(name, ".key") ||
+		strings.HasPrefix(name, "id_rsa") || strings.HasPrefix(name, "id_ed25519") ||
+		name == ".npmrc" || name == ".netrc"
 }
 
 // grep searches the reviewed commit, or the checkout's tracked files when no
@@ -479,12 +517,14 @@ func (t *repoTools) listDir(ctx context.Context, dir string) (string, error) {
 		if dir != "." {
 			relPath = dir + "/" + name
 		}
-		if t.private(ctx, relPath) {
+		entryFull := filepath.Join(resolved, name)
+		entryResolved, evalErr := filepath.EvalSymlinks(entryFull)
+		if evalErr != nil ||
+			(entryResolved != root && !strings.HasPrefix(entryResolved, root+string(filepath.Separator))) {
 			continue
 		}
-		entryFull := filepath.Join(resolved, name)
-		if entryResolved, evalErr := filepath.EvalSymlinks(entryFull); evalErr != nil ||
-			(entryResolved != root && !strings.HasPrefix(entryResolved, root+string(filepath.Separator))) {
+		entryRel, err := filepath.Rel(root, entryResolved)
+		if err != nil || t.private(ctx, entryRel) || (entryRel != relPath && t.private(ctx, relPath)) {
 			continue
 		}
 		if de.IsDir() {

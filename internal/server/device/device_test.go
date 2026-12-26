@@ -89,6 +89,8 @@ type siteOptions struct {
 	investigation Investigation
 	log           *slog.Logger
 	audit         server.Auditor
+	directory     server.Directory
+	trust         bool
 }
 
 func newSite(t *testing.T, db *database.DB, o siteOptions) *site {
@@ -114,7 +116,8 @@ func newSite(t *testing.T, db *database.DB, o siteOptions) *site {
 	if o.log != nil {
 		log = o.log
 	}
-	comp, err := NewComponent(st, mint, audit, Options{Approver: approverRole, Grants: o.grants, TokenDays: o.days, Investigation: o.investigation}, log)
+	comp, err := NewComponent(st, mint, audit, Options{Approver: approverRole, Grants: o.grants, TokenDays: o.days, Investigation: o.investigation,
+		Directory: o.directory, TrustForwardedFor: o.trust}, log)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +127,7 @@ func newSite(t *testing.T, db *database.DB, o siteOptions) *site {
 	}
 	srv, err := server.New(server.Config{
 		DB: db, Components: []server.Component{comp}, Providers: []server.Provider{fakeProvider{}}, Roles: roles,
-		Rules: store, Audit: store,
+		Rules: store, Audit: store, Directory: o.directory,
 		Assets: fstest.MapFS{"manifest.json": {Data: []byte(`{"app.css":"app.0123456789ab.css","app.js":"app.0123456789ab.js","theme.js":"theme.0123456789ab.js"}`)}, "app.0123456789ab.css": {Data: []byte("x")}, "app.0123456789ab.js": {Data: []byte("x")}, "theme.0123456789ab.js": {Data: []byte("x")}},
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})

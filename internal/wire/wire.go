@@ -65,16 +65,17 @@ func BatchKey(batch string) string {
 
 // Record is one stored review.
 type Record struct {
-	Schema   int               `json:"schema"`
-	Hash     string            `json:"hash"`
-	Tool     string            `json:"tool"`
-	Provider string            `json:"provider"`
-	Model    string            `json:"model"`
-	Created  time.Time         `json:"created"`
-	Answers  map[string]string `json:"answers"` // BatchKey to raw model text
-	Batches  int               `json:"batches"` // how many answers make it complete
-	Complete bool              `json:"complete"`
-	Source   string            `json:"source"` // who wrote it: "ci", a token name
+	Schema      int               `json:"schema"`
+	Hash        string            `json:"hash"`
+	Tool        string            `json:"tool"`
+	Provider    string            `json:"provider"`
+	Model       string            `json:"model"`
+	Created     time.Time         `json:"created"`
+	Answers     map[string]string `json:"answers"` // BatchKey to raw model text
+	Batches     int               `json:"batches"` // how many answers make it complete
+	Complete    bool              `json:"complete"`
+	Provisional bool              `json:"provisional,omitempty"` // assigned by the notary
+	Source      string            `json:"source"`                // who wrote it: "ci", a token name
 	// Effort is the reasoning level the answers were produced at, when a
 	// decision model chose it. It is stored rather than hashed so a replay
 	// uses the level that made the record, whatever the chooser says today.
@@ -87,8 +88,8 @@ type Record struct {
 type Store interface {
 	// Get returns the record for a hash, or ok=false when there is none.
 	Get(ctx context.Context, hash string) (rec Record, ok bool, err error)
-	// Put stores a record. A complete record is never replaced by an
-	// incomplete one.
+	// Put stores a record. A complete record is kept over an incomplete one
+	// unless the new record has higher authority.
 	Put(ctx context.Context, rec Record) error
 	// Clear retires the record, keeps it as history and counts the clear.
 	Clear(ctx context.Context, hash, by string) error
@@ -104,3 +105,6 @@ var ErrBadQuery = errors.New("bad listing query")
 
 // ErrForbidden marks a store that refused the caller's token.
 var ErrForbidden = errors.New("notary refused the token")
+
+// ErrConflict marks a provisional write refused to protect an authoritative record.
+var ErrConflict = errors.New("a complete authoritative record already exists")

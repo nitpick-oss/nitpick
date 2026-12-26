@@ -17,9 +17,10 @@ permissions: {}
 jobs:
   release-please:
     runs-on: ubuntu-latest
+    # Nothing here checks out the repository, and release-please writes with
+    # the App token below, so the workflow's own token is read only.
     permissions:
-      contents: write
-      pull-requests: write
+      contents: read
     steps:
       # An App token rather than the workflow's own: a pull request the default
       # token opens gets no workflow runs, so every release PR would wait on a

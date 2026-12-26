@@ -97,6 +97,12 @@ func (m Models) validate() []error {
 			errs = append(errs, errors.New("models.fix: model is required"))
 		}
 	}
+	if m.FixReview != nil {
+		errs = append(errs, prefixAll("models.fix_review", m.FixReview.validate(false))...)
+	}
+	if m.FixCritic != nil {
+		errs = append(errs, prefixAll("models.fix_critic", m.FixCritic.validate(false))...)
+	}
 	if m.Security != nil {
 		errs = append(errs, prefixAll("models.security", m.Security.validate(false))...)
 		if strings.TrimSpace(m.Security.Model) == "" {
@@ -318,6 +324,9 @@ func (r Review) validate() []error {
 	// The negated form also refuses NaN, which every ordered comparison passes.
 	if !(r.Jev.Threshold >= 0 && r.Jev.Threshold <= 1) {
 		errs = append(errs, fmt.Errorf("review.jev.threshold must be from 0 to 1, got %v; leave it at 0 to turn the filter off", r.Jev.Threshold))
+	}
+	if reservedCredentialEnv(r.Jev.APIKeyEnv) {
+		errs = append(errs, errors.New("review.jev.api_key_env must name a dedicated model API key"))
 	}
 	if r.MaxRounds < 0 {
 		errs = append(errs, fmt.Errorf("review.max_rounds cannot be negative, got %d", r.MaxRounds))

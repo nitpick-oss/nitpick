@@ -266,3 +266,33 @@ func TestTheJSONReportListsWhyARunWasIncompleteAndNothingWhenItFinished(t *testi
 		}
 	})
 }
+
+func TestJSONReportRedactsFindingsAndIncompleteDiagnostics(t *testing.T) {
+	token := "ghp_" + strings.Repeat("Q", 36)
+	f := review.Finding{
+		Path: "a.go", Line: 2, Severity: "warning", Class: "security",
+		Title: "title " + token, Rationale: "rationale " + token,
+		Suggestion: "suggestion " + token, Citation: "citation " + token,
+		Unresolved: "unresolved " + token, PartialView: "partial view " + token,
+	}
+	report := &review.Report{
+		Findings:  []review.Finding{f},
+		Overruled: []review.Overruled{{Finding: f, Expert: "expert", Reason: "withheld " + token}},
+		Stages:    []review.StageStatus{{Stage: "stage " + token, Reason: "timeout " + token}},
+	}
+	var buf bytes.Buffer
+	if err := writeJSONReport(&buf, resultError, report); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(buf.String(), token) {
+		t.Error("a synthetic secret survived JSON rendering")
+	}
+	for _, text := range []string{"title", "rationale", "suggestion", "citation", "unresolved", "partial view", "withheld", "stage", "timeout"} {
+		if !strings.Contains(buf.String(), text+" REDACTED") {
+			t.Errorf("JSON dropped the redacted %s text", text)
+		}
+	}
+	if report.Findings[0].Title != f.Title || report.Overruled[0].Finding.Title != f.Title || report.Stages[0].Reason != "timeout "+token {
+		t.Error("rendering changed the engine report")
+	}
+}

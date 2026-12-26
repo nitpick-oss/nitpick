@@ -44,6 +44,10 @@ type Config struct {
 	// Onboarding handles single-use invite links and password resets. Nil disables those routes.
 	Onboarding Onboarding
 
+	// TrustForwardedFor reads a client's address from X-Forwarded-For for the limits on
+	// self-service requests. Set it only where a proxy writes the header. See ClientAddress.
+	TrustForwardedFor bool
+
 	Sessions SessionConfig
 	Logger   *slog.Logger
 
@@ -86,6 +90,9 @@ type Server struct {
 	throttleMu sync.Mutex
 	throttle   map[string]*throttled
 	forge      string // where pull request links point, checked by ForgeURL
+
+	trustForwardedFor bool
+	background        *background
 }
 
 // New validates the configuration and builds the handler. It refuses what would
@@ -126,6 +133,9 @@ func New(cfg Config) (*Server, error) {
 		log:        cfg.Logger,
 		mux:        http.NewServeMux(),
 		crossSite:  map[string]bool{},
+
+		trustForwardedFor: cfg.TrustForwardedFor,
+		background:        newBackground(),
 	}
 	var declared []Role
 	for _, c := range cfg.Components {
@@ -149,6 +159,11 @@ func (s *Server) Sessions() *Sessions { return s.sessions }
 
 // State is the shared memory sign-in providers keep their in-progress sign-ins in.
 func (s *Server) State() *state.Store { return s.state }
+
+// Close stops taking background work, such as a password reset email, and waits for what
+// has started. When ctx ends first, that work is cancelled and ctx's error returned. Call
+// it after the HTTP server has stopped and before the database is closed.
+func (s *Server) Close(ctx context.Context) error { return s.background.close(ctx) }
 
 // ServeHTTP implements http.Handler.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -261,7 +276,18 @@ func (s *Server) protect(next http.Handler) http.Handler {
 			return
 		}
 
-		sess, signedIn := s.sessions.lookup(r)
+		if !s.boundForm(w, r) {
+			return
+		}
+
+		// A request that carries an Authorization header is not checked for CSRF below, so
+		// it does not get the cookie's session either: whoever sent it is who the header
+		// says, or no one.
+		var sess Session
+		signedIn := false
+		if r.Header.Get("Authorization") == "" {
+			sess, signedIn = s.sessions.lookup(r)
+		}
 		secret := sess.CSRF
 		if signedIn {
 			// Roles are worked out again on each request. If that cannot be done, or the
@@ -281,10 +307,8 @@ func (s *Server) protect(next http.Handler) http.Handler {
 			}
 		}
 
-		// A cookie authorises this request, so another site can ask for it with a
-		// form. A bearer token cannot be attached by another site, so a request
-		// that carries one is not subject to it.
-		if signedIn && !safeMethod(r.Method) && r.Header.Get("Authorization") == "" && !s.crossSite[r.URL.Path] {
+		// A cookie authorises this request, so another site can ask for it with a form.
+		if signedIn && !safeMethod(r.Method) && !s.crossSite[r.URL.Path] {
 			if !sameOrigin(r) || !s.csrf.Valid(r, secret) {
 				http.Error(w, "the request did not come from this site", http.StatusForbidden)
 				return
@@ -292,6 +316,31 @@ func (s *Server) protect(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// maxCrossSiteBody bounds a form another site's page posts here, which is a SAML response:
+// a signed assertion with the person's groups, encoded, is far larger than our own forms.
+const maxCrossSiteBody = 1 << 20
+
+// boundForm caps the body of a request to the sign-in and UI pages before anything parses
+// it, and reports false when it has refused one that already says it is too large. The
+// cap is below what the multipart parser keeps in memory, so no form reaches the disk.
+func (s *Server) boundForm(w http.ResponseWriter, r *http.Request) bool {
+	if safeMethod(r.Method) || r.Body == nil ||
+		(!strings.HasPrefix(r.URL.Path, "/auth/") && !strings.HasPrefix(r.URL.Path, "/ui/")) {
+		return true
+	}
+	limit := int64(maxFormBody)
+	if s.crossSite[r.URL.Path] {
+		limit = maxCrossSiteBody
+	}
+	if r.ContentLength > limit {
+		w.Header().Set("Connection", "close")
+		http.Error(w, "the form is too large", http.StatusRequestEntityTooLarge)
+		return false
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
+	return true
 }
 
 // unclean reports a path with an empty, "." or ".." segment. One trailing slash

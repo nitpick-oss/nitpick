@@ -185,6 +185,12 @@ func ReadPracticePolicy(ctx context.Context, root, path, base string) (PracticeP
 	if err != nil {
 		return result, fmt.Errorf("read practices policy: %w", err)
 	}
+	if inside && !trustEndpointKeys(nil) {
+		raw, err = untrustedPracticePolicy(raw)
+		if err != nil {
+			return result, err
+		}
+	}
 	userPath, userRaw, err := userDocument(nil)
 	if err != nil {
 		return result, err
@@ -208,6 +214,43 @@ func ReadPracticePolicy(ctx context.Context, root, path, base string) (PracticeP
 	digest := sha256.Sum256(encoded)
 	result.Digest = hex.EncodeToString(digest[:])
 	return result, nil
+}
+
+func untrustedPracticePolicy(raw []byte) ([]byte, error) {
+	node, err := documentNode(raw)
+	if err != nil {
+		return nil, fmt.Errorf("parse practices policy: %w", err)
+	}
+	if _, changed := pruneUntrusted(node); changed {
+		raw, err = yaml.Marshal(node)
+		if err != nil {
+			return nil, fmt.Errorf("rewrite practices policy: %w", err)
+		}
+	}
+
+	// Even an empty merged value can clobber an operator's setting.
+	var repo map[string]yaml.Node
+	if err := yaml.Unmarshal(raw, &repo); err != nil {
+		return nil, fmt.Errorf("parse practices policy: %w", err)
+	}
+	for _, k := range untrustedElsewhere {
+		block, name := repo, k.key
+		if k.block != "" {
+			node, ok := repo[k.block]
+			if !ok {
+				continue
+			}
+			block = nil
+			if err := node.Decode(&block); err != nil {
+				return nil, fmt.Errorf("parse practices policy block %s: %w", k.block, err)
+			}
+			name = k.block + "." + k.key
+		}
+		if _, ok := block[k.key]; ok {
+			return nil, fmt.Errorf("repository practices policy supplies %s after the untrusted-key prune", name)
+		}
+	}
+	return raw, nil
 }
 
 func decodePracticeBlocks(raw []byte, result *PracticePolicy) error {

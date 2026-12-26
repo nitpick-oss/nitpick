@@ -1,10 +1,10 @@
 # nitpick applying a finding on @nitpick-review fix.
 #
 # A separate file from nitpick-respond.yml rather than another job in
-# it, and the separation is the point: this is the only workflow here
-# that carries contents: write. One typo in the condition below costs
-# write access, where the same typo in the respond workflow costs a
-# wasted answer, so the two do not share a condition to get wrong.
+# it, and the separation is the point: this workflow mints an App token
+# that can write contents. One typo in the condition below costs write
+# access, where the same typo in the respond workflow costs a wasted
+# answer, so the two do not share a condition to get wrong.
 name: Fix
 
 on:
@@ -13,9 +13,10 @@ on:
   pull_request_review_comment:
     types: [created]
 
+# Read only: every write goes through the App token minted below, so the
+# workflow's own token needs no more than the checkout does.
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 concurrency:
   # Per pull request. Two fix asks in a minute derive the same branch
@@ -75,9 +76,14 @@ jobs:
       NITPICK_APP_ID: ${{ secrets.NITPICK_APP_ID }}
 
     steps:
+      # The default branch, named. A review comment event would otherwise check
+      # out the pull request's merge commit, and `uses: ./` below would run the
+      # pull request's action.yml while holding the App key and the model key.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.event.repository.default_branch }}
           fetch-depth: 0
+          persist-credentials: false
 
       # The App token, and no fallback to github.token.
       #

@@ -119,6 +119,7 @@ func TestAzureDevOpsProviderReadsPRDiffFilesAndPublishesThreads(t *testing.T) {
 
 	err = ado.PublishReview(ctx, ref, Review{
 		Summary:  "Looks good.",
+		Head:     "deadbeef",
 		Event:    EventApprove,
 		Comments: []Comment{{Path: "verify.go", Line: 2, Side: SideRight, Body: "Use constant-time compare", Fingerprint: "aabbcc", Class: "security"}},
 	})

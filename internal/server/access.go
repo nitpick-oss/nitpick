@@ -39,6 +39,16 @@ type DirectoryEntry struct {
 	// is higher. It is a counter and not a time, so servers whose clocks differ agree
 	// on which sessions a revocation ended.
 	Generation uint64
+
+	// LocalAccount is true when the entry is a password account in this server's own
+	// database. See Identity.LocalAccount.
+	LocalAccount bool
+}
+
+// Allows reports whether the entry leaves the person free to use the server. An entry no
+// directory governs does.
+func (e DirectoryEntry) Allows() bool {
+	return !e.Governed || ((e.Known || e.Provisional) && e.Active)
 }
 
 // Directory answers for the people a provisioning feed manages.
@@ -148,6 +158,7 @@ type resolution struct {
 // generation it will carry is returned. An error means the answer could not be read,
 // and the caller must treat it as a denial.
 func (a *access) resolve(ctx context.Context, id Identity, signIn bool) (resolution, error) {
+	id.LocalAccount = false
 	res := resolution{Identity: id}
 	if a.directory != nil {
 		entry, err := a.directory.Lookup(ctx, id.Provider, id.directoryName())
@@ -163,10 +174,12 @@ func (a *access) resolve(ctx context.Context, id Identity, signIn bool) (resolut
 			case !entry.Active:
 				res.Denial = denyDeactivated
 				return res, nil
-			case !signIn && id.DirectoryGen < entry.Generation:
+			case !signIn && id.DirectoryGen < entry.Generation,
+				signIn && id.VerifiedGen != nil && *id.VerifiedGen < entry.Generation:
 				res.Denial = denySessionRevoke
 				return res, nil
 			}
+			id.LocalAccount = entry.LocalAccount
 			if entry.ReplaceGroups {
 				id.Groups = entry.Groups
 			} else {

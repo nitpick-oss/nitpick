@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"unicode"
 )
 
 // Local reviews a git checkout without contacting any forge. Reviews are
@@ -41,14 +42,21 @@ func (l *Local) Name() string { return "local" }
 // request title or body locally, and inventing one would mislead the model
 // about author intent, so both are left empty.
 func (l *Local) PullRequest(ctx context.Context, ref Ref) (*PullRequest, error) {
-	head, err := l.revParse(ctx, refOr(ref.Head, "HEAD"))
+	if err := validateLocalRefs(ref); err != nil {
+		return nil, err
+	}
+	headRef := ref.Head
+	if headRef == Worktree {
+		headRef = "HEAD"
+	}
+	head, err := l.revParse(ctx, headRef)
 	if err != nil {
 		return nil, err
 	}
 
 	out := &PullRequest{
 		BaseRef: ref.Base,
-		HeadRef: refOr(ref.Head, "HEAD"),
+		HeadRef: headRef,
 		HeadSHA: head,
 	}
 
@@ -60,15 +68,15 @@ func (l *Local) PullRequest(ctx context.Context, ref Ref) (*PullRequest, error) 
 		return out, nil
 	}
 
-	title, err := l.git(ctx, "log", "-1", "--pretty=%s", head)
+	title, err := l.git(ctx, "log", "-1", "--pretty=%s", "--end-of-options", head, "--")
 	if err != nil {
 		return nil, err
 	}
-	body, err := l.git(ctx, "log", "-1", "--pretty=%b", head)
+	body, err := l.git(ctx, "log", "-1", "--pretty=%b", "--end-of-options", head, "--")
 	if err != nil {
 		return nil, err
 	}
-	author, err := l.git(ctx, "log", "-1", "--pretty=%an", head)
+	author, err := l.git(ctx, "log", "-1", "--pretty=%an", "--end-of-options", head, "--")
 	if err != nil {
 		return nil, err
 	}
@@ -96,7 +104,10 @@ const emptyTreeSHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 // base branch after the fork point as reversions, attributing unrelated work
 // to the author.
 func (l *Local) Diff(ctx context.Context, ref Ref) ([]byte, error) {
-	args := []string{"diff", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", "--find-renames"}
+	if err := validateLocalRefs(ref); err != nil {
+		return nil, err
+	}
+	args := []string{"diff", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", "--find-renames", "--end-of-options"}
 
 	switch {
 	case ref.Head == Worktree && ref.Base == "":
@@ -122,7 +133,7 @@ func (l *Local) Diff(ctx context.Context, ref Ref) ([]byte, error) {
 		args = append(args, ref.Base+"..."+ref.Head)
 	}
 
-	return l.gitRaw(ctx, args...)
+	return l.gitRaw(ctx, append(args, "--")...)
 }
 
 // BaseRevision resolves the revision the ref's diff was computed against.
@@ -132,6 +143,9 @@ func (l *Local) Diff(ctx context.Context, ref Ref) ([]byte, error) {
 // it at the same revision the diff subtracted, or the two disagree about what
 // the change did.
 func (l *Local) BaseRevision(ctx context.Context, ref Ref) (string, error) {
+	if err := validateLocalRefs(ref); err != nil {
+		return "", err
+	}
 	switch {
 	case ref.Head == Worktree && ref.Base == "":
 		return l.revParse(ctx, "HEAD")
@@ -154,11 +168,16 @@ func (l *Local) BaseRevision(ctx context.Context, ref Ref) (string, error) {
 // still a revision this change did not author, the property a caller is after,
 // so it is used rather than failing the resolution outright.
 func (l *Local) mergeBase(ctx context.Context, base, head string) (string, error) {
-	out, err := l.git(ctx, "merge-base", base, head)
+	for _, rev := range []string{base, head} {
+		if err := validateGitRef(rev); err != nil {
+			return "", err
+		}
+	}
+	outhash, err := l.git(ctx, "merge-base", "--end-of-options", base, head)
 	if err != nil {
 		return l.revParse(ctx, base)
 	}
-	return strings.TrimSpace(out), nil
+	return strings.TrimSpace(outhash), nil
 }
 
 // FileContent reads a file at the ref's head. For a working-tree review the
@@ -172,11 +191,14 @@ func (l *Local) mergeBase(ctx context.Context, base, head string) (string, error
 // `notes.md` pointing at `~/.ssh/id_rsa` would put a private key in the
 // prompt.
 func (l *Local) FileContent(ctx context.Context, ref Ref, path string) ([]byte, error) {
+	if err := validateLocalRefs(ref); err != nil {
+		return nil, err
+	}
 	if ref.Head == Worktree {
 		return l.readContained(path)
 	}
 
-	out, err := l.gitRaw(ctx, "show", ref.Head+":"+path)
+	out, err := l.gitRaw(ctx, "show", "--end-of-options", ref.Head+":"+path, "--")
 	if err != nil {
 		// git reports a missing path at a revision on stderr; that is a
 		// missing file, not a broken repository.
@@ -192,6 +214,9 @@ func (l *Local) FileContent(ctx context.Context, ref Ref, path string) ([]byte, 
 // ListDir names the entries of a directory at the ref's head, confined to the
 // repository the same way FileContent is.
 func (l *Local) ListDir(ctx context.Context, ref Ref, dir string) ([]string, error) {
+	if err := validateLocalRefs(ref); err != nil {
+		return nil, err
+	}
 	dir = strings.Trim(strings.TrimSpace(dir), "/")
 
 	if ref.Head == Worktree {
@@ -236,7 +261,7 @@ func (l *Local) ListDir(ctx context.Context, ref Ref, dir string) ([]string, err
 	if dir == "" {
 		spec = ref.Head + ":"
 	}
-	out, err := l.gitRaw(ctx, "ls-tree", "--name-only", spec)
+	out, err := l.gitRaw(ctx, "ls-tree", "--name-only", "--end-of-options", spec)
 	if err != nil {
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) {
@@ -247,7 +272,7 @@ func (l *Local) ListDir(ctx context.Context, ref Ref, dir string) ([]string, err
 	// ls-tree prints names without a type marker in this form; a second call
 	// with the long form is not worth it, so directories are told apart by
 	// asking the tree whether each entry has children, cheaply, by mode.
-	long, err := l.gitRaw(ctx, "ls-tree", spec)
+	long, err := l.gitRaw(ctx, "ls-tree", "--end-of-options", spec)
 	if err != nil {
 		return nil, err
 	}
@@ -370,7 +395,10 @@ func renderText(r Review) string {
 
 // revParse resolves a revision to a SHA.
 func (l *Local) revParse(ctx context.Context, rev string) (string, error) {
-	out, err := l.git(ctx, "rev-parse", rev)
+	if err := validateGitRef(rev); err != nil {
+		return "", err
+	}
+	out, err := l.git(ctx, "rev-parse", "--verify", "--end-of-options", rev)
 	if err != nil {
 		return "", fmt.Errorf("resolve %q: %w", rev, err)
 	}
@@ -385,7 +413,10 @@ func (l *Local) revParse(ctx context.Context, rev string) (string, error) {
 // function of the change, because a file the change deleted or renamed is
 // never asked about.
 func (l *Local) Tree(ctx context.Context, rev string) ([]string, error) {
-	out, err := l.git(ctx, "ls-tree", "-r", "--name-only", "-z", rev)
+	if err := validateGitRef(rev); err != nil {
+		return nil, err
+	}
+	out, err := l.git(ctx, "ls-tree", "-r", "--name-only", "-z", "--end-of-options", rev)
 	if err != nil {
 		return nil, err
 	}
@@ -424,10 +455,23 @@ func (l *Local) gitRaw(ctx context.Context, args ...string) ([]byte, error) {
 	return stdout.Bytes(), nil
 }
 
-// refOr returns ref, or fallback when ref is empty.
-func refOr(ref, fallback string) string {
-	if strings.TrimSpace(ref) == "" {
-		return fallback
+func validateLocalRefs(ref Ref) error {
+	for _, rev := range []string{ref.Base, ref.Head} {
+		if rev == "" {
+			continue
+		}
+		if err := validateGitRef(rev); err != nil {
+			return err
+		}
 	}
-	return ref
+	return nil
+}
+
+func validateGitRef(rev string) error {
+	if rev == "" || strings.HasPrefix(rev, "-") || strings.ContainsFunc(rev, func(r rune) bool {
+		return unicode.IsControl(r) || unicode.IsSpace(r)
+	}) {
+		return fmt.Errorf("invalid Git revision %q", rev)
+	}
+	return nil
 }

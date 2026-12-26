@@ -71,18 +71,18 @@ func (c Card) Cost(u Usage) Money {
 	return Money(math.Ceil(v))
 }
 
-// Estimate is the most a request can cost: every byte of it counted as an input token, which
-// is more than any tokenizer produces, plus the largest answer the model may give, once for each
-// answer the request asks for. A request near a cap can therefore be refused when it would have
-// fitted. That is the price of a cap that holds when requests run at once. The figure never passes
-// MaxMoney, so a request that asks for an absurd number of answers is refused by the cap and does
-// not overflow.
-func (c Card) Estimate(inputBytes, maxOutput, answers int) Money {
+// Estimate is the most a request can cost: its input tokens, plus the largest answer the model may
+// give, once for each answer the request asks for. A caller counts every byte of the request as an
+// input token, which is more than any tokenizer produces, so a request near a cap can be refused when
+// it would have fitted. That is the price of a cap that holds when requests run at once. The figure
+// never passes MaxMoney, so a request that asks for an absurd number of answers is refused by the cap
+// and does not overflow.
+func (c Card) Estimate(input, maxOutput, answers int) Money {
 	if answers < 1 {
 		answers = 1
 	}
 	rate := math.Max(c.Input, c.CacheWrite)
-	v := math.Ceil(float64(inputBytes)*rate + float64(maxOutput)*float64(answers)*c.Output)
+	v := math.Ceil(float64(input)*rate + float64(maxOutput)*float64(answers)*c.Output)
 	if !finite(v) || v > float64(MaxMoney) {
 		return MaxMoney
 	}
@@ -185,6 +185,7 @@ func (personRow) TableName() string { return "gateway_people" }
 type holdRow struct {
 	ID          uint      `gorm:"primaryKey;autoIncrement"`
 	Subject     string    `gorm:"size:200;not null;index:idx_gateway_hold_subject"`
+	Shared      string    `gorm:"column:shared_subject;size:200;not null;default:'';index:idx_gateway_hold_shared"`
 	AmountMicro int64     `gorm:"not null"`
 	CreatedAt   time.Time `gorm:"precision:6;not null;index:idx_gateway_hold_created"`
 	ExpiresAt   time.Time `gorm:"precision:6;not null"`
@@ -215,9 +216,82 @@ type ledgerRow struct {
 	CostMicro        int64     `gorm:"not null"`
 	PriceSource      string    `gorm:"size:16;not null"`
 	Outcome          string    `gorm:"size:16;not null"`
+	// Shared is Payer.Shared. Subject beside it still says which workload made the call.
+	Shared string `gorm:"column:shared_subject;size:200;not null;default:'';index:idx_gateway_ledger_shared"`
 }
 
 func (ledgerRow) TableName() string { return "gateway_ledger" }
+
+// Payer is who a call is counted against.
+type Payer struct {
+	// Subject made the call. A budget that names it applies to it, and the ledger records it.
+	Subject string
+	// Shared is set for a workload that can mint itself new subjects, as anyone who can push a
+	// branch can, and is the one name all of them have in common. The default budget is counted
+	// against it, or each new subject would arrive with a full one.
+	Shared string
+}
+
+// budgetSubject is who the payer's default budget, and a raise of it, belongs to.
+func (p Payer) budgetSubject() string {
+	if p.Shared != "" {
+		return p.Shared
+	}
+	return p.Subject
+}
+
+func (p Payer) valid() error {
+	if err := validSubject(p.Subject); err != nil {
+		return err
+	}
+	return validSubject(p.budgetSubject())
+}
+
+// ownBudgets reads the budgets that name the payer, at most one for each window. One that names
+// the caller itself is more particular than one that names what it shares, and wins.
+func (p Payer) ownBudgets(db *gorm.DB) ([]budgetRow, error) {
+	var rows []budgetRow
+	if err := db.Where("scope = ? AND subject IN ?", ScopePerson, []string{p.Subject, p.budgetSubject()}).Order("id").Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("read the person's budgets: %w", err)
+	}
+	at := map[string]int{}
+	var own []budgetRow
+	for _, b := range rows {
+		i, seen := at[b.Window]
+		switch {
+		case !seen:
+			at[b.Window] = len(own)
+			own = append(own, b)
+		case b.Subject == p.Subject:
+			own[i] = b
+		}
+	}
+	return own, nil
+}
+
+// budgetsFor is every cap that applies to a payer: the server's, then their own in each window, then
+// the default for the windows they have none in.
+func budgetsFor(db *gorm.DB, servers []budgetRow, p Payer) ([]budgetRow, error) {
+	own, err := p.ownBudgets(db)
+	if err != nil {
+		return nil, err
+	}
+	var defaults []budgetRow
+	if err := db.Where("scope = ?", ScopeDefault).Find(&defaults).Error; err != nil {
+		return nil, fmt.Errorf("read the default budgets: %w", err)
+	}
+	applies := append(append([]budgetRow(nil), servers...), own...)
+	have := map[string]bool{}
+	for _, b := range own {
+		have[b.Window] = true
+	}
+	for _, b := range defaults {
+		if !have[b.Window] {
+			applies = append(applies, b)
+		}
+	}
+	return applies, nil
+}
 
 func validSubject(s string) error {
 	if s == "" || len(s) > 200 || strings.TrimSpace(s) != s {
@@ -391,32 +465,41 @@ func sumRaises(db *gorm.DB, scope, subject string, w Window, now time.Time) (Mon
 
 // mostByOnePerson is the most any one person has settled since start, and the most any one person has
 // held now. It is what a default budget is measured against, since that limit applies to each person.
+// Workloads that share a default budget count as one person.
 func mostByOnePerson(db *gorm.DB, start, now time.Time) (spent, held Money, err error) {
+	const payer = "COALESCE(NULLIF(shared_subject, ''), subject)"
 	var a, b int64
-	if err = db.Raw("SELECT COALESCE(MAX(t.s), 0) FROM (SELECT SUM(cost_micro) AS s FROM gateway_ledger WHERE created_at >= ? GROUP BY subject) t", start).Scan(&a).Error; err != nil {
-		return 0, 0, fmt.Errorf("find the most one person spent: %w", err)
-	}
-	if err = db.Raw("SELECT COALESCE(MAX(t.s), 0) FROM (SELECT SUM(amount_micro) AS s FROM gateway_holds WHERE created_at >= ? AND expires_at > ? GROUP BY subject) t", start, now).Scan(&b).Error; err != nil {
+	if err = db.Raw("SELECT COALESCE(MAX(t.s), 0) FROM (SELECT SUM(amount_micro) AS s FROM gateway_holds WHERE created_at >= ? AND expires_at > ? GROUP BY "+payer+") t", start, now).Scan(&b).Error; err != nil {
 		return 0, 0, fmt.Errorf("find the most one person holds: %w", err)
+	}
+	if err = db.Raw("SELECT COALESCE(MAX(t.s), 0) FROM (SELECT SUM(cost_micro) AS s FROM gateway_ledger WHERE created_at >= ? GROUP BY "+payer+") t", start).Scan(&a).Error; err != nil {
+		return 0, 0, fmt.Errorf("find the most one person spent: %w", err)
 	}
 	return Money(a), Money(b), nil
 }
 
 // sumSpend is what has been settled since start and what is held now. A person's own scope
 // counts only their rows. The server scope, and a default budget read as the server's, count
-// everyone's when subject is empty.
+// everyone's when subject is empty. A subject counts what it spent and what was spent by those
+// that share it.
+//
+// The holds are read first. Each statement sees what is committed when it starts, and a call that
+// settles moves from the holds to the ledger: between the two reads it is counted twice, which
+// refuses a request that might have fitted. Read the other way round it would be counted by
+// neither, and a request over the cap would be let in.
 func sumSpend(db *gorm.DB, scope, subject string, start, now time.Time) (spent, held Money, err error) {
 	ledger := db.Model(&ledgerRow{}).Where("created_at >= ?", start)
 	holds := db.Model(&holdRow{}).Where("created_at >= ? AND expires_at > ?", start, now)
 	if scope == ScopePerson {
-		ledger, holds = ledger.Where("subject = ?", subject), holds.Where("subject = ?", subject)
+		const theirs = "(subject = ? OR shared_subject = ?)"
+		ledger, holds = ledger.Where(theirs, subject, subject), holds.Where(theirs, subject, subject)
 	}
 	var a, b int64
-	if err = ledger.Select("COALESCE(SUM(cost_micro), 0)").Scan(&a).Error; err != nil {
-		return 0, 0, fmt.Errorf("add up the spend: %w", err)
-	}
 	if err = holds.Select("COALESCE(SUM(amount_micro), 0)").Scan(&b).Error; err != nil {
 		return 0, 0, fmt.Errorf("add up the holds: %w", err)
+	}
+	if err = ledger.Select("COALESCE(SUM(cost_micro), 0)").Scan(&a).Error; err != nil {
+		return 0, 0, fmt.Errorf("add up the spend: %w", err)
 	}
 	return Money(a), Money(b), nil
 }
@@ -457,6 +540,7 @@ func (r Refusal) Error() string {
 type Hold struct {
 	ID      uint
 	Subject string
+	Shared  string
 	Amount  Money
 }
 
@@ -464,20 +548,27 @@ type Hold struct {
 // the server's write timeout, so a request that is still running is still counted.
 const DefaultHoldTTL = 10 * time.Minute
 
-// Reserve admits a request if every cap that applies has room for want, and sets that room aside.
+// Reserve is ReserveFor for a person, who shares a budget with no one.
+func (s *Store) Reserve(ctx context.Context, subject string, want Money, ttl time.Duration) (Hold, []Refusal, error) {
+	return s.ReserveFor(ctx, Payer{Subject: subject}, want, ttl)
+}
+
+// ReserveFor admits a request if every cap that applies has room for want, and sets that room aside.
 // The caps that apply are every server budget and, for the person, their own budget in each window
 // or else the default for it. It returns the caps that had no room, and no hold, when it refuses.
 //
-// The server budgets and then the person's row are locked before anything is summed, in a fixed
-// order, so two requests that meet at a cap take turns and the second sees the first's hold. The
-// person's own and default budgets are read without a lock: a change to one made while a request is
-// in flight is a limit that was valid either way, and the person's row already orders their requests.
+// The server budgets, and then the row of whoever the default budget is counted for, are locked
+// before anything is summed, in a fixed order, so two requests that meet at a cap take turns and the
+// second sees the first's hold. The person's own and default budgets are read without a lock: a
+// change to one made while a request is in flight is a limit that was valid either way, and the
+// person's row already orders their requests.
 // With no caps at all the request is admitted, because an administrator who set none asked for none;
 // an error reading them is not admitted.
-func (s *Store) Reserve(ctx context.Context, subject string, want Money, ttl time.Duration) (Hold, []Refusal, error) {
-	if err := validSubject(subject); err != nil {
+func (s *Store) ReserveFor(ctx context.Context, payer Payer, want Money, ttl time.Duration) (Hold, []Refusal, error) {
+	if err := payer.valid(); err != nil {
 		return Hold{}, nil, err
 	}
+	locked := payer.budgetSubject()
 	if want < 0 {
 		return Hold{}, nil, invalid("a request cannot cost less than nothing")
 	}
@@ -494,32 +585,18 @@ func (s *Store) Reserve(ctx context.Context, subject string, want Money, ttl tim
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("scope = ?", ScopeServer).Order("id").Find(&servers).Error; err != nil {
 			return fmt.Errorf("read the server budgets: %w", err)
 		}
-		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&personRow{Subject: subject}).Error; err != nil {
+		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&personRow{Subject: locked}).Error; err != nil {
 			return fmt.Errorf("record the person: %w", err)
 		}
 		var person personRow
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("subject = ?", subject).Take(&person).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("subject = ?", locked).Take(&person).Error; err != nil {
 			return fmt.Errorf("lock the person: %w", err)
 		}
-		var own, defaults []budgetRow
-		if err := tx.Where("scope = ? AND subject = ?", ScopePerson, subject).Find(&own).Error; err != nil {
-			return fmt.Errorf("read the person's budgets: %w", err)
+		applies, err := budgetsFor(tx, servers, payer)
+		if err != nil {
+			return err
 		}
-		if err := tx.Where("scope = ?", ScopeDefault).Find(&defaults).Error; err != nil {
-			return fmt.Errorf("read the default budgets: %w", err)
-		}
-		applies := append([]budgetRow(nil), servers...)
-		have := map[string]bool{}
-		for _, b := range own {
-			applies = append(applies, b)
-			have[b.Window] = true
-		}
-		for _, b := range defaults {
-			if !have[b.Window] {
-				applies = append(applies, b)
-			}
-		}
-		if err := tx.Where("subject = ? AND expires_at <= ?", subject, now).Delete(&holdRow{}).Error; err != nil {
+		if err := tx.Where("(subject = ? OR shared_subject = ?) AND expires_at <= ?", payer.Subject, locked, now).Delete(&holdRow{}).Error; err != nil {
 			return fmt.Errorf("clear the lapsed holds: %w", err)
 		}
 		for _, b := range applies {
@@ -530,7 +607,7 @@ func (s *Store) Reserve(ctx context.Context, subject string, want Money, ttl tim
 			}
 			scope, who := b.Scope, b.Subject
 			if scope == ScopeDefault {
-				scope, who = ScopePerson, subject
+				scope, who = ScopePerson, locked
 			}
 			raised, err := sumRaises(tx, scope, who, w, now)
 			if err != nil {
@@ -548,11 +625,11 @@ func (s *Store) Reserve(ctx context.Context, subject string, want Money, ttl tim
 		if len(refused) > 0 {
 			return nil
 		}
-		row := holdRow{Subject: subject, AmountMicro: int64(want), CreatedAt: now, ExpiresAt: now.Add(ttl)}
+		row := holdRow{Subject: payer.Subject, Shared: payer.Shared, AmountMicro: int64(want), CreatedAt: now, ExpiresAt: now.Add(ttl)}
 		if err := tx.Create(&row).Error; err != nil {
 			return fmt.Errorf("set the room aside: %w", err)
 		}
-		hold = Hold{ID: row.ID, Subject: subject, Amount: want}
+		hold = Hold{ID: row.ID, Subject: payer.Subject, Shared: payer.Shared, Amount: want}
 		return nil
 	})
 	if err != nil {
@@ -593,7 +670,7 @@ func (s *Store) Settle(ctx context.Context, h Hold, c Call) error {
 				return fmt.Errorf("give back the hold: %w", err)
 			}
 		}
-		row := ledgerRow{CreatedAt: time.Now().UTC(), Subject: c.Subject, TokenID: c.TokenID, Provider: c.Provider, Model: c.Model,
+		row := ledgerRow{CreatedAt: time.Now().UTC(), Subject: c.Subject, Shared: h.Shared, TokenID: c.TokenID, Provider: c.Provider, Model: c.Model,
 			InputTokens: c.Usage.Input, OutputTokens: c.Usage.Output, CacheReadTokens: c.Usage.CacheRead, CacheWriteTokens: c.Usage.CacheWrite,
 			CostMicro: int64(c.Cost), PriceSource: c.PriceSource, Outcome: c.Outcome}
 		if err := tx.Create(&row).Error; err != nil {

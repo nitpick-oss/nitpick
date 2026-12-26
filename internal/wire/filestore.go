@@ -122,6 +122,7 @@ func (s *FileStore) read(p string) (Record, bool, error) {
 	if err := json.Unmarshal(b, &r); err != nil {
 		return Record{}, false, fmt.Errorf("decode record %s: %w: %w", filepath.Base(p), errCorrupt, err)
 	}
+	r.Provisional = r.Provisional || strings.HasPrefix(r.Source, "provisional:")
 	return r, true, nil
 }
 
@@ -135,7 +136,7 @@ func (s *FileStore) Put(_ context.Context, rec Record) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	old, ok, err := s.read(p)
-	if errors.Is(err, errCorrupt) {
+	if errors.Is(err, errCorrupt) && !rec.Provisional {
 		// Reading it stays an error, so a bad record is never taken for none.
 		// Writing over it must not be: failing here would wedge the hash for
 		// good, and only someone with a shell on the server could unstick it.
@@ -148,7 +149,10 @@ func (s *FileStore) Put(_ context.Context, rec Record) error {
 		return err
 	}
 	if ok {
-		if old.Complete && !rec.Complete {
+		if old.Complete && !old.Provisional && rec.Provisional {
+			return ErrConflict
+		}
+		if old.Complete && !rec.Complete && (!old.Provisional || rec.Provisional) {
 			return nil
 		}
 		if rec.Clears < old.Clears {

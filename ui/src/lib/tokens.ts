@@ -41,7 +41,13 @@ export function standing(t: Pick<MachineToken, 'expires_at'>, now: Date = new Da
 }
 
 /** What a poster is told to set so the secret is not typed into a command line. */
+const tokenVariables: ReadonlyMap<string, string> = new Map([
+  ['insights', 'NITPICK_INSIGHTS_TOKEN'],
+  ['notary', 'NITPICK_NOTARY_TOKEN'],
+  ['gateway', 'NITPICK_GATEWAY_TOKEN'],
+])
+
 export function envLine(component: string, secret: string): string {
-  const name = component === 'insights' ? 'NITPICK_INSIGHTS_TOKEN' : 'NITPICK_NOTARY_TOKEN'
-  return `export ${name}=${secret}`
+  const name = tokenVariables.get(component)
+  return name ? `export ${name}=${secret}` : ''
 }

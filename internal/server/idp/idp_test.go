@@ -35,6 +35,7 @@ import (
 	"github.com/nitpick-oss/nitpick/internal/server"
 	"github.com/nitpick-oss/nitpick/internal/server/access"
 	"github.com/nitpick-oss/nitpick/internal/server/state"
+	"github.com/nitpick-oss/nitpick/internal/server/users"
 )
 
 const (
@@ -81,6 +82,9 @@ type siteOptions struct {
 	keys    []*ecdsa.PrivateKey
 	rules   []server.RoleRule
 	audit   server.Auditor
+	// accounts are local accounts, for the directory. resolve wires their addresses in.
+	accounts *users.Store
+	resolve  func(ctx context.Context, id server.Identity) (string, bool, error)
 }
 
 func newKey(t *testing.T) *ecdsa.PrivateKey {
@@ -130,7 +134,7 @@ func newSite(t *testing.T, db *database.DB, o siteOptions) *site {
 	if o.audit != nil {
 		audit = o.audit
 	}
-	comp, err := NewComponent(st, audit, Options{Issuer: issuerURL, Keys: o.keys, Clients: o.clients, EmailDomain: o.domain}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	comp, err := NewComponent(st, audit, Options{Issuer: issuerURL, Keys: o.keys, Clients: o.clients, EmailDomain: o.domain, EmailResolver: o.resolve}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,8 +142,13 @@ func newSite(t *testing.T, db *database.DB, o siteOptions) *site {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var directory server.Directory
+	if o.accounts != nil {
+		directory = users.NewDirectory(o.accounts, isBreakglass)
+	}
 	srv, err := server.New(server.Config{
-		DB: db, Components: []server.Component{comp}, Providers: []server.Provider{fakeProvider{id: "password"}}, Roles: roles,
+		Directory: directory,
+		DB:        db, Components: []server.Component{comp}, Providers: []server.Provider{fakeProvider{id: "password"}}, Roles: roles,
 		Rules: store, Audit: store,
 		Assets: fstest.MapFS{"manifest.json": {Data: []byte(`{"app.css":"app.0123456789ab.css","app.js":"app.0123456789ab.js","theme.js":"theme.0123456789ab.js"}`)}, "app.0123456789ab.css": {Data: []byte("")}, "app.0123456789ab.js": {Data: []byte("")}, "theme.0123456789ab.js": {Data: []byte("")}},
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
@@ -519,8 +528,8 @@ func TestOnlyAPasswordSignInGivesAnAddress(t *testing.T) {
 		{server.Identity{Provider: "password", Subject: "a@b@c.com"}, false},
 		{server.Identity{Provider: "password", Subject: "x@localhost"}, false},
 	} {
-		if _, ok := c.email(tc.id); ok != tc.ok {
-			t.Errorf("%+v: ok = %v, want %v", tc.id, ok, tc.ok)
+		if _, ok, err := c.email(context.Background(), tc.id); err != nil || ok != tc.ok {
+			t.Errorf("%+v: ok = %v, %v, want %v", tc.id, ok, err, tc.ok)
 		}
 	}
 }

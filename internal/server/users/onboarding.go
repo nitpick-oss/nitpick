@@ -109,7 +109,7 @@ func (o *OnboardingService) RedeemInviteLocal(ctx context.Context, token, userna
 	if err != nil {
 		return server.Identity{}, mapOnboardingErr(err)
 	}
-	return server.Identity{Provider: "password", Subject: res.User.Username, Name: res.User.Username}, nil
+	return identityOf(res.User), nil
 }
 
 // RedeemInviteSSO implements server.Onboarding.
@@ -162,7 +162,7 @@ func (o *OnboardingService) RedeemReset(ctx context.Context, token, password str
 	if o.onPasswordReset != nil {
 		o.onPasswordReset(ctx, user.Username)
 	}
-	return server.Identity{Provider: "password", Subject: user.Username, Name: user.Username}, nil
+	return identityOf(user), nil
 }
 
 // CanChangePassword implements server.PasswordSelfService. Only active
@@ -190,7 +190,7 @@ func (o *OnboardingService) ChangePassword(ctx context.Context, id server.Identi
 	if err != nil {
 		return server.Identity{}, err
 	}
-	username, ok, verr := o.store.Verify(ctx, id.Subject, currentPassword)
+	username, generation, ok, verr := o.store.Verify(ctx, id.Subject, currentPassword)
 	if verr != nil {
 		release()
 		return server.Identity{}, fmt.Errorf("verify current password: %w", verr)
@@ -204,14 +204,17 @@ func (o *OnboardingService) ChangePassword(ctx context.Context, id server.Identi
 	if err != nil {
 		return server.Identity{}, fmt.Errorf("hash password: %w", err)
 	}
-	user, err := o.store.ChangePassword(ctx, username, hash)
+	user, err := o.store.changePassword(ctx, username, hash, &generation)
+	if errors.Is(err, errSuperseded) {
+		return server.Identity{}, server.ErrWrongPassword
+	}
 	if err != nil {
 		return server.Identity{}, mapOnboardingErr(err)
 	}
 	if o.onPasswordReset != nil {
 		o.onPasswordReset(ctx, user.Username)
 	}
-	return server.Identity{Provider: "password", Subject: user.Username, Name: user.Username}, nil
+	return identityOf(user), nil
 }
 
 // CanRequestPasswordReset implements server.PasswordSelfService. Self-service
@@ -236,12 +239,17 @@ func (o *OnboardingService) RequestPasswordReset(ctx context.Context, identifier
 	if strings.TrimSpace(user.Email) == "" {
 		return nil
 	}
-	reset, token, err := o.store.CreateReset(ctx, user.ID, 1, "self-service")
+	reset, token, err := o.store.CreateSelfServiceReset(ctx, user.ID, 1)
 	if err != nil {
 		return err
 	}
 	fullURL := o.publicURL + "/auth/reset/" + token
 	return o.mailer.Send(ctx, mail.ResetMessage(user.Email, user.Username, fullURL, reset.ExpiresAt))
+}
+
+// identityOf is the account as a sign-in, tied to the revocation count it has now.
+func identityOf(u User) server.Identity {
+	return server.Identity{Provider: "password", Subject: u.Username, Name: u.Username, VerifiedGen: &u.RevocationGen}
 }
 
 func mapOnboardingErr(err error) error {

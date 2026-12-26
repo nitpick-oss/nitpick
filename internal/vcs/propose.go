@@ -57,9 +57,9 @@ func DeniedPath(p string) bool { return DeniedPathBy(p, nil) }
 
 // DeniedPathBy is DeniedPath with more patterns, which an operator adds.
 func DeniedPathBy(p string, extra []string) bool {
-	lower := strings.ToLower(p)
+	lower := strings.ToLower(path.Clean(p))
 	for _, pattern := range append(append([]string(nil), deniedPatterns...), extra...) {
-		if matchesDenied(strings.ToLower(pattern), lower) {
+		if matchesDenied(strings.ToLower(path.Clean(pattern)), lower) {
 			return true
 		}
 	}
@@ -137,6 +137,10 @@ func (g *GitHub) ProposeChange(ctx context.Context, ref Ref, p Proposal) (*Propo
 	pr, err := g.PullRequest(ctx, ref)
 	if err != nil {
 		return nil, err
+	}
+
+	if pr.Closed || strings.HasPrefix(pr.HeadRef, "nitpick/fix/") {
+		return nil, fmt.Errorf("github: %w: %s is closed or already a nitpick fix", ErrForbidden, ref)
 	}
 
 	// A pull request from a fork is refused HERE and not only by the workflow.

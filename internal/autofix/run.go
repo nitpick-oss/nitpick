@@ -202,6 +202,10 @@ func readFiles(ctx context.Context, d Deps, cands []Candidate, rep *Report) (map
 		if _, bad := unread[path]; bad {
 			continue
 		}
+		if violation := d.Guards.checkPath(path); violation != nil {
+			unread[path] = "read refused: " + violation.Error()
+			continue
+		}
 		content, err := d.Read(ctx, path)
 		switch {
 		case err != nil:

@@ -3,6 +3,8 @@ package vcs
 import (
 	"context"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -125,5 +127,23 @@ func TestLocalDiffIsTheMergeBaseDiff(t *testing.T) {
 	}
 	if !strings.Contains(string(out), "+++ b/b.go") {
 		t.Errorf("diff lacks the added file:\n%s", out)
+	}
+}
+
+func TestTreeDiffDoesNotReportExternalSymlinkSize(t *testing.T) {
+	dir := newRepo(t)
+	outside := t.TempDir()
+	write(t, outside, "outside.txt", strings.Repeat("text\n", 32))
+	if err := os.Symlink(filepath.Join(outside, "outside.txt"), filepath.Join(dir, "link.txt")); err != nil {
+		t.Fatal(err)
+	}
+	tree := NewTree(NewLocal(dir, io.Discard), []string{"link.txt"})
+	tree.MaxBytes = 64
+	raw, err := tree.Diff(t.Context(), Ref{Head: Worktree})
+	if err != nil || len(raw) != 0 || len(tree.Skipped) != 1 {
+		t.Fatalf("diff = %q, skipped = %v, err = %v", raw, tree.Skipped, err)
+	}
+	if skip := tree.Skipped[0]; skip.Path != "link.txt" || !strings.HasPrefix(skip.Reason, "unreadable:") {
+		t.Fatalf("skip = %+v, want unreadable link without target size metadata", skip)
 	}
 }

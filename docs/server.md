@@ -224,7 +224,8 @@ nitpick-server gateway-keygen > /etc/nitpick-secrets/gateway-master-key
 ```
 
 Rotate keys without downtime by placing the new key in `master_key_file`, moving the old
-key to `previous_key_files`, restarting, and running:
+key to `previous_key_files`, restarting, and running (this re-seals both gateway provider
+keys and notification webhook signing secrets):
 
 ```bash
 nitpick-server rotate-gateway-key -config server.yaml

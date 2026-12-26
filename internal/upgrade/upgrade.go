@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"golang.org/x/mod/semver"
 )
@@ -151,13 +152,39 @@ func (c Config) withDefaults() Config {
 	if c.LatestBase == "" {
 		c.LatestBase = DefaultLatestBase
 	}
-	if c.Client == nil {
-		c.Client = &http.Client{}
-	}
+	c.Client = releaseClient(c.Client)
 	if c.Out == nil {
 		c.Out = io.Discard
 	}
 	return c
+}
+
+func releaseClient(client *http.Client) *http.Client {
+	if client == nil {
+		client = &http.Client{Timeout: 10 * time.Minute}
+	}
+	copy := *client
+	copy.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		if req.URL.Scheme != "https" {
+			// An HTTP fixture may redirect locally, but never back from HTTPS.
+			if !loopbackHTTP(req.URL) || !loopbackHTTP(via[0].URL) || via[len(via)-1].URL.Scheme != "http" {
+				return errors.New("refusing release redirect to a non-HTTPS URL")
+			}
+		}
+		if client.CheckRedirect != nil {
+			return client.CheckRedirect(req, via)
+		}
+		return nil
+	}
+	return &copy
+}
+
+func loopbackHTTP(u *url.URL) bool {
+	host := u.Hostname()
+	return u.Scheme == "http" && (host == "localhost" || host == "127.0.0.1" || host == "::1")
 }
 
 // say writes progress. A writer that has gone away must not fail an upgrade.
@@ -176,8 +203,7 @@ func (c Config) validateBases() error {
 		if u.Scheme == "https" {
 			continue
 		}
-		host := u.Hostname()
-		if u.Scheme == "http" && (host == "localhost" || host == "127.0.0.1" || host == "::1") {
+		if loopbackHTTP(u) {
 			continue
 		}
 		return fmt.Errorf("%q is not served over HTTPS; refusing to read a release from it", raw)
@@ -268,7 +294,7 @@ func (c Config) install(ctx context.Context, version string) error {
 	if err != nil {
 		return fmt.Errorf("%w; nothing was installed", err)
 	}
-	if err := verifier.Verify(bundle, digest); err != nil {
+	if err := verifier.Verify(bundle, digest, version); err != nil {
 		return fmt.Errorf("%s: %w; nothing was installed", asset, err)
 	}
 	c.say("Verified the checksum and the Sigstore signature.\n")

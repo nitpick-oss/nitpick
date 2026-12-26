@@ -175,6 +175,18 @@ func TestCredentialCommandFailureNamesWhatWentWrong(t *testing.T) {
 	}
 }
 
+func TestCredentialCommandFailureRedactsStderrSecrets(t *testing.T) {
+	secret := "ghp_" + strings.Repeat("Z", 36)
+	argv := printer(t, "", "provider unavailable: "+secret, 1)
+	key, err := runCredentialCommand(context.Background(), argv)
+	if key != "" || err == nil || !strings.Contains(err.Error(), "provider unavailable") {
+		t.Fatal("expected the command failure and no credential")
+	}
+	if strings.Contains(err.Error(), "ghp_") {
+		t.Error("a credential survived stderr redaction")
+	}
+}
+
 func TestACredentialCommandThatPrintsNothingIsAnError(t *testing.T) {
 	spec := config.ModelSpec{Provider: "synthetic", CredentialCommand: printer(t, "", "", 0)}
 

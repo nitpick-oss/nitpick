@@ -94,22 +94,40 @@ func routeFor(ctx context.Context, spec config.ModelSpec) (GatewayRoute, bool, e
 const gatewayTokenSourceSentinel = "oidc-token-source"
 
 type bearerRoundTripper struct {
+	origin *url.URL
 	base   http.RoundTripper
 	source func(context.Context) (string, error)
 }
 
 func (t *bearerRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
-	tok, err := t.source(req.Context())
-	if err != nil {
-		return nil, err
+	// The SDK installs its own redirect hook, so enforce the origin here too.
+	if !sameGatewayOrigin(req.URL, t.origin) {
+		if req.Body != nil {
+			_ = req.Body.Close()
+		}
+		return nil, errors.New("nitpick: cross-origin gateway request refused")
 	}
-	clone := req.Clone(req.Context())
-	clone.Header.Set("Authorization", "Bearer "+tok)
 	base := t.base
 	if base == nil {
 		base = http.DefaultTransport
 	}
+	if t.source == nil {
+		return base.RoundTrip(req)
+	}
+	tok, err := t.source(req.Context())
+	if err != nil {
+		if req.Body != nil {
+			_ = req.Body.Close()
+		}
+		return nil, err
+	}
+	clone := req.Clone(req.Context())
+	clone.Header.Set("Authorization", "Bearer "+tok)
 	return base.RoundTrip(clone)
+}
+
+func sameGatewayOrigin(a, b *url.URL) bool {
+	return b != nil && b.Host != "" && strings.EqualFold(a.Scheme, b.Scheme) && strings.EqualFold(a.Host, b.Host)
 }
 
 // gatewayConfig is the SDK configuration for a routed spec. The credential is the sign-in's
@@ -127,12 +145,24 @@ func gatewayConfig(spec config.ModelSpec, r GatewayRoute) llms.Config {
 		AllowPrivateIPs: true,
 		AllowHTTP:       plainHTTPToLoopback(r.Server),
 	}
+	origin, _ := url.Parse(r.Server) // Invalid origins are refused by the transport.
+	transport := &bearerRoundTripper{origin: origin}
 	if cfg.APIKey == "" && r.TokenSource != nil {
 		cfg.APIKey = gatewayTokenSourceSentinel
-		cfg.HTTPClient = &http.Client{
-			Timeout:   spec.Timeout,
-			Transport: &bearerRoundTripper{source: r.TokenSource},
-		}
+		transport.source = r.TokenSource
+	}
+	cfg.HTTPClient = &http.Client{
+		Timeout:   spec.Timeout,
+		Transport: transport,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return errors.New("stopped after 10 redirects")
+			}
+			if !sameGatewayOrigin(req.URL, origin) {
+				return errors.New("nitpick: cross-origin gateway redirect refused")
+			}
+			return nil
+		},
 	}
 	return cfg
 }

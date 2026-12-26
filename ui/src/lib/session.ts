@@ -44,14 +44,24 @@ export const hasRole = (role: string) => session.roles.includes(role)
 /** The admin pages need the access component, which serves them, and the admin role it checks. */
 export const canAdminister = () => hasComponent('access') && hasRole('admin')
 
-/** Signs out through the server's form endpoint, then goes to the sign-in page. */
-export async function signOut() {
-  await fetch('/auth/logout', {
-    method: 'POST',
-    credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({ csrf_token: session.csrf }),
-    redirect: 'manual',
-  })
-  window.location.assign('/auth/login')
+/**
+ * signOut returns a Promise<boolean>: true after navigating to /auth/login on
+ * success (normally a redirect) or HTTP 401, false without navigating on other
+ * HTTP failures or network errors.
+ */
+export async function signOut(navigate = (url: string) => window.location.assign(url)): Promise<boolean> {
+  try {
+    const res = await fetch('/auth/logout', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ csrf_token: session.csrf }),
+      redirect: 'manual',
+    })
+    if (res.type !== 'opaqueredirect' && res.status !== 401 && !res.ok) return false
+  } catch {
+    return false
+  }
+  navigate('/auth/login')
+  return true
 }

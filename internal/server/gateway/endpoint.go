@@ -4,9 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/netip"
 	"net/url"
 	"strings"
+
+	"github.com/nitpick-oss/nitpick/internal/server/gateway/privateip"
 )
 
 // Kind names what a provider speaks and prices like. The gateway talks to every kind
@@ -72,30 +73,10 @@ func SuggestedBaseURL(k Kind) string { return suggested[k] }
 // internalSuffixes are names that resolve inside a network and not on the internet.
 var internalSuffixes = []string{".localhost", ".local", ".internal", ".lan", ".home.arpa", ".svc", ".cluster.local"}
 
-// PrivateIP reports whether an address is one a public provider never has: loopback,
-// private, link-local (which includes the cloud metadata address), shared address space,
-// unspecified or multicast. The dial-time check uses it as well as the registration check,
-// because a host name can resolve to a private address after it was accepted.
-func PrivateIP(ip net.IP) bool {
-	addr, ok := netip.AddrFromSlice(ip)
-	if !ok {
-		return true
-	}
-	addr = addr.Unmap()
-	if addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() ||
-		addr.IsUnspecified() || addr.IsMulticast() {
-		return true
-	}
-	if addr.Is4() {
-		b := addr.As4()
-		// 100.64.0.0/10 is shared address space that carriers and clouds use internally,
-		// and 0.0.0.0/8 is "this network".
-		if b[0] == 100 && b[1]&0xc0 == 0x40 || b[0] == 0 {
-			return true
-		}
-	}
-	return false
-}
+// PrivateIP reports whether an address is one a public provider never has. The dial-time
+// check uses it as well as the registration check, because a host name can resolve to a
+// private address after it was accepted.
+func PrivateIP(ip net.IP) bool { return privateip.Is(ip) }
 
 var errBaseURL = errors.New("the base URL must be an https address such as https://api.example.com/v1")
 
@@ -140,4 +121,24 @@ func ValidateBaseURL(raw string, allowPrivate bool) (string, error) {
 	u.Path = strings.TrimRight(u.Path, "/")
 	u.RawPath = ""
 	return u.String(), nil
+}
+
+// sameOrigin reports whether two stored base URLs reach the same server: scheme, host and
+// port, with the port a scheme implies counted as written.
+func sameOrigin(a, b string) bool {
+	ua, erra := url.Parse(a)
+	ub, errb := url.Parse(b)
+	if erra != nil || errb != nil {
+		return false
+	}
+	port := func(u *url.URL) string {
+		if p := u.Port(); p != "" {
+			return p
+		}
+		if strings.EqualFold(u.Scheme, "https") {
+			return "443"
+		}
+		return "80"
+	}
+	return strings.EqualFold(ua.Scheme, ub.Scheme) && strings.EqualFold(ua.Hostname(), ub.Hostname()) && port(ua) == port(ub)
 }

@@ -24,7 +24,7 @@ func runImport(ctx context.Context, args []string, stdout, stderr io.Writer) int
 	fs := flag.NewFlagSet("nitpick-server import", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	dir := fs.String("data-dir", "", "the data directory the file-backed server used")
-	url := fs.String("database-url", os.Getenv("NITPICK_DATABASE_URL"), "the database to copy into (default $NITPICK_DATABASE_URL)")
+	url := fs.String("database-url", "", "the database to copy into (default $NITPICK_DATABASE_URL)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -35,7 +35,7 @@ func runImport(ctx context.Context, args []string, stdout, stderr io.Writer) int
 		_, _ = fmt.Fprintln(stderr, "nitpick-server import: -data-dir is required")
 		return 2
 	}
-	db, err := database.Open(ctx, *url)
+	db, err := database.Open(ctx, databaseURL(*url))
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, "nitpick-server import:", err)
 		return 1

@@ -15,7 +15,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/bmatcuk/doublestar/v4"
 
@@ -132,11 +131,7 @@ type toolSpec struct {
 	parse func(inv invocation, report []byte, exit int) ([]Finding, error)
 
 	// env, when set, adds environment variables for the run.
-	env map[string]string
-
-	// unsetEnv names variables cleared for the run, for tools whose
-	// environment can redirect their output.
-	unsetEnv []string
+	env func(invocation) map[string]string
 }
 
 // invocation is one run's inputs.
@@ -328,10 +323,13 @@ func (t *catalogTool) Run(ctx context.Context, repoRoot string, files []string) 
 	}
 
 	inv := invocation{repoRoot: repoRoot, config: configPath, tmpDir: tmp}
-	env := analyzerEnv(t.spec.env, t.spec.unsetEnv...)
 
 	run := func(batch []string) ([]Finding, error) {
 		inv.files = batch
+		var env *analyzerEnvOptions
+		if t.spec.env != nil {
+			env = &analyzerEnvOptions{set: t.spec.env(inv)}
+		}
 		stdout, stderr, exit, err := runTool(ctx, repoRoot, repoRoot, t.bin(), env, t.spec.args(inv)...)
 		if err != nil {
 			return nil, err
@@ -388,16 +386,11 @@ func writeShipped(dir, name string) (string, error) {
 // runTool is runCommand for tools whose report may be on either stream and
 // whose exit status carries meaning: it fails only when the process could not
 // be run or the context ended, and otherwise returns both streams.
-func runTool(ctx context.Context, repoRoot, workDir, name string, env []string, args ...string) (stdout, stderr []byte, exit int, err error) {
-	bin, err := resolveBinary(name, repoRoot)
+func runTool(ctx context.Context, repoRoot, workDir, name string, env *analyzerEnvOptions, args ...string) (stdout, stderr []byte, exit int, err error) {
+	cmd, err := analyzerCommand(ctx, repoRoot, workDir, name, env, args...)
 	if err != nil {
-		return nil, nil, 0, fmt.Errorf("%s: %w", name, err)
+		return nil, nil, 0, err
 	}
-
-	cmd := exec.CommandContext(ctx, bin, args...)
-	cmd.Dir = workDir
-	cmd.Env = env
-	cmd.WaitDelay = 5 * time.Second
 
 	var out, errs strings.Builder
 	cmd.Stdout = &out

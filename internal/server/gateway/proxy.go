@@ -12,7 +12,9 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"net/http/httptrace"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -44,14 +46,18 @@ const SourceReported = "reported"
 type caller struct {
 	TokenID uint
 	Subject string
+	// Shared is set for a workload identity. See Payer.
+	Shared string
 }
+
+func (c caller) payer() Payer { return Payer{Subject: c.Subject, Shared: c.Shared} }
 
 // maxGatewaySubjectLen matches the Subject column width on gateway budget and
 // ledger tables so long OIDC subject claims never fail database inserts.
 const maxGatewaySubjectLen = 200
 
-// oidcSubject maps a verified OIDC sub claim to a deterministic gateway caller
-// subject bounded to maxGatewaySubjectLen bytes of valid UTF-8.
+// oidcSubject maps a verified OIDC sub claim, or the pattern of the rule that let it in, to a
+// deterministic gateway subject bounded to maxGatewaySubjectLen bytes of valid UTF-8.
 func oidcSubject(sub string) string {
 	const prefix = "oidc:"
 	full := prefix + sub
@@ -95,9 +101,9 @@ func (c *Component) authenticate(r *http.Request) (caller, int, string) {
 		}
 	}
 	if c.oidc != nil {
-		if sub, role, valid := c.oidc.Authenticate(r.Context(), "gateway", secret); valid &&
-			subtle.ConstantTimeCompare([]byte(role), []byte(RoleUse)) == 1 {
-			return caller{TokenID: 0, Subject: oidcSubject(sub)}, 0, ""
+		if m, valid := c.oidc.AuthenticateRule(r.Context(), "gateway", secret); valid &&
+			subtle.ConstantTimeCompare([]byte(m.Role), []byte(RoleUse)) == 1 {
+			return caller{Subject: oidcSubject(m.Subject), Shared: oidcSubject(m.RulePattern)}, 0, ""
 		}
 	}
 	return caller{}, http.StatusUnauthorized, "that token is not known here, or it has expired"
@@ -236,6 +242,9 @@ func (c *Component) forward(w http.ResponseWriter, r *http.Request, kind string)
 	case errors.Is(err, ErrModelOff):
 		openAIError(w, http.StatusForbidden, "invalid_request_error", "model_off", "an administrator has turned that model off")
 		return
+	case errors.Is(err, ErrModelName):
+		openAIError(w, http.StatusBadRequest, "invalid_request_error", "model_name_refused", err.Error())
+		return
 	case errors.Is(err, ErrUnpriced):
 		openAIError(w, http.StatusForbidden, "invalid_request_error", "model_unpriced", err.Error())
 		return
@@ -251,7 +260,7 @@ func (c *Component) forward(w http.ResponseWriter, r *http.Request, kind string)
 	cl.sp = c.startSpan(r.Context(), cl)
 
 	want := c.estimate(cl)
-	hold, refused, err := c.store.Reserve(r.Context(), who.Subject, want, 0)
+	hold, refused, err := c.store.ReserveFor(r.Context(), who.payer(), want, 0)
 	if err != nil {
 		c.store.fail("reserve room for a call", err)
 		openAIError(w, http.StatusServiceUnavailable, "server_error", "gateway_error", "the gateway could not check your budget, so it did not make the call")
@@ -265,7 +274,7 @@ func (c *Component) forward(w http.ResponseWriter, r *http.Request, kind string)
 	}
 	cl.hold = hold
 
-	key, err := c.store.OpenKey(r.Context(), route.ProviderID)
+	key, err := c.store.openKey(route.Provider, route.sealedKey)
 	if err != nil {
 		c.store.fail("open a provider key", err)
 		c.giveBack(cl)
@@ -293,20 +302,85 @@ func (c *Component) estimate(cl *call) Money {
 		return scaled(cl.route.Price.Estimate(len(cl.raw), 0, 1), cl.tier)
 	}
 	// n answers are billed as n answers. The input is counted once, and the output once for each.
-	return scaled(cl.route.Price.Estimate(len(cl.raw), outputCeiling(cl), completions(cl.body)), cl.tier)
+	return scaled(cl.route.Price.Estimate(len(cl.raw)+mediaTokens(cl.body["messages"]), outputCeiling(cl), completions(cl.body)), cl.tier)
+}
+
+// partTokens is how many input tokens a message part of each kind may bill beyond its bytes. A
+// provider bills an image by its size in pixels and a document by its pages, and a few hundred
+// bytes can hold a large blank one. An image is held at about what the dearest scale bills for
+// one, a file at a hundred pages, the most a provider commonly takes, of 1,600 tokens each, and
+// audio at about eight minutes of ten tokens a second.
+var partTokens = map[string]int{"image_url": 5_000, "input_audio": 5_000, "file": 160_000}
+
+// mediaTokens is what the media in a request's messages is reserved at, on top of its bytes.
+func mediaTokens(messages json.RawMessage) int {
+	var list []map[string]json.RawMessage
+	if json.Unmarshal(messages, &list) != nil {
+		return 0
+	}
+	total := 0
+	for _, m := range list {
+		parts, _ := contentParts(m["content"])
+		for _, p := range parts {
+			var kind string
+			if json.Unmarshal(p["type"], &kind) == nil {
+				total += partTokens[kind]
+			}
+		}
+	}
+	return total
+}
+
+const (
+	maxTokensField     = "max_tokens"
+	maxCompletionField = "max_completion_tokens"
+)
+
+// outputLimitField is the one output limit a kind of provider is known to obey, and "" for a kind that
+// obeys either. A provider that does not know a field commonly ignores it, and then answers at any
+// length whatever the caller was held at. An endpoint nothing is known about is taken to obey
+// max_tokens, which every OpenAI-compatible server started from.
+func outputLimitField(kind Kind) string {
+	switch kind {
+	case KindOpenAI, KindOpenRouter, KindGroq:
+		return ""
+	case KindCerebras:
+		return maxCompletionField
+	default:
+		return maxTokensField
+	}
+}
+
+// adaptOutputLimit renames an output limit the provider would ignore to the one it obeys. A custom
+// endpoint is sent what the caller wrote: it may be one that refuses max_tokens.
+func adaptOutputLimit(kind Kind, out map[string]json.RawMessage) {
+	obeyed := outputLimitField(kind)
+	if obeyed == "" || kind == KindCustom {
+		return
+	}
+	other := maxCompletionField
+	if obeyed == maxCompletionField {
+		other = maxTokensField
+	}
+	if absentOrNull(out[obeyed]) && !absentOrNull(out[other]) {
+		out[obeyed] = out[other]
+		delete(out, other)
+	}
 }
 
 // outputCeiling is how many output tokens one answer is reserved for. A request that names a limit is
 // held to it, and one that names two (max_tokens and max_completion_tokens) to the larger, because which
-// of them a provider honours is the provider's affair. A reasoning budget that is larger still is used,
-// since a provider spends it from the same output. With none of them, the model's own ceiling applies.
+// of them a provider honours is the provider's affair. A limit sent to an endpoint that may ignore it
+// only ever raises the figure. A reasoning budget that is larger still is used, since a provider spends
+// it from the same output. With none of them, the model's own ceiling applies.
 func outputCeiling(cl *call) int {
-	out := DefaultOutputCeiling
+	ceiling := DefaultOutputCeiling
 	if cl.route.MaxOutputTokens > 0 {
-		out = cl.route.MaxOutputTokens
+		ceiling = cl.route.MaxOutputTokens
 	}
+	out := ceiling
 	asked := 0
-	for _, k := range []string{"max_completion_tokens", "max_tokens"} {
+	for _, k := range []string{maxCompletionField, maxTokensField} {
 		if raw, ok := cl.body[k]; ok {
 			if n, ok := wholeNumber(raw); ok && n > asked {
 				asked = n
@@ -315,6 +389,9 @@ func outputCeiling(cl *call) int {
 	}
 	if asked > 0 {
 		out = asked
+		if cl.route.Kind == KindCustom && absentOrNull(cl.body[maxTokensField]) {
+			out = max(asked, ceiling)
+		}
 	}
 	for _, f := range [][2]string{{"reasoning", "max_tokens"}, {"thinking", "budget_tokens"}} {
 		if n := nestedInt(cl.body[f[0]], f[1]); n > out {
@@ -397,6 +474,7 @@ func (c *Component) upstreamRequest(ctx context.Context, cl *call, key string) (
 	out["model"] = name
 	if cl.kind == "chat" {
 		adaptUpstreamBody(cl.route.Kind, out)
+		adaptOutputLimit(cl.route.Kind, out)
 	}
 	if cl.stream {
 		opts, _ := json.Marshal(map[string]any{"include_usage": true})
@@ -552,6 +630,36 @@ func absentOrNull(raw json.RawMessage) bool {
 	return len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null"))
 }
 
+// callProvider sends a request and reports whether the provider may have received any of it, which
+// decides whether a call that failed is free.
+func callProvider(req *http.Request, allowPrivate bool) (resp *http.Response, sent bool, err error) {
+	var wrote atomic.Bool
+	trace := &httptrace.ClientTrace{
+		// The transport asks for a connection again only after one that took nothing of the request,
+		// such as an idle one the provider had closed.
+		GetConn:      func(string) { wrote.Store(false) },
+		WroteHeaders: func() { wrote.Store(true) },
+	}
+	resp, err = upstreamClient(allowPrivate).Do(req.WithContext(httptrace.WithClientTrace(req.Context(), trace)))
+	return resp, wrote.Load(), err
+}
+
+// noAnswer ends a call the provider gave no answer to. One that never left is free. One that did is
+// charged its reservation: the provider works on it, and bills for it, whether or not anyone waits,
+// so a caller who hangs up early would otherwise have every answer for nothing.
+func (c *Component) noAnswer(w http.ResponseWriter, cl *call, sent bool, err error) {
+	c.store.fail("call the provider", err)
+	if !sent {
+		c.giveBack(cl)
+		openAIError(w, http.StatusBadGateway, "server_error", "provider_unreachable", "the gateway could not reach the provider")
+		c.endSpan(cl, http.StatusBadGateway, "provider_unreachable", nil, err)
+		return
+	}
+	paid := c.settle(cl, Usage{}, cl.hold.Amount, SourceNone, OutcomeEstimated)
+	openAIError(w, http.StatusBadGateway, "server_error", "provider_no_answer", "the provider took the request and did not answer it; the call is charged at its estimate")
+	c.endSpan(cl, http.StatusBadGateway, "provider_no_answer", paid, err)
+}
+
 // plainCall makes a call that is answered in one piece.
 func (c *Component) plainCall(w http.ResponseWriter, r *http.Request, cl *call, key string) {
 	ctx, cancel := context.WithTimeout(r.Context(), callTimeout)
@@ -564,12 +672,9 @@ func (c *Component) plainCall(w http.ResponseWriter, r *http.Request, cl *call, 
 		c.endSpan(cl, http.StatusInternalServerError, "gateway_error", nil, err)
 		return
 	}
-	resp, err := upstreamClient(cl.route.AllowPrivate).Do(req)
+	resp, sent, err := callProvider(req, cl.route.AllowPrivate)
 	if err != nil {
-		c.store.fail("call the provider", err)
-		c.giveBack(cl)
-		openAIError(w, http.StatusBadGateway, "server_error", "provider_unreachable", "the gateway could not reach the provider")
-		c.endSpan(cl, http.StatusBadGateway, "provider_unreachable", nil, err)
+		c.noAnswer(w, cl, sent, err)
 		return
 	}
 	defer func() { _ = resp.Body.Close() }()

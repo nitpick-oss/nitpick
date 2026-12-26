@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -284,14 +285,17 @@ func (s *Set) Run(ctx context.Context, files diff.Files) ([]review.Finding, erro
 		return nil, nil
 	}
 
-	paths, rejected := safePaths(reviewablePaths(s.cfg, files))
-	lockfilePaths, _ := safePaths(lockfileChangedPaths(files))
-	for _, p := range rejected {
-		// A path an analyzer would read as a flag. Reported rather than
-		// silently dropped, since it is more likely an attack than an
-		// accident: in the log, and in the report as a file no analyzer
-		// saw, so the review carries the gap and not just the process.
-		s.log.Warn("skipping path that would be parsed as an analyzer flag", "path", p)
+	root, err := os.OpenRoot(s.repoRoot)
+	if err != nil {
+		return nil, fmt.Errorf("open analyzer checkout: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+	paths, rejected := checkoutPaths(root, reviewablePaths(s.cfg, files))
+	lockfilePaths, rejectedLockfiles := checkoutPaths(root, lockfileChangedPaths(files))
+	rejected = slices.Concat(rejected, rejectedLockfiles)
+	slices.Sort(rejected)
+	for _, p := range slices.Compact(rejected) {
+		s.log.Warn("skipping unsafe analyzer input path", "path", p)
 		s.uncover([]review.LinterUncovered{{Linter: "analyzers", Path: p, Reason: review.UncoveredNotSelected}})
 	}
 	s.uncover(s.binaryUncovered(ctx, files))
@@ -807,6 +811,9 @@ func resolveBinary(name, repoRoot string) (string, error) {
 		return "", err
 	}
 
+	if !filepath.IsAbs(path) {
+		return "", fmt.Errorf("%s: %w", name, exec.ErrDot)
+	}
 	if repoRoot == "" {
 		return path, nil
 	}
@@ -854,33 +861,144 @@ func safePaths(paths []string) (kept, rejected []string) {
 	return kept, rejected
 }
 
-// analyzerEnv returns this process's environment with set applied and unset
-// removed, for analyzers whose behaviour an environment variable can change.
-//
-// A nil result means "inherit unchanged", which is what exec does with a nil
-// Cmd.Env; callers that need no adjustment pass nil directly.
-func analyzerEnv(set map[string]string, unset ...string) []string {
-	drop := map[string]bool{}
+func checkoutPaths(root *os.Root, paths []string) (kept, rejected []string) {
+	paths, rejected = safePaths(paths)
+	for _, p := range paths {
+		if regularCheckoutPath(root, filepath.FromSlash(p)) {
+			kept = append(kept, p)
+		} else {
+			rejected = append(rejected, p)
+		}
+	}
+	return kept, rejected
+}
+
+func regularCheckoutPath(root *os.Root, path string) bool {
+	if !filepath.IsLocal(path) {
+		return false
+	}
+	info, err := root.Stat(path)
+	if err == nil {
+		return info.Mode().IsRegular()
+	}
+	// Missing paths still reach the runner for its own coverage diagnostics.
+	// A dangling link is not a missing checkout entry.
+	if errors.Is(err, os.ErrNotExist) {
+		_, err = root.Lstat(path)
+		return errors.Is(err, os.ErrNotExist)
+	}
+	return false
+}
+
+type analyzerEnvOptions struct {
+	set   map[string]string
+	unset []string
+}
+
+func analyzerEnvForRepo(repoRoot string, set map[string]string, unset ...string) []string {
+	drop := make(map[string]bool, len(set)+len(unset))
 	for _, k := range unset {
-		drop[k] = true
+		drop[envKey(k)] = true
 	}
 	for k := range set {
-		drop[k] = true
+		drop[envKey(k)] = true
 	}
 
-	env := make([]string, 0, len(os.Environ())+len(set))
-	for _, kv := range os.Environ() {
-		name, _, ok := strings.Cut(kv, "=")
-		if ok && drop[name] {
-			continue
+	env := make([]string, 0)
+	appendVar := func(name, value string) {
+		if envKey(name) == "PATH" {
+			value = cleanAnalyzerPath(repoRoot, value)
 		}
-		env = append(env, kv)
+		env = append(env, name+"="+value)
 	}
-	for k, v := range set {
-		env = append(env, k+"="+v)
+	for _, kv := range os.Environ() {
+		name, value, ok := strings.Cut(kv, "=")
+		if ok && !drop[envKey(name)] && !sensitiveAnalyzerEnv(name) {
+			appendVar(name, value)
+		}
 	}
-
+	for name, value := range set {
+		appendVar(name, value)
+	}
 	return env
+}
+
+func envKey(name string) string {
+	if runtime.GOOS == "windows" {
+		return strings.ToUpper(name)
+	}
+	return name
+}
+
+func sensitiveAnalyzerEnv(name string) bool {
+	name = strings.ToUpper(name)
+	switch name {
+	case "GOOGLE_APPLICATION_CREDENTIALS", "KUBECONFIG":
+		return true
+	}
+	for _, prefix := range []string{"NITPICK_", "ACTIONS_ID_TOKEN_REQUEST_", "ACTIONS_RUNTIME_", "AWS_", "OPENAI_", "ANTHROPIC_", "OPENROUTER_", "GEMINI_", "AZURE_"} {
+		if strings.HasPrefix(name, prefix) {
+			return true
+		}
+	}
+	for _, suffix := range []string{"_TOKEN", "_API_KEY", "_SECRET", "_SECRET_KEY", "_PASSWORD", "_PRIVATE_KEY"} {
+		if strings.HasSuffix(name, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+func cleanAnalyzerPath(repoRoot, path string) string {
+	var roots []string
+	if repoRoot != "" {
+		root, err := filepath.Abs(repoRoot)
+		if err != nil {
+			return ""
+		}
+		roots = pathIdentities(root)
+	}
+	var kept []string
+	for _, entry := range filepath.SplitList(path) {
+		if filepath.IsAbs(entry) && !pathInsideRoots(roots, pathIdentities(entry)) {
+			kept = append(kept, entry)
+		}
+	}
+	return strings.Join(kept, string(os.PathListSeparator))
+}
+
+func pathIdentities(path string) []string {
+	paths := []string{filepath.Clean(path)}
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		paths = append(paths, resolved)
+	}
+	return paths
+}
+
+func pathInsideRoots(roots, paths []string) bool {
+	for _, root := range roots {
+		for _, path := range paths {
+			if rel, err := filepath.Rel(root, path); err == nil && filepath.IsLocal(rel) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func analyzerCommand(ctx context.Context, repoRoot, workDir, name string, env *analyzerEnvOptions, args ...string) (*exec.Cmd, error) {
+	bin, err := resolveBinary(name, repoRoot)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", name, err)
+	}
+	if env == nil {
+		env = &analyzerEnvOptions{}
+	}
+	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd.Dir = workDir
+	cmd.Env = analyzerEnvForRepo(repoRoot, env.set, env.unset...)
+	cmd.WaitDelay = 5 * time.Second
+	return cmd, nil
 }
 
 // oneLine collapses text onto a single line, for a status a human reads.
@@ -901,7 +1019,7 @@ func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 // An exit of ZERO with no output is caught downstream by decodeJSON, which
 // requires a payload.
 //
-// env replaces the whole environment when non-nil; see analyzerEnv.
+// env supplies explicit overrides to the sanitized child environment.
 //
 // repoRoot and workDir are separate arguments because they stopped being the
 // same thing: golangci-lint is invoked inside the module that owns the changed
@@ -909,22 +1027,11 @@ func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 // anchored to the CHECKOUT, since the whole checkout is what the change wrote,
 // keyed on the working directory instead, a binary the pull request added at
 // <repo>/tools would be refused for a root module and accepted for a nested one.
-func runCommand(ctx context.Context, repoRoot, workDir, name string, env []string, args ...string) ([]byte, int, error) {
-	// Resolve against PATH and refuse anything inside the tree under review.
-	bin, err := resolveBinary(name, repoRoot)
+func runCommand(ctx context.Context, repoRoot, workDir, name string, env *analyzerEnvOptions, args ...string) ([]byte, int, error) {
+	cmd, err := analyzerCommand(ctx, repoRoot, workDir, name, env, args...)
 	if err != nil {
-		return nil, 0, fmt.Errorf("%s: %w", name, err)
+		return nil, 0, err
 	}
-
-	cmd := exec.CommandContext(ctx, bin, args...)
-	cmd.Dir = workDir
-	cmd.Env = env
-
-	// CommandContext kills the analyzer on cancellation; WaitDelay bounds
-	// how long Run then waits for its pipes to close before giving up on
-	// them. It kills no process group: a child the analyzer spawned can
-	// outlive the review, and that is not handled here.
-	cmd.WaitDelay = 5 * time.Second
 
 	var stdout, stderr strings.Builder
 	cmd.Stdout = &stdout

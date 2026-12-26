@@ -2,9 +2,10 @@
 # nitpick accepting a drafted learning on @nitpick-review learn accept.
 #
 # A separate file from nitpick-respond.yml, for the reason nitpick-fix.yml
-# is one: it carries contents: write, so the condition that starts it is
-# not shared with the read-only workflow. The write is one file, the
-# learnings manifest, opened as a draft pull request that a person merges.
+# is one: it mints an App token that can write contents, so the condition
+# that starts it is not shared with the read-only workflow. The write is one
+# file, the learnings manifest, opened as a draft pull request that a person
+# merges.
 # internal/converse/gates_test.go keeps this condition and the parser in
 # step.
 #
@@ -20,9 +21,10 @@ name: Learn
   pull_request_review_comment:
     types: [created]
 
+# Read only: every write goes through the App token minted below, so the
+# workflow's own token needs no more than the checkout does.
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 concurrency:
   # Per pull request. Two accepts derive the same branch name, and the
@@ -58,10 +60,15 @@ jobs:
       NITPICK_APP_ID: ${{ secrets.NITPICK_APP_ID }}
 
     steps:
+      # The default branch, named. A review comment event would otherwise check
+      # out the pull request's merge commit, and `uses: ./` below would run the
+      # pull request's action.yml while holding the App key and the model key.
       # yamllint disable-line rule:line-length
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
+          ref: ${{ github.event.repository.default_branch }}
           fetch-depth: 0
+          persist-credentials: false
 
       # The App token, and no fallback to github.token: a pull request
       # opened with the default token raises no workflow, so the manifest

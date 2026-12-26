@@ -1,6 +1,7 @@
 package access
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,9 +27,13 @@ type UserAdminConfig struct {
 	PublicURL    string
 }
 
-// WithUsers enables the /v1/admin/users and /v1/admin/invites endpoints.
+// WithUsers enables the /v1/admin/users and /v1/admin/invites endpoints. It also keeps an
+// invitee from choosing a username that role rules or bindings already name.
 func (c *Component) WithUsers(cfg UserAdminConfig) *Component {
 	cfg.PublicURL = strings.TrimRight(strings.TrimSpace(cfg.PublicURL), "/")
+	if cfg.Store != nil {
+		cfg.Store.WithReservedUsernames(c.store.ReservedUsername(c.roles))
+	}
 	c.users = &cfg
 	return c
 }
@@ -117,7 +122,26 @@ func (c *Component) userUpdate(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusConflict, "you cannot disable your own account")
 		return
 	}
+	if req.Email != nil {
+		// Checked before the active state changes, so a bad address changes nothing.
+		if _, err := users.ValidateEmail(*req.Email); err != nil {
+			fail(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
 	updated := cur
+	if req.Active != nil {
+		caller, _ := server.IdentityFrom(r.Context())
+		updated, err = c.setActive(r.Context(), caller, uint(id), *req.Active)
+		if c.refusedCaller(w, r, "user.update", cur.Username, err) {
+			return
+		}
+		if err != nil {
+			c.store.fail("update local user active state", err)
+			fail(w, http.StatusInternalServerError, "could not update the user")
+			return
+		}
+	}
 	if req.Email != nil {
 		updated, err = cfg.Store.UpdateEmail(r.Context(), uint(id), *req.Email)
 		if errors.Is(err, users.ErrInvalid) {
@@ -126,14 +150,6 @@ func (c *Component) userUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 		if err != nil {
 			c.store.fail("update local user email", err)
-			fail(w, http.StatusInternalServerError, "could not update the user")
-			return
-		}
-	}
-	if req.Active != nil {
-		updated, err = cfg.Store.SetActive(r.Context(), uint(id), *req.Active)
-		if err != nil {
-			c.store.fail("update local user active state", err)
 			fail(w, http.StatusInternalServerError, "could not update the user")
 			return
 		}
@@ -153,6 +169,80 @@ func (c *Component) userUpdate(w http.ResponseWriter, r *http.Request) {
 		Detail:  strings.Join(details, ", "),
 	})
 	writeJSON(w, http.StatusOK, map[string]any{"user": updated})
+}
+
+// errCallerNotAdmin is a change whose maker lost the admin role before it could commit.
+var errCallerNotAdmin = errors.New("the caller no longer holds the admin role")
+
+// adminChange makes an account change take turns with every other, and re-reads in its
+// transaction that the caller may still make it. The request's own check ran before the
+// locks, so two administrators could each pass it and then remove the other.
+func (c *Component) adminChange(caller server.Identity, after func(tx *gorm.DB, target users.User) error) users.AccountChange {
+	change := users.AccountChange{
+		Check: func(tx *gorm.DB) error {
+			rows, err := lockBindings(tx)
+			if err != nil {
+				return err
+			}
+			if !c.roles.GrantWith(withoutRoles(caller), ruleList(rows, 0)).Has(RoleAdmin) {
+				return errCallerNotAdmin
+			}
+			return nil
+		},
+		After: after,
+	}
+	if caller.Provider == passwordProvider {
+		change.Caller = caller.Subject
+	}
+	return change
+}
+
+// setActive enables or disables an account for caller. Disabling revokes the account's
+// device tokens in the same step, since a session ending does not stop them.
+func (c *Component) setActive(ctx context.Context, caller server.Identity, id uint, active bool) (users.User, error) {
+	return c.users.Store.SetActiveWith(ctx, id, active, c.adminChange(caller, func(tx *gorm.DB, target users.User) error {
+		if active {
+			return nil
+		}
+		return c.store.RevokeByOwnerInTx(tx, passwordProvider+":"+target.Username)
+	}))
+}
+
+// deleteUser removes an account for caller, with its bindings and device tokens.
+func (c *Component) deleteUser(ctx context.Context, caller server.Identity, id uint) (users.User, error) {
+	return c.users.Store.DeleteUserChange(ctx, id, c.adminChange(caller, func(tx *gorm.DB, target users.User) error {
+		if err := c.store.DeleteUserBindingsInTx(tx, passwordProvider, target.Username); err != nil {
+			return err
+		}
+		return c.store.RevokeByOwnerInTx(tx, passwordProvider+":"+target.Username)
+	}))
+}
+
+// removeBinding deletes a binding for caller, unless that takes their own admin role or
+// they have lost it, or their account, since the request was let in.
+func (c *Component) removeBinding(ctx context.Context, caller server.Identity, id uint) (Binding, error) {
+	return c.store.deleteChecked(ctx, id, func(tx *gorm.DB, rest []server.RoleRule) error {
+		if !c.roles.GrantWith(withoutRoles(caller), rest).Has(RoleAdmin) {
+			return ErrWouldRemoveAdmin
+		}
+		if c.users == nil || c.users.Store == nil || caller.Provider != passwordProvider {
+			return nil
+		}
+		// Read with the bindings locked, which disabling an account also takes, so one that
+		// was disabled first is seen here.
+		return c.users.Store.CheckActiveInTx(tx, caller.Subject)
+	})
+}
+
+// refusedCaller answers a change whose maker may no longer make it, and reports whether
+// err was one.
+func (c *Component) refusedCaller(w http.ResponseWriter, r *http.Request, action, target string, err error) bool {
+	if !errors.Is(err, errCallerNotAdmin) && !errors.Is(err, users.ErrCallerInactive) {
+		return false
+	}
+	c.store.Record(r.Context(), server.AuditEvent{Actor: actor(r), Action: action, Target: target, Outcome: "denied", Detail: "the caller is no longer an administrator"})
+	fail(w, http.StatusForbidden, "your account may no longer make this change")
+	return true
 }
 
 func (c *Component) userDelete(w http.ResponseWriter, r *http.Request) {
@@ -180,9 +270,11 @@ func (c *Component) userDelete(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusConflict, "you cannot delete your own account")
 		return
 	}
-	gone, err := cfg.Store.DeleteUserWith(r.Context(), uint(id), func(tx *gorm.DB, target users.User) error {
-		return c.store.DeleteUserBindingsInTx(tx, "password", target.Username)
-	})
+	caller, _ := server.IdentityFrom(r.Context())
+	gone, err := c.deleteUser(r.Context(), caller, uint(id))
+	if c.refusedCaller(w, r, "user.delete", cur.Username, err) {
+		return
+	}
 	if errors.Is(err, users.ErrNotFound) {
 		fail(w, http.StatusNotFound, "no such local user")
 		return

@@ -46,6 +46,21 @@ type Vulnerability struct {
 	UpdatedAt    time.Time `json:"updated_at"`
 }
 
+func vulnerabilitySeverity(s string) string {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "critical":
+		return "critical"
+	case "high", "error":
+		return "error"
+	case "low", "info":
+		return "info"
+	case "nit":
+		return "nit"
+	default:
+		return "warning"
+	}
+}
+
 type storedRepoPackage struct {
 	ID           uint      `gorm:"primaryKey;autoIncrement"`
 	Repo         string    `gorm:"size:200;not null;index:idx_repo_pkg_repo"`
@@ -129,10 +144,7 @@ func (s *Store) ReplaceRepoInventory(ctx context.Context, repo, reviewID string,
 			if adv == "" || pkg == "" {
 				continue
 			}
-			sev := strings.ToLower(strings.TrimSpace(v.Severity))
-			if sev == "" {
-				sev = "warning"
-			}
+			sev := vulnerabilitySeverity(v.Severity)
 			key := adv + "\x00" + pkg + "\x00" + strings.TrimSpace(v.Version)
 			if seen[key] {
 				continue
@@ -301,7 +313,10 @@ func (s *Store) ListVulnerabilities(ctx context.Context, q VulnerabilityQuery) (
 	bySev := map[string]int{}
 	wantRepo := strings.TrimSpace(q.Repo)
 	wantEco := strings.ToLower(strings.TrimSpace(q.Ecosystem))
-	wantSev := strings.ToLower(strings.TrimSpace(q.Severity))
+	wantSev := strings.TrimSpace(q.Severity)
+	if wantSev != "" {
+		wantSev = vulnerabilitySeverity(wantSev)
+	}
 	needle := strings.ToLower(strings.TrimSpace(q.Search))
 
 	var matched []Vulnerability
@@ -374,12 +389,16 @@ type inventorySyncRequest struct {
 }
 
 func (c *Component) syncInventory(w http.ResponseWriter, r *http.Request) {
-	if _, ok := c.need(w, r, true); !ok {
+	who, ok := c.need(w, r, true)
+	if !ok {
 		return
 	}
 	var req inventorySyncRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody)).Decode(&req); err != nil {
 		http.Error(w, "invalid JSON payload", http.StatusBadRequest)
+		return
+	}
+	if !who.requireRepo(w, req.Repo) {
 		return
 	}
 	now := c.now()

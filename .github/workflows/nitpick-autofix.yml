@@ -1,8 +1,8 @@
 # nitpick fixing the findings it published, without being asked.
 #
 # A separate file from the review workflow for the reason nitpick-fix.yml is:
-# this carries contents: write, and a typo in a condition here costs write
-# access.
+# this mints an App token that can write contents, and a typo in a condition
+# here costs write access.
 #
 # It is off. Set the repository variable NITPICK_AUTOFIX to "true" to turn the
 # workflow on, and review.autofix.enabled in the base configuration to say
@@ -17,9 +17,10 @@ name: Autofix
     workflows: [Review]
     types: [completed]
 
+# Read only: every write goes through the App token minted below, so the
+# workflow's own token needs no more than the checkout does.
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 concurrency:
   group: >-

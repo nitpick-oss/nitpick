@@ -16,7 +16,9 @@ import (
 )
 
 // Route is what the gateway needs to make one call: which upstream, what to call the model
-// there, and what it costs. The key is opened separately, and only when the call is made.
+// there, and what it costs. The key is carried sealed, as it was stored beside BaseURL, and
+// opened only when the call is made. A key read again by then could be one an administrator
+// has since given for another address.
 type Route struct {
 	ProviderID      uint
 	Provider        string
@@ -28,6 +30,7 @@ type Route struct {
 	Price           Card
 	PriceSource     string
 	MaxOutputTokens int
+	sealedKey       string
 }
 
 // Reasons a model cannot be called. Each is a different answer to the caller, so none is
@@ -36,6 +39,7 @@ var (
 	ErrNoSuchModel      = errors.New("there is no such model")
 	ErrModelOff         = errors.New("that model is turned off")
 	ErrUnpriced         = errors.New("that model has no price, so a spend cap cannot count it")
+	ErrModelName        = errors.New("that model name cannot be passed through")
 	ErrKeyUnreadable    = errors.New("the provider's key could not be opened")
 	ErrNoKeyForProvider = errors.New("the provider has no key")
 )
@@ -68,7 +72,7 @@ func (s *Store) Resolve(ctx context.Context, alias string) (Route, error) {
 		return Route{}, ErrUnpriced
 	}
 	r := Route{ProviderID: p.ID, Provider: p.Name, Kind: Kind(p.Kind), BaseURL: p.BaseURL, AllowPrivate: p.AllowPrivate,
-		UpstreamModel: m.UpstreamModel, Alias: m.Alias, Price: *eff.Card, PriceSource: eff.Source}
+		UpstreamModel: m.UpstreamModel, Alias: m.Alias, Price: *eff.Card, PriceSource: eff.Source, sealedKey: p.SealedKey}
 	if m.MaxOutputTokens != nil {
 		r.MaxOutputTokens = *m.MaxOutputTokens
 	}
@@ -101,6 +105,10 @@ func (s *Store) resolvePassThrough(ctx context.Context, asked string) (Route, er
 	if !p.Enabled {
 		return Route{}, ErrModelOff
 	}
+	alias := strings.ToLower(asked)
+	if err := checkPassThroughName(Kind(p.Kind), alias, upstream); err != nil {
+		return Route{}, err
+	}
 	var listed *Card
 	if _, inCatalog := Catalog(Kind(p.Kind), upstream); !inCatalog {
 		// The read above is done and holds no transaction; a cache hit here does no network either.
@@ -115,7 +123,37 @@ func (s *Store) resolvePassThrough(ctx context.Context, asked string) (Route, er
 		return Route{}, ErrUnpriced
 	}
 	return Route{ProviderID: p.ID, Provider: p.Name, Kind: Kind(p.Kind), BaseURL: p.BaseURL, AllowPrivate: p.AllowPrivate,
-		UpstreamModel: upstream, Alias: strings.ToLower(asked), Price: *eff.Card, PriceSource: eff.Source}, nil
+		UpstreamModel: upstream, Alias: alias, Price: *eff.Card, PriceSource: eff.Source, sealedKey: p.SealedKey}, nil
+}
+
+// maxLedgerModel is the width of the ledger's model column.
+const maxLedgerModel = 200
+
+// openRouterVariants are the model suffixes a pass-through name may carry to OpenRouter. Each is a
+// model of its own with its own listed price. The others change what is charged for the model
+// named before them: :online adds a search plugin billed per request, and :nitro, :floor and
+// :exacto pick the endpoint, and so the rate.
+var openRouterVariants = set("free", "extended")
+
+// checkPassThroughName refuses a name that would be charged for more than the reservation can see, or
+// that the ledger could not record. A call the ledger refuses has already been made and paid for.
+func checkPassThroughName(kind Kind, alias, upstream string) error {
+	if len(alias) > maxLedgerModel {
+		return fmt.Errorf("%w: with its provider it is over %d characters", ErrModelName, maxLedgerModel)
+	}
+	if kind != KindOpenRouter {
+		return nil
+	}
+	name := strings.ToLower(upstream)
+	if strings.Contains(name, "@preset") {
+		return fmt.Errorf("%w: a preset can turn on what a spend cap cannot see", ErrModelName)
+	}
+	for _, variant := range strings.Split(name, ":")[1:] {
+		if !openRouterVariants[variant] {
+			return fmt.Errorf("%w: the only suffixes sent on are: %s", ErrModelName, names(openRouterVariants))
+		}
+	}
+	return nil
 }
 
 // PassThrough is a provider that takes any model name, shown in the model listing so a caller knows
@@ -179,30 +217,22 @@ type Standing struct {
 // Standings reports each cap that applies to a person: the server's, and their own or the default
 // for each window. A person with no cap at all gets an empty list, which means no limit.
 func (s *Store) Standings(ctx context.Context, subject string) ([]Standing, error) {
-	if err := validSubject(subject); err != nil {
+	return s.StandingsFor(ctx, Payer{Subject: subject})
+}
+
+// StandingsFor is Standings for a payer that may share its default budget.
+func (s *Store) StandingsFor(ctx context.Context, payer Payer) ([]Standing, error) {
+	if err := payer.valid(); err != nil {
 		return nil, err
 	}
 	db := s.db.WithContext(ctx)
-	var servers, own, defaults []budgetRow
+	var servers []budgetRow
 	if err := db.Where("scope = ?", ScopeServer).Order("id").Find(&servers).Error; err != nil {
 		return nil, fmt.Errorf("read the server budgets: %w", err)
 	}
-	if err := db.Where("scope = ? AND subject = ?", ScopePerson, subject).Find(&own).Error; err != nil {
-		return nil, fmt.Errorf("read the person's budgets: %w", err)
-	}
-	if err := db.Where("scope = ?", ScopeDefault).Find(&defaults).Error; err != nil {
-		return nil, fmt.Errorf("read the default budgets: %w", err)
-	}
-	applies := append([]budgetRow(nil), servers...)
-	have := map[string]bool{}
-	for _, b := range own {
-		applies = append(applies, b)
-		have[b.Window] = true
-	}
-	for _, b := range defaults {
-		if !have[b.Window] {
-			applies = append(applies, b)
-		}
+	applies, err := budgetsFor(db, servers, payer)
+	if err != nil {
+		return nil, err
 	}
 	now := time.Now().UTC()
 	out := make([]Standing, 0, len(applies))
@@ -214,7 +244,7 @@ func (s *Store) Standings(ctx context.Context, subject string) ([]Standing, erro
 		}
 		scope, who := b.Scope, b.Subject
 		if scope == ScopeDefault {
-			scope, who = ScopePerson, subject
+			scope, who = ScopePerson, payer.budgetSubject()
 		}
 		raised, err := sumRaises(db, scope, who, w, now)
 		if err != nil {

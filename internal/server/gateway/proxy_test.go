@@ -846,7 +846,7 @@ func TestAPersonAsksForMoreAsThemselvesAndTheBodyCannotNameAnother(t *testing.T)
 		if code != 200 || !strings.Contains(body, `"release week"`) {
 			t.Errorf("my requests = %d %s", code, body)
 		}
-		mine, _ := g.rig.store.MyRequests(bg, "oidc:ceo")
+		mine, _ := g.rig.store.MyRequests(bg, Payer{Subject: "oidc:ceo"})
 		if len(mine) != 0 {
 			t.Errorf("a request was recorded for someone else: %+v", mine)
 		}
@@ -1130,7 +1130,8 @@ func TestARequestIsHeldAtTheLargestOutputLimitItNames(t *testing.T) {
 			want  int
 		}{
 			"one small limit":                             {map[string]any{"max_tokens": 50}, 200},
-			"max_completion_tokens alone":                 {map[string]any{"max_completion_tokens": 50}, 200},
+			"a limit this endpoint may ignore":            {map[string]any{"max_completion_tokens": 50}, 402},
+			"the same limit in both fields":               {map[string]any{"max_completion_tokens": 50, "max_tokens": 50}, 200},
 			"a small one first, a huge one second":        {map[string]any{"max_completion_tokens": 1, "max_tokens": 1000000}, 402},
 			"a huge one first, a small one second":        {map[string]any{"max_completion_tokens": 1000000, "max_tokens": 1}, 402},
 			"a reasoning budget above the limit":          {map[string]any{"max_tokens": 50, "reasoning": map[string]any{"max_tokens": 1000000}}, 402},

@@ -82,3 +82,17 @@ func TestInventoryHTTPRoutesEnforceRolesAndFilterResults(t *testing.T) {
 		t.Fatalf("vulnerabilities page = %+v (err=%v)", page, err)
 	}
 }
+
+func TestInventoryNormalizesVulnerabilitySeveritiesBeforeStorage(t *testing.T) {
+	s := openStore(t)
+	if _, _, err := s.ReplaceRepoInventory(t.Context(), "acme/api", "", nil, false, []Vulnerability{
+		{AdvisoryID: "A", Package: "pkg", Severity: " HIGH "},
+		{AdvisoryID: "B", Package: "pkg", Severity: "unrecognized"},
+	}, true, t0); err != nil {
+		t.Fatal(err)
+	}
+	page, err := s.ListVulnerabilities(t.Context(), VulnerabilityQuery{Repo: "acme/api"})
+	if err != nil || len(page.Items) != 2 || page.Items[0].Severity != "error" || page.Items[1].Severity != "warning" {
+		t.Fatalf("severity order: %+v, %v", page, err)
+	}
+}

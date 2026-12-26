@@ -225,6 +225,53 @@ func TestDoctorProbeClassifiesUpstreamBudgetExhaustionAndHTMLProxy502(t *testing
 	}
 }
 
+func TestDoctorGatewayProbeRedactsUpstreamCredentials(t *testing.T) {
+	secret := "ghp_" + strings.Repeat("Z", 36)
+	for _, body := range []string{
+		`{"error":{"code":"` + secret + `","message":"provider unavailable: ` + secret + `"}}`,
+		strings.Repeat(" ", 10) + "provider unavailable: " + secret,
+		strings.Repeat("a", 190) + " " + secret + " provider unavailable",
+	} {
+		srv := newDoctorTestServer(t)
+		srv.chatHandler = func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte(body))
+		}
+		env, out := newDoctorTestEnv(t, srv, doctorGatewayConfig(srv.URL), true)
+		if err := env.run(context.Background(), []string{"-probe"}); err == nil {
+			t.Fatal("expected a failed probe")
+		}
+		if text := out.String(); strings.Contains(text, "ghp_") || !strings.Contains(text, "[fail] probe") || !strings.Contains(text, "HTTP 502") {
+			t.Error("expected a probe failure with the HTTP status and no credential")
+		}
+	}
+}
+
+func TestDoctorDirectProbeRedactsUpstreamCredentials(t *testing.T) {
+	msg := "provider unavailable: ghp_" + strings.Repeat("Z", 36)
+	for _, err := range []error{errors.New(msg), &llms.APIError{StatusCode: 502, Message: msg}} {
+		got := summarizeProbeError(err)
+		if strings.Contains(got, "ghp_") || !strings.Contains(got, "provider unavailable") {
+			t.Error("expected actionable provider error without the credential")
+		}
+	}
+}
+
+func TestDoctorDirectBudgetFailureRedactsUpstreamCredentials(t *testing.T) {
+	cfg := config.Defaults()
+	cfg.Models.Default = config.ModelSpec{Provider: "openrouter", Model: "example/model"}
+	env, out := newDoctorTestEnv(t, nil, cfg, false)
+	env.probeDirect = func(context.Context, config.ModelSpec) (time.Duration, error) {
+		return 0, &llms.APIError{StatusCode: http.StatusPaymentRequired, Message: "insufficient credits: ghp_" + strings.Repeat("Z", 36)}
+	}
+	if err := env.run(context.Background(), []string{"-probe"}); err == nil {
+		t.Fatal("expected a failed probe")
+	}
+	if text := out.String(); strings.Contains(text, "ghp_") || !strings.Contains(text, "out of budget") || !strings.Contains(text, "insufficient credits") {
+		t.Error("expected the budget failure and no credential")
+	}
+}
+
 func TestDoctorWarnsOnMissingObservabilityCredentialAndFailsOnDirectProviderBudgetError(t *testing.T) {
 	cfg := config.Defaults()
 	cfg.Source = "/repo/.nitpick.yaml"

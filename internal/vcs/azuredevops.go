@@ -543,14 +543,15 @@ func (a *AzureDevOps) PublishReview(ctx context.Context, ref Ref, review Review)
 		if want == "" {
 			want = strings.TrimSpace(ref.Head)
 		}
-		if want != "" {
-			pr, err := a.fetchPR(ctx, ref)
-			if err != nil {
-				return err
-			}
-			if pr.LastMergeSourceCommit.CommitID != "" && !strings.EqualFold(pr.LastMergeSourceCommit.CommitID, want) {
-				return fmt.Errorf("azuredevops: head moved from %s to %s: %w", want, pr.LastMergeSourceCommit.CommitID, ErrHeadMoved)
-			}
+		if want == "" {
+			return errors.New("azuredevops: approval requires a reviewed commit")
+		}
+		pr, err := a.fetchPR(ctx, ref)
+		if err != nil {
+			return err
+		}
+		if strings.TrimSpace(pr.LastMergeSourceCommit.CommitID) == "" || !strings.EqualFold(pr.LastMergeSourceCommit.CommitID, want) {
+			return fmt.Errorf("azuredevops: approval: %w", ErrHeadMoved)
 		}
 		data, status, err := a.do(ctx, http.MethodPut, basePath+"/reviewers/"+url.PathEscape(a.reviewerID), map[string]int{
 			"vote": 10,

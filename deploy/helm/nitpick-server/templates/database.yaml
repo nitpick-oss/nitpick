@@ -28,6 +28,8 @@ spec:
     metadata:
       labels: {{- include "notary.dbSelector" . | nindent 8 }}
     spec:
+      # The database never calls the Kubernetes API.
+      automountServiceAccountToken: false
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets: {{- toYaml . | nindent 8 }}
       {{- end }}
@@ -86,13 +88,19 @@ spec:
           resources: {{- toYaml .Values.database.resources | nindent 12 }}
           securityContext:
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
             capabilities: {drop: [ALL]}
           volumeMounts:
             - {name: data, mountPath: {{ if $pg }}/var/lib/postgresql/data{{ else }}/var/lib/mysql{{ end }}}
-      {{- if not .Values.database.persistence.enabled }}
+            # The engine's socket, lock and pid files. Neither engine starts without it.
+            - {name: run, mountPath: {{ if $pg }}/var/run/postgresql{{ else }}/var/run/mysqld{{ end }}}
+            - {name: tmp, mountPath: /tmp}
       volumes:
+        - {name: run, emptyDir: {}}
+        - {name: tmp, emptyDir: {}}
+        {{- if not .Values.database.persistence.enabled }}
         - {name: data, emptyDir: {}}
-      {{- end }}
+        {{- end }}
   {{- if .Values.database.persistence.enabled }}
   volumeClaimTemplates:
     - metadata:

@@ -383,3 +383,29 @@ func TestInsightsMCPInfoEndpointReportsToolsAndSkills(t *testing.T) {
 		t.Errorf("skills = %d, want 2", len(info.Skills))
 	}
 }
+
+func TestMCPReturnsSafeErrorsWhenReviewStorageFails(t *testing.T) {
+	ts, c := newHub(t)
+	cs := connect(t, ts, writeSecret)
+	if err := c.store.db.Migrator().DropTable(&storedReview{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		tool string
+		args any
+	}{
+		{"get_overview", map[string]any{}},
+		{"list_hotspots", map[string]any{}},
+		{"list_findings", map[string]any{}},
+		{"get_review", map[string]any{"id": "missing"}},
+		{"submit_review", map[string]any{"repo": "acme/api", "report": map[string]any{"result": "ok", "complete": true, "findings": []Finding{}}}},
+	} {
+		res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: tc.tool, Arguments: tc.args})
+		if err != nil || !res.IsError || len(res.Content) != 1 {
+			t.Fatalf("%s returned %+v, %v", tc.tool, res, err)
+		}
+		if got := res.Content[0].(*mcp.TextContent).Text; got != "insights request could not be completed" {
+			t.Errorf("%s returned unexpected error %q", tc.tool, got)
+		}
+	}
+}

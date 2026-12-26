@@ -213,3 +213,27 @@ func TestOIDCVerifierRefusesMissingClaimsAndNonRS256(t *testing.T) {
 		t.Fatal("accepted HS256 token")
 	}
 }
+
+func TestAMatchNamesTheRuleSoALimitSurvivesANewGitRef(t *testing.T) {
+	idp := newTestOIDCIssuer(t)
+	v := NewOIDCVerifier("https://issuer.test", "np.example.com", idp.srv.URL, nil)
+	auth := NewOIDCAuthorizer(v, []OIDCRule{
+		mustParseOIDCRule(t, "insights:write:repo:acme/app:*"),
+		mustParseOIDCRule(t, "gateway:use:repo:acme/app:*"),
+		mustParseOIDCRule(t, "gateway:use:repo:acme/*"),
+	})
+	patterns := map[string]bool{}
+	for _, sub := range []string{"repo:acme/app:ref:refs/heads/a", "repo:acme/app:ref:refs/heads/b"} {
+		m, ok := auth.AuthenticateRule(t.Context(), "gateway", idp.sign(t, sub, nil))
+		if !ok || m.Subject != sub || m.Role != "use" {
+			t.Fatalf("match = %+v, %v", m, ok)
+		}
+		patterns[m.RulePattern] = true
+	}
+	if len(patterns) != 1 || !patterns["repo:acme/app:*"] {
+		t.Errorf("two refs of one repository matched %v, want the one rule that let both in", patterns)
+	}
+	if m, ok := auth.AuthenticateRule(t.Context(), "gateway", idp.sign(t, "repo:evil/app:x", nil)); ok || m != (OIDCMatch{}) {
+		t.Errorf("a workload no rule names = %+v, %v", m, ok)
+	}
+}

@@ -984,3 +984,29 @@ func TestAReviewThatPlansNothingDoesNotPublishTheLastReviewsRoutesOrNotary(t *te
 		t.Errorf("the report carries the earlier review's notary session: %+v", report.Notary)
 	}
 }
+
+func TestAReplayOfAProvisionalRecordIsNotOfficial(t *testing.T) {
+	for _, tc := range []struct {
+		mode     NotaryMode
+		complete bool
+	}{{NotaryResumed, false}, {NotaryReplayed, true}} {
+		t.Run(string(tc.mode), func(t *testing.T) {
+			store := fileStore(t)
+			inputs := wire.Inputs{Tool: "t", Batches: []string{"b"}}
+			record := wire.Record{Schema: wire.Schema, Hash: inputs.Hash(), Provisional: true,
+				Answers: map[string]string{"batch#0": `{"content":"cached"}`}, Batches: 1, Complete: tc.complete}
+			if err := store.Put(t.Context(), record); err != nil {
+				t.Fatal(err)
+			}
+			session := newNotarySession(store, slog.New(slog.DiscardHandler), "ci")
+			session.arm(t.Context(), inputs, "", false)
+			if _, ok := session.Lookup(t.Context(), "batch"); !ok {
+				t.Fatal("cached answer was not consulted")
+			}
+			state := session.finish(t.Context(), true)
+			if state.Mode != tc.mode || !state.Provisional || state.Official() || state.Recorded != 0 {
+				t.Fatalf("notary status: %+v, want unofficial %s with no writes", state, tc.mode)
+			}
+		})
+	}
+}

@@ -70,5 +70,11 @@ describe('envLine', () => {
   it('names the variable the command reads for each component', () => {
     expect(envLine('insights', 'npt_x')).toBe('export NITPICK_INSIGHTS_TOKEN=npt_x')
     expect(envLine('notary', 'npt_x')).toBe('export NITPICK_NOTARY_TOKEN=npt_x')
+    expect(envLine('gateway', 'npt_x')).toBe('export NITPICK_GATEWAY_TOKEN=npt_x')
+  })
+
+  it('omits export instructions for unknown components', () => {
+    expect(envLine('other', 'npt_x')).toBe('')
+    expect(envLine('constructor', 'npt_x')).toBe('')
   })
 })

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -20,7 +21,15 @@ import (
 // was not granted id-token: write, because a missing token silently sent as an
 // empty bearer reads as "the server refused me".
 func GitHubOIDCToken(audience string) func(context.Context) (string, error) {
-	client := &http.Client{Timeout: 10 * time.Second}
+	return githubOIDCToken(audience, nil)
+}
+
+func githubOIDCToken(audience string, testClient *http.Client) func(context.Context) (string, error) {
+	client := http.Client{Timeout: 10 * time.Second}
+	if testClient != nil {
+		client = *testClient
+	}
+	client.CheckRedirect = refuseRedirect
 	return func(ctx context.Context) (string, error) {
 		base, bearer := os.Getenv("ACTIONS_ID_TOKEN_REQUEST_URL"), os.Getenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN")
 		if base == "" || bearer == "" {
@@ -29,6 +38,9 @@ func GitHubOIDCToken(audience string) func(context.Context) (string, error) {
 		u, err := url.Parse(base)
 		if err != nil {
 			return "", fmt.Errorf("parse the token request URL: %w", err)
+		}
+		if !validOIDCTokenURL(u, testClient != nil) {
+			return "", errors.New("the token request needs an HTTPS URL with a host")
 		}
 		q := u.Query()
 		q.Set("audience", audience)
@@ -54,6 +66,20 @@ func GitHubOIDCToken(audience string) func(context.Context) (string, error) {
 		}
 		return out.Value, nil
 	}
+}
+
+func validOIDCTokenURL(u *url.URL, testClient bool) bool {
+	host := u.Hostname()
+	if host == "" {
+		return false
+	}
+	if u.Scheme == "https" {
+		return true
+	}
+	if u.Scheme != "http" {
+		return false
+	}
+	return testClient || strings.EqualFold(host, "localhost") || net.ParseIP(host).IsLoopback()
 }
 
 // CachedGitHubOIDCToken returns a GitHub Actions identity token source that

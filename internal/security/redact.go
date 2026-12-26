@@ -9,9 +9,7 @@ import (
 // REDACTED. The scrubber is internal/redact, shared with the server.
 func RedactSecrets(text string) string { return redact.Secrets(text) }
 
-// RedactFinding redacts every free-text field a finding serializes: Title,
-// Category, Rationale, Suggestion, Unresolved and Citation. Citation quotes
-// shown code verbatim, so it is where a secret on the cited line would surface.
+// RedactFinding removes secrets from finding prose, including verbatim code citations.
 func RedactFinding(f *review.Finding) {
 	if f == nil {
 		return
@@ -22,4 +20,5 @@ func RedactFinding(f *review.Finding) {
 	f.Rationale = RedactSecrets(f.Rationale)
 	f.Suggestion = RedactSecrets(f.Suggestion)
 	f.Unresolved = RedactSecrets(f.Unresolved)
+	f.PartialView = RedactSecrets(f.PartialView)
 }

@@ -57,6 +57,8 @@ type NotaryStatus struct {
 	Replayed, Live, Recorded int
 	// Complete is true when the record was complete at the end of this run.
 	Complete bool
+	// Provisional means the review used provisional answers.
+	Provisional bool `json:",omitempty"`
 	// Fresh is true when -fresh cleared a record first.
 	Fresh bool
 	// Err is why the notary could not be used or written, when it could not.
@@ -67,6 +69,9 @@ type NotaryStatus struct {
 // did not go through a notary that kept its record is a local run, however
 // complete it is.
 func (n NotaryStatus) Official() bool {
+	if n.Provisional {
+		return false
+	}
 	switch n.Mode {
 	case NotaryReplayed:
 		return true
@@ -151,6 +156,12 @@ func (n *notarySession) arm(ctx context.Context, in wire.Inputs, effort string, 
 	// record would describe neither. A complete one replays as recorded.
 	if !rec.Complete && rec.Effort != effort {
 		return
+	}
+	n.status.Provisional = rec.Provisional || strings.HasPrefix(rec.Source, "provisional:")
+	if n.status.Provisional {
+		// A store that serves provisional answers must not receive them back
+		// under credentials that can promote them to authoritative answers.
+		n.writable = false
 	}
 	n.rec.Answers = rec.Answers
 	n.rec.Clears = rec.Clears

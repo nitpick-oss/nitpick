@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/nitpick-oss/nitpick/internal/server/access"
 	"github.com/nitpick-oss/nitpick/internal/server/gateway"
 	"github.com/nitpick-oss/nitpick/internal/server/gateway/seal"
+	"github.com/nitpick-oss/nitpick/internal/server/notify"
 	"github.com/nitpick-oss/nitpick/internal/telemetry"
 )
 
@@ -110,14 +112,30 @@ func runGatewayKeygen(stdout, stderr io.Writer) int {
 	return 0
 }
 
-// runRotateGatewayKey reseals every provider key under the current master key. It reads the same
+// warnUnreadableSecrets says at start-up which webhook signing secrets need the operator. One that
+// cannot be opened is not a reason to refuse to start, as a provider key is: only that target's
+// deliveries fail, an earlier release's rotation left such secrets behind, and the page that
+// replaces one is served by this server.
+func warnUnreadableSecrets(ctx context.Context, store *notify.Store, sealer *seal.Sealer, log *slog.Logger) error {
+	lost, err := store.Unreadable(ctx, sealer)
+	if err != nil {
+		return fmt.Errorf("notifications: %w", err)
+	}
+	if len(lost) > 0 {
+		log.Error("notifications: these targets get no deliveries, because no key file opens their signing secret; add the old key file to previous_key_files, or give each a new secret",
+			"targets", strings.Join(lost, ", "))
+	}
+	return nil
+}
+
+// runRotateGatewayKey reseals every provider key and webhook signing secret under the current master key. It reads the same
 // configuration the server does, so the key files named there are the ones it uses: put the new
 // key first in master_key_file and the old one in previous_key_files, run this, then remove the old.
 func runRotateGatewayKey(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("nitpick-server rotate-gateway-key", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	configPath := fs.String("config", os.Getenv("NITPICK_SERVER_CONFIG"), "configuration file (default $NITPICK_SERVER_CONFIG)")
-	url := fs.String("database-url", os.Getenv("NITPICK_DATABASE_URL"), "the database the server keeps its state in (default $NITPICK_DATABASE_URL)")
+	url := fs.String("database-url", "", "the database the server keeps its state in (default $NITPICK_DATABASE_URL)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -144,22 +162,31 @@ func runRotateGatewayKey(ctx context.Context, args []string, stdout, stderr io.W
 	if err != nil {
 		return fail(err)
 	}
-	db, err := database.Open(ctx, *url)
+	db, err := database.Open(ctx, databaseURL(*url))
 	if err != nil {
 		return fail(err)
 	}
 	defer func() { _ = db.Close() }()
-	if err := db.Migrate(ctx, append(access.Models(), gateway.Models()...)...); err != nil {
+	if err := db.Migrate(ctx, slices.Concat(access.Models(), gateway.Models(), notify.Models())...); err != nil {
 		return fail(err)
 	}
-	store, err := gateway.NewStore(db, sealer, access.NewStore(db))
+	const by = "cli:nitpick-server"
+	audit := access.NewStore(db)
+	audit.OnError = func(op string, err error) { log.Warn("key rotation: "+op, "error", err) }
+	store, err := gateway.NewStore(db, sealer, audit)
 	if err != nil {
 		return fail(err)
 	}
-	moved, err := store.RotateKeys(ctx, "cli:nitpick-server")
+	moved, err := store.RotateKeys(ctx, by)
 	if err != nil {
 		return fail(err)
 	}
 	_, _ = fmt.Fprintf(stdout, "%d provider keys are now sealed under key %s\n", moved, sealer.CurrentID())
+	moved, err = notify.NewStore(db, sealer).RotateSecrets(ctx, sealer)
+	if err != nil {
+		return fail(fmt.Errorf("the webhook signing secrets were not moved, so keep the old key file: %w", err))
+	}
+	audit.Record(ctx, server.AuditEvent{Actor: by, Action: "notification.secret.rotate", Target: sealer.CurrentID(), Outcome: "ok", Detail: fmt.Sprintf("%d secrets", moved)})
+	_, _ = fmt.Fprintf(stdout, "%d webhook signing secrets are now sealed under key %s\n", moved, sealer.CurrentID())
 	return 0
 }

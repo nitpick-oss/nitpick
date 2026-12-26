@@ -2,12 +2,15 @@ package main
 
 import (
 	"bytes"
+	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 )
 
 // mcpPlan is what registering the server with one client would do, worked out
@@ -15,6 +18,8 @@ import (
 // ask before touching a repository.
 type mcpPlan struct {
 	path    string
+	repo    string
+	rel     string
 	content []byte
 	command string
 	current bool   // the file already holds exactly this
@@ -39,7 +44,7 @@ func planMCP(client mcpClient, req mcpInstall) (mcpPlan, error) {
 	}
 	serverArgs := []string{"mcp"}
 
-	var path string
+	var path, repo string
 	switch {
 	case global && client.user != nil:
 		p, err := client.user()
@@ -57,26 +62,50 @@ func planMCP(client mcpClient, req mcpInstall) (mcpPlan, error) {
 		if err != nil {
 			return mcpPlan{}, err
 		}
-		path = filepath.Join(root, client.project)
+		repo = root
+		path = filepath.Join(repo, client.project)
 	default:
 		return mcpPlan{}, fmt.Errorf("%s has no project file; pass -user", client.name)
 	}
 
-	var content []byte
-	var err error
+	p := mcpPlan{path: path, repo: repo, rel: client.project, command: command}
+	read := os.ReadFile
+	if repo != "" {
+		root, err := os.OpenRoot(repo)
+		if err != nil {
+			return mcpPlan{}, err
+		}
+		defer func() { _ = root.Close() }()
+		if _, err := installFileInfo(root, p.rel); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return mcpPlan{}, err
+		}
+		read = func(string) ([]byte, error) { return root.ReadFile(p.rel) }
+	}
+	existing, err := read(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return mcpPlan{}, err
+	}
 	if client.toml {
-		content, err = mergeTOML(path, command, serverArgs)
+		p.content, err = mergeTOML(path, command, serverArgs)
 	} else {
-		content, err = mergeJSON(path, command, serverArgs, client.write)
+		cfg := map[string]any{}
+		if len(bytes.TrimSpace(existing)) > 0 {
+			if err := json.Unmarshal(existing, &cfg); err != nil {
+				return mcpPlan{}, fmt.Errorf("%s is not JSON this command can merge into: %w", path, err)
+			}
+			if cfg == nil {
+				return mcpPlan{}, fmt.Errorf("%s is not a JSON object", path)
+			}
+		}
+		client.write(cfg, command, serverArgs)
+		p.content, err = json.MarshalIndent(cfg, "", "  ")
+		p.content = append(p.content, '\n')
 	}
 	if err != nil {
 		return mcpPlan{}, err
 	}
-	existing, readErr := os.ReadFile(path)
-	if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
-		return mcpPlan{}, readErr
-	}
-	return mcpPlan{path: path, content: content, command: command, current: readErr == nil && bytes.Equal(existing, content)}, nil
+	p.current = bytes.Equal(existing, p.content)
+	return p, nil
 }
 
 // apply writes the planned file, or with dryRun says what it would write.
@@ -97,21 +126,141 @@ func (p mcpPlan) apply(req mcpInstall, stdout io.Writer) error {
 		say("%s:\n%s", p.path, p.content)
 		return nil
 	}
-	if p.current {
+	wrote, err := p.write()
+	if err != nil {
+		return err
+	}
+	if !wrote {
 		say("server already registered in %s\n", p.path)
 		return nil
-	}
-	if err := os.MkdirAll(filepath.Dir(p.path), 0o755); err != nil {
-		return err
-	}
-	if err := os.WriteFile(p.path, p.content, 0o644); err != nil {
-		return err
 	}
 	say("wrote %s (server nitpick: %s mcp)\n", p.path, p.command)
 	if _, err := exec.LookPath(p.command); err != nil && !filepath.IsAbs(p.command) {
 		say("note: %q is not on PATH here; the client needs it on PATH, or pass -command with the binary's path\n", p.command)
 	}
 	return nil
+}
+
+func (p mcpPlan) write() (bool, error) {
+	if p.repo != "" {
+		root, err := os.OpenRoot(p.repo)
+		if err != nil {
+			return false, err
+		}
+		defer func() { _ = root.Close() }()
+		if p.current {
+			_, err := installFileInfo(root, p.rel)
+			return false, err
+		}
+		return true, writeInstallFile(root, p.rel, p.content, 0o644, false)
+	}
+
+	dir := filepath.Dir(p.path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return false, err
+	}
+	path := p.path
+	if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		// Replace the dotfiles target, not the link that points to it.
+		path, err = filepath.EvalSymlinks(path)
+		if err != nil {
+			return false, err
+		}
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false, err
+	}
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = root.Close() }()
+	rel := filepath.Base(path)
+	if p.current {
+		if _, err := installFileInfo(root, rel); err != nil {
+			return false, err
+		}
+		f, err := root.Open(rel)
+		if err != nil {
+			return false, err
+		}
+		defer func() { _ = f.Close() }()
+		info, err := f.Stat()
+		if err != nil {
+			return false, err
+		}
+		if mode := info.Mode().Perm(); mode&^0o600 != 0 {
+			return false, f.Chmod(mode & 0o600)
+		}
+		return false, nil
+	}
+	return true, writeInstallFile(root, rel, p.content, 0o600, true)
+}
+
+func installFileInfo(root *os.Root, rel string) (os.FileInfo, error) {
+	return walkInstallPath(root, rel, false)
+}
+
+// walkInstallPath checks every component because os.Root permits links that stay inside it.
+func walkInstallPath(root *os.Root, rel string, createDirs bool) (os.FileInfo, error) {
+	if !filepath.IsLocal(rel) || filepath.Clean(rel) != rel || rel == "." {
+		return nil, fmt.Errorf("invalid install path %q", rel)
+	}
+	var info os.FileInfo
+	var prefix string
+	parts := strings.Split(rel, string(filepath.Separator))
+	for i, part := range parts {
+		prefix = filepath.Join(prefix, part)
+		last := i == len(parts)-1
+		st, err := root.Lstat(prefix)
+		if !last && createDirs && errors.Is(err, os.ErrNotExist) {
+			if err := root.Mkdir(prefix, 0o755); err != nil && !errors.Is(err, os.ErrExist) {
+				return nil, err
+			}
+			st, err = root.Lstat(prefix)
+		}
+		if err != nil {
+			return nil, err
+		}
+		switch {
+		case st.Mode()&os.ModeSymlink != 0:
+			return nil, fmt.Errorf("refusing symlink in install path %q", filepath.Join(root.Name(), prefix))
+		case !last && !st.IsDir():
+			return nil, fmt.Errorf("install path component %q is not a directory", prefix)
+		case last && !st.Mode().IsRegular():
+			return nil, fmt.Errorf("install target %q is not a regular file", rel)
+		}
+		info = st
+	}
+	return info, nil
+}
+
+// writeInstallFile replaces the destination without opening it for writing.
+func writeInstallFile(root *os.Root, rel string, data []byte, mode os.FileMode, private bool) error {
+	info, err := walkInstallPath(root, rel, true)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	tmp := filepath.Join(filepath.Dir(rel), ".nitpick-"+rand.Text())
+	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Remove(tmp) }()
+	_, writeErr := f.Write(data)
+	if writeErr == nil && info != nil {
+		perm := info.Mode().Perm()
+		if private {
+			perm &= mode
+		}
+		writeErr = f.Chmod(perm)
+	}
+	if err := errors.Join(writeErr, f.Close()); err != nil {
+		return err
+	}
+	if _, err := installFileInfo(root, rel); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return root.Rename(tmp, rel)
 }
 
 // installMCP writes, or with dryRun shows, the nitpick server in one client's

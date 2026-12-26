@@ -21,6 +21,12 @@ const initials = (name: string) => name.trim().slice(0, 2).toUpperCase() || '?'
 
 export function UserMenu() {
   const { theme, setTheme } = useTheme()
+  const [logoutFailed, setLogoutFailed] = useState(false)
+
+  async function logOut() {
+    setLogoutFailed(!(await signOut()))
+  }
+
   const [pwOpen, setPwOpen] = useState(false)
   const [currentPassword, setCurrentPassword] = useState('')
   const [newPassword, setNewPassword] = useState('')
@@ -105,7 +111,7 @@ export function UserMenu() {
                   Change password
                 </DropdownMenuItem>
               )}
-              <DropdownMenuItem onClick={() => void signOut()}>
+              <DropdownMenuItem onClick={() => void logOut()}>
                 <LogOutIcon />
                 Sign out
               </DropdownMenuItem>
@@ -113,6 +119,12 @@ export function UserMenu() {
           </DropdownMenu>
         </SidebarMenuItem>
       </SidebarMenu>
+
+      {logoutFailed && (
+        <Alert variant="destructive">
+          <AlertDescription>You are still signed in — retry or reload</AlertDescription>
+        </Alert>
+      )}
 
       <Dialog open={pwOpen} onOpenChange={setPwOpen}>
         <DialogContent>

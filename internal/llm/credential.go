@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nitpick-oss/nitpick/internal/config"
+	"github.com/nitpick-oss/nitpick/internal/redact"
 	"github.com/zalando/go-keyring"
 )
 
@@ -249,7 +250,7 @@ func runCredentialCommand(ctx context.Context, argv []string) (string, error) {
 	out := []byte(stdout.String())
 	if err != nil {
 		if msg := strings.TrimSpace(stderr.String()); msg != "" {
-			return "", fmt.Errorf("credential_command %s: %w: %s", argv[0], err, oneLine(msg))
+			return "", fmt.Errorf("credential_command %s: %w: %s", argv[0], err, oneLine(redact.Secrets(msg)))
 		}
 		return "", fmt.Errorf("credential_command %s: %w", argv[0], err)
 	}

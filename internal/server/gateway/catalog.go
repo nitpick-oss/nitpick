@@ -72,7 +72,7 @@ func (s *Store) ListModels(ctx context.Context, providerID uint) (Listing, error
 		return Listing{}, err
 	}
 	kind := Kind(p.Kind)
-	key, err := s.OpenKey(ctx, providerID)
+	key, err := s.openKey(p.Name, p.SealedKey)
 	if err != nil {
 		s.fail("open a provider key to list its models", err)
 		return s.bundled(kind, added, "the provider's key could not be opened, so this is the bundled list"), nil

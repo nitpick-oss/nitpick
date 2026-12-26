@@ -375,3 +375,28 @@ func TestMCPReviewUsesDefaultCompactDeepEngineAndPopulatesSummary(t *testing.T) 
 		t.Fatalf("ReviewOut = %+v, want complete with 1 finding and non-empty summary", out)
 	}
 }
+
+func TestMCPReviewRejectsFlagLikeBaseOrHeadRevisions(t *testing.T) {
+	root := t.TempDir()
+	output := filepath.Join(root, "unexpected-output")
+	tools := &mcpTools{}
+	for _, tc := range []struct {
+		field string
+		input ReviewIn
+	}{
+		{"base", ReviewIn{Repo: root, Base: "--output=" + output}},
+		{"head", ReviewIn{Repo: root, Head: "--not-a-revision"}},
+		{"base", ReviewIn{Repo: root, Base: "main\x00"}},
+		{"head", ReviewIn{Repo: root, Head: "main\u00a0"}},
+		{"head", ReviewIn{Repo: root, Head: "main\x7f"}},
+	} {
+		// A second invalid input keeps this test away from Git even without the revision guard.
+		tc.input.TimeoutSeconds = -1
+		if _, _, err := tools.review(t.Context(), nil, tc.input); err == nil || err.Error() != "invalid "+tc.field+" revision" {
+			t.Errorf("%+v: got %v, want invalid %s revision", tc.input, err, tc.field)
+		}
+	}
+	if _, err := os.Lstat(output); !os.IsNotExist(err) {
+		t.Fatalf("unexpected output file: Lstat error = %v", err)
+	}
+}

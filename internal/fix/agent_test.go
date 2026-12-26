@@ -86,6 +86,7 @@ func clientFor(m llms.LLM) *llm.Client {
 type memRepo struct {
 	files map[string]string
 	reads []string
+	lists []string
 }
 
 func (m *memRepo) Read(_ context.Context, p string) (string, error) {
@@ -97,6 +98,7 @@ func (m *memRepo) Read(_ context.Context, p string) (string, error) {
 	return c, nil
 }
 func (m *memRepo) List(_ context.Context, dir string) ([]string, error) {
+	m.lists = append(m.lists, dir)
 	var out []string
 	for p := range m.files {
 		if dir == "" || strings.HasPrefix(p, dir+"/") {
@@ -113,6 +115,28 @@ func (m *memRepo) Search(_ context.Context, text string) ([]string, error) {
 		}
 	}
 	return out, nil
+}
+
+func TestFixAgentNormalizesPathsBeforeDenyCheck(t *testing.T) {
+	repo := &memRepo{files: map[string]string{"src/fixture.go": "fixture"}}
+	lim := AgentLimits{Deny: func(p string) bool { return p == "private" || p == "private/fixture.go" }}
+	seen := map[string]string{}
+	var used int
+	for _, tc := range []struct{ tool, args, want string }{
+		{toolRead, `{"path":"./private//fixture.go"}`, "not available"},
+		{toolList, `{"path":"./private//"}`, "not available"},
+		{toolList, `{"path":"/src"}`, "not inside"},
+		{toolRead, `{"path":"."}`, "not inside"},
+		{toolList, `{"path":"./src//"}`, "src/fixture.go"},
+		{toolRead, `{"path":"./src//fixture.go"}`, "fixture"},
+	} {
+		if got := lookup(context.Background(), repo, tc.tool, tc.args, seen, &used, lim, "marker"); !strings.Contains(got, tc.want) {
+			t.Errorf("%s %s returned %q, want %q", tc.tool, tc.args, got, tc.want)
+		}
+	}
+	if len(repo.lists) != 1 || repo.lists[0] != "src" || len(repo.reads) != 1 || repo.reads[0] != "src/fixture.go" || seen["src/fixture.go"] != "fixture" {
+		t.Errorf("list calls = %v, read calls = %v, seen = %v; want only canonical allowed paths", repo.lists, repo.reads, seen)
+	}
 }
 
 func request() Request {

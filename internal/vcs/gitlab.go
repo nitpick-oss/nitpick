@@ -57,16 +57,29 @@ func NewGitLab(opts GitLabOptions) (*GitLab, error) {
 	if base == "" {
 		base = defaultGitLabBaseURL
 	}
-	client := opts.HTTPClient
-	if client == nil {
-		client = &http.Client{Timeout: 30 * time.Second}
+	client := http.Client{Timeout: 30 * time.Second}
+	if opts.HTTPClient != nil {
+		client = *opts.HTTPClient
+	}
+	previousRedirect := client.CheckRedirect
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if err := rejectRedirectDowngrade(req, via); err != nil {
+			return err
+		}
+		if !sameHTTPOrigin(req.URL, via[0].URL) {
+			return errors.New("gitlab: cross-origin redirect refused")
+		}
+		if previousRedirect != nil {
+			return previousRedirect(req, via)
+		}
+		return nil
 	}
 	return &GitLab{
 		baseURL:  base,
 		token:    tok,
 		botLogin: strings.TrimSpace(opts.BotLogin),
 		bot:      DefaultBotMarker,
-		client:   client,
+		client:   &client,
 	}, nil
 }
 
@@ -396,6 +409,14 @@ func (g *GitLab) PublishReview(ctx context.Context, ref Ref, review Review) erro
 	if liveHead == "" {
 		liveHead = mr.SHA
 	}
+	if review.Event == EventApprove {
+		if wantHead == "" {
+			return errors.New("gitlab: approval requires a reviewed commit")
+		}
+		if strings.TrimSpace(liveHead) == "" {
+			return fmt.Errorf("gitlab: approval: %w", ErrHeadMoved)
+		}
+	}
 	if wantHead != "" && liveHead != "" && !strings.EqualFold(liveHead, wantHead) {
 		return fmt.Errorf("gitlab: head moved from %s to %s: %w", wantHead, liveHead, ErrHeadMoved)
 	}
@@ -445,10 +466,7 @@ func (g *GitLab) PublishReview(ctx context.Context, ref Ref, review Review) erro
 
 	if review.Event == EventApprove {
 		p := fmt.Sprintf("/projects/%s/merge_requests/%d/approve", proj, ref.Number)
-		var approveBody any
-		if wantHead != "" {
-			approveBody = map[string]string{"sha": wantHead}
-		}
+		approveBody := map[string]string{"sha": wantHead}
 		data, _, status, err := g.do(ctx, http.MethodPost, p, approveBody)
 		if err != nil {
 			return err

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -65,6 +66,41 @@ func TestSetupInstallsSkillsWhereEachClientReadsThemAndLeavesOthersAlone(t *test
 	}
 	if got, _ := os.ReadFile(own); string(got) != "mine" {
 		t.Error("setup touched a skill it did not write")
+	}
+}
+
+func TestSkillsInstallRefusesSymlinkEscape(t *testing.T) {
+	var client mcpClient
+	for _, c := range mcpClients {
+		if c.name == "claude-code" {
+			client = c
+			break
+		}
+	}
+	for _, rel := range []string{
+		filepath.Join(".claude", "skills"),
+		filepath.Join(".claude", "skills", "nitpick-review-change", "SKILL.md"),
+	} {
+		t.Run(rel, func(t *testing.T) {
+			req := mcpInstall{repo: t.TempDir()}
+			plan, err := planSkills(client, req)
+			if err != nil || len(plan.pending) == 0 {
+				t.Fatalf("expected pending skills, got %d: %v", len(plan.pending), err)
+			}
+			link := filepath.Join(req.repo, rel)
+			if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(filepath.Join(t.TempDir(), "unused"), link); err != nil {
+				t.Skipf("symlinks unavailable: %v", err)
+			}
+			if _, err := planSkills(client, req); err == nil || !strings.Contains(err.Error(), "symlink") {
+				t.Fatalf("expected planning to refuse symlink, got %v", err)
+			}
+			if err := plan.apply(client, req, io.Discard); err == nil || !strings.Contains(err.Error(), "symlink") {
+				t.Fatalf("expected applying to refuse symlink, got %v", err)
+			}
+		})
 	}
 }
 

@@ -542,3 +542,17 @@ func TestGetReviewReturnsWhyAnIncompleteReviewDidNotFinish(t *testing.T) {
 		t.Fatalf("get_review incomplete = %+v (%v), want the triage timeout", rv.Incomplete, err)
 	}
 }
+
+func TestInsightsHealthReportsAClosedDatabase(t *testing.T) {
+	s := openStore(t)
+	c := NewComponent(s, nil, nil)
+	if err := c.Health(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Health(t.Context()); err == nil {
+		t.Fatal("healthy with the SQL pool closed")
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -49,6 +50,18 @@ func appCredentialsFromEnv() (*appCredentials, error) {
 	return &appCredentials{appID: appID, installation: installation, privateKeyPEM: []byte(key)}, nil
 }
 
+type appOriginTransport struct{ origin *url.URL }
+
+func (t appOriginTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if !strings.EqualFold(req.URL.Scheme, t.origin.Scheme) || !strings.EqualFold(req.URL.Host, t.origin.Host) {
+		if req.Body != nil {
+			_ = req.Body.Close()
+		}
+		return nil, errors.New("github app: cross-origin request refused")
+	}
+	return http.DefaultTransport.RoundTrip(req)
+}
+
 // providerOptions builds the GitHub options for these credentials: a
 // self-refreshing installation transport when the installation ID is known,
 // otherwise the static token unchanged. Empty credentials return nil so the
@@ -60,13 +73,23 @@ func (a *appCredentials) providerOptions(baseURL, staticToken, botLogin string) 
 	if a.installation == 0 {
 		return vcs.GitHubOptions{}, false, errors.New("NITPICK_APP_INSTALLATION_ID is required for self-refreshing tokens")
 	}
-	transport, err := ghinstallation.New(http.DefaultTransport, a.appID, a.installation, a.privateKeyPEM)
+	raw := strings.TrimSpace(baseURL)
+	if raw == "" {
+		raw = "https://api.github.com"
+	}
+	origin, err := url.Parse(raw)
+	if err != nil {
+		return vcs.GitHubOptions{}, false, fmt.Errorf("github app base URL: %w", err)
+	}
+	if origin.Host == "" || (origin.Scheme != "https" && origin.Scheme != "http") {
+		return vcs.GitHubOptions{}, false, errors.New("github app base URL requires an HTTP or HTTPS origin")
+	}
+	// The App JWT for token minting does not pass through the provider's HTTP client.
+	transport, err := ghinstallation.New(appOriginTransport{origin: origin}, a.appID, a.installation, a.privateKeyPEM)
 	if err != nil {
 		return vcs.GitHubOptions{}, false, fmt.Errorf("github app transport: %w", err)
 	}
-	if strings.TrimSpace(baseURL) != "" {
-		transport.BaseURL = strings.TrimRight(baseURL, "/") + "/"
-	}
+	transport.BaseURL = strings.TrimRight(raw, "/") + "/"
 	return vcs.GitHubOptions{
 		Installations: transport,
 		BaseURL:       baseURL,

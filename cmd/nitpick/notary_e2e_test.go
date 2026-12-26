@@ -305,7 +305,7 @@ func TestNotaryEndToEndRecordReplayResumeFreshAndRoles(t *testing.T) {
 	}
 	hash, _ := notaryField(t, fresh, "Hash").(string)
 	rec, ok, err := store.Get(context.Background(), hash)
-	if err != nil || !ok || rec.Clears != 1 || len(rec.ClearedBy) != 1 || rec.ClearedBy[0] != "alice" || !rec.Complete {
+	if err != nil || !ok || rec.Clears != 1 || len(rec.ClearedBy) != 1 || rec.ClearedBy[0] != "ci" || !rec.Complete {
 		t.Fatalf("record after -fresh: ok=%v err=%v %+v", ok, err, rec)
 	}
 

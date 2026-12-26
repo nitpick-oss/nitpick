@@ -189,7 +189,9 @@ exit 1
         { mode: 0o755 },
       );
 
-      const res = await runNitpick(bin, "review", { repoRoot: tmp });
+      const repoRoot = path.join(tmp, "repo");
+      fs.mkdirSync(repoRoot);
+      const res = await runNitpick(bin, "review", { repoRoot });
       expect(res.exitCode).toBe(1);
       expect(res.summary.complete).toBe(true);
       expect(res.summary.findings).toHaveLength(1);

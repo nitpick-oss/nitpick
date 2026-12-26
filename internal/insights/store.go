@@ -452,7 +452,11 @@ func decodeReview(row storedReview) (Review, error) {
 // decoded fails the read: dropping it would show a smaller dashboard with no word
 // that something is missing.
 func (s *Store) load(ctx context.Context, f Filter) ([]Review, error) {
+	const maxWindowReviews = 10_000
 	tx := s.db.WithContext(ctx).Model(&storedReview{})
+	if f.Repo != "" {
+		tx = tx.Where("repo = ?", f.Repo)
+	}
 	if !f.Since.IsZero() {
 		tx = tx.Where("at >= ?", f.Since.UTC())
 	}
@@ -460,8 +464,11 @@ func (s *Store) load(ctx context.Context, f Filter) ([]Review, error) {
 		tx = tx.Where("at <= ?", f.Until.UTC())
 	}
 	var rows []storedReview
-	if err := tx.Order("at DESC, id DESC").Find(&rows).Error; err != nil {
+	if err := tx.Order("at DESC, id DESC").Limit(maxWindowReviews + 1).Find(&rows).Error; err != nil {
 		return nil, fmt.Errorf("read the reviews: %w", err)
+	}
+	if len(rows) > maxWindowReviews {
+		return nil, invalid("review window exceeds %d reviews; narrow the repository or date range", maxWindowReviews)
 	}
 	out := make([]Review, 0, len(rows))
 	for _, row := range rows {
@@ -493,11 +500,11 @@ func clean(r Review) (Review, error) {
 		return Review{}, invalid("at is more than %s in the future", maxSkew)
 	}
 	r.At = r.At.UTC()
-	r.Ref, r.Commit, r.Result = limit(r.Ref, 100), limit(r.Commit, 64), limit(r.Result, 40)
-	r.Source = limit(r.Source, 100)
 	if hasControl(r.Ref) || hasControl(r.Commit) || hasControl(r.Result) {
 		return Review{}, invalid("ref, commit and result must be printable")
 	}
+	r.Ref, r.Commit, r.Result = text(r.Ref, 100), limit(r.Commit, 64), text(r.Result, 40)
+	r.Source = text(r.Source, 100)
 	if len(r.Findings) > MaxFindings {
 		r.Truncated += len(r.Findings) - MaxFindings
 		r.Findings = r.Findings[:MaxFindings]
@@ -511,6 +518,7 @@ func clean(r Review) (Review, error) {
 		out = append(out, f)
 	}
 	r.Findings = out
+	r.Withheld = max(r.Withheld, len(r.WithheldFindings))
 	r.WithheldFindings = cleanWithheld(r.WithheldFindings)
 	r.Incomplete = cleanIncomplete(r.Incomplete, r.Complete)
 	if (r.Tokens != nil && *r.Tokens < 0) || (r.DurationMS != nil && *r.DurationMS < 0) || (r.Scope != nil && (r.Scope.Files < 0 || r.Scope.Lines < 0)) || (r.CommentsPosted != nil && *r.CommentsPosted < 0) {
@@ -522,9 +530,6 @@ func clean(r Review) (Review, error) {
 	}
 	r.Learnings = learnings
 	r.WithheldListed = len(r.WithheldFindings)
-	// A review built by hand may list findings and leave the count at zero. The table shows
-	// the count, so it must never be less than the list.
-	r.Withheld = max(r.Withheld, r.WithheldListed)
 	// The id is taken before a missing time is filled in, so a retry that carries
 	// no time is the same review and is kept once.
 	r.ID = digest(r)
@@ -587,19 +592,19 @@ func webURL(s string) string {
 // cleanFinding checks one finding and returns it in the form that is stored.
 func cleanFinding(f Finding) (Finding, error) {
 	if _, ok := severityWeight[f.Severity]; !ok {
-		return Finding{}, fmt.Errorf("severity %q is not one of %s", f.Severity, strings.Join(Severities, ", "))
+		return Finding{}, fmt.Errorf("severity must be one of %s", strings.Join(Severities, ", "))
 	}
 	p := path.Clean(strings.ReplaceAll(f.Path, "\\", "/"))
 	if f.Path == "" || len(p) > maxPath || p == "." || strings.HasPrefix(p, "/") || p == ".." || strings.HasPrefix(p, "../") || hasControl(p) {
-		return Finding{}, fmt.Errorf("path %q is not a path inside the repository", f.Path)
+		return Finding{}, errors.New("path must be inside the repository")
 	}
-	f.Path = p
+	f.Path = text(p, maxPath)
 	f.Line = max(f.Line, 0)
 	f.EndLine = max(f.EndLine, 0)
-	f.Class, f.Category = limit(f.Class, 60), limit(f.Category, 60)
-	f.Title = redact.Secrets(limit(f.Title, 300))
-	f.Rationale = redact.Secrets(limit(f.Rationale, maxText))
-	f.Unresolved = redact.Secrets(limit(strings.TrimSpace(f.Unresolved), 300))
+	f.Class, f.Category = text(f.Class, 60), text(f.Category, 60)
+	f.Title = text(f.Title, 300)
+	f.Rationale = text(f.Rationale, maxText)
+	f.Unresolved = text(strings.TrimSpace(f.Unresolved), 300)
 	return f, nil
 }
 
@@ -615,15 +620,19 @@ func cleanWithheld(in []WithheldFinding) []WithheldFinding {
 			continue
 		}
 		w.Finding = f
-		w.By = limit(w.By, 100)
 		if hasControl(w.By) {
 			w.By = ""
+		} else {
+			w.By = text(w.By, 100)
 		}
-		w.Reason = redact.Secrets(limit(w.Reason, maxText))
+		w.Reason = text(w.Reason, maxText)
 		if _, ok := severityWeight[w.Revised]; !ok {
 			w.Revised = ""
 		}
 		out = append(out, w)
+		if len(out) == MaxFindings {
+			break
+		}
 	}
 	return out
 }

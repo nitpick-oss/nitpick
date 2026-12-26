@@ -6,7 +6,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 
 	"github.com/nitpick-oss/nitpick/internal/database"
@@ -41,7 +40,7 @@ func runInvite(ctx context.Context, args []string, stdout, stderr io.Writer) int
 		days      int
 		roles     stringListFlag
 	)
-	fs.StringVar(&dbURL, "database-url", os.Getenv("NITPICK_DATABASE_URL"), "database URL, postgres:// or mysql:// (default $NITPICK_DATABASE_URL)")
+	fs.StringVar(&dbURL, "database-url", "", "database URL, postgres:// or mysql:// (default $NITPICK_DATABASE_URL)")
 	fs.StringVar(&username, "username", "", "optional username to lock for local password signup")
 	fs.StringVar(&email, "email", "", "optional email address for the invited user")
 	fs.StringVar(&note, "note", "", "optional administrator note")
@@ -55,7 +54,7 @@ func runInvite(ctx context.Context, args []string, stdout, stderr io.Writer) int
 		}
 		return 2
 	}
-	if dbURL == "" {
+	if dbURL = databaseURL(dbURL); dbURL == "" {
 		_, _ = fmt.Fprintln(stderr, "nitpick-server invite: -database-url or NITPICK_DATABASE_URL is required")
 		return 2
 	}

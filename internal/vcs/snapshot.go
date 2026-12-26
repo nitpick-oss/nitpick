@@ -69,11 +69,17 @@ func (g *GitHub) executionTree(ctx context.Context, ref Ref, id string) (*github
 
 // ListSnapshotDir reads Git modes so unsupported sources cannot vanish silently.
 func (l *Local) ListSnapshotDir(ctx context.Context, ref Ref, dir string) ([]string, error) {
+	if err := validateLocalRefs(ref); err != nil {
+		return nil, err
+	}
+	if ref.Head == Worktree {
+		return nil, validateGitRef(ref.Head)
+	}
 	head := ref.Head
 	if dir != "" && dir != "." {
 		head += ":" + strings.TrimSuffix(dir, "/")
 	}
-	out, err := l.git(ctx, "ls-tree", "-z", head)
+	out, err := l.git(ctx, "ls-tree", "-z", "--end-of-options", head)
 	if err != nil {
 		return nil, err
 	}

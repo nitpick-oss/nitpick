@@ -112,9 +112,14 @@ func (c *Component) Roles() []server.Role { return []server.Role{server.Role(Rol
 // Prefixes implements server.Component.
 func (c *Component) Prefixes() []string { return []string{"/v1/reviews/", "/v1/insights/", "/mcp/"} }
 
-// Health implements server.Component. The store answers from memory, so it is
-// healthy while the process is.
-func (c *Component) Health(context.Context) error { return nil }
+// Health implements server.Component.
+func (c *Component) Health(ctx context.Context) error {
+	db, err := c.store.db.SQL()
+	if err != nil {
+		return fmt.Errorf("insights database: %w", err)
+	}
+	return db.PingContext(ctx)
+}
 
 // Routes implements server.Component. Each route takes its own machine
 // authentication, and a session as the other way in.
@@ -150,8 +155,31 @@ func (c *Component) Routes() []server.Route {
 
 // caller is who a request is: a token's name and role, or a signed-in person.
 type caller struct {
-	Name  string
-	Write bool
+	Name      string
+	Write     bool
+	RepoScope string
+}
+
+func oidcRepoScope(subject string) string {
+	rest, ok := strings.CutPrefix(subject, "repo:")
+	repo, _, hasContext := strings.Cut(rest, ":")
+	owner, name, hasOwner := strings.Cut(repo, "/")
+	if !ok || !hasContext || !hasOwner || owner == "" || name == "" || strings.Contains(name, "/") || hasControl(repo) || strings.TrimSpace(repo) != repo {
+		return ""
+	}
+	return repo
+}
+
+func (who caller) canWriteRepo(repo string) bool {
+	return who.Write && (who.RepoScope == "" || who.RepoScope == strings.TrimSpace(repo))
+}
+
+func (who caller) requireRepo(w http.ResponseWriter, repo string) bool {
+	if !who.canWriteRepo(repo) {
+		http.Error(w, "token cannot write insights for this repository", http.StatusForbidden)
+		return false
+	}
+	return true
 }
 
 func (c *Component) authenticate(r *http.Request) (caller, bool) {
@@ -176,7 +204,8 @@ func (c *Component) authenticate(r *http.Request) (caller, bool) {
 		}
 		if !found && c.oidc != nil {
 			if sub, role, ok := c.oidc.Authenticate(r.Context(), componentName, secret); ok && (Role(role) == RoleWrite || Role(role) == RoleRead) {
-				who, found = caller{Name: "oidc:" + sub, Write: Role(role) == RoleWrite}, true
+				scope := oidcRepoScope(sub)
+				who, found = caller{Name: "oidc:" + sub, Write: Role(role) == RoleWrite && scope != "", RepoScope: scope}, true
 			}
 		}
 		return who, found
@@ -331,6 +360,12 @@ func (c *Component) post(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "the body is not a review: "+err.Error(), http.StatusBadRequest)
 		return
 	}
+	if !who.requireRepo(w, sub.Repo) {
+		return
+	}
+	if who.RepoScope != "" {
+		sub.Repo = who.RepoScope
+	}
 	kept, created, err := c.store.add(r.Context(), sub.Review(who.Name))
 	switch {
 	case errors.Is(err, ErrInvalid):
@@ -450,6 +485,10 @@ func (c *Component) reviewList(v *View, q Query, p ListParams, complete string) 
 // findings.
 func (c *Component) view(w http.ResponseWriter, r *http.Request, q Query) (*View, bool) {
 	v, err := c.store.View(r.Context(), q)
+	if errors.Is(err, ErrInvalid) {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return nil, false
+	}
 	if err != nil {
 		c.log.Error("insights: read reviews", "error", err)
 		http.Error(w, "the reviews could not be read", http.StatusInternalServerError)

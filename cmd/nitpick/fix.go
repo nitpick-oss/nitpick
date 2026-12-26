@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"strings"
+	"unicode"
 
+	"github.com/nitpick-oss/nitpick/internal/autofix"
 	"github.com/nitpick-oss/nitpick/internal/config"
 	"github.com/nitpick-oss/nitpick/internal/converse"
 	"github.com/nitpick-oss/nitpick/internal/fix"
@@ -60,12 +63,9 @@ func runFix(ctx context.Context, gh *vcs.GitHub, cfg *config.Config, ref vcs.Ref
 		return err
 	}
 
-	// Before the model call, not only at the write. ProposeChange refuses a
-	// fork too, but by then the credit is spent reading code from outside
-	// this repository.
-	if pr.HeadRepo == "" || pr.BaseRepo == "" || pr.HeadRepo != pr.BaseRepo {
+	if why := autofixRefusal(pr); why != "" {
 		return reply(ctx, gh, ref, ev, fmt.Sprintf(
-			"@%s I do not apply findings on a pull request from a fork.", ev.Author))
+			"@%s I did not apply findings because %s.", ev.Author, why))
 	}
 
 	findings, leftOut, err := gatherFindings(ctx, gh, ref, ev, all)
@@ -82,20 +82,34 @@ func runFix(ctx context.Context, gh *vcs.GitHub, cfg *config.Config, ref vcs.Ref
 	// what the model saw and what the commit is written over are the same
 	// tree. See vcs.ErrHeadMoved.
 	files := map[string]string{}
+	maxBytes := autofix.DefaultGuards().MaxFileBytes
+	// Cache failed reads too, so several findings on one large file cost only one fetch.
+	attempted := map[string]bool{}
+	eligible := findings[:0]
 	for _, f := range findings {
-		if _, done := files[f.Path]; done {
+		if !fixPathAllowed(f.Path) {
 			continue
 		}
-		content, err := gh.FileContent(ctx, ref.At(pr.HeadSHA), f.Path)
-		if err != nil {
-			log.Warn("could not read a file the finding names", "path", f.Path, "error", err)
-			continue
+		if !attempted[f.Path] {
+			attempted[f.Path] = true
+			content, err := gh.FileContent(ctx, ref.At(pr.HeadSHA), f.Path)
+			switch {
+			case err != nil:
+				log.Warn("could not read a file the finding names", "path", f.Path, "error", err)
+			case len(content) > maxBytes:
+				log.Warn("file exceeds the fix read limit", "path", f.Path, "bytes", len(content), "limit", maxBytes)
+			default:
+				files[f.Path] = string(content)
+			}
 		}
-		files[f.Path] = string(content)
+		if _, ok := files[f.Path]; ok {
+			eligible = append(eligible, f)
+		}
 	}
-	if len(files) == 0 {
+	findings = eligible
+	if len(findings) == 0 {
 		return reply(ctx, gh, ref, ev, fmt.Sprintf(
-			"@%s I could not read the files those findings name.", ev.Author))
+			"@%s the files those findings name are not eligible for a fix or could not be read.", ev.Author))
 	}
 
 	client, err := llm.BuildContext(ctx, spec)
@@ -199,6 +213,11 @@ func runFix(ctx context.Context, gh *vcs.GitHub, cfg *config.Config, ref vcs.Ref
 	return reply(ctx, gh, ref, ev, fmt.Sprintf(
 		"@%s I opened %s as a draft. It was never compiled or tested: its own checks are the verification.%s",
 		ev.Author, change.URL, note))
+}
+
+func fixPathAllowed(p string) bool {
+	return fs.ValidPath(p) && p != "." && !strings.ContainsAny(p, "\\`") &&
+		strings.IndexFunc(p, unicode.IsControl) < 0 && !vcs.DeniedPath(p)
 }
 
 // gatherFindings reads the findings to apply off the pull request.

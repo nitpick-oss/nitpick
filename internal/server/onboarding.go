@@ -8,7 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"net"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -527,53 +527,104 @@ const (
 	maxPasswordChangeFailures  = 5
 	maxForgotRequestsPerIP     = 5
 	maxForgotRequestsPerTarget = 3
+
+	limitPasswordChange = "pwchange_fail"
+	limitResetAddress   = "pwreset_ip"
+	limitResetTarget    = "pwreset_id"
 )
+
+// maxSelfServiceKeys bounds how many addresses, or how many identifiers, are counted at
+// once, so requests that each name a new one cannot fill the shared state. It is a
+// variable only so a test can bound it at something a database can be filled to.
+var maxSelfServiceKeys = 100_000
 
 type rateCounter struct {
 	Count int       `json:"count"`
 	Until time.Time `json:"until"`
 }
 
-func (s *Server) checkRateLimit(ctx context.Context, key string, limit int, window time.Duration, increment bool) bool {
-	if s.state == nil {
-		return true
-	}
-	now := s.state.Now()
-	var c rateCounter
-	if entry, ok, err := s.state.Get(ctx, key); err == nil && ok {
-		if err := json.Unmarshal(entry.Value, &c); err == nil && c.Until.After(now) {
-			if c.Count >= limit {
-				return false
-			}
-		} else {
-			c = rateCounter{}
-		}
-	}
-	if !increment {
-		return true
-	}
-	if !c.Until.After(now) {
-		c = rateCounter{Count: 1, Until: now.Add(window)}
-	} else {
-		c.Count++
-	}
-	if raw, err := json.Marshal(c); err == nil {
-		_ = s.state.Put(ctx, key, state.Entry{Value: raw, Expires: c.Until})
-	}
-	return true
-}
-
-func rateKey(prefix, raw string) string {
-	sum := sha256.Sum256([]byte(raw))
-	return prefix + ":" + hex.EncodeToString(sum[:])
-}
-
-func remoteHost(r *http.Request) string {
-	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
+// reserveAttempt charges one attempt to who and reports whether it is within limit. The
+// check and the charge are one step, so parallel requests cannot all pass on the same
+// count. An error is a limit that could not be read or written, and the caller refuses.
+func (s *Server) reserveAttempt(ctx context.Context, kind, who string, limit int) (bool, error) {
+	key := state.Key(kind, who)
+	room, err := s.roomFor(ctx, kind, key)
 	if err != nil {
-		return strings.TrimSpace(r.RemoteAddr)
+		return false, err
 	}
-	return host
+	allowed := false
+	err = s.state.Update(ctx, key, func(cur *state.Entry) (*state.Entry, error) {
+		allowed = false
+		var c rateCounter
+		if cur != nil {
+			if err := json.Unmarshal(cur.Value, &c); err != nil {
+				return nil, fmt.Errorf("decode a self-service limit: %w", err)
+			}
+		} else if !room {
+			return nil, nil
+		}
+		now := s.state.Now()
+		if !c.Until.After(now) {
+			c = rateCounter{Until: now.Add(selfServiceWindow)}
+		}
+		if c.Count >= limit {
+			return cur, nil
+		}
+		c.Count++
+		raw, err := json.Marshal(c)
+		if err != nil {
+			return nil, fmt.Errorf("encode a self-service limit: %w", err)
+		}
+		allowed = true
+		return &state.Entry{Value: raw, Expires: c.Until}, nil
+	})
+	if err != nil {
+		return false, err
+	}
+	return allowed, nil
+}
+
+// roomFor reports whether a key not yet counted may be. A full table refuses the new key
+// and does not evict one: evicting would let a flood clear the count it had run up.
+func (s *Server) roomFor(ctx context.Context, kind, key string) (bool, error) {
+	n, err := s.state.Count(ctx, kind+":")
+	if err != nil {
+		return false, fmt.Errorf("count self-service limits: %w", err)
+	}
+	if n < maxSelfServiceKeys {
+		return true, nil
+	}
+	s.log.Warn("the table of self-service limits is full, so new callers are refused", "kind", kind)
+	_, known, err := s.state.Get(ctx, key)
+	return known, err
+}
+
+// refundAttempt gives back a charge for an attempt that guessed nothing. It outlives the
+// request, since a client that leaves early must not keep a charge it did not earn.
+func (s *Server) refundAttempt(ctx context.Context, kind, who string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	err := s.state.Update(ctx, state.Key(kind, who), func(cur *state.Entry) (*state.Entry, error) {
+		if cur == nil {
+			return nil, nil
+		}
+		var c rateCounter
+		if err := json.Unmarshal(cur.Value, &c); err != nil {
+			return nil, fmt.Errorf("decode a self-service limit: %w", err)
+		}
+		if c.Count <= 1 {
+			return nil, nil
+		}
+		c.Count--
+		raw, err := json.Marshal(c)
+		if err != nil {
+			return nil, fmt.Errorf("encode a self-service limit: %w", err)
+		}
+		return &state.Entry{Value: raw, Expires: cur.Expires}, nil
+	})
+	if err != nil {
+		s.log.Error("refund a self-service attempt", "error", err)
+	}
 }
 
 func writeJSONError(w http.ResponseWriter, status int, msg string) {
@@ -598,11 +649,6 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusForbidden, "this account cannot change its password here")
 		return
 	}
-	failKey := rateKey("pwchange_fail", strings.ToLower(strings.TrimSpace(id.Subject)))
-	if !s.checkRateLimit(r.Context(), failKey, maxPasswordChangeFailures, selfServiceWindow, false) {
-		writeJSONError(w, http.StatusTooManyRequests, "too many incorrect password attempts; try again later")
-		return
-	}
 	var req struct {
 		CurrentPassword string `json:"current_password"`
 		NewPassword     string `json:"new_password"`
@@ -615,9 +661,21 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "current password and new password are required")
 		return
 	}
+	account := strings.ToLower(strings.TrimSpace(id.Subject))
+	allowed, err := s.reserveAttempt(r.Context(), limitPasswordChange, account, maxPasswordChangeFailures)
+	if err != nil {
+		s.log.Error("charge a password change", "error", err)
+		writeJSONError(w, http.StatusServiceUnavailable, "password changes are temporarily unavailable; try again later")
+		return
+	}
+	if !allowed {
+		writeJSONError(w, http.StatusTooManyRequests, "too many incorrect password attempts; try again later")
+		return
+	}
 	updated, err := svc.ChangePassword(r.Context(), id, req.CurrentPassword, req.NewPassword)
 	switch {
 	case err == nil:
+		s.refundAttempt(r.Context(), limitPasswordChange, account)
 		// Re-resolve access as a fresh sign-in so this session adopts the
 		// incremented revocation generation while every other session ends.
 		res, rerr := s.access.resolve(r.Context(), updated, true)
@@ -645,10 +703,11 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 			"csrf":   s.csrf.Token(secret),
 		})
 	case errors.Is(err, ErrWrongPassword):
-		s.checkRateLimit(r.Context(), failKey, maxPasswordChangeFailures, selfServiceWindow, true)
 		s.record(r.Context(), AuditEvent{Actor: actorOf(id), Action: "user.password_change", Target: id.Subject, Outcome: "denied", Detail: "wrong current password"})
 		writeJSONError(w, http.StatusForbidden, "current password is incorrect")
 	case errors.Is(err, ErrOnboardingInvalid):
+		// The new password was refused before the current one was looked at.
+		s.refundAttempt(r.Context(), limitPasswordChange, account)
 		writeJSONError(w, http.StatusBadRequest, userMessage(err))
 	default:
 		s.log.Error("self-service password change", "error", err)
@@ -683,23 +742,15 @@ func (s *Server) forgotPasswordSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	identifier := strings.TrimSpace(r.PostFormValue("identifier"))
-	ipKey := rateKey("pwreset_ip", remoteHost(r))
-	ipAllowed := s.checkRateLimit(r.Context(), ipKey, maxForgotRequestsPerIP, selfServiceWindow, true)
-	targetAllowed := false
-	if identifier != "" {
-		targetKey := rateKey("pwreset_id", strings.ToLower(identifier))
-		targetAllowed = s.checkRateLimit(r.Context(), targetKey, maxForgotRequestsPerTarget, selfServiceWindow, true)
+	allowed, err := s.admitForgotPassword(r, identifier)
+	if err != nil {
+		// Said for every identifier alike, so it does not tell which accounts exist.
+		s.log.Error("charge a password reset request", "error", err)
+		http.Error(w, "password resets are temporarily unavailable; try again later", http.StatusServiceUnavailable)
+		return
 	}
-	if ipAllowed && targetAllowed {
-		outcome := "ok"
-		if err := svc.RequestPasswordReset(r.Context(), identifier); err != nil {
-			s.log.Error("self-service password reset request", "error", err)
-			outcome = "error"
-		}
-		s.recordThrottled(r.Context(), "password-reset-request", 10*time.Second, AuditEvent{
-			Action:  "user.password_reset_request",
-			Outcome: outcome,
-		})
+	if allowed {
+		s.queuePasswordReset(svc, identifier)
 	}
 	csrfTok, err := s.formCSRFToken(w, r)
 	if err != nil {
@@ -710,4 +761,40 @@ func (s *Server) forgotPasswordSubmit(w http.ResponseWriter, r *http.Request) {
 	data.CSRF = csrfTok
 	data.ResetRequested = true
 	s.write(w, "forgot_password.html", http.StatusOK, data)
+}
+
+// admitForgotPassword charges a reset request to its address and then to the account it
+// names. A request over its address's limit is not charged to the account: one client
+// could otherwise lock a person out of resets, and add a row for each name it makes up.
+func (s *Server) admitForgotPassword(r *http.Request, identifier string) (bool, error) {
+	allowed, err := s.reserveAttempt(r.Context(), limitResetAddress, ClientAddress(r, s.trustForwardedFor), maxForgotRequestsPerIP)
+	if err != nil || !allowed || identifier == "" {
+		return false, err
+	}
+	return s.reserveAttempt(r.Context(), limitResetTarget, strings.ToLower(identifier), maxForgotRequestsPerTarget)
+}
+
+// queuePasswordReset looks the account up and sends the mail after the answer has gone. A
+// request that waited for it would take longer for an account that exists.
+func (s *Server) queuePasswordReset(svc PasswordSelfService, identifier string) {
+	started := s.background.start(func(ctx context.Context) {
+		// The HTTP server recovers a handler's panic. Here one would end the process.
+		defer func() {
+			if rec := recover(); rec != nil {
+				s.log.Error("self-service password reset request panicked", "panic", rec)
+			}
+		}()
+		outcome := "ok"
+		if err := svc.RequestPasswordReset(ctx, identifier); err != nil {
+			s.log.Error("self-service password reset request", "error", err)
+			outcome = "error"
+		}
+		s.recordThrottled(ctx, "password-reset-request", 10*time.Second, AuditEvent{
+			Action:  "user.password_reset_request",
+			Outcome: outcome,
+		})
+	})
+	if !started {
+		s.log.Warn("a password reset request was dropped: too many are waiting, or the server is stopping")
+	}
 }

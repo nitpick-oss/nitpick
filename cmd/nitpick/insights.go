@@ -171,6 +171,13 @@ func gitOutput(dir string, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
+func newInsightsHTTPClient(timeout time.Duration) *http.Client {
+	return &http.Client{
+		Timeout:       timeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}
+
 // post sends the JSON report to the server. The review is already done and
 // printed when this runs, so the caller treats a failure as a warning: losing a
 // data point must not turn a clean review into a failed build.
@@ -219,7 +226,7 @@ func (i *insightsFlags) post(ctx context.Context, report []byte, ref vcs.Ref, at
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+bearer)
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := newInsightsHTTPClient(timeout).Do(req)
 	if err != nil {
 		// The error text of net/http names the URL, which holds no secret.
 		return fmt.Errorf("insights: %w", err)
@@ -262,7 +269,7 @@ func (i *insightsFlags) fetchAutoLearnings(ctx context.Context, repository strin
 	if bearer != "" {
 		req.Header.Set("Authorization", "Bearer "+bearer)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := newInsightsHTTPClient(timeout).Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("insights auto-learnings: %w", err)
 	}

@@ -191,6 +191,12 @@ func (s *Server) renderLogin(w http.ResponseWriter, r *http.Request, status int,
 }
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("Authorization") != "" {
+		// protect gives such a request no session and no CSRF check, so it may not end the
+		// session its cookie names.
+		http.Error(w, "signing out requires a browser session", http.StatusForbidden)
+		return
+	}
 	// protect already checked CSRF for a session that exists.
 	if id, ok := IdentityFrom(r.Context()); ok {
 		s.record(r.Context(), AuditEvent{Actor: actorOf(id), Action: "sign_out", Outcome: "ok"})

@@ -129,7 +129,7 @@ func (o *OIDC) Mount(mux *http.ServeMux, host server.Host) {
 }
 
 func (o *OIDC) login(w http.ResponseWriter, r *http.Request) {
-	if !o.flows.admit(r.Context(), clientAddress(r, o.trust)) {
+	if !o.flows.admit(r.Context(), server.ClientAddress(r, o.trust)) {
 		tooManyStarts(w)
 		return
 	}

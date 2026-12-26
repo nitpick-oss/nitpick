@@ -79,15 +79,16 @@ func TestAutoLearningsStoreEnforcesProtectedClassesRetractionAndRevocation(t *te
 	var excess []learnings.AutoEntry
 	for i := 0; i < learnings.DefaultMaxAutoPerFile+2; i++ {
 		excess = append(excess, learnings.AutoEntry{
-			ID:        learnings.AutoEntryID("o/r", learnings.AutoKindException, "cap.go", "style", string(rune('a'+i))),
-			Repo:      "o/r",
-			Kind:      learnings.AutoKindException,
-			Path:      "cap.go",
-			Class:     "style",
-			Title:     "Cap test",
-			Guidance:  "Capped",
-			CreatedAt: now,
-			ExpiresAt: now.Add(10 * 365 * 24 * time.Hour),
+			ID:         learnings.AutoEntryID("o/r", learnings.AutoKindException, "cap.go", "style", string(rune('a'+i))),
+			Repo:       "o/r",
+			Kind:       learnings.AutoKindException,
+			Path:       "cap.go",
+			Class:      "style",
+			Title:      "Cap test",
+			Guidance:   "Capped",
+			Provenance: learnings.AutoProvenance{ProbeID: string(rune('a' + i))},
+			CreatedAt:  now,
+			ExpiresAt:  now.Add(10 * 365 * 24 * time.Hour),
 		})
 	}
 	clamped, err := store.UpsertAutoLearnings(context.Background(), "o/r", excess, 9999, 9999, now)
@@ -177,6 +178,7 @@ func TestAutoLearningsHTTPRoleGatingAndAdminRevoke(t *testing.T) {
 		return resp.StatusCode, string(b)
 	}
 
+	id := learnings.AutoEntryID("o/r", learnings.AutoKindConvention, "", "conventions", "go-error-wrap")
 	// Sync with write token succeeds.
 	syncBody, _ := json.Marshal(autoLearningsSyncRequest{
 		Repo: "o/r",
@@ -195,7 +197,7 @@ func TestAutoLearningsHTTPRoleGatingAndAdminRevoke(t *testing.T) {
 	}
 
 	// Read-only token cannot revoke (403).
-	if code, _ := doTLS(http.MethodPost, ts.URL+"/v1/insights/auto-learnings/auto_1/revoke", "read-secret", `{"reason":"nope"}`); code != http.StatusForbidden {
+	if code, _ := doTLS(http.MethodPost, ts.URL+"/v1/insights/auto-learnings/"+id+"/revoke", "read-secret", `{"reason":"nope"}`); code != http.StatusForbidden {
 		t.Fatalf("read-only revoke = %d, want 403", code)
 	}
 
@@ -232,7 +234,7 @@ func TestAutoLearningsHTTPRoleGatingAndAdminRevoke(t *testing.T) {
 
 	// Non-admin viewer session cannot revoke (403).
 	bobClient, bobCSRF := signInClient("bob")
-	bobReq, _ := http.NewRequestWithContext(context.Background(), http.MethodPost, ts.URL+"/v1/insights/auto-learnings/auto_1/revoke", strings.NewReader(`{"reason":"nope"}`))
+	bobReq, _ := http.NewRequestWithContext(context.Background(), http.MethodPost, ts.URL+"/v1/insights/auto-learnings/"+id+"/revoke", strings.NewReader(`{"reason":"nope"}`))
 	bobReq.Header.Set("Origin", ts.URL)
 	bobReq.Header.Set("X-CSRF-Token", bobCSRF)
 	bobResp, err := bobClient.Do(bobReq)
@@ -246,7 +248,7 @@ func TestAutoLearningsHTTPRoleGatingAndAdminRevoke(t *testing.T) {
 
 	// Signed-in admin session can revoke (200).
 	aliceClient, aliceCSRF := signInClient("alice")
-	aliceReq, _ := http.NewRequestWithContext(context.Background(), http.MethodPost, ts.URL+"/v1/insights/auto-learnings/auto_1/revoke", bytes.NewReader([]byte(`{"reason":"retired"}`)))
+	aliceReq, _ := http.NewRequestWithContext(context.Background(), http.MethodPost, ts.URL+"/v1/insights/auto-learnings/"+id+"/revoke", bytes.NewReader([]byte(`{"reason":"retired"}`)))
 	aliceReq.Header.Set("Origin", ts.URL)
 	aliceReq.Header.Set("X-CSRF-Token", aliceCSRF)
 	aliceResp, err := aliceClient.Do(aliceReq)
@@ -263,5 +265,61 @@ func TestAutoLearningsHTTPRoleGatingAndAdminRevoke(t *testing.T) {
 	}
 	if got.Status != "revoked" || got.RevokedBy != "alice" || got.RetractReason != "retired" {
 		t.Errorf("revoked item = %+v", got)
+	}
+}
+
+func TestARevokedExceptionStaysRevokedUnderANewID(t *testing.T) {
+	ctx := t.Context()
+	s := openStore(t)
+	legacy := storedAutoLearning{ID: "legacy-id", Repo: "acme/api", Kind: "exception", Path: "src/main.go", Class: "style", Provenance: []byte(`{}`), CreatedAt: t0, ExpiresAt: t0.Add(time.Hour)}
+	if err := s.db.WithContext(ctx).Create(&legacy).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.RevokeAutoLearning(ctx, legacy.ID, "operator", "retired", t0); err != nil {
+		t.Fatal(err)
+	}
+	entry := learnings.AutoEntry{ID: "client-label", Kind: " exception ", Path: `./src\main.go`, Class: " STYLE "}
+	if _, err := s.UpsertAutoLearnings(ctx, "acme/api", []learnings.AutoEntry{entry}, 0, 0, t0); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := s.ListAutoLearnings(ctx, "acme/api", true, t0)
+	if err != nil || len(rows) != 1 || rows[0].ID != legacy.ID || rows[0].Status != "revoked" {
+		t.Fatalf("rows = %+v, err = %v; want only the revoked legacy row", rows, err)
+	}
+}
+
+func TestCaseVariantRepositoryUpdatesExistingLegacyLearning(t *testing.T) {
+	ctx := t.Context()
+	s := openStore(t)
+	legacy := storedAutoLearning{ID: "legacy-id", Repo: "Acme/API", Kind: "exception", Path: "src/main.go", Class: "style", Provenance: []byte(`{}`), CreatedAt: t0, ExpiresAt: t0.Add(time.Hour)}
+	if err := s.db.WithContext(ctx).Create(&legacy).Error; err != nil {
+		t.Fatal(err)
+	}
+	entry := learnings.AutoEntry{Kind: legacy.Kind, Path: legacy.Path, Class: legacy.Class, Title: "Updated exception"}
+	if _, err := s.UpsertAutoLearnings(ctx, "acme/api", []learnings.AutoEntry{entry}, 0, 0, t0); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := s.ListAutoLearnings(ctx, "", true, t0)
+	if err != nil || len(rows) != 1 || rows[0].ID != legacy.ID || rows[0].Title != entry.Title {
+		t.Fatalf("rows = %+v, err = %v; want only the updated legacy row", rows, err)
+	}
+}
+
+func TestAnEntryIDFromAnotherRepositoryIsNotOverwritten(t *testing.T) {
+	s := openStore(t)
+	ctx := t.Context()
+	entry := learnings.AutoEntry{Kind: "convention", Class: "conventions", Title: "First repo", Provenance: learnings.AutoProvenance{ProbeID: "test-probe"}}
+	first, err := s.UpsertAutoLearnings(ctx, "acme/first", []learnings.AutoEntry{entry}, 0, 0, t0)
+	if err != nil || len(first) != 1 {
+		t.Fatalf("initial save: %+v, %v", first, err)
+	}
+	entry.ID, entry.Title = first[0].ID, "Second repo"
+	second, err := s.UpsertAutoLearnings(ctx, "acme/second", []learnings.AutoEntry{entry}, 0, 0, t0)
+	if err != nil || len(second) != 1 || second[0].ID == first[0].ID {
+		t.Fatalf("second repo did not get its own identity: %+v, %v", second, err)
+	}
+	rows, err := s.ListAutoLearnings(ctx, "acme/first", true, t0)
+	if err != nil || len(rows) != 1 || rows[0].Title != "First repo" {
+		t.Fatalf("first repo changed: %+v, %v", rows, err)
 	}
 }

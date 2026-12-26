@@ -2,6 +2,7 @@ package scim
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -232,6 +233,8 @@ func setEmails(r *userRow, raw json.RawMessage, clear bool) error {
 
 var memberPath = regexp.MustCompile(`^members(\[value eq "([^"]*)"\])?$`)
 
+var errInvalidMemberPath = errors.New("unsupported group member path")
+
 // patchGroup applies ops to a group row and its memberships.
 func patchGroup(tx *gorm.DB, r *groupRow, ops []patchOp) error {
 	if err := checkOps(ops); err != nil {
@@ -292,8 +295,12 @@ func groupSet(tx *gorm.DB, r *groupRow, path string, raw json.RawMessage, kind s
 			return invalid("%v", err)
 		}
 		r.ExternalID = nonEmpty(&s)
-	case memberPath.MatchString(path):
-		return patchMembers(tx, r.ID, path, raw, kind)
+	case strings.HasPrefix(path, "members"):
+		m := memberPath.FindStringSubmatch(path)
+		if m == nil || (m[1] != "" && (kind != "remove" || strings.TrimSpace(m[2]) == "")) {
+			return errInvalidMemberPath
+		}
+		return patchMembers(tx, r.ID, m[2], raw, kind)
 	}
 	return nil
 }
@@ -313,8 +320,7 @@ func memberIDs(raw json.RawMessage) ([]string, error) {
 	return ids, nil
 }
 
-func patchMembers(tx *gorm.DB, groupID, path string, raw json.RawMessage, kind string) error {
-	m := memberPath.FindStringSubmatch(path)
+func patchMembers(tx *gorm.DB, groupID, filterID string, raw json.RawMessage, kind string) error {
 	var current []string
 	if err := tx.Model(&memberRow{}).Where("group_id = ?", groupID).Pluck("user_id", &current).Error; err != nil {
 		return err
@@ -345,8 +351,8 @@ func patchMembers(tx *gorm.DB, groupID, path string, raw json.RawMessage, kind s
 	case "remove":
 		var drop []string
 		switch {
-		case m[2] != "":
-			drop = []string{m[2]}
+		case filterID != "":
+			drop = []string{filterID}
 		case len(raw) > 0 && string(raw) != "null":
 			ids, err := memberIDs(raw)
 			if err != nil {

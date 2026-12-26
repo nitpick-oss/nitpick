@@ -1,4 +1,4 @@
-import { PlusIcon, SendIcon, Trash2Icon } from 'lucide-react'
+import { PencilIcon, PlusIcon, SendIcon, Trash2Icon } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
 import { When } from '@/components/columns'
 import { DataTable, type Column } from '@/components/data-table/data-table'
@@ -68,6 +68,7 @@ export default function AdminNotifications() {
   const deliveries = useApi<DeliveriesResponse>('/v1/admin/notifications/deliveries')
 
   const [addOpen, setAddOpen] = useState(false)
+  const [editing, setEditing] = useState<NotificationTarget | null>(null)
   const [name, setName] = useState('')
   const [format, setFormat] = useState('webhook')
   const [url, setUrl] = useState('')
@@ -88,6 +89,7 @@ export default function AdminNotifications() {
   }
 
   function openAdd() {
+    setEditing(null)
     setName('')
     setFormat('webhook')
     setUrl('')
@@ -98,7 +100,19 @@ export default function AdminNotifications() {
     setAddOpen(true)
   }
 
-  async function createTarget(e: FormEvent) {
+  function openEdit(t: NotificationTarget) {
+    setEditing(t)
+    setName(t.name)
+    setFormat(t.format)
+    setUrl('')
+    setSecret('')
+    setRepoFilter(t.repo_filter)
+    setSelectedEvents(t.events)
+    setFormError(null)
+    setAddOpen(true)
+  }
+
+  async function saveTarget(e: FormEvent) {
     e.preventDefault()
     setFormError(null)
     if (selectedEvents.length === 0) {
@@ -107,10 +121,12 @@ export default function AdminNotifications() {
     }
     setSaving(true)
     try {
-      await sendJSON('POST', '/v1/admin/notifications/targets', {
+      const replacement = url.trim()
+      const path = '/v1/admin/notifications/targets'
+      await sendJSON(editing ? 'PUT' : 'POST', editing ? `${path}/${editing.id}` : path, {
         name: name.trim(),
         format,
-        url: url.trim(),
+        url: replacement && replacement !== editing?.url ? replacement : undefined,
         secret: secret.trim() || undefined,
         repo_filter: repoFilter.trim(),
         events: selectedEvents,
@@ -172,7 +188,7 @@ export default function AdminNotifications() {
       cell: (t) => (
         <div className="min-w-0">
           <div className="font-medium">{t.name}</div>
-          <code className="text-muted-foreground block truncate text-xs">{t.url}</code>
+          <code className="text-muted-foreground block truncate text-xs" title={t.url}>{t.url}</code>
         </div>
       ),
     },
@@ -226,6 +242,9 @@ export default function AdminNotifications() {
           <Button size="xs" variant="outline" disabled={busyID === t.id} onClick={() => void sendTest(t)}>
             <SendIcon className="mr-1 size-3" />
             Test
+          </Button>
+          <Button size="icon-sm" variant="ghost" disabled={busyID === t.id} aria-label={`Edit ${t.name}`} onClick={() => openEdit(t)}>
+            <PencilIcon className="size-3.5" />
           </Button>
           <Button size="icon-sm" variant="ghost" disabled={busyID === t.id} aria-label={`Delete ${t.name}`} onClick={() => void removeTarget(t)}>
             <Trash2Icon className="size-3.5" />
@@ -311,10 +330,10 @@ export default function AdminNotifications() {
       <Dialog open={addOpen} onOpenChange={setAddOpen}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Add webhook target</DialogTitle>
+            <DialogTitle>{editing ? 'Edit webhook target' : 'Add webhook target'}</DialogTitle>
             <DialogDescription>Configure an HTTPS destination and the events that trigger delivery.</DialogDescription>
           </DialogHeader>
-          <form onSubmit={(e) => void createTarget(e)} className="space-y-4">
+          <form onSubmit={(e) => void saveTarget(e)} className="space-y-4">
             {formError && (
               <Alert variant="destructive">
                 <AlertDescription>{formError}</AlertDescription>
@@ -341,7 +360,7 @@ export default function AdminNotifications() {
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="notify-url">Endpoint URL</Label>
-              <Input id="notify-url" type="url" required value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://hooks.slack.com/services/..." />
+              <Input id="notify-url" type="url" required={!editing} value={url} onChange={(e) => setUrl(e.target.value)} placeholder={editing ? 'Leave blank to keep the current endpoint' : 'https://hooks.slack.com/services/...'} />
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="notify-repo">Repository filter (optional)</Label>
@@ -369,7 +388,7 @@ export default function AdminNotifications() {
                 Cancel
               </Button>
               <Button type="submit" disabled={saving}>
-                {saving ? 'Saving…' : 'Create webhook'}
+                {saving ? 'Saving…' : editing ? 'Save webhook' : 'Create webhook'}
               </Button>
             </DialogFooter>
           </form>

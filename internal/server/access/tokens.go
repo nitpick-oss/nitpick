@@ -26,6 +26,11 @@ const SecretPrefix = "npt_"
 // them and a lookup that runs on every machine request are sized for a few dozen.
 const MaxTokens = 200
 
+// MaxTokensPerOwner bounds how many of those one person's sign-ins may hold, so they
+// cannot use up the ones everyone shares. A sign-in makes one for each component that is
+// on. A token an administrator made by hand has no owner and is not counted.
+const MaxTokensPerOwner = 20
+
 // MaxExpiryDays is the longest a token may be made to last.
 const MaxExpiryDays = 3650
 
@@ -46,6 +51,13 @@ type tokenRow struct {
 	CreatedAt  time.Time  `gorm:"precision:6;not null"`
 	ExpiresAt  *time.Time `gorm:"precision:6"`
 	LastUsedAt *time.Time `gorm:"precision:6"`
+
+	// The owner again, in the parts a directory is asked by. Owner is cut to fit and joins
+	// two of them. They are empty on a hand-made token, and on one from before the columns,
+	// whose parts are read out of Owner.
+	OwnerProvider     string `gorm:"size:64"`
+	OwnerSubject      string `gorm:"size:1024"`
+	OwnerDirectoryKey string `gorm:"size:1024"`
 }
 
 func (tokenRow) TableName() string { return "machine_tokens" }
@@ -77,7 +89,26 @@ func ownerOf(r tokenRow) string {
 	if r.Owner != "" {
 		return r.Owner
 	}
-	return "token:" + r.Name
+	return handMadeOwner + r.Name
+}
+
+// handMadeOwner begins the owner of a token that speaks for itself and not for a person.
+const handMadeOwner = "token:"
+
+// person is who owns the token, in the parts a directory is asked by, or false for a token
+// that speaks for no one.
+func (r tokenRow) person() (provider, subject, directoryKey string, ok bool) {
+	if r.OwnerProvider != "" {
+		return r.OwnerProvider, r.OwnerSubject, r.OwnerDirectoryKey, true
+	}
+	if r.Owner == "" || strings.HasPrefix(r.Owner, handMadeOwner) {
+		return "", "", "", false
+	}
+	provider, subject, found := strings.Cut(r.Owner, ":")
+	if !found || provider == "" || subject == "" {
+		return "", "", "", false
+	}
+	return provider, subject, "", true
 }
 
 // ErrInvalidToken wraps every refusal of a token's content.
@@ -89,6 +120,9 @@ var ErrNoSuchToken = errors.New("no such token")
 // ErrTooManyTokens is returned when MaxTokens are already kept.
 var ErrTooManyTokens = fmt.Errorf("%w: the server keeps at most %d tokens; revoke one first", ErrInvalidToken, MaxTokens)
 
+// ErrTooManyOwnerTokens is returned when one owner already holds MaxTokensPerOwner.
+var ErrTooManyOwnerTokens = fmt.Errorf("%w: one person may hold at most %d tokens; revoke one first", ErrInvalidToken, MaxTokensPerOwner)
+
 // NewTokenRequest is what an administrator asks for.
 type NewTokenRequest struct {
 	Component string
@@ -99,6 +133,40 @@ type NewTokenRequest struct {
 	// Owner is the person the token speaks for, when it is not the token itself. A sign-in
 	// sets it to whoever approved it.
 	Owner string
+	// OwnerProvider, OwnerSubject and OwnerDirectoryKey are the same person as their
+	// server.Identity has them, for the owner check to ask a directory about. Without them
+	// the provider and subject are read from Owner, and a directory that knows people by
+	// another key than their subject will not find them.
+	OwnerProvider, OwnerSubject, OwnerDirectoryKey string
+}
+
+// OwnerCheck reports whether the person a token speaks for may still use the server.
+type OwnerCheck func(ctx context.Context, provider, subject, directoryKey string) (active bool, err error)
+
+// WithOwnerCheck makes every lookup of a person's token ask whether that person is still
+// active. A token an administrator made by hand has no person to ask about.
+func (s *Store) WithOwnerCheck(check OwnerCheck) *Store {
+	s.ownerActive = check
+	return s
+}
+
+// DirectoryOwnerCheck answers an owner check from the directory sign-ins are checked
+// against, so a token stops working for whoever may no longer sign in.
+func DirectoryOwnerCheck(d server.Directory) OwnerCheck {
+	return func(ctx context.Context, provider, subject, directoryKey string) (bool, error) {
+		if d == nil {
+			return true, nil
+		}
+		name := directoryKey
+		if name == "" {
+			name = subject
+		}
+		entry, err := d.Lookup(ctx, provider, name)
+		if err != nil {
+			return false, fmt.Errorf("look up the token's owner: %w", err)
+		}
+		return entry.Allows(), nil
+	}
 }
 
 // AllowTokens says which roles a token may be made with, for each component that takes
@@ -149,7 +217,11 @@ func (s *Store) CreateToken(ctx context.Context, req NewTokenRequest, by string)
 		return Token{}, "", err
 	}
 	now := time.Now().UTC()
-	row := tokenRow{Component: req.Component, Name: req.Name, Role: req.Role, Hash: hashOf(secret), Hint: hintOf(secret), Owner: clip(strings.TrimSpace(req.Owner), 200), CreatedBy: clip(by, 200), CreatedAt: now}
+	row := tokenRow{Component: req.Component, Name: req.Name, Role: req.Role, Hash: hashOf(secret), Hint: hintOf(secret), Owner: ownerKey(req.Owner), CreatedBy: clip(by, 200), CreatedAt: now,
+		OwnerProvider: req.OwnerProvider, OwnerSubject: req.OwnerSubject, OwnerDirectoryKey: req.OwnerDirectoryKey}
+	if row.Owner == "" && row.OwnerProvider != "" {
+		row.Owner = ownerKey(row.OwnerProvider + ":" + row.OwnerSubject)
+	}
 	if req.ExpiresInDays > 0 {
 		at := now.AddDate(0, 0, req.ExpiresInDays)
 		row.ExpiresAt = &at
@@ -157,6 +229,10 @@ func (s *Store) CreateToken(ctx context.Context, req NewTokenRequest, by string)
 	// The count and the insert are one step, so two administrators at the limit cannot
 	// both pass the count.
 	err = s.db.Transact(ctx, func(tx *gorm.DB) error {
+		// An expired token works nowhere, so it must not hold a place or a name.
+		if err := tx.Where("expires_at IS NOT NULL AND expires_at <= ?", now).Delete(&tokenRow{}).Error; err != nil {
+			return fmt.Errorf("remove the expired tokens: %w", err)
+		}
 		var n int64
 		if err := tx.Model(&tokenRow{}).Count(&n).Error; err != nil {
 			return fmt.Errorf("count the tokens: %w", err)
@@ -164,18 +240,32 @@ func (s *Store) CreateToken(ctx context.Context, req NewTokenRequest, by string)
 		if n >= MaxTokens {
 			return ErrTooManyTokens
 		}
+		if row.Owner != "" {
+			if err := tx.Model(&tokenRow{}).Where("owner = ?", row.Owner).Count(&n).Error; err != nil {
+				return fmt.Errorf("count the owner's tokens: %w", err)
+			}
+			if n >= MaxTokensPerOwner {
+				return ErrTooManyOwnerTokens
+			}
+		}
 		return tx.Create(&row).Error
 	})
 	switch {
 	case database.IsDuplicate(err):
 		return Token{}, "", fmt.Errorf("%w: a token named %q already exists for %s", ErrInvalidToken, req.Name, req.Component)
-	case errors.Is(err, ErrTooManyTokens):
+	case errors.Is(err, ErrTooManyTokens), errors.Is(err, ErrTooManyOwnerTokens):
 		return Token{}, "", err
 	case err != nil:
 		return Token{}, "", fmt.Errorf("write the token: %w", err)
 	}
 	return tokenOf(row), secret, nil
 }
+
+// maxOwnerPart is the longest subject or directory key a token keeps.
+const maxOwnerPart = 1024
+
+// ownerKey is an owner as the owner column keeps it.
+func ownerKey(owner string) string { return clip(strings.TrimSpace(owner), 200) }
 
 func (s *Store) validateToken(req NewTokenRequest) error {
 	invalid := func(format string, a ...any) error {
@@ -193,6 +283,11 @@ func (s *Store) validateToken(req NewTokenRequest) error {
 		return invalid("%q has no token role %q; the roles are %v", req.Component, req.Role, roles)
 	case req.ExpiresInDays < 0 || req.ExpiresInDays > MaxExpiryDays:
 		return invalid("expires_in_days must be 0, for no expiry, or from 1 to %d", MaxExpiryDays)
+	case (req.OwnerProvider == "") != (req.OwnerSubject == "") || (req.OwnerProvider == "" && req.OwnerDirectoryKey != ""):
+		return invalid("an owner needs both a provider and a subject")
+	case len(req.OwnerProvider) > 64 || len(req.OwnerSubject) > maxOwnerPart || len(req.OwnerDirectoryKey) > maxOwnerPart:
+		// Cut short, it would name someone else to the directory.
+		return invalid("the owner's name is too long")
 	}
 	return nil
 }
@@ -238,7 +333,31 @@ func (s *Store) RevokeToken(ctx context.Context, id uint) (Token, error) {
 	return tokenOf(gone), nil
 }
 
-// LookupToken implements server.TokenSource. A token that has expired is not found.
+// RevokeByOwner deletes every token that speaks for owner, named as "provider:subject".
+func (s *Store) RevokeByOwner(ctx context.Context, owner string) error {
+	return s.RevokeByOwnerInTx(s.db.WithContext(ctx), owner)
+}
+
+// RevokeByOwnerInTx is RevokeByOwner inside an existing transaction.
+func (s *Store) RevokeByOwnerInTx(tx *gorm.DB, owner string) error {
+	key := ownerKey(owner)
+	if key == "" {
+		// Every hand-made token has an empty owner, and this would delete them all.
+		return fmt.Errorf("%w: an owner is required to revoke by owner", ErrInvalidToken)
+	}
+	query := tx.Where("owner = ?", key)
+	if provider, _, _ := strings.Cut(key, ":"); strings.EqualFold(provider, passwordProvider) {
+		query = tx.Where("LOWER(owner) = ?", strings.ToLower(key))
+	}
+	if err := query.Delete(&tokenRow{}).Error; err != nil {
+		return fmt.Errorf("revoke the owner's tokens: %w", err)
+	}
+	return nil
+}
+
+// LookupToken implements server.TokenSource. A token that has expired is not found, and
+// neither is one whose owner is no longer active. An owner who cannot be checked is an
+// error, which refuses the request.
 func (s *Store) LookupToken(ctx context.Context, component string, sum [32]byte) (server.MachineToken, bool, error) {
 	now := time.Now().UTC()
 	var row tokenRow
@@ -250,6 +369,15 @@ func (s *Store) LookupToken(ctx context.Context, component string, sum [32]byte)
 	}
 	if err != nil {
 		return server.MachineToken{}, false, fmt.Errorf("look up the token: %w", err)
+	}
+	if provider, subject, directoryKey, ok := row.person(); ok && s.ownerActive != nil {
+		active, err := s.ownerActive(ctx, provider, subject, directoryKey)
+		if err != nil {
+			return server.MachineToken{}, false, fmt.Errorf("check the token's owner: %w", err)
+		}
+		if !active {
+			return server.MachineToken{}, false, nil
+		}
 	}
 	s.touch(ctx, row, now)
 	return server.MachineToken{Name: row.Name, Role: row.Role, ID: row.ID, Owner: ownerOf(row)}, true, nil

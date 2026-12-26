@@ -2,43 +2,36 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/pem"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/bradleyfalzon/ghinstallation/v2"
 	"github.com/nitpick-oss/nitpick/internal/vcs"
 )
 
-const testKey = `-----BEGIN PRIVATE KEY-----
-MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQDVpu8dVY0Etqh8
-FoDPc1QB9+Djscq6ZgS+MOoom5/ONdIH3+eh7OkqFLcNS2bBfCMQ59F+zI7FrrCz
-Fa0QYdgpCJBYQ0QicAnAvqR2zSzpvW/UWtSrWbgGCj5KjB458Gi1PLFmy2/lLETJ
-Eyg22+XO7Um4NRaU3rrVTcqVg/Xr7xjyEEzYmTZneutqDQUCKHG3yLUy4PX+GHKT
-ZmrmyO6q9hayW70wUuar/CsfiQVqrZ9RDw7zSuwnoonPxpRpG+oXXsRKVQQwqEc8
-CvTyedZy4WjKDFNl4glOBeNVIBMT6gRYHdjlgakAHYquneU2hQM6X/P2WJgZVg5v
-Flvw0n1zAgMBAAECggEAA3mlpgqAMrVt5CbRjY5IrYeEpu97ZrDGHvnYtTRi0w3Z
-Dru7nsyltkOD/rldQIRuZZX/uFpHcDu5MBCIMh4FUBWNk4H0l8LOxc3UCwKnWl30
-dbXMg8T/00lTXg8NZs/cRCZqlEt21Hl13Pdszgeho04ExvRGG8HLtDCBvRDabS38
-1BcRJjKyyhv6ANlDijI5eWnszadqJ8sUxVE6O59JO5N21/axQnbaS1jQxQ0tQwE9
-qE3aOElYVyLivo20kXyhrU2jsBj9eu/8+VEkOaNzcD3gpuWKg0hXzpdM0k1JZvnO
-eVsjy4V92npJ5lHrh0o5szlNyyQSTNRQ/cbj2sGYIQKBgQDsSSc1ukgW5y/lUWSy
-3Ghj4n41bQXdRzwEsQa9E850w7epqZRT8Z/Bcq4XvHhLMLoR3nxewBLpYFCvDBZ4
-YSyQorlmryvNHum/NJ95rHpD4YSWIBqvhv42F+n9naBFm/S2IQ93cMbpEKVy2svP
-p+4qTS6a/ljtMf7GJ1jo+pT4GwKBgQDneliz328lEh7PJNdMCIIsqMRxdwjFVRAq
-i+uN65bZRqf9vfaqxK0zGseQTAYV64qwI3DxAdozp1NS+V+hRKUajU4xe0xg33C+
-eEM/DHCqLSTkurVDnOIfWtODWdCQaExfOgfcQQdEgXI9JQjf8/3fyHLngtZ++uKc
-ymkBNzaViQKBgQDTOYn9s6siHkVowFw+sF35fM3KQM3PRBDZOM+HUx9qrlOPLfNV
-H1jq+/O5cFgxDzwnITcZFKdTTTCTa0DjGCtYmL8YlluXoJzgutAdWxxpdj6qXcS9
-SPYTsUkR2UkfMQ2PivpikcSfMKxWglVUKxDza8/P6rPgRqM0zJPkoa1uJQKBgQDI
-11flYaUO9iTzOBTx7KP92cTwagabKQ4ozFRqRBITnYGe4NcIHjPlFoQ2yC+zjzY7
-U9Tn1+KaVMEwShzWUTgrzJUey8tediBdsv0t1D5g+WB8cR9bdeCgse65lhEnasdx
-DGnLikSjBOm48cw8fHg3VbWU9+niLQ64Wcs3+c8LeQKBgDSzOUF4g6L0hiyYKtQT
-Mnd4ZQet4M1WB5w/wCYCiak+tCWhVVKeGVCPyk93S9V5kvaMrp5z6j0i4yfQuM4o
-aU51ErWFOLG+RsrflzsDpBzI5PtRVhrQTqyHBMtGXo0ZhkLVUYjngST9ZbwpFJQF
-XurImuE+WdnSSv5nBe0XDB7M
------END PRIVATE KEY-----`
+var generateTestAppKey = sync.OnceValues(func() (string, error) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		return "", err
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})), nil
+})
+
+func testAppKey(t *testing.T) string {
+	t.Helper()
+	key, err := generateTestAppKey()
+	if err != nil {
+		t.Fatalf("generate App test key: %v", err)
+	}
+	return key
+}
 
 func TestAppCredentialsAbsentWhenEnvIsEmpty(t *testing.T) {
 	t.Setenv("NITPICK_APP_ID", "")
@@ -63,7 +56,7 @@ func TestAppCredentialsRequireThePrivateKeyWithAnID(t *testing.T) {
 
 func TestAppCredentialsReadTheWorkflowConfiguration(t *testing.T) {
 	t.Setenv("NITPICK_APP_ID", "123")
-	t.Setenv("NITPICK_APP_PRIVATE_KEY", testKey)
+	t.Setenv("NITPICK_APP_PRIVATE_KEY", testAppKey(t))
 	t.Setenv("NITPICK_APP_INSTALLATION_ID", "4567")
 	app, err := appCredentialsFromEnv()
 	if err != nil {
@@ -88,7 +81,7 @@ func TestProviderOptionsWithoutAppKeepsTheStaticToken(t *testing.T) {
 }
 
 func TestProviderOptionsWithAppMintRefreshingCredentials(t *testing.T) {
-	app := &appCredentials{appID: 123, installation: 4567, privateKeyPEM: []byte(testKey)}
+	app := &appCredentials{appID: 123, installation: 4567, privateKeyPEM: []byte(testAppKey(t))}
 	opts, appEnabled, err := app.providerOptions("https://api.example.com/", "ignored", "bot[bot]")
 	if err != nil {
 		t.Fatalf("providerOptions: %v", err)
@@ -108,7 +101,7 @@ func TestProviderOptionsWithAppMintRefreshingCredentials(t *testing.T) {
 }
 
 func TestProviderOptionsWithAppRequiresAnInstallation(t *testing.T) {
-	app := &appCredentials{appID: 123, privateKeyPEM: []byte(testKey)}
+	app := &appCredentials{appID: 123, privateKeyPEM: []byte(testAppKey(t))}
 	if _, _, err := app.providerOptions("", "static", ""); err == nil {
 		t.Fatal("an App without an installation ID cannot mint tokens and must fail loudly")
 	}
@@ -148,7 +141,7 @@ func TestPrivateKeyPaddingIsStrippedLikeTheWorkflowStep(t *testing.T) {
 	// The workflow writes the PEM verbatim from the secret; a trailing
 	// newline or padding the shell adds must not break parsing, which is
 	// why the key is stored as raw bytes.
-	app := &appCredentials{appID: 1, installation: 2, privateKeyPEM: []byte(strings.TrimRight(testKey, "\n") + "\n")}
+	app := &appCredentials{appID: 1, installation: 2, privateKeyPEM: []byte(strings.TrimRight(testAppKey(t), "\n") + "\n")}
 	opts, _, err := app.providerOptions("", "", "")
 	if err != nil {
 		t.Fatal(err)

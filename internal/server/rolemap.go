@@ -3,6 +3,7 @@ package server
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -156,6 +157,18 @@ func hierarchyCycle(includes map[Role][]Role) string {
 		}
 	}
 	return ""
+}
+
+// NamesUser reports whether a rule selects user by name on provider, whatever it grants or
+// denies. Case is ignored: local accounts are, so one letter's case must not make a name
+// that has rules look free.
+func (m *RoleMap) NamesUser(provider, user string) bool {
+	if m == nil {
+		return false
+	}
+	return slices.ContainsFunc(m.rules, func(r RoleRule) bool {
+		return r.User != "" && r.Provider == provider && strings.EqualFold(r.User, user)
+	})
 }
 
 // Grant returns the identity with the roles the rules give it.

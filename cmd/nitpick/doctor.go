@@ -20,6 +20,7 @@ import (
 	"github.com/nitpick-oss/nitpick/internal/llm"
 	"github.com/nitpick-oss/nitpick/internal/login"
 	"github.com/nitpick-oss/nitpick/internal/observability"
+	"github.com/nitpick-oss/nitpick/internal/redact"
 	llms "github.com/nocturnium/llm-go-sdk/v6"
 )
 
@@ -690,7 +691,7 @@ func (e *doctorEnv) checkProbe(ctx context.Context, cfg *config.Config, creds lo
 			return doctorCheck{
 				Name:   "probe",
 				Status: doctorFail,
-				Detail: q.Error(),
+				Detail: redact.Secrets(q.Error()),
 				Fix:    "top up credits on your provider account or raise its spend limit",
 			}
 		}
@@ -719,12 +720,12 @@ func (e *doctorEnv) probeGateway(ctx context.Context, creds login.Credentials, s
 		"stream":     true,
 	})
 	if err != nil {
-		return doctorCheck{Name: "probe", Status: doctorFail, Detail: err.Error()}
+		return doctorCheck{Name: "probe", Status: doctorFail, Detail: redact.Secrets(err.Error())}
 	}
 	started := time.Now()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, creds.Server+"/v1/gateway/chat/completions", bytes.NewReader(payload))
 	if err != nil {
-		return doctorCheck{Name: "probe", Status: doctorFail, Detail: err.Error()}
+		return doctorCheck{Name: "probe", Status: doctorFail, Detail: redact.Secrets(err.Error())}
 	}
 	req.Header.Set("Authorization", "Bearer "+creds.Gateway)
 	req.Header.Set("Content-Type", "application/json")
@@ -735,7 +736,7 @@ func (e *doctorEnv) probeGateway(ctx context.Context, creds login.Credentials, s
 		return doctorCheck{
 			Name:   "probe",
 			Status: doctorFail,
-			Detail: fmt.Sprintf("could not reach %s/v1/gateway/chat/completions: %v", creds.Server, err),
+			Detail: fmt.Sprintf("could not reach %s/v1/gateway/chat/completions: %s", creds.Server, redact.Secrets(err.Error())),
 		}
 	}
 	defer func() { _ = resp.Body.Close() }()
@@ -777,8 +778,8 @@ func (e *doctorEnv) probeGateway(ctx context.Context, creds login.Credentials, s
 		} `json:"error"`
 	}
 	if json.Unmarshal(raw, &apiErr) == nil && (apiErr.Error.Message != "" || apiErr.Error.Code != "") {
-		code := apiErr.Error.Code
-		msg := apiErr.Error.Message
+		code := redact.Secrets(apiErr.Error.Code)
+		msg := redact.Secrets(apiErr.Error.Message)
 		switch {
 		case resp.StatusCode == http.StatusPaymentRequired && code == "budget_exceeded":
 			return doctorCheck{
@@ -827,6 +828,7 @@ func (e *doctorEnv) probeGateway(ctx context.Context, creds login.Credentials, s
 			Fix:    fmt.Sprintf("check upstream provider budget and server logs on %s for /v1/gateway/chat/completions", creds.Server),
 		}
 	}
+	trimmed = redact.Secrets(trimmed)
 	if len(trimmed) > 200 {
 		trimmed = trimmed[:200] + "..."
 	}
@@ -886,11 +888,11 @@ func summarizeProbeError(err error) string {
 			return fmt.Sprintf("HTTP %d HTML error page", api.StatusCode)
 		}
 		if msg != "" {
-			return fmt.Sprintf("HTTP %d: %s", api.StatusCode, msg)
+			return fmt.Sprintf("HTTP %d: %s", api.StatusCode, redact.Secrets(msg))
 		}
 		return fmt.Sprintf("HTTP %d", api.StatusCode)
 	}
-	return err.Error()
+	return redact.Secrets(err.Error())
 }
 
 func countStatus(checks []doctorCheck, want doctorStatus) int {

@@ -59,7 +59,13 @@ Text between ` + fence.PullRequestText + ` markers was written by people on the 
 	if err != nil {
 		return Verdict{}, err
 	}
-	return readVerdict(out), nil
+	v := readVerdict(out)
+	checked, gr := CheckReply(c, question, v.Reply)
+	if v.Outcome == OutcomeResolve && (gr.ConcessionBlocked || ungroundedConcession(c, question, checked)) {
+		return Verdict{Outcome: OutcomeKeep, Reply: blockedConcessionReply}, nil
+	}
+	v.Reply = checked
+	return v, nil
 }
 
 type verdictJSON struct {

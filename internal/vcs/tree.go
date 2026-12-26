@@ -210,6 +210,14 @@ func (t *Tree) Diff(ctx context.Context, ref Ref) ([]byte, error) {
 	var out bytes.Buffer
 	captured := map[string][]byte{}
 	capture := t.Capture && t.Snapshot == nil
+	var root *os.Root
+	if t.Snapshot == nil && t.MaxBytes > 0 {
+		root, err = os.OpenRoot(t.Dir)
+		if err != nil {
+			return nil, fmt.Errorf("open repository root: %w", err)
+		}
+		defer func() { _ = root.Close() }()
+	}
 	spent := 0
 	for _, name := range names {
 		if err := ctx.Err(); err != nil {
@@ -226,8 +234,8 @@ func (t *Tree) Diff(ctx context.Context, ref Ref) ([]byte, error) {
 			continue
 		}
 		// Avoid loading oversized files from disk; snapshot bytes are already held.
-		if t.Snapshot == nil {
-			if info, err := os.Stat(filepath.Join(t.Dir, filepath.FromSlash(name))); err == nil && t.MaxBytes > 0 && info.Size() > int64(t.MaxBytes) {
+		if root != nil {
+			if info, err := root.Lstat(filepath.FromSlash(name)); err == nil && info.Mode().IsRegular() && info.Size() > int64(t.MaxBytes) {
 				reason := fmt.Sprintf("larger than %d bytes", t.MaxBytes)
 				if prefix, err := t.readContainedLimit(name, 4096); err == nil && bytes.ContainsRune(prefix, 0) {
 					reason = "binary"
