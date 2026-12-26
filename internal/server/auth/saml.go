@@ -74,11 +74,11 @@ type SAML struct {
 	label string
 }
 
-// samlCookie has no __Host- prefix on purpose. That prefix requires Path=/, and
-// this cookie is SameSite=None so the provider's cross-site POST carries it, which
-// is reason to keep it to /auth/saml/ and not send it on every request. A browser
-// drops a __Host- cookie on any other path, and every sign-in would then fail.
-const samlCookie = "nitpick_saml"
+// samlCookie has the __Host- prefix so a sibling subdomain cannot set it: one that could
+// would bind a victim's browser to a sign-in the attacker started, and sign the victim in
+// as them. The prefix requires Path=/, so a cookie that is SameSite=None goes with every
+// request. It holds a random value that is good for one sign-in and nothing else.
+const samlCookie = "__Host-nitpick_saml"
 
 // NewSAML builds the service provider. It fetches nothing. The provider's
 // metadata is given, so start-up needs no network and no metadata URL can swap in
@@ -154,7 +154,7 @@ func (s *SAML) metadata(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *SAML) login(w http.ResponseWriter, r *http.Request) {
-	if !s.flows.admit(r.Context(), clientAddress(r, s.trust)) {
+	if !s.flows.admit(r.Context(), server.ClientAddress(r, s.trust)) {
 		tooManyStarts(w)
 		return
 	}
@@ -172,7 +172,7 @@ func (s *SAML) login(w http.ResponseWriter, r *http.Request) {
 	// SameSite=None, because the provider posts the answer from its own page and a
 	// Lax cookie does not travel on a cross-site POST. It holds a random value
 	// and nothing else.
-	binding, err := bindCookie(w, samlCookie, "/auth/saml/", http.SameSiteNoneMode)
+	binding, err := bindCookie(w, samlCookie, "/", http.SameSiteNoneMode)
 	if err != nil {
 		http.Error(w, "could not start the sign-in", http.StatusInternalServerError)
 		return

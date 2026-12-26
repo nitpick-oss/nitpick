@@ -411,7 +411,7 @@ func TestOnlyTheAssertionConsumerAcceptsACrossSitePost(t *testing.T) {
 	}
 }
 
-func TestTheSAMLBindingCookieIsHttpOnlySecureAndScopedToTheProvider(t *testing.T) {
+func TestTheSAMLBindingCookieIsHttpOnlySecureAndSentOnACrossSitePost(t *testing.T) {
 	idp := newSAMLIDP(t)
 	s := newSAMLSite(t, idp)
 	resp, err := s.c.Get(s.ts.URL + "/auth/saml/login")
@@ -425,8 +425,8 @@ func TestTheSAMLBindingCookieIsHttpOnlySecureAndScopedToTheProvider(t *testing.T
 			bind = c
 		}
 	}
-	if bind == nil || !bind.HttpOnly || !bind.Secure || bind.Path != "/auth/saml/" || bind.SameSite != http.SameSiteNoneMode {
-		t.Errorf("binding cookie = %+v, want HttpOnly, Secure, Path=/auth/saml/, SameSite=None (the answer is a cross-site POST)", bind)
+	if bind == nil || !bind.HttpOnly || !bind.Secure || bind.Path != "/" || bind.SameSite != http.SameSiteNoneMode {
+		t.Errorf("binding cookie = %+v, want HttpOnly, Secure, Path=/, SameSite=None (the answer is a cross-site POST)", bind)
 	}
 }
 
@@ -535,7 +535,7 @@ func TestASAMLAssertionWithNoIDIsRefused(t *testing.T) {
 	}
 }
 
-func TestTheSAMLBindingCookieIsOneABrowserKeepsAndSendsOnlyToTheSAMLRoutes(t *testing.T) {
+func TestSAMLBindingCookieUsesTheHostPrefix(t *testing.T) {
 	s := newSAMLSite(t, newSAMLIDP(t))
 	resp, err := s.c.Get(s.ts.URL + "/auth/saml/login")
 	if err != nil {
@@ -554,11 +554,11 @@ func TestTheSAMLBindingCookieIsOneABrowserKeepsAndSendsOnlyToTheSAMLRoutes(t *te
 	if err := server.CheckCookie(got); err != nil {
 		t.Fatalf("a browser would drop this cookie: %v", err)
 	}
-	if got.Path != "/auth/saml/" || !got.Secure || !got.HttpOnly || got.SameSite != http.SameSiteNoneMode {
-		t.Fatalf("cookie = %+v, want Path=/auth/saml/, Secure, HttpOnly, SameSite=None", got)
+	if got.Name != "__Host-nitpick_saml" {
+		t.Fatalf("cookie name = %q: without the __Host- prefix a sibling subdomain can set it", got.Name)
 	}
-	if strings.HasPrefix(got.Name, "__Host-") {
-		t.Fatalf("a __Host- cookie must have Path=/, and this one must not")
+	if got.Path != "/" || !got.Secure || !got.HttpOnly || got.SameSite != http.SameSiteNoneMode {
+		t.Fatalf("cookie = %+v, want Path=/, Secure, HttpOnly, SameSite=None", got)
 	}
 }
 

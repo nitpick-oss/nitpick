@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	netmail "net/mail"
+	"slices"
 	"strings"
 	"time"
 
@@ -75,9 +76,22 @@ type localUserRow struct {
 	CreatedAt     time.Time  `gorm:"precision:6;not null"`
 	UpdatedAt     time.Time  `gorm:"precision:6;not null"`
 	LastLoginAt   *time.Time `gorm:"precision:6"`
+	// UsernameLocked is true when the invite fixed the user name, so an administrator
+	// wrote it. A row from before the column is false: who chose its name is not known.
+	UsernameLocked bool `gorm:"not null;default:false"`
 }
 
 func (localUserRow) TableName() string { return "local_users" }
+
+// generationRow is where a deleted account's revocation count stopped. An account made
+// later under the name starts above it, so a session of the old one is void and not
+// revived by a count that began again at zero.
+type generationRow struct {
+	UsernameKey string `gorm:"size:100;primaryKey"`
+	Generation  uint64 `gorm:"not null"`
+}
+
+func (generationRow) TableName() string { return "local_user_generations" }
 
 type inviteRow struct {
 	ID        uint       `gorm:"primaryKey;autoIncrement"`
@@ -105,13 +119,16 @@ type resetRow struct {
 	CreatedAt time.Time  `gorm:"precision:6;not null"`
 	ExpiresAt time.Time  `gorm:"precision:6;not null"`
 	UsedAt    *time.Time `gorm:"precision:6"`
+	// SelfService marks a link anyone can ask for by naming the account. It may replace
+	// another of its kind and never one an administrator made.
+	SelfService bool `gorm:"not null;default:false"`
 }
 
 func (resetRow) TableName() string { return "password_resets" }
 
 // Models returns the SQL tables this package migrates.
 func Models() []any {
-	return []any{&localUserRow{}, &inviteRow{}, &resetRow{}}
+	return []any{&localUserRow{}, &inviteRow{}, &resetRow{}, &generationRow{}}
 }
 
 // User is a database-backed local account as returned by the admin API.
@@ -226,6 +243,7 @@ type RedeemResult struct {
 type Store struct {
 	db        *database.DB
 	hasStatic func(string) bool
+	reserved  ReservedUsernameFunc
 	now       func() time.Time
 	// OnError receives non-fatal persistence errors such as last-login updates.
 	OnError func(op string, err error)
@@ -243,6 +261,18 @@ func NewStore(db *database.DB) *Store {
 // so database accounts and invites never collide with break-glass accounts.
 func (s *Store) WithStaticUsers(has func(string) bool) *Store {
 	s.hasStatic = has
+	return s
+}
+
+// ReservedUsernameFunc reports whether role rules already name a password username. It runs
+// inside the redemption's transaction.
+type ReservedUsernameFunc func(ctx context.Context, tx *gorm.DB, username string) (bool, error)
+
+// WithReservedUsernames registers the check a self-chosen username must pass. Without it an
+// invitee could take a name that has rules waiting for it and hold their roles. A username
+// an administrator locked on the invite is not checked, since they gave it on purpose.
+func (s *Store) WithReservedUsernames(reserved ReservedUsernameFunc) *Store {
+	s.reserved = reserved
 	return s
 }
 
@@ -323,30 +353,140 @@ func (s *Store) GetUser(ctx context.Context, id uint) (User, error) {
 // SetActive enables or disables a database-backed local user. Disabling also
 // increments revocation_gen so active sessions end on the next request.
 func (s *Store) SetActive(ctx context.Context, id uint, active bool) (User, error) {
+	return s.SetActiveWith(ctx, id, active, AccountChange{})
+}
+
+// SetActiveWith is SetActive with the checks and cleanup of change in its transaction.
+// Disabling also removes the pending invites the user made, which would otherwise let
+// them back in under another name.
+func (s *Store) SetActiveWith(ctx context.Context, id uint, active bool, change AccountChange) (User, error) {
 	now := s.now()
 	var updated localUserRow
 	err := s.db.Transact(ctx, func(tx *gorm.DB) error {
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&updated, "id = ?", id).Error; err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return ErrNotFound
-			}
-			return fmt.Errorf("read local user: %w", err)
+		var err error
+		if updated, err = s.lockForChange(tx, id, change); err != nil {
+			return err
 		}
 		updated.Active = active
 		if !active {
 			updated.RevocationGen++
 		}
 		updated.UpdatedAt = now
-		return tx.Model(&localUserRow{}).Where("id = ?", id).Updates(map[string]any{
+		if err := tx.Model(&localUserRow{}).Where("id = ?", id).Updates(map[string]any{
 			"active":         updated.Active,
 			"revocation_gen": updated.RevocationGen,
 			"updated_at":     updated.UpdatedAt,
-		}).Error
+		}).Error; err != nil {
+			return fmt.Errorf("update local user: %w", err)
+		}
+		if !active {
+			if err := s.RevokePendingInvitesByCreatorInTx(tx, principal(updated.Username)); err != nil {
+				return err
+			}
+		}
+		if change.After != nil {
+			return change.After(tx, userOf(updated))
+		}
+		return nil
 	})
 	if err != nil {
 		return User{}, err
 	}
 	return userOf(updated), nil
+}
+
+// ErrCallerInactive is returned when the administrator making a change was disabled or
+// deleted before it could commit.
+var ErrCallerInactive = errors.New("the account making this change is no longer active")
+
+// AccountChange is what runs with disabling, enabling or deleting an account, in the
+// same transaction. The zero value adds nothing.
+type AccountChange struct {
+	// Caller is the local username of the administrator making the change, or "" when they
+	// signed in another way. The caller's row is locked with the target's, in id order, so
+	// of two administrators removing each other the second finds itself removed.
+	Caller string
+	// Check runs once both rows are locked and refuses the change by returning an error.
+	Check func(tx *gorm.DB) error
+	// After runs once the account has changed. An error undoes the change.
+	After func(tx *gorm.DB, target User) error
+}
+
+// CheckActiveInTx returns ErrCallerInactive unless username is an active account, in the
+// database or the users file.
+func (s *Store) CheckActiveInTx(tx *gorm.DB, username string) error {
+	if s.isStatic(username) {
+		return nil
+	}
+	var n int64
+	if err := tx.Model(&localUserRow{}).Where("username_key = ? AND active = ?", strings.ToLower(username), true).Count(&n).Error; err != nil {
+		return fmt.Errorf("read the caller's account: %w", err)
+	}
+	if n == 0 {
+		return ErrCallerInactive
+	}
+	return nil
+}
+
+// lockForChange locks the target and the caller, and returns the target.
+func (s *Store) lockForChange(tx *gorm.DB, id uint, change AccountChange) (localUserRow, error) {
+	ids := []uint{id}
+	var callerID uint
+	if change.Caller != "" && !s.isStatic(change.Caller) {
+		var caller localUserRow
+		err := tx.Select("id").Where("username_key = ?", strings.ToLower(change.Caller)).First(&caller).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return localUserRow{}, ErrCallerInactive
+		}
+		if err != nil {
+			return localUserRow{}, fmt.Errorf("read the caller's account: %w", err)
+		}
+		callerID = caller.ID
+		if callerID != id {
+			ids = append(ids, callerID)
+			slices.Sort(ids)
+		}
+	}
+	var target localUserRow
+	for _, want := range ids {
+		var row localUserRow
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&row, "id = ?", want).Error
+		missing := errors.Is(err, gorm.ErrRecordNotFound)
+		if err != nil && !missing {
+			return localUserRow{}, fmt.Errorf("lock local user: %w", err)
+		}
+		if want == callerID && (missing || !row.Active) {
+			return localUserRow{}, ErrCallerInactive
+		}
+		if missing {
+			return localUserRow{}, ErrNotFound
+		}
+		if want == id {
+			target = row
+		}
+	}
+	if change.Check != nil {
+		if err := change.Check(tx); err != nil {
+			return localUserRow{}, err
+		}
+	}
+	return target, nil
+}
+
+// principal is how an account is named where it acts: in created_by, in a token's owner
+// and in the audit trail.
+func principal(username string) string { return "password:" + username }
+
+// RevokePendingInvitesByCreatorInTx removes the unredeemed invites createdBy made, inside
+// an existing transaction.
+func (s *Store) RevokePendingInvitesByCreatorInTx(tx *gorm.DB, createdBy string) error {
+	if createdBy == "" {
+		return fmt.Errorf("%w: an invite's creator is required", ErrInvalid)
+	}
+	if err := tx.Where("created_by = ? AND used_at IS NULL", clip(createdBy, 200)).Delete(&inviteRow{}).Error; err != nil {
+		return fmt.Errorf("revoke pending invites: %w", err)
+	}
+	return nil
 }
 
 // UpdateEmail changes a database-backed local user's email address.
@@ -409,13 +549,18 @@ func (s *Store) DeleteUser(ctx context.Context, id uint) (User, error) {
 // DeleteUserWith removes a database-backed local user, clears its password resets,
 // and runs onTx inside the same transaction so related cleanup commits atomically.
 func (s *Store) DeleteUserWith(ctx context.Context, id uint, onTx func(tx *gorm.DB, gone User) error) (User, error) {
+	return s.DeleteUserChange(ctx, id, AccountChange{After: onTx})
+}
+
+// DeleteUserChange removes a database-backed local user, its password resets and the
+// pending invites it made, with the checks and cleanup of change in the transaction. It
+// keeps the account's revocation count, for an account made later under the name.
+func (s *Store) DeleteUserChange(ctx context.Context, id uint, change AccountChange) (User, error) {
 	var gone localUserRow
 	err := s.db.Transact(ctx, func(tx *gorm.DB) error {
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&gone, "id = ?", id).Error; err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return ErrNotFound
-			}
-			return fmt.Errorf("read local user: %w", err)
+		var err error
+		if gone, err = s.lockForChange(tx, id, change); err != nil {
+			return err
 		}
 		if err := tx.Delete(&resetRow{}, "user_id = ?", id).Error; err != nil {
 			return fmt.Errorf("delete password resets: %w", err)
@@ -423,8 +568,15 @@ func (s *Store) DeleteUserWith(ctx context.Context, id uint, onTx func(tx *gorm.
 		if err := tx.Delete(&localUserRow{}, "id = ?", id).Error; err != nil {
 			return fmt.Errorf("delete local user: %w", err)
 		}
-		if onTx != nil {
-			return onTx(tx, userOf(gone))
+		last := generationRow{UsernameKey: gone.UsernameKey, Generation: gone.RevocationGen}
+		if err := tx.Clauses(clause.OnConflict{UpdateAll: true}).Create(&last).Error; err != nil {
+			return fmt.Errorf("keep the revocation count: %w", err)
+		}
+		if err := s.RevokePendingInvitesByCreatorInTx(tx, principal(gone.Username)); err != nil {
+			return err
+		}
+		if change.After != nil {
+			return change.After(tx, userOf(gone))
 		}
 		return nil
 	})
@@ -436,31 +588,32 @@ func (s *Store) DeleteUserWith(ctx context.Context, id uint, onTx func(tx *gorm.
 
 // Verify checks username and password against database-backed local accounts.
 // Unknown and disabled accounts still run one default-cost argon2id decoy hash
-// so timing cannot reveal account status.
-func (s *Store) Verify(ctx context.Context, name, password string) (string, bool, error) {
+// so timing cannot reveal account status. The revocation count is the one read with the
+// hash, for the caller to compare once the slow part is over.
+func (s *Store) Verify(ctx context.Context, name, password string) (string, uint64, bool, error) {
 	key := strings.ToLower(strings.TrimSpace(name))
 	var row localUserRow
 	err := s.db.WithContext(ctx).Where("username_key = ?", key).First(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		auth.VerifyDecoy(password)
-		return "", false, nil
+		return "", 0, false, nil
 	}
 	if err != nil {
-		return "", false, fmt.Errorf("read local user: %w", err)
+		return "", 0, false, fmt.Errorf("read local user: %w", err)
 	}
 	if !row.Active {
 		auth.VerifyDecoy(password)
-		return "", false, nil
+		return "", 0, false, nil
 	}
 	ok, err := auth.VerifyPasswordHash(row.PasswordHash, password)
 	if err != nil {
-		return "", false, fmt.Errorf("verify local password hash: %w", err)
+		return "", 0, false, fmt.Errorf("verify local password hash: %w", err)
 	}
 	if !ok {
-		return "", false, nil
+		return "", 0, false, nil
 	}
 	s.touchLogin(ctx, row)
-	return row.Username, true, nil
+	return row.Username, row.RevocationGen, true, nil
 }
 
 // HasActiveLocalUser reports whether an active database-backed local account
@@ -515,6 +668,14 @@ func (s *Store) FindActiveByIdentifier(ctx context.Context, identifier string) (
 // increments revocation_gen to invalidate all existing sessions, and consumes
 // any pending password reset links for that account.
 func (s *Store) ChangePassword(ctx context.Context, username, newPasswordHash string) (User, error) {
+	return s.changePassword(ctx, username, newPasswordHash, nil)
+}
+
+// errSuperseded reports that the account's sessions were revoked after its current
+// password was verified, so that password may no longer be the right one.
+var errSuperseded = errors.New("the account was revoked while its password was being checked")
+
+func (s *Store) changePassword(ctx context.Context, username, newPasswordHash string, verified *uint64) (User, error) {
 	key := strings.ToLower(strings.TrimSpace(username))
 	if key == "" {
 		return User{}, ErrNotFound
@@ -535,6 +696,9 @@ func (s *Store) ChangePassword(ctx context.Context, username, newPasswordHash st
 		}
 		if !row.Active {
 			return ErrNotFound
+		}
+		if verified != nil && row.RevocationGen != *verified {
+			return errSuperseded
 		}
 		row.PasswordHash = newPasswordHash
 		row.RevocationGen++
@@ -751,15 +915,32 @@ func (s *Store) RedeemInviteLocalWith(ctx context.Context, rawToken, chosenUsern
 		if existing > 0 {
 			return ErrUsernameTaken
 		}
+		if used.Username == "" && s.reserved != nil {
+			reserved, err := s.reserved(ctx, tx, username)
+			if err != nil {
+				return fmt.Errorf("check the username against role rules: %w", err)
+			}
+			if reserved {
+				return ErrUsernameTaken
+			}
+		}
+		// Read after the count above, which found no account: a deletion that made the name
+		// free has then committed, and so has the row it left.
+		generation, err := nextGeneration(tx, key)
+		if err != nil {
+			return err
+		}
 		created = localUserRow{
-			Username:     username,
-			UsernameKey:  key,
-			Email:        used.Email,
-			PasswordHash: passwordHash,
-			Active:       true,
-			CreatedBy:    used.CreatedBy,
-			CreatedAt:    now,
-			UpdatedAt:    now,
+			Username:       username,
+			UsernameKey:    key,
+			Email:          used.Email,
+			PasswordHash:   passwordHash,
+			Active:         true,
+			RevocationGen:  generation,
+			CreatedBy:      used.CreatedBy,
+			CreatedAt:      now,
+			UpdatedAt:      now,
+			UsernameLocked: used.Username != "",
 		}
 		if err := tx.Create(&created).Error; err != nil {
 			if database.IsDuplicate(err) {
@@ -784,6 +965,18 @@ func (s *Store) RedeemInviteLocalWith(ctx context.Context, rawToken, chosenUsern
 		return RedeemResult{}, err
 	}
 	return RedeemResult{User: userOf(created), Invite: inviteOf(used, now)}, nil
+}
+
+// nextGeneration is the revocation count a new account under key starts from.
+func nextGeneration(tx *gorm.DB, key string) (uint64, error) {
+	var last []generationRow
+	if err := tx.Where("username_key = ?", key).Limit(1).Find(&last).Error; err != nil {
+		return 0, fmt.Errorf("read the revocation count of an earlier account: %w", err)
+	}
+	if len(last) == 0 {
+		return 0, nil
+	}
+	return last[0].Generation + 1, nil
 }
 
 // RedeemInviteSSO atomically consumes an unlocked invite for an already
@@ -842,6 +1035,17 @@ func (s *Store) RedeemInviteSSOWith(ctx context.Context, rawToken, provider, sub
 // CreateReset mints a single-use password reset token for userID and invalidates
 // any prior unredeemed reset links for that user.
 func (s *Store) CreateReset(ctx context.Context, userID uint, expiresInHours int, by string) (PasswordReset, string, error) {
+	return s.createReset(ctx, userID, expiresInHours, by, false)
+}
+
+// CreateSelfServiceReset mints the reset token a forgot-password request mails. It
+// invalidates only an earlier self-service link: anyone can ask for one, and must not be
+// able to cancel a link an administrator handed out.
+func (s *Store) CreateSelfServiceReset(ctx context.Context, userID uint, expiresInHours int) (PasswordReset, string, error) {
+	return s.createReset(ctx, userID, expiresInHours, "self-service", true)
+}
+
+func (s *Store) createReset(ctx context.Context, userID uint, expiresInHours int, by string, selfService bool) (PasswordReset, string, error) {
 	hours := expiresInHours
 	if hours == 0 {
 		hours = DefaultResetHours
@@ -862,6 +1066,8 @@ func (s *Store) CreateReset(ctx context.Context, userID uint, expiresInHours int
 		CreatedBy: clip(by, 200),
 		CreatedAt: now,
 		ExpiresAt: now.Add(time.Duration(hours) * time.Hour),
+
+		SelfService: selfService,
 	}
 	err = s.db.Transact(ctx, func(tx *gorm.DB) error {
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&target, "id = ?", userID).Error; err != nil {
@@ -870,7 +1076,11 @@ func (s *Store) CreateReset(ctx context.Context, userID uint, expiresInHours int
 			}
 			return fmt.Errorf("read local user: %w", err)
 		}
-		if err := tx.Where("user_id = ? AND used_at IS NULL", userID).Delete(&resetRow{}).Error; err != nil {
+		prior := tx.Where("user_id = ? AND used_at IS NULL", userID)
+		if selfService {
+			prior = prior.Where("self_service = ?", true)
+		}
+		if err := prior.Delete(&resetRow{}).Error; err != nil {
 			return fmt.Errorf("clear prior password resets: %w", err)
 		}
 		return tx.Create(&row).Error
@@ -916,8 +1126,8 @@ func (s *Store) LookupReset(ctx context.Context, rawToken string) (ResetLookup, 
 	return ResetLookup{UserID: user.ID, Username: user.Username, ExpiresAt: row.ExpiresAt}, nil
 }
 
-// RedeemReset atomically consumes rawToken, replaces the user's password hash,
-// and increments revocation_gen to end all active sessions.
+// RedeemReset atomically consumes rawToken and every other open reset link of the user,
+// replaces their password hash, and increments revocation_gen to end all active sessions.
 func (s *Store) RedeemReset(ctx context.Context, rawToken, newPasswordHash string) (User, error) {
 	if !strings.HasPrefix(rawToken, ResetPrefix) || len(rawToken) < len(ResetPrefix)+16 {
 		return User{}, ErrResetUnavailable
@@ -971,7 +1181,10 @@ func (s *Store) RedeemReset(ctx context.Context, rawToken, newPasswordHash strin
 		}).Error; err != nil {
 			return fmt.Errorf("update password hash: %w", err)
 		}
-		return tx.Model(&resetRow{}).Where("id = ?", row.ID).Update("used_at", now).Error
+		if err := tx.Model(&resetRow{}).Where("user_id = ? AND used_at IS NULL", user.ID).Update("used_at", now).Error; err != nil {
+			return fmt.Errorf("consume password resets: %w", err)
+		}
+		return nil
 	})
 	if err != nil {
 		return User{}, err

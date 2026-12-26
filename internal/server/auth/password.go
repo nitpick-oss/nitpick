@@ -2,19 +2,20 @@ package auth
 
 import (
 	"context"
-	"github.com/nitpick-oss/nitpick/internal/sem"
 	"log/slog"
-	"net"
 	"net/http"
 	"strings"
 	"sync"
 
+	"github.com/nitpick-oss/nitpick/internal/sem"
 	"github.com/nitpick-oss/nitpick/internal/server"
 )
 
 // LocalAccountStore verifies credentials for database-backed local accounts.
 type LocalAccountStore interface {
-	Verify(ctx context.Context, name, password string) (account string, ok bool, err error)
+	// Verify returns the account's stored name and the revocation count that was read with
+	// its hash. A higher count afterwards means a revocation landed while the hash ran.
+	Verify(ctx context.Context, name, password string) (account string, generation uint64, ok bool, err error)
 }
 
 // Password signs in local accounts from a users file, a database store, or both.
@@ -49,7 +50,7 @@ func NewPassword(users *Users, log *slog.Logger) *Password {
 		log = slog.Default()
 	}
 	return &Password{Users: users, ByAccount: DefaultLimiter("account"), ByAddress: &Limiter{
-		// An address is allowed more misses than an account: an office shares one.
+		// An address is allowed more misses than an account, since an office shares one.
 		Name: "address", Max: 20, Window: DefaultLimiter("").Window, Lockout: DefaultLimiter("").Lockout, Keys: 100_000,
 	}, Log: log, hashing: make(chan struct{}, maxConcurrentHashes)}
 }
@@ -111,7 +112,7 @@ func (p *Password) login(w http.ResponseWriter, r *http.Request, host server.Hos
 
 	name := strings.TrimSpace(r.PostFormValue("username"))
 	password := r.PostFormValue("password")
-	// A password is bounded before it is hashed: argon2 work grows with input
+	// A password is bounded before it is hashed. Argon2 work grows with input
 	// only to its block size, but a megabyte form field is not a password.
 	if name == "" || password == "" || len(name) > 256 || len(password) > 1024 {
 		host.LoginFailed(w, r, http.StatusUnauthorized, refused)
@@ -123,8 +124,8 @@ func (p *Password) login(w http.ResponseWriter, r *http.Request, host server.Hos
 
 	// Each attempt is charged before it is hashed, atomically with the check, so
 	// parallel requests cannot all pass the check before any is counted. A charge
-	// is resolved by Fail (a wrong password) or Success (a right one). Any other
-	// way out of this function refunds it, so no path leaks a charge.
+	// is resolved by Fail for a wrong password. A right one clears the account and
+	// refunds the address. Any other way out refunds both, so no path leaks a charge.
 	limits := []struct {
 		l   *Limiter
 		key string
@@ -159,12 +160,15 @@ func (p *Password) login(w http.ResponseWriter, r *http.Request, host server.Hos
 	var account string
 	var groups []string
 	var verified bool
+	var generation *uint64
 	switch {
 	case p.Users != nil && p.Users.Has(name):
 		account, groups, verified = p.Users.Verify(name, password)
 	case p.Store != nil:
 		var verifyErr error
-		account, verified, verifyErr = p.Store.Verify(r.Context(), name, password)
+		var gen uint64
+		account, gen, verified, verifyErr = p.Store.Verify(r.Context(), name, password)
+		generation = &gen
 		if verifyErr != nil {
 			p.Log.Error("password: verify database account", "error", verifyErr)
 			host.LoginFailed(w, r, http.StatusServiceUnavailable, "Sign-in is temporarily unavailable. Try again later.")
@@ -184,8 +188,10 @@ func (p *Password) login(w http.ResponseWriter, r *http.Request, host server.Hos
 		return
 	}
 	p.ByAccount.Success(r.Context(), acct)
-	p.ByAddress.Success(r.Context(), src)
-	host.SignIn(w, r, server.Identity{Provider: p.ID(), Subject: account, Name: account, Groups: groups}, r.PostFormValue("next"))
+	// The address keeps the failures it has. If a sign-in cleared them, anyone with one
+	// account could guess at every other and never be locked out.
+	p.ByAddress.Refund(r.Context(), src)
+	host.SignIn(w, r, server.Identity{Provider: p.ID(), Subject: account, Name: account, Groups: groups, VerifiedGen: generation}, r.PostFormValue("next"))
 }
 
 // ClearAccountLimit resets failed-attempt lockout state for an account after a
@@ -202,23 +208,6 @@ func validToken(c *server.CSRF, r *http.Request, secret [32]byte) bool {
 	return c.Valid(r, secret)
 }
 
-func (p *Password) address(r *http.Request) string { return clientAddress(r, p.TrustForwardedFor) }
-
-// clientAddress is who a request is from, for a limiter. Behind a proxy that
-// overwrites X-Forwarded-For, the last entry is the one the nearest proxy added;
-// earlier ones are what the client claimed.
-func clientAddress(r *http.Request, trustForwardedFor bool) string {
-	if trustForwardedFor {
-		if fwd := r.Header.Get("X-Forwarded-For"); fwd != "" {
-			parts := strings.Split(fwd, ",")
-			if a := strings.TrimSpace(parts[len(parts)-1]); a != "" {
-				return a
-			}
-		}
-	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return host
+func (p *Password) address(r *http.Request) string {
+	return server.ClientAddress(r, p.TrustForwardedFor)
 }

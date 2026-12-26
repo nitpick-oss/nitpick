@@ -280,17 +280,34 @@ func (a *OIDCAuthorizer) HasComponent(component string) bool {
 // Rules for other components are ignored, so a token authorized only for one
 // component is always refused by every other component.
 func (a *OIDCAuthorizer) Authenticate(ctx context.Context, component, bearer string) (subject, role string, ok bool) {
+	m, ok := a.AuthenticateRule(ctx, component, bearer)
+	return m.Subject, m.Role, ok
+}
+
+// OIDCMatch is a verified workload and the rule that let it in.
+type OIDCMatch struct {
+	// Subject is the token's subject claim. A workload can mint many: GitHub puts the git
+	// ref in it, so anyone who can push a branch has a new one.
+	Subject string
+	Role    string
+	// RulePattern is the subject pattern of the rule that matched, as the operator wrote
+	// it. A limit counted against it cannot be reset by changing the subject.
+	RulePattern string
+}
+
+// AuthenticateRule is Authenticate, and also says which rule matched.
+func (a *OIDCAuthorizer) AuthenticateRule(ctx context.Context, component, bearer string) (OIDCMatch, bool) {
 	if a == nil || a.verifier == nil || component == "" || bearer == "" || !a.HasComponent(component) {
-		return "", "", false
+		return OIDCMatch{}, false
 	}
 	sub, valid := a.verifier.Verify(ctx, bearer)
 	if !valid {
-		return "", "", false
+		return OIDCMatch{}, false
 	}
 	for _, r := range a.allow {
 		if r.Component == component && r.Match(sub) {
-			return sub, r.Role, true
+			return OIDCMatch{Subject: sub, Role: r.Role, RulePattern: r.Pattern}, true
 		}
 	}
-	return "", "", false
+	return OIDCMatch{}, false
 }

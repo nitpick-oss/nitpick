@@ -141,6 +141,7 @@ func TestAdminCreatesInvitesDeliversMailAndManagesUsers(t *testing.T) {
 	}
 
 	code, body := s.send("POST", "/v1/admin/invites", map[string]any{
+		"username":   "alice",
 		"email":      "alice@example.com",
 		"roles":      []string{"insights"},
 		"note":       "new teammate",

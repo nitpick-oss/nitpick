@@ -226,15 +226,13 @@ func (c *Component) remove(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "the id is not a number")
 		return
 	}
-	// A caller who holds admin must still hold it afterwards. The store checks that and
-	// deletes in one step, so concurrent deletions cannot each pass against the other.
-	var removesAdmin func([]server.RoleRule) bool
-	if caller, ok := server.IdentityFrom(r.Context()); ok && caller.Has(RoleAdmin) {
-		removesAdmin = func(rest []server.RoleRule) bool {
-			return !c.roles.GrantWith(withoutRoles(caller), rest).Has(RoleAdmin)
-		}
+	// The caller must still hold admin afterwards. The store checks that and deletes in one
+	// step, so concurrent deletions cannot each pass against the other.
+	caller, _ := server.IdentityFrom(r.Context())
+	b, err := c.removeBinding(r.Context(), caller, uint(id))
+	if c.refusedCaller(w, r, "binding.delete", strconv.FormatUint(id, 10), err) {
+		return
 	}
-	b, err := c.store.DeleteUnless(r.Context(), uint(id), removesAdmin)
 	if errors.Is(err, ErrWouldRemoveAdmin) {
 		c.store.Record(r.Context(), server.AuditEvent{Actor: actor(r), Action: "binding.delete", Target: strconv.FormatUint(id, 10), Outcome: "denied", Detail: "it would remove the caller's own admin role"})
 		fail(w, http.StatusConflict, "this would remove your own admin role; ask another administrator")

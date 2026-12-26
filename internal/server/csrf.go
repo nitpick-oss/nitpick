@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
+	"mime"
 	"net/http"
 	"net/url"
 	"strings"
@@ -70,18 +71,33 @@ func (c *CSRF) Token(secret [32]byte) string {
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 
+// maxFormBody bounds a form this server's own pages post. The largest holds a user name,
+// two passwords of 1024 bytes and a token.
+const maxFormBody = 64 << 10
+
 // Valid reports whether the request carries the token for the secret.
+//
+// A multipart body is never read for it: parsing one writes files to the temporary
+// directory before the request has shown it came from this site, and no page here posts
+// one. Such a request can still carry the token in the header.
 func (c *CSRF) Valid(r *http.Request, secret [32]byte) bool {
 	got := r.Header.Get(CSRFHeader)
-	if got == "" {
-		// ParseForm reads a body, and only a form carries a field.
-		if strings.HasPrefix(r.Header.Get("Content-Type"), "application/x-www-form-urlencoded") ||
-			strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/form-data") {
-			got = r.PostFormValue(CSRFFormField)
+	if got == "" && isURLEncodedForm(r) {
+		if r.PostForm == nil && r.Body != nil {
+			r.Body = http.MaxBytesReader(nil, r.Body, maxFormBody)
 		}
+		if err := r.ParseForm(); err != nil {
+			return false
+		}
+		got = r.PostForm.Get(CSRFFormField)
 	}
 	want := c.Token(secret)
 	return got != "" && subtle.ConstantTimeCompare([]byte(got), []byte(want)) == 1
+}
+
+func isURLEncodedForm(r *http.Request) bool {
+	kind, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	return err == nil && kind == "application/x-www-form-urlencoded"
 }
 
 // PreSession returns the secret for a login form, setting the cookie that holds

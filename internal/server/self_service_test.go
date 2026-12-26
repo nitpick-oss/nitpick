@@ -7,7 +7,9 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -16,6 +18,7 @@ type stubSelfService struct {
 	canChange       map[string]bool
 	currentPassword map[string]string
 	canReset        bool
+	mu              sync.Mutex // guards resetRequests, which the server appends to in the background
 	resetRequests   []string
 	dir             *fakeDirectory
 }
@@ -46,8 +49,16 @@ func (s *stubSelfService) ChangePassword(_ context.Context, id Identity, current
 func (s *stubSelfService) CanRequestPasswordReset() bool { return s.canReset }
 
 func (s *stubSelfService) RequestPasswordReset(_ context.Context, identifier string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.resetRequests = append(s.resetRequests, identifier)
 	return nil
+}
+
+func (s *stubSelfService) requested() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.resetRequests)
 }
 
 func newBrowserClient(t *testing.T, base *http.Client) *http.Client {
@@ -223,7 +234,10 @@ func TestForgotPasswordGatingNonEnumerationAndRateLimit(t *testing.T) {
 			t.Fatalf("attempt %d: status=%d body=%s", i, r.StatusCode, b)
 		}
 	}
-	if len(svc.resetRequests) != maxForgotRequestsPerTarget {
-		t.Fatalf("RequestPasswordReset called %d times, want rate-limited cap %d", len(svc.resetRequests), maxForgotRequestsPerTarget)
+	if err := e.srv.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := svc.requested(); len(got) != maxForgotRequestsPerTarget {
+		t.Fatalf("RequestPasswordReset called %d times, want rate-limited cap %d", len(got), maxForgotRequestsPerTarget)
 	}
 }

@@ -78,11 +78,11 @@ func TestInviteStoresOnlyTokenHashAndRedeemsLocallyOnce(t *testing.T) {
 		}
 
 		// The created user can verify their password case-insensitively and preserves casing.
-		acct, ok, err := s.Verify(ctx, "alice", "correct-horse-battery-staple")
+		acct, _, ok, err := s.Verify(ctx, "alice", "correct-horse-battery-staple")
 		if err != nil || !ok || acct != "Alice" {
 			t.Fatalf("Verify(correct) = %q, %v, %v", acct, ok, err)
 		}
-		if _, ok, err := s.Verify(ctx, "alice", "wrong-password-12345"); err != nil || ok {
+		if _, _, ok, err := s.Verify(ctx, "alice", "wrong-password-12345"); err != nil || ok {
 			t.Fatalf("Verify(wrong) = %v, %v, want false and nil", ok, err)
 		}
 	})
@@ -236,10 +236,10 @@ func TestUserLifecycleDirectoryAndPasswordReset(t *testing.T) {
 		if err != nil || u.RevocationGen != 2 {
 			t.Fatalf("RedeemReset = %+v, %v", u, err)
 		}
-		if _, ok, err := s.Verify(ctx, "dave", "first-password-12345"); err != nil || ok {
+		if _, _, ok, err := s.Verify(ctx, "dave", "first-password-12345"); err != nil || ok {
 			t.Fatalf("old password still accepted: ok=%v err=%v", ok, err)
 		}
-		if _, ok, err := s.Verify(ctx, "dave", "second-password-67890"); err != nil || !ok {
+		if _, _, ok, err := s.Verify(ctx, "dave", "second-password-67890"); err != nil || !ok {
 			t.Fatalf("new password rejected: ok=%v err=%v", ok, err)
 		}
 		if _, err := s.RedeemReset(ctx, reset2, hash1); !errors.Is(err, ErrResetUnavailable) {
@@ -251,7 +251,7 @@ func TestUserLifecycleDirectoryAndPasswordReset(t *testing.T) {
 		if err != nil || u.Active || u.RevocationGen != 3 {
 			t.Fatalf("SetActive(false) = %+v, %v", u, err)
 		}
-		if _, ok, err := s.Verify(ctx, "dave", "second-password-67890"); err != nil || ok {
+		if _, _, ok, err := s.Verify(ctx, "dave", "second-password-67890"); err != nil || ok {
 			t.Fatalf("disabled user signed in: ok=%v err=%v", ok, err)
 		}
 		entry, err = dir.Lookup(ctx, "password", "dave")

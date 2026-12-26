@@ -99,6 +99,12 @@ type Options struct {
 	// name at this domain. Empty means only a user name that already is an address has
 	// one.
 	EmailDomain string
+	// EmailResolver looks up the address an administrator vouched for. It answers
+	// server.ErrOperatorNamed when there is none and the user name may stand for one, as
+	// EmailDomain says. Any other error, or an address that is not verified, refuses the
+	// sign-in. Nil derives every address from the user name, except for an account in this
+	// server's database, which is refused: its user name may be one the person chose.
+	EmailResolver func(ctx context.Context, id server.Identity) (email string, verified bool, err error)
 }
 
 // Component implements server.Component.
@@ -111,6 +117,7 @@ type Component struct {
 	clients map[string]Client
 	order   []Client // as configured, so the links keep the operator's order
 	domain  string
+	resolve func(ctx context.Context, id server.Identity) (email string, verified bool, err error)
 }
 
 type discard struct{}
@@ -163,7 +170,7 @@ func NewComponent(st *state.Store, audit server.Auditor, o Options, log *slog.Lo
 	if audit == nil {
 		audit = discard{}
 	}
-	c := &Component{st: st, audit: audit, log: log, issuer: o.Issuer, clients: clients, order: order, domain: o.EmailDomain}
+	c := &Component{st: st, audit: audit, log: log, issuer: o.Issuer, clients: clients, order: order, domain: o.EmailDomain, resolve: o.EmailResolver}
 	for _, k := range o.Keys {
 		s, err := newSigner(k)
 		if err != nil {
@@ -383,7 +390,12 @@ func (c *Component) authorize(w http.ResponseWriter, r *http.Request) {
 		fail("access_denied", "this account may not sign in to that application")
 		return
 	}
-	email, ok := c.email(id)
+	email, ok, err := c.email(r.Context(), id)
+	if err != nil {
+		c.log.Error("idp: look up an email address", "error", err)
+		fail("server_error", "the account's email address could not be read")
+		return
+	}
 	if !ok {
 		c.audit.Record(r.Context(), server.AuditEvent{Actor: actor, Action: "idp.authorize", Target: client.ID, Outcome: "denied", Detail: "the account has no email address"})
 		fail("access_denied", "this account has no email address to give")
@@ -443,14 +455,38 @@ func (c *Component) back(w http.ResponseWriter, r *http.Request, redirect string
 }
 
 // email is the address the person is known by, or false. Only a password sign-in has
-// one to give: its user name is written by the operator, so it is theirs to say what
-// address it stands for. What another provider reports about a person is that
-// provider's word, and passing it on as verified here would make this server vouch for
+// one to give: an administrator set it, or wrote the user name it is derived from. A user
+// name the person chose on an invite is only their claim, and so is what another provider
+// reports about them. Passing either on as verified would make this server vouch for
 // something it never checked.
-func (c *Component) email(id server.Identity) (string, bool) {
+func (c *Component) email(ctx context.Context, id server.Identity) (string, bool, error) {
 	if id.Provider != "password" {
-		return "", false
+		return "", false, nil
 	}
+	if c.resolve == nil {
+		if id.LocalAccount {
+			return "", false, nil
+		}
+		email, ok := c.derivedEmail(id)
+		return email, ok, nil
+	}
+	email, verified, err := c.resolve(ctx, id)
+	if errors.Is(err, server.ErrOperatorNamed) {
+		email, ok := c.derivedEmail(id)
+		return email, ok, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	email = strings.ToLower(email)
+	if !verified || !address.MatchString(email) {
+		return "", false, nil
+	}
+	return email, true, nil
+}
+
+// derivedEmail reads an address out of a user name an operator wrote.
+func (c *Component) derivedEmail(id server.Identity) (string, bool) {
 	name := strings.ToLower(id.Subject)
 	switch {
 	case address.MatchString(name):

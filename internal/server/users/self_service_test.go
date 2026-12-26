@@ -66,10 +66,10 @@ func TestSelfServiceChangePasswordVerifiesCurrentAndRevokesResets(t *testing.T) 
 		}
 
 		// Old password fails, new password succeeds, revocation_gen bumped, pending reset invalidated.
-		if _, ok, err := store.Verify(ctx, "alice", "initial-password-123"); err != nil || ok {
+		if _, _, ok, err := store.Verify(ctx, "alice", "initial-password-123"); err != nil || ok {
 			t.Fatalf("old password still accepted: ok=%v err=%v", ok, err)
 		}
-		if _, ok, err := store.Verify(ctx, "alice", "brand-new-password-456"); err != nil || !ok {
+		if _, _, ok, err := store.Verify(ctx, "alice", "brand-new-password-456"); err != nil || !ok {
 			t.Fatalf("new password rejected: ok=%v err=%v", ok, err)
 		}
 		u, err := store.GetUser(ctx, res.User.ID)

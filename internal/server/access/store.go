@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -23,6 +24,9 @@ const (
 	KindUser  = "user"
 	KindGroup = "group"
 )
+
+// passwordProvider is the sign-in provider of local accounts.
+const passwordProvider = "password"
 
 // bindingRow is one role given to, or denied a user or group. A binding that names
 // several roles is one row for each.
@@ -88,6 +92,8 @@ type Store struct {
 	// tokenRoles are the roles a provisioned token may hold, for each component that
 	// takes them. See AllowTokens.
 	tokenRoles map[string][]string
+	// ownerActive is asked about a token's owner on each lookup. See WithOwnerCheck.
+	ownerActive OwnerCheck
 }
 
 // NewStore returns a store over db. The tables must have been migrated with Models.
@@ -188,6 +194,35 @@ func (s *Store) DeleteUserBindingsInTx(tx *gorm.DB, provider, selector string) e
 	return nil
 }
 
+// lockBindings reads every binding and locks it, in id order, so two changes that depend on
+// who is an administrator take turns and the second reads what the first left. Locking
+// only the one being changed would not do: each administrator changes a different row.
+func lockBindings(tx *gorm.DB) ([]bindingRow, error) {
+	var rows []bindingRow
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Order("id").Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("read the bindings: %w", err)
+	}
+	return rows, nil
+}
+
+// ReservedUsername returns the check users.Store.WithReservedUsernames takes: whether a
+// rule in roles, or a binding, already names a password username. Case is ignored, since a
+// binding for "ana" would otherwise not keep "Ana" from being taken.
+func (s *Store) ReservedUsername(roles *server.RoleMap) func(ctx context.Context, tx *gorm.DB, username string) (bool, error) {
+	return func(ctx context.Context, tx *gorm.DB, username string) (bool, error) {
+		if roles.NamesUser(passwordProvider, username) {
+			return true, nil
+		}
+		var selectors []string
+		if err := tx.WithContext(ctx).Model(&bindingRow{}).
+			Where("provider = ? AND kind = ?", passwordProvider, KindUser).
+			Pluck("selector", &selectors).Error; err != nil {
+			return false, fmt.Errorf("read the bindings for a username: %w", err)
+		}
+		return slices.ContainsFunc(selectors, func(have string) bool { return strings.EqualFold(have, username) }), nil
+	}
+}
+
 // ErrWouldRemoveAdmin is returned when a deletion would leave its caller without the
 // admin role they hold.
 var ErrWouldRemoveAdmin = errors.New("this would remove the caller's own admin role")
@@ -198,14 +233,22 @@ var ErrWouldRemoveAdmin = errors.New("this would remove the caller's own admin r
 // binding would otherwise each pass the check against the bindings as they were and
 // both delete, leaving none. removesAdmin may be nil, and may run more than once.
 func (s *Store) DeleteUnless(ctx context.Context, id uint, removesAdmin func(rest []server.RoleRule) bool) (Binding, error) {
+	return s.deleteChecked(ctx, id, func(_ *gorm.DB, rest []server.RoleRule) error {
+		if removesAdmin != nil && removesAdmin(rest) {
+			return ErrWouldRemoveAdmin
+		}
+		return nil
+	})
+}
+
+// deleteChecked removes a binding unless check refuses. check is given the bindings that
+// would be left, and runs in the transaction with all of them locked.
+func (s *Store) deleteChecked(ctx context.Context, id uint, check func(tx *gorm.DB, rest []server.RoleRule) error) (Binding, error) {
 	var gone bindingRow
 	err := s.db.Transact(ctx, func(tx *gorm.DB) error {
-		// Every binding is locked, in id order, so two deletions take turns and the second
-		// reads what the first left. Locking only the one being deleted would not do: each
-		// administrator deletes a different row.
-		var rows []bindingRow
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Order("id").Find(&rows).Error; err != nil {
-			return fmt.Errorf("read the bindings: %w", err)
+		rows, err := lockBindings(tx)
+		if err != nil {
+			return err
 		}
 		found := false
 		for _, r := range rows {
@@ -216,8 +259,8 @@ func (s *Store) DeleteUnless(ctx context.Context, id uint, removesAdmin func(res
 		if !found {
 			return ErrNotFound
 		}
-		if removesAdmin != nil && removesAdmin(ruleList(rows, id)) {
-			return ErrWouldRemoveAdmin
+		if err := check(tx, ruleList(rows, id)); err != nil {
+			return err
 		}
 		if err := tx.Delete(&bindingRow{}, "id = ?", id).Error; err != nil {
 			return fmt.Errorf("delete the binding: %w", err)
