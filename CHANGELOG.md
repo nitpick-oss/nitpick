@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.26.5](https://github.com/nitpick-oss/nitpick/compare/v3.26.4...v3.26.5) (2026-12-26)
+
+
+### Fixes
+
+* **server:** repair invite form origin and report all local reviews ([#668](https://github.com/nitpick-oss/nitpick/issues/668)) ([dc1b57d](https://github.com/nitpick-oss/nitpick/commit/dc1b57d4029ad4fc207b37b47348e4b7ce1dcdd3))
+
 ## [3.26.4](https://github.com/nitpick-oss/nitpick/compare/v3.26.3...v3.26.4) (2026-12-26)
 
 
