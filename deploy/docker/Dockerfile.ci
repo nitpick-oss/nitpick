@@ -5,7 +5,7 @@
 # startup. Build from the repository root:
 #   docker build -f deploy/docker/Dockerfile.ci -t nitpick-ci .
 
-FROM hadolint/hadolint:v2.12.0-alpine AS hadolint
+FROM hadolint/hadolint:v2.17.0-alpine AS hadolint
 
 FROM --platform=$BUILDPLATFORM golang:1.27-bookworm AS go-tools
 WORKDIR /src
