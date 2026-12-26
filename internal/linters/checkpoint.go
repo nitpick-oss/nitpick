@@ -83,12 +83,12 @@ func (s *Set) CheckpointKey(ctx context.Context, files diff.Files) string {
 	if len(tools) == 0 {
 		return ""
 	}
-	env := os.Environ()
+	env := analyzerEnvForRepo(s.repoRoot, nil)
 	// Shell bookkeeping changes between compatible CLI invocations.
 	env = slices.DeleteFunc(env, func(value string) bool { return strings.HasPrefix(value, "_=") || strings.HasPrefix(value, "SHLVL=") })
 	slices.Sort(env)
 	// Change this version when isolated commands or normalization change.
-	data, err := json.Marshal([]any{"isolated-analyzers-v1", head, tracked, s.cfg, paths, tools, env})
+	data, err := json.Marshal([]any{"isolated-analyzers-v2", head, tracked, s.cfg, paths, tools, env})
 	if err != nil || ctx.Err() != nil {
 		return ""
 	}
@@ -110,8 +110,10 @@ func (s *Set) RestoreCheckpoint(statuses []review.LinterStatus, discarded []revi
 }
 
 func (s *Set) checkpointCommand(ctx context.Context, name string, args ...string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Dir = s.repoRoot
+	cmd, err := analyzerCommand(ctx, s.repoRoot, s.repoRoot, name, nil, args...)
+	if err != nil {
+		return nil, err
+	}
 	return cmd.Output()
 }
 
@@ -156,7 +158,7 @@ func (s *Set) checkpointGoInputs(ctx context.Context, tracked []byte) ([]any, bo
 	if !ok {
 		return nil, false
 	}
-	data, _, err := runCommand(ctx, s.repoRoot, s.repoRoot, "go", analyzerEnv(map[string]string{"GOTOOLCHAIN": "local"}), "env", "-json")
+	data, _, err := runCommand(ctx, s.repoRoot, s.repoRoot, "go", &analyzerEnvOptions{set: map[string]string{"GOTOOLCHAIN": "local"}}, "env", "-json")
 	var env map[string]string
 	if err != nil || json.Unmarshal(data, &env) != nil || (env["GOWORK"] != "" && env["GOWORK"] != "off") {
 		return nil, false

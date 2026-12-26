@@ -3,6 +3,7 @@ package standards
 import (
 	"context"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -329,8 +330,17 @@ func ReadTreeContext(ctx context.Context, root string, skipDir func(name string)
 		probed[l] = true
 	}
 
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	repo, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = repo.Close() }()
+
 	var out []File
-	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+	err = fs.WalkDir(repo.FS(), ".", func(rel string, d fs.DirEntry, err error) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -339,17 +349,18 @@ func ReadTreeContext(ctx context.Context, root string, skipDir func(name string)
 			return err
 		case d.IsDir():
 			name := d.Name()
+			if rel == "." {
+				name = filepath.Base(root)
+			}
 			if name == ".git" || name == "node_modules" || name == "vendor" ||
 				(skipDir != nil && skipDir(name)) {
-				return filepath.SkipDir
+				return fs.SkipDir
 			}
 			return nil
 		}
-		rel, err := filepath.Rel(root, path)
-		if err != nil {
-			return err
+		if !d.Type().IsRegular() {
+			return nil
 		}
-		rel = filepath.ToSlash(rel)
 		lang := bundle.Language(rel)
 		if lang == "" {
 			// No extension this tool has a name for, so there is no language to
@@ -360,11 +371,13 @@ func ReadTreeContext(ctx context.Context, root string, skipDir func(name string)
 			out = append(out, File{Path: rel})
 			return nil
 		}
-		src, err := os.ReadFile(path)
+		src, regular, err := readProbeSource(repo, filepath.FromSlash(rel))
 		if err != nil {
 			return err
 		}
-		out = append(out, File{Path: rel, Src: src})
+		if regular {
+			out = append(out, File{Path: rel, Src: src})
+		}
 		return nil
 	})
 	if err != nil {
@@ -372,6 +385,24 @@ func ReadTreeContext(ctx context.Context, root string, skipDir func(name string)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
 	return out, nil
+}
+
+func readProbeSource(root *os.Root, path string) ([]byte, bool, error) {
+	info, err := root.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, false, err
+	}
+	file, err := root.Open(path)
+	if err != nil {
+		return nil, false, err
+	}
+	defer func() { _ = file.Close() }()
+	opened, err := file.Stat()
+	if err != nil || !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
+		return nil, false, err
+	}
+	src, err := io.ReadAll(file)
+	return src, true, err
 }
 
 // TouchedLines turns a set of changed-line lists into the lookup Score wants.

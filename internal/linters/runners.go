@@ -472,7 +472,7 @@ func (g *golangciLint) Run(ctx context.Context, repoRoot string, files []string)
 	// in general: go.work and a build constraint break the load too and both
 	// print a populated report with a non-zero exit. findings below is what
 	// catches those.
-	env := analyzerEnv(map[string]string{"GOTOOLCHAIN": "local"})
+	env := &analyzerEnvOptions{set: map[string]string{"GOTOOLCHAIN": "local"}}
 
 	var all []Finding
 	for _, t := range targets {
@@ -730,7 +730,7 @@ func goEnvironment(ctx context.Context, repoRoot string) goBuildContext {
 	}
 
 	out, _, err := runCommand(ctx, repoRoot, repoRoot, "go",
-		analyzerEnv(map[string]string{"GOTOOLCHAIN": "local"}), "env", "CGO_ENABLED", "GOVERSION")
+		&analyzerEnvOptions{set: map[string]string{"GOTOOLCHAIN": "local"}}, "env", "CGO_ENABLED", "GOVERSION")
 	if err != nil {
 		return fallback
 	}
@@ -953,7 +953,7 @@ func (g *golangciLint) Uncovered(ctx context.Context, repoRoot string, files []s
 	for _, module := range modules {
 		mod := path.Join(module, "go.mod")
 
-		declared, line, ok := gomod.LanguageVersion(filepath.Join(repoRoot, filepath.FromSlash(mod)))
+		declared, line, ok := gomod.LanguageVersionInRoot(repoRoot, mod)
 		if !ok || !gomod.BelowAnalyzed(declared, goEnv.Language) {
 			continue
 		}
@@ -1288,7 +1288,7 @@ func (r *ruff) Run(ctx context.Context, repoRoot string, files []string) ([]Find
 	// bytes on stdout. RUFF_OUTPUT_FORMAT did not override the explicit
 	// --output-format in that version; it is cleared alongside because the
 	// precedence is ruff's to change and the cost of clearing it is nothing.
-	env := analyzerEnv(nil, "RUFF_OUTPUT_FILE", "RUFF_OUTPUT_FORMAT")
+	env := &analyzerEnvOptions{unset: []string{"RUFF_OUTPUT_FILE", "RUFF_OUTPUT_FORMAT"}}
 
 	out, exit, err := runCommand(ctx, repoRoot, repoRoot, "ruff", env, args...)
 	if err != nil {

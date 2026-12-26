@@ -5,6 +5,7 @@ package inventory
 import (
 	"bufio"
 	"encoding/json"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -34,6 +35,12 @@ func ExtractDir(root string) ([]Package, error) {
 	if strings.TrimSpace(root) == "" {
 		return nil, nil
 	}
+	repo, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = repo.Close() }()
+
 	var out []Package
 	seen := map[string]bool{}
 	add := func(p Package) {
@@ -52,55 +59,43 @@ func ExtractDir(root string) ([]Package, error) {
 		out = append(out, p)
 	}
 
-	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, werr error) error {
+	err = fs.WalkDir(repo.FS(), ".", func(rel string, d fs.DirEntry, werr error) error {
 		if werr != nil {
-			if p == root {
+			if rel == "." {
 				return werr
 			}
 			return nil
 		}
 		name := d.Name()
 		if d.IsDir() {
-			if p != root && (strings.HasPrefix(name, ".") || name == "node_modules" || name == "vendor" || name == "target" || name == "dist" || name == "testdata") {
-				return filepath.SkipDir
+			if rel != "." && (strings.HasPrefix(name, ".") || name == "node_modules" || name == "vendor" || name == "target" || name == "dist" || name == "testdata") {
+				return fs.SkipDir
 			}
 			return nil
 		}
 		if len(out) >= maxPackages {
 			return fs.SkipAll
 		}
-		rel, err := filepath.Rel(root, p)
-		if err != nil {
+		if !d.Type().IsRegular() {
 			return nil
 		}
+		var parse func([]byte, string) []Package
 		switch name {
 		case "go.mod":
-			data, err := readBounded(p)
-			if err == nil {
-				for _, pkg := range parseGoMod(data, rel) {
-					add(pkg)
-				}
-			}
+			parse = parseGoMod
 		case "package.json":
-			data, err := readBounded(p)
-			if err == nil {
-				for _, pkg := range parsePackageJSON(data, rel) {
-					add(pkg)
-				}
-			}
+			parse = parsePackageJSON
 		case "requirements.txt":
-			data, err := readBounded(p)
-			if err == nil {
-				for _, pkg := range parseRequirementsTxt(data, rel) {
-					add(pkg)
-				}
-			}
+			parse = parseRequirementsTxt
 		case "Cargo.toml":
-			data, err := readBounded(p)
-			if err == nil {
-				for _, pkg := range parseCargoToml(data, rel) {
-					add(pkg)
-				}
+			parse = parseCargoToml
+		default:
+			return nil
+		}
+		data, err := readBounded(repo, filepath.FromSlash(rel))
+		if err == nil {
+			for _, pkg := range parse(data, rel) {
+				add(pkg)
 			}
 		}
 		return nil
@@ -123,12 +118,34 @@ func ExtractDir(root string) ([]Package, error) {
 	return out, nil
 }
 
-func readBounded(path string) ([]byte, error) {
-	info, err := os.Stat(path)
-	if err != nil || info.Size() > maxManifestBytes {
-		return nil, os.ErrInvalid
+func readBounded(root *os.Root, path string) ([]byte, error) {
+	info, err := root.Lstat(path)
+	if err != nil {
+		return nil, err
 	}
-	return os.ReadFile(path)
+	if !info.Mode().IsRegular() || info.Size() > maxManifestBytes {
+		return nil, fs.ErrInvalid
+	}
+	file, err := root.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = file.Close() }()
+	opened, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
+		return nil, fs.ErrInvalid
+	}
+	data, err := io.ReadAll(io.LimitReader(file, maxManifestBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxManifestBytes {
+		return nil, fs.ErrInvalid
+	}
+	return data, nil
 }
 
 func parseGoMod(data []byte, manifest string) []Package {

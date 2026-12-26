@@ -3,6 +3,7 @@ package gomod
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -179,5 +180,59 @@ func TestAQuotedParenIsNotABlock(t *testing.T) {
 	write(t, filepath.Join(dir, "go.mod"), "module example.com/x\n)\n\ngo 1.22\n")
 	if got := Versions(dir); got != nil {
 		t.Errorf("Versions = %v, want an abstention on an unbalanced file", got)
+	}
+}
+
+func TestModuleReadersRejectLinkedManifest(t *testing.T) {
+	root := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "go.mod")
+	write(t, outside, "module example.test/fixture\ngo 1.24\n")
+	write(t, filepath.Join(root, "go.mod"), "module example.test/root\ngo 1.27\n")
+	sub := filepath.Join(root, "sub")
+	if err := os.Mkdir(sub, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(sub, "go.mod")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	if got := Versions(root)["go"]; got != "1.27" {
+		t.Fatalf("regular root module = %q, want 1.27", got)
+	}
+	if got := Versions(sub); got != nil {
+		t.Errorf("Versions accepted a linked manifest: %v", got)
+	}
+	if got := VersionsFor(root, []string{"sub/main.go"}); got != nil {
+		t.Errorf("VersionsFor accepted a linked manifest or fell back to its parent: %v", got)
+	}
+	if _, _, ok := LanguageVersionInRoot(root, "sub/go.mod"); ok {
+		t.Error("LanguageVersionInRoot accepted a linked manifest")
+	}
+	if err := os.Symlink(filepath.Dir(outside), filepath.Join(root, "linked")); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, ok := LanguageVersionInRoot(root, "linked/go.mod"); ok {
+		t.Error("LanguageVersionInRoot accepted a manifest outside the root")
+	}
+}
+
+func TestModuleReadersEnforceFileSize(t *testing.T) {
+	root := t.TempDir()
+	manifest := filepath.Join(root, "go.mod")
+	prefix := "module example.test/fixture\ngo 1.27\n"
+	atLimit := prefix + strings.Repeat("\n", (1<<20)-len(prefix))
+	write(t, manifest, atLimit)
+	if got, line, ok := LanguageVersionInRoot(root, "go.mod"); !ok || got != "1.27" || line != 2 {
+		t.Fatalf("at limit: LanguageVersionInRoot = %q, %d, %v", got, line, ok)
+	}
+	write(t, manifest, atLimit+"\n")
+	if _, _, ok := LanguageVersion(manifest); ok {
+		t.Error("LanguageVersion accepted a manifest over 1 MiB")
+	}
+	if got := Versions(root); got != nil {
+		t.Errorf("Versions accepted a manifest over 1 MiB: %v", got)
+	}
+	if got := VersionsFor(root, []string{"main.go"}); got != nil {
+		t.Errorf("VersionsFor accepted a manifest over 1 MiB: %v", got)
 	}
 }

@@ -52,12 +52,13 @@ func TestRedactFindingScrubsMessageLikeFields(t *testing.T) {
 	}
 }
 
-func TestRedactFindingScrubsTheCitationAndCategory(t *testing.T) {
+func TestRedactFindingScrubsCitationCategoryAndPartialView(t *testing.T) {
 	gh := "ghp_" + strings.Repeat("Q", 36)
 	f := &review.Finding{
-		Title:    "token committed",
-		Category: "leaks " + gh,
-		Citation: `const token = "` + gh + `"`,
+		Title:       "token committed",
+		Category:    "leaks " + gh,
+		Citation:    `const token = "` + gh + `"`,
+		PartialView: "checked " + gh,
 	}
 	RedactFinding(f)
 	if strings.Contains(f.Citation, gh) {
@@ -65,6 +66,9 @@ func TestRedactFindingScrubsTheCitationAndCategory(t *testing.T) {
 	}
 	if strings.Contains(f.Category, gh) {
 		t.Fatalf("a secret in the category survived: %q", f.Category)
+	}
+	if f.PartialView != "checked REDACTED" {
+		t.Errorf("partial-view note: got %q, want checked REDACTED", strings.ReplaceAll(f.PartialView, gh, "<fixture>"))
 	}
 	if !strings.Contains(f.Citation, "const token") {
 		t.Fatalf("redaction removed the quote around the secret: %q", f.Citation)

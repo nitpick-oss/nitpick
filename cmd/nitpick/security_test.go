@@ -15,6 +15,7 @@ import (
 	"github.com/nitpick-oss/nitpick/internal/config"
 	"github.com/nitpick-oss/nitpick/internal/review"
 	"github.com/nitpick-oss/nitpick/internal/security"
+	"github.com/nitpick-oss/nitpick/internal/vcs"
 )
 
 func TestSecurityRejectsNoLintersFlag(t *testing.T) {
@@ -390,5 +391,35 @@ func TestSecurityScanIncompleteWithSecretFailsGate(t *testing.T) {
 	}
 	if !res.Failed {
 		t.Fatalf("incomplete scan with security findings must set Failed; findings=%+v", res.Findings)
+	}
+}
+
+func TestSecurityResultRedactsScannerAndFailureDiagnostics(t *testing.T) {
+	token := "ghp_" + strings.Repeat("Q", 36)
+	report := &review.Report{
+		Linters: []review.LinterStatus{{Linter: "gitleaks", Outcome: review.LinterFailed, State: "scanner failed " + token}},
+		Findings: []review.Finding{
+			{Class: "security", Severity: "warning", Title: "visible " + token, Rationale: "why " + token, Suggestion: "fix " + token},
+			{Class: "style", Severity: "warning", Title: "hidden " + token},
+		},
+	}
+	tree := &vcs.Tree{Skipped: []vcs.TreeSkip{{Path: "a.go", Reason: "unreadable: " + token}}}
+	out := buildSecurityResult(report, tree, nil, security.ModelStatus{Status: security.ModelFailed, Reason: "model failed " + token}, config.SeverityWarning, false)
+	raw, err := json.Marshal(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rendered := range []string{string(raw), out.Text()} {
+		if strings.Contains(rendered, token) {
+			t.Error("a synthetic secret survived security report rendering")
+		}
+		for _, want := range []string{"scanner failed REDACTED", "model failed REDACTED", "unreadable: REDACTED", "visible REDACTED", "hidden REDACTED"} {
+			if !strings.Contains(rendered, want) {
+				t.Errorf("security report lost diagnostic %q", want)
+			}
+		}
+	}
+	if out.Complete || len(out.FailedStages) == 0 {
+		t.Error("redaction changed scanner completeness")
 	}
 }

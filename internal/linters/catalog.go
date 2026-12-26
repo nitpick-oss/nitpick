@@ -1145,15 +1145,22 @@ func bufSpec() toolSpec {
 	}
 }
 
+// Invoke-ScriptAnalyzer has no LiteralPath parameter. Feed it the text and
+// settings data read by cmdlets that do, without evaluating either path.
+const psScriptAnalyzerCommand = "$ErrorActionPreference = 'Stop'; Invoke-ScriptAnalyzer -ScriptDefinition (Get-Content -Raw -LiteralPath $env:NITPICK_PSSA_TARGET) -Settings (Import-PowerShellDataFile -LiteralPath $env:NITPICK_PSSA_SETTINGS) | Select-Object RuleName,Severity,Line,Message | ConvertTo-Json -AsArray -Depth 2"
+
 func psScriptAnalyzerSpec() toolSpec {
 	return toolSpec{
 		name: "psscriptanalyzer", auto: true, binary: "pwsh", languages: "PowerShell",
 		exts:      []string{".ps1", ".psm1", ".psd1"},
-		isolation: noConfig,
+		isolation: isolatedByShipped,
+		shipped:   "PSScriptAnalyzerSettings.psd1",
 		perFile:   true,
-		args: func(inv invocation) []string {
-			return []string{"-NoProfile", "-NonInteractive", "-Command",
-				"Invoke-ScriptAnalyzer -Path '" + strings.ReplaceAll(inv.abs()[0], "'", "''") + "' | Select-Object RuleName,Severity,Line,Message | ConvertTo-Json -AsArray -Depth 2"}
+		env: func(inv invocation) map[string]string {
+			return map[string]string{"NITPICK_PSSA_TARGET": inv.abs()[0], "NITPICK_PSSA_SETTINGS": inv.config}
+		},
+		args: func(invocation) []string {
+			return []string{"-NoProfile", "-NonInteractive", "-Command", psScriptAnalyzerCommand}
 		},
 		parse: func(inv invocation, report []byte, exit int) ([]Finding, error) {
 			if err := checkExit("psscriptanalyzer", exit); err != nil {

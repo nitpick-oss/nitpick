@@ -3,6 +3,7 @@ package inventory
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -63,5 +64,47 @@ func TestExtractDirParsesGoNpmPythonAndCargoManifestsAndSkipsVendor(t *testing.T
 	}
 	if _, err := ExtractDir(filepath.Join(dir, "does-not-exist")); err == nil {
 		t.Error("ExtractDir on missing root returned nil error")
+	}
+}
+
+func TestExtractDirSkipsLinkedManifests(t *testing.T) {
+	root := t.TempDir()
+	fixture := filepath.Join(t.TempDir(), "package.json")
+	if err := os.WriteFile(fixture, []byte(`{"dependencies":{"linked-fixture":"1.0.0"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(fixture, filepath.Join(root, "package.json")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "requirements.txt"), []byte("local-fixture==1.0.0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pkgs, err := ExtractDir(root)
+	if err != nil || len(pkgs) != 1 || pkgs[0].Name != "local-fixture" {
+		t.Fatalf("ExtractDir = %v, %v; want only the regular manifest's package", pkgs, err)
+	}
+}
+
+func TestExtractDirEnforcesManifestSize(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "package.json")
+	prefix := `{"dependencies":{"fixture":"1.0.0"}}`
+	atLimit := prefix + strings.Repeat(" ", maxManifestBytes-len(prefix))
+	for _, tc := range []struct {
+		name, content string
+		count         int
+	}{
+		{"at limit", atLimit, 1},
+		{"over limit", atLimit + " ", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.WriteFile(path, []byte(tc.content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			pkgs, err := ExtractDir(root)
+			if err != nil || len(pkgs) != tc.count {
+				t.Fatalf("ExtractDir = %v, %v; want %d packages", pkgs, err, tc.count)
+			}
+		})
 	}
 }

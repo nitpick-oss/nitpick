@@ -7,6 +7,7 @@ import (
 
 	"github.com/nitpick-oss/nitpick/internal/insights"
 	"github.com/nitpick-oss/nitpick/internal/review"
+	"github.com/nitpick-oss/nitpick/internal/security"
 )
 
 // jsonReport is what `review -format json` prints: the result and every
@@ -99,12 +100,14 @@ type jsonWithheld struct {
 }
 
 func toJSONFinding(f review.Finding) jsonFinding {
+	unchecked := f.Unchecked()
+	security.RedactFinding(&f)
 	return jsonFinding{
 		Path: f.Path, Line: f.Line, EndLine: f.EndLine,
 		Severity: f.Sev().String(), Class: f.Class, Category: f.Category,
 		Title: f.Title, Rationale: f.Rationale, Suggestion: f.Suggestion,
 		Confidence: f.Confidence, Citation: f.Citation, Source: f.Source,
-		Unresolved: f.Unresolved, Unchecked: f.Unchecked(), PartialView: f.PartialView,
+		Unresolved: f.Unresolved, Unchecked: unchecked, PartialView: f.PartialView,
 	}
 }
 
@@ -126,6 +129,10 @@ func incompleteCauses(result actionResult, report *review.Report) []review.Incom
 	}
 	if len(causes) == 0 && (result == resultError || result == resultLimit) {
 		causes = append(causes, review.IncompleteCause{Kind: "result", Detail: "the review ended as " + string(result)})
+	}
+	for i := range causes {
+		causes[i].Name = security.RedactSecrets(causes[i].Name)
+		causes[i].Detail = security.RedactSecrets(causes[i].Detail)
 	}
 	return causes
 }
@@ -152,16 +159,25 @@ func buildJSONReport(result actionResult, report *review.Report) jsonReport {
 		out.Unofficial = report.Unofficial
 		if result != resultSkipped {
 			risk := review.AssessMergeRisk(report)
+			for i := range risk.TopDrivers {
+				security.RedactFinding(&risk.TopDrivers[i])
+			}
+			for i := range risk.Factors {
+				risk.Factors[i].Detail = security.RedactSecrets(risk.Factors[i].Detail)
+			}
+			risk.Summary = security.RedactSecrets(risk.Summary)
 			out.MergeRisk = &risk
 		}
 		out.Complete = report.PipelineComplete() && result != resultLimit && result != resultError
-		out.FailedStages = append(out.FailedStages, report.FailedStages()...)
+		for _, stage := range report.FailedStages() {
+			out.FailedStages = append(out.FailedStages, security.RedactSecrets(stage))
+		}
 		for _, f := range report.Findings {
 			out.Findings = append(out.Findings, toJSONFinding(f))
 		}
 		for _, o := range report.Overruled {
 			out.Withheld = append(out.Withheld, jsonWithheld{
-				jsonFinding: toJSONFinding(o.Finding), WithheldBy: o.Expert, Reason: o.Reason,
+				jsonFinding: toJSONFinding(o.Finding), WithheldBy: o.Expert, Reason: security.RedactSecrets(o.Reason),
 				Revised: string(o.Revised), Cited: o.Cited,
 			})
 		}

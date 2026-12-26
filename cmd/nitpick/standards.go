@@ -82,7 +82,7 @@ func runStandards(ctx context.Context, args []string) error {
 		}
 	}
 
-	cfg, err := loadStandardsConfig(repo, configPath)
+	cfg, err := loadStandardsConfigAtBase(ctx, repo, configPath, base)
 	if err != nil {
 		return err
 	}
@@ -202,25 +202,15 @@ func readAtBase(ctx context.Context, r standards.TreeReader, base string) ([]sta
 	return out, nil
 }
 
-// loadStandardsConfig reads the standards block, and only that block.
-//
-// The full loader validates models, providers and every other key, and this
-// command reads none of them. Refusing to count a repository's conventions
-// because its model configuration names a provider that is not a router would
-// make "no model is called and no credentials are read" false in the way that
-// matters, which is whether the command runs at all.
-//
-// The repository's own file, not the user-level one. A convention belongs to a
-// codebase rather than to whoever is looking at it, and a floor set in a home
-// directory would silently change what a shared report says.
 func loadStandardsConfig(repo, configPath string) (config.Standards, error) {
+	return loadStandardsConfigAtBase(context.Background(), repo, configPath, "")
+}
+
+func loadStandardsConfigAtBase(ctx context.Context, repo, configPath, base string) (config.Standards, error) {
 	if configPath == "" {
 		configPath = filepath.Join(repo, config.FileName)
 	}
-	raw, err := os.ReadFile(configPath)
-	if errors.Is(err, os.ErrNotExist) {
-		return config.Standards{}, nil
-	}
+	raw, err := readStandardsConfig(ctx, repo, configPath, base)
 	if err != nil {
 		return config.Standards{}, fmt.Errorf("read %s: %w", configPath, err)
 	}
@@ -235,6 +225,35 @@ func loadStandardsConfig(repo, configPath string) (config.Standards, error) {
 		return config.Standards{}, fmt.Errorf("invalid standards block in %s: %w", configPath, errs)
 	}
 	return file.Standards, nil
+}
+
+func readStandardsConfig(ctx context.Context, repo, configPath, base string) ([]byte, error) {
+	if base != "" {
+		root, err := filepath.Abs(repo)
+		if err != nil {
+			return nil, err
+		}
+		path, err := filepath.Abs(configPath)
+		if err != nil {
+			return nil, err
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return nil, err
+		}
+		if rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			raw, err := vcs.NewLocal(repo, nil).PolicyFile(ctx, base, filepath.ToSlash(rel))
+			if errors.Is(err, vcs.ErrNotFound) {
+				return nil, nil
+			}
+			return raw, err
+		}
+	}
+	raw, err := os.ReadFile(configPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	return raw, err
 }
 
 // checkDisabled refuses a disabled entry that names no probe.
