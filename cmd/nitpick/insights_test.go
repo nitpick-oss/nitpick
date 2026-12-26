@@ -257,6 +257,14 @@ func TestInsightsPostFillsLocalBranchAndCommitWhenRefHasNone(t *testing.T) {
 	if got.Repo != "nocturnium/salamander" || got.Ref != "feat/local-review" || len(got.Commit) != 40 {
 		t.Fatalf("sent %+v, want repo=nocturnium/salamander ref=feat/local-review and 40-char commit", got)
 	}
+
+	got = struct{ Repo, Ref, Commit string }{}
+	if err := f.post(context.Background(), []byte(`{"result":"clean","complete":true}`), vcs.Ref{Head: vcs.Worktree}, time.Now()); err != nil {
+		t.Fatalf("post worktree ref: %v", err)
+	}
+	if got.Repo != "nocturnium/salamander" || got.Ref != "feat/local-review" || len(got.Commit) != 40 || got.Commit == vcs.Worktree {
+		t.Fatalf("worktree sent %+v, want 40-char HEAD commit instead of WORKTREE", got)
+	}
 }
 
 func TestReviewCommandPostsLocalRepoFromGitOriginWithoutInsightsRepoFlag(t *testing.T) {
