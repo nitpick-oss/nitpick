@@ -2,6 +2,7 @@ import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { SidebarProvider } from '@/components/ui/sidebar'
+import { signOut } from '@/lib/session'
 import { json, stubFetch } from '@/test/fetch'
 import { UserMenu } from './user-menu'
 
@@ -82,4 +83,13 @@ describe('UserMenu self-service password change', () => {
 
     expect(await screen.findByRole('alert')).toHaveTextContent(/current password is incorrect/i)
   })
+})
+
+it('shows a persistent error when sign-out leaves the session active', async () => {
+  vi.mocked(signOut).mockResolvedValueOnce(false)
+  renderMenu()
+  const user = userEvent.setup()
+  await user.click(screen.getByRole('button', { name: /alice/i }))
+  await user.click(await screen.findByRole('menuitem', { name: 'Sign out' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent(/You are still signed in.+retry or reload/)
 })

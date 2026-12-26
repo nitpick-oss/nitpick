@@ -1,3 +1,4 @@
+import { providerOriginChanged } from '../src/lib/provider-origin.ts'
 // The mock hub's API: a pure function from a request to the answer the real server
 // would give, over the sample data in fixtures.ts. Nothing here touches the network
 // or the clock except through createMock's argument, so tests can run it directly.
@@ -471,11 +472,16 @@ export function createMock(now = Date.now()) {
         if (!row) return { status: 404, body: { error: 'there is no such provider' } }
         // Everything is judged before anything is changed, as the server does it in one transaction: a refused
         // update leaves the provider as it was.
-        const key = typeof b.api_key === 'string' ? b.api_key : undefined
+        const key = typeof b.api_key === 'string' ? b.api_key.trim() : undefined
+        const baseURL = typeof b.base_url === 'string' ? b.base_url.trim() : row.base_url
+        const allowPrivate = typeof b.allow_private === 'boolean' ? b.allow_private : row.allow_private
+        if (row.key_set && providerOriginChanged(row.base_url, baseURL) && !key) return bad('a new API key is required when the provider origin changes')
         if (key !== undefined) {
           if (key !== '' && keyProblem(key)) return bad(keyProblem(key) as string)
-          if (key === '' && !row.allow_private) return bad('an API key is required unless the provider is marked private')
+          if (key === '' && !allowPrivate) return bad('an API key is required unless the provider is marked private')
         }
+        row.base_url = baseURL
+        row.allow_private = allowPrivate
         if (typeof b.enabled === 'boolean') row.enabled = b.enabled
         if (key !== undefined) {
           row.key_set = key !== ''

@@ -1,3 +1,4 @@
+import { providerOriginChanged } from '@/lib/provider-origin'
 import { PlusIcon, Trash2Icon } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
 import { When } from '@/components/columns'
@@ -348,6 +349,8 @@ function AddDialog({ options, onClose, onDone }: { options: GatewayOptions; onCl
 
 function EditDialog({ provider, onClose, onDone }: { provider: GatewayProvider; onClose: () => void; onDone: () => void }) {
   const [baseURL, setBaseURL] = useState(provider.base_url)
+  const [key, setKey] = useState('')
+  const needsKey = provider.key_set && providerOriginChanged(provider.base_url, baseURL.trim())
   const [priv, setPriv] = useState(provider.allow_private)
   const [allowAll, setAllowAll] = useState(provider.allow_all_models)
   const [defaultPrice, setDefaultPrice] = useState<PriceDraft>(priceDraftOf(provider.default_price))
@@ -357,7 +360,7 @@ function EditDialog({ provider, onClose, onDone }: { provider: GatewayProvider; 
   const ceilingRead = readPrice(ceilingPrice)
   const defaultError = typeof defaultRead === 'string' ? defaultRead : ''
   const ceilingError = typeof ceilingRead === 'string' ? ceilingRead : ''
-  const ready = baseURL.trim() !== '' && defaultError === '' && ceilingError === ''
+  const ready = baseURL.trim() !== '' && (!needsKey || key.trim() !== '') && defaultError === '' && ceilingError === ''
 
   const dirty =
     baseURL !== provider.base_url ||
@@ -374,6 +377,7 @@ function EditDialog({ provider, onClose, onDone }: { provider: GatewayProvider; 
     void run(() =>
       sendJSON('PUT', `/v1/gateway/admin/providers/${provider.id}`, {
         base_url: baseURL.trim(),
+        ...(needsKey ? { api_key: key.trim() } : {}),
         allow_private: priv,
         allow_all_models: allowAll,
         ...(defCard ? { default_price: defCard } : { clear_default_price: provider.default_price !== null }),
@@ -400,8 +404,18 @@ function EditDialog({ provider, onClose, onDone }: { provider: GatewayProvider; 
           <div className="min-h-0 flex-1 space-y-6 overflow-y-auto p-5">
             <div className="space-y-1.5">
               <Label htmlFor="gw-edit-url">Address</Label>
-              <Input id="gw-edit-url" value={baseURL} onChange={(e) => setBaseURL(e.target.value)} placeholder="https://api.example.com/v1" autoComplete="off" spellCheck={false} />
+              <Input id="gw-edit-url" value={baseURL} onChange={(e) => {
+                if (providerOriginChanged(baseURL.trim(), e.target.value.trim())) setKey('')
+                setBaseURL(e.target.value)
+              }} placeholder="https://api.example.com/v1" autoComplete="off" spellCheck={false} />
             </div>
+            {needsKey && (
+              <div className="space-y-1.5">
+                <Label htmlFor="gw-edit-key">API key</Label>
+                <Input id="gw-edit-key" type="password" required autoComplete="new-password" value={key} onChange={(e) => setKey(e.target.value)} aria-describedby="gw-edit-key-help" />
+                <p id="gw-edit-key-help" className="text-muted-foreground text-xs">Enter a new key for this address. The saved key cannot be sent to a different origin.</p>
+              </div>
+            )}
             <div className="flex items-center justify-between gap-3">
               <div>
                 <Label htmlFor="gw-edit-private">On a private network</Label>

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { asSession } from '@/test/session'
 
 const load = (roles: string[], components: string[]) => asSession(roles, components, () => import('./session'))
@@ -23,5 +23,30 @@ describe('home', () => {
 
   it('is nowhere for an account with no role that opens a page', async () => {
     expect(await home([], ['insights', 'notary', 'access'])).toBeNull()
+  })
+})
+
+describe('signOut', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it.each([
+    ['manual redirect', { type: 'opaqueredirect', status: 0, ok: false }],
+    ['already signed out', new Response(null, { status: 401 })],
+    ['success', new Response(null, { status: 204 })],
+  ])('navigates on %s', async (_, response) => {
+    const navigate = vi.fn()
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response))
+    expect(await (await load([], [])).signOut(navigate)).toBe(true)
+    expect(navigate).toHaveBeenCalledWith('/auth/login')
+  })
+
+  it('stays on the page on forbidden responses or network failure', async () => {
+    const navigate = vi.fn()
+    const fetch = vi.fn().mockResolvedValueOnce(new Response(null, { status: 403 })).mockRejectedValueOnce(new Error('offline'))
+    vi.stubGlobal('fetch', fetch)
+    const { signOut } = await load([], [])
+    expect(await signOut(navigate)).toBe(false)
+    expect(await signOut(navigate)).toBe(false)
+    expect(navigate).not.toHaveBeenCalled()
   })
 })

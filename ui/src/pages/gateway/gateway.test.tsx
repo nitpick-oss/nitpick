@@ -215,6 +215,36 @@ describe('the providers page', () => {
     })
   })
 
+  it('requires a new API key when editing a keyed provider origin', async () => {
+    const row = provider()
+    const net = stubFetch({
+      'GET /v1/gateway/admin/providers': () => json({ providers: [row] }),
+      'GET /v1/gateway/admin/options': () => json(options),
+      'PUT /v1/gateway/admin/providers/1': () => json(row),
+    })
+    const user = userEvent.setup()
+    render(<Providers />)
+    await user.click(await screen.findByRole('button', { name: 'Edit openai' }))
+    const address = screen.getByLabelText('Address')
+    const save = screen.getByRole('button', { name: 'Save' })
+    await user.clear(address)
+    await user.type(address, 'https://api.openai.com:443/v2')
+    expect(screen.queryByLabelText('API key')).not.toBeInTheDocument()
+    expect(save).toBeEnabled()
+    await user.clear(address)
+    await user.type(address, 'https://api.openai.com:8443/v2')
+    expect(save).toBeDisabled()
+    expect(net.of('PUT', '/v1/gateway/admin/providers/1')).toHaveLength(0)
+    const keyInput = screen.getByLabelText('API key')
+    expect(keyInput).toHaveAttribute('type', 'password')
+    await user.type(keyInput, 'fresh-test-key')
+    await user.click(save)
+    await waitFor(() => expect(net.of('PUT', '/v1/gateway/admin/providers/1')).toHaveLength(1))
+    expect(net.of('PUT', '/v1/gateway/admin/providers/1')[0].body).toMatchObject({
+      base_url: 'https://api.openai.com:8443/v2', api_key: 'fresh-test-key',
+    })
+  })
+
   it('shows fallback prices on a provider and lets an admin set and clear them', async () => {
     const withPrices = provider({
       id: 4,
