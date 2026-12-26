@@ -48,7 +48,12 @@ main() {
 	esac
 
 	if have curl; then
-		fetch() { curl -fsSL -o "$2" "$1"; }
+		fetch() {
+			case $1 in
+			https://*) curl -fsSL --proto '=https' --tlsv1.2 -o "$2" "$1" ;;
+			*) curl -fsSL -o "$2" "$1" ;;
+			esac
+		}
 	elif have wget; then
 		fetch() { wget -q -O "$2" "$1"; }
 	else
@@ -72,8 +77,7 @@ main() {
 	fi
 
 	tmp=$(mktemp -d 2>/dev/null || mktemp -d -t nitpick-install) || die "cannot make a temporary directory"
-	# shellcheck disable=SC2064  # $tmp is expanded now on purpose: it is fixed.
-	trap "rm -rf '$tmp'" EXIT HUP INT TERM
+	trap 'rm -rf -- "$tmp"' EXIT HUP INT TERM
 
 	version=${VERSION:-}
 	if [ -z "$version" ]; then
@@ -120,7 +124,7 @@ main() {
 		fetch "$release_base/$version/$asset.sigstore.json" "$tmp/$asset.sigstore.json" ||
 			die "could not download the signature bundle for $asset; nothing was installed"
 		cosign verify-blob --bundle "$tmp/$asset.sigstore.json" \
-			--certificate-identity-regexp "^https://github.com/$repo/" \
+			--certificate-identity "https://github.com/$repo/.github/workflows/release.yml@refs/tags/$version" \
 			--certificate-oidc-issuer https://token.actions.githubusercontent.com \
 			"$tmp/$asset" >/dev/null ||
 			die "signature verification failed for $asset; nothing was installed"
@@ -135,8 +139,9 @@ main() {
 	[ -w "$dir" ] || die "cannot write to $dir; set INSTALL_DIR to a directory you own (this script never uses sudo)"
 	# Written beside the target and renamed into place, so an interrupted install
 	# never leaves a half-written nitpick where the old one was.
-	if ! { cp "$tmp/$asset" "$dir/.nitpick.$$" && chmod 755 "$dir/.nitpick.$$" && mv -f "$dir/.nitpick.$$" "$dir/nitpick"; }; then
-		rm -f "$dir/.nitpick.$$"
+	staged=$(mktemp "$dir/.nitpick.XXXXXX") || die "could not stage nitpick in $dir"
+	if ! { cp "$tmp/$asset" "$staged" && chmod 755 "$staged" && mv -f "$staged" "$dir/nitpick"; }; then
+		rm -f -- "$staged"
 		die "could not install into $dir"
 	fi
 

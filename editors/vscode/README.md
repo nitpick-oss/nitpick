@@ -7,7 +7,7 @@ Local code review, security scanning, and deterministic AI-slop checks inside VS
 Install the `nitpick` CLI on your `PATH` (or configure `nitpick.binaryPath`):
 
 ```bash
-curl -fsSL https://nitpick.dev/install.sh | sh
+curl -fsSL https://nitpick-oss.github.io/nitpick/install.sh | sh
 ```
 
 ## Features

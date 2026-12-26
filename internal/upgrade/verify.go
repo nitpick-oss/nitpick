@@ -15,19 +15,22 @@ import (
 	"github.com/theupdateframework/go-tuf/v2/metadata"
 )
 
-// The identity a release is signed under: this repository's release workflow,
-// run by GitHub Actions for a version tag. A signature by any other workflow,
-// repository or issuer is refused, however valid it is as a signature.
-const (
-	ReleaseIssuer   = "https://token.actions.githubusercontent.com"
-	ReleaseIdentity = `^https://github\.com/nitpick-oss/nitpick/\.github/workflows/release\.yml@refs/tags/v[0-9][A-Za-z0-9.+-]*$`
-)
+// ReleaseIssuer is the GitHub Actions OIDC issuer trusted for releases.
+const ReleaseIssuer = "https://token.actions.githubusercontent.com"
+
+// ReleaseIdentityFor returns the SAN for a release tag, or empty for an invalid tag.
+func ReleaseIdentityFor(version string) string {
+	if !versionPattern.MatchString(version) {
+		return ""
+	}
+	return "https://github.com/nitpick-oss/nitpick/.github/workflows/release.yml@refs/tags/" + version
+}
 
 // Verifier decides whether a Sigstore bundle vouches for an artifact. The
 // artifact is given as its SHA-256 digest, which the caller has already
 // computed while downloading it.
 type Verifier interface {
-	Verify(bundleJSON, sha256Digest []byte) error
+	Verify(bundleJSON, sha256Digest []byte, version string) error
 }
 
 // SigstoreVerifier checks a bundle against a trusted root: the certificate
@@ -49,7 +52,7 @@ func NewSigstoreVerifier(trusted root.TrustedMaterial) *SigstoreVerifier {
 // otherwise wait on the network.
 func FetchTrustedRoot(ctx context.Context) (root.TrustedMaterial, error) {
 	opts := tuf.DefaultOptions()
-	opts.Fetcher = &ctxFetcher{ctx: ctx, client: &http.Client{Timeout: time.Minute}}
+	opts.Fetcher = &ctxFetcher{ctx: ctx, client: releaseClient(&http.Client{Timeout: time.Minute})}
 	tr, err := fetchRoot(opts)
 	if err != nil {
 		return nil, fmt.Errorf("fetch the Sigstore trusted root: %w", err)
@@ -97,7 +100,7 @@ func (f *ctxFetcher) DownloadFile(urlPath string, maxLength int64, _ time.Durati
 }
 
 // Verify implements Verifier.
-func (v *SigstoreVerifier) Verify(bundleJSON, sha256Digest []byte) error {
+func (v *SigstoreVerifier) Verify(bundleJSON, sha256Digest []byte, version string) error {
 	if v == nil || v.trusted == nil {
 		return errors.New("no trusted root to verify against")
 	}
@@ -105,16 +108,20 @@ func (v *SigstoreVerifier) Verify(bundleJSON, sha256Digest []byte) error {
 	if err := b.UnmarshalJSON(bundleJSON); err != nil {
 		return fmt.Errorf("read the signature bundle: %w", err)
 	}
-	return v.verifyEntity(&b, sha256Digest)
+	return v.verifyEntity(&b, sha256Digest, version)
 }
 
-func (v *SigstoreVerifier) verifyEntity(entity verify.SignedEntity, sha256Digest []byte) error {
+func (v *SigstoreVerifier) verifyEntity(entity verify.SignedEntity, sha256Digest []byte, version string) error {
+	san := ReleaseIdentityFor(version)
+	if san == "" {
+		return fmt.Errorf("%q is not a release version", version)
+	}
 	verifier, err := verify.NewVerifier(v.trusted,
 		verify.WithTransparencyLog(1), verify.WithObserverTimestamps(1))
 	if err != nil {
 		return fmt.Errorf("build the verifier: %w", err)
 	}
-	id, err := verify.NewShortCertificateIdentity(ReleaseIssuer, "", "", ReleaseIdentity)
+	id, err := verify.NewShortCertificateIdentity(ReleaseIssuer, "", san, "")
 	if err != nil {
 		return fmt.Errorf("build the release identity: %w", err)
 	}

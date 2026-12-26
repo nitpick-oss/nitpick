@@ -494,7 +494,7 @@ nitpick-review:
   variables:
     GIT_DEPTH: "0"
   script:
-    - curl -fsSL https://nitpick.dev/install.sh | sh
+    - curl -fsSL https://nitpick-oss.github.io/nitpick/install.sh | sh
     - nitpick review -skip-draft
 ```
 
@@ -515,7 +515,7 @@ pipelines:
           name: nitpick review
           image: golang:1.25
           script:
-            - curl -fsSL https://nitpick.dev/install.sh | sh
+            - curl -fsSL https://nitpick-oss.github.io/nitpick/install.sh | sh
             - nitpick review -vcs bitbucket -owner "$BITBUCKET_WORKSPACE" -repo-name "$BITBUCKET_REPO_SLUG" -pr "$BITBUCKET_PR_ID"
 ```
 
@@ -528,7 +528,7 @@ Use `vcs.NewAzureDevOps` with `SYSTEM_ACCESSTOKEN` (or `NITPICK_AZURE_DEVOPS_TOK
 ```yaml
 steps:
   - script: |
-      curl -fsSL https://nitpick.dev/install.sh | sh
+      curl -fsSL https://nitpick-oss.github.io/nitpick/install.sh | sh
       nitpick review -vcs azuredevops -owner "$(System.TeamProject)" -repo-name "$(Build.Repository.Name)" -pr "$(System.PullRequest.PullRequestId)"
     displayName: nitpick review
     env:

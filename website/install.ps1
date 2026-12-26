@@ -142,7 +142,7 @@ function Install-Nitpick {
                 Exit-Install "could not download the signature bundle for $asset; nothing was installed"
             }
             & cosign verify-blob --bundle $bundle `
-                --certificate-identity-regexp "^https://github.com/$repo/" `
+                --certificate-identity "https://github.com/$repo/.github/workflows/release.yml@refs/tags/$version" `
                 --certificate-oidc-issuer https://token.actions.githubusercontent.com `
                 $file | Out-Null
             if ($LASTEXITCODE -ne 0) { Exit-Install "signature verification failed for $asset; nothing was installed" }
@@ -160,7 +160,7 @@ function Install-Nitpick {
         }
         # Written beside the target and renamed into place, so an interrupted install
         # never leaves a half-written nitpick.exe where the old one was.
-        $staged = Join-Path $dir ".nitpick.$PID.tmp"
+        $staged = Join-Path $dir (".nitpick.{0}.tmp" -f [guid]::NewGuid().ToString("N"))
         $target = Join-Path $dir 'nitpick.exe'
         try {
             Copy-Item -Path $file -Destination $staged -Force

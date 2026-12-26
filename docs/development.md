@@ -30,7 +30,7 @@ repository's workflow identity and nothing else:
 
 ```bash
 cosign verify-blob --bundle nitpick_v1.11.0_linux_amd64.sigstore.json \
-  --certificate-identity-regexp '^https://github.com/nitpick-oss/nitpick/' \
+  --certificate-identity 'https://github.com/nitpick-oss/nitpick/.github/workflows/release.yml@refs/tags/v1.11.0' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   nitpick_v1.11.0_linux_amd64
 ```

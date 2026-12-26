@@ -24,7 +24,7 @@ func signedAs(t *testing.T, san, issuer string, artifact, claimed []byte) error 
 		t.Fatal(err)
 	}
 	digest := sha256.Sum256(claimed)
-	return NewSigstoreVerifier(vs).verifyEntity(entity, digest[:])
+	return NewSigstoreVerifier(vs).verifyEntity(entity, digest[:], "v9.9.9")
 }
 
 // Rule 10: the accepted case, so each refusal below is the identity's doing
@@ -42,6 +42,7 @@ func TestASignatureFromAnyoneButTheReleaseWorkflowIsRefused(t *testing.T) {
 	artifact := []byte("the binary")
 	for name, tc := range map[string]struct{ san, issuer string }{
 		"another workflow in this repository":      {"https://github.com/nitpick-oss/nitpick/.github/workflows/ci.yml@refs/tags/v9.9.9", ReleaseIssuer},
+		"a pull request workflow":                  {"https://github.com/nitpick-oss/nitpick/.github/workflows/nitpick.yml@refs/pull/1/merge", ReleaseIssuer},
 		"the release workflow on a branch":         {"https://github.com/nitpick-oss/nitpick/.github/workflows/release.yml@refs/heads/main", ReleaseIssuer},
 		"a repository whose name starts with ours": {"https://github.com/nitpick-oss/nitpick-fork/.github/workflows/release.yml@refs/tags/v9.9.9", ReleaseIssuer},
 		"another owner":                            {"https://github.com/someone/nitpick/.github/workflows/release.yml@refs/tags/v9.9.9", ReleaseIssuer},
@@ -81,10 +82,10 @@ func TestASignatureFromAnUntrustedAuthorityIsRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	digest := sha256.Sum256(artifact)
-	if err := NewSigstoreVerifier(signer).verifyEntity(entity, digest[:]); err != nil {
+	if err := NewSigstoreVerifier(signer).verifyEntity(entity, digest[:], "v9.9.9"); err != nil {
 		t.Fatalf("the signer's own root refused it: %v", err)
 	}
-	if err := NewSigstoreVerifier(other).verifyEntity(entity, digest[:]); err == nil {
+	if err := NewSigstoreVerifier(other).verifyEntity(entity, digest[:], "v9.9.9"); err == nil {
 		t.Error("a root that does not hold the signing authority accepted its signature")
 	}
 }
@@ -109,10 +110,10 @@ func TestASignatureWithNoTransparencyLogEntryIsRefused(t *testing.T) {
 	}
 	digest := sha256.Sum256(artifact)
 	verifier := NewSigstoreVerifier(vs)
-	if err := verifier.verifyEntity(entity, digest[:]); err != nil {
+	if err := verifier.verifyEntity(entity, digest[:], "v9.9.9"); err != nil {
 		t.Fatalf("the entity with its log entry was refused: %v", err)
 	}
-	if err := verifier.verifyEntity(withoutLogEntries{entity}, digest[:]); err == nil {
+	if err := verifier.verifyEntity(withoutLogEntries{entity}, digest[:], "v9.9.9"); err == nil {
 		t.Error("an entity with no transparency log entry verified")
 	}
 }

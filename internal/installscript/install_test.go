@@ -109,10 +109,15 @@ func TestTheReleaseWorkflowStillNamesBundlesTheWayTheScriptReadsThem(t *testing.
 	if !strings.Contains(wf, "^https://github.com/nitpick-oss/nitpick/") || !strings.Contains(wf, "https://token.actions.githubusercontent.com") {
 		t.Fatal("release.yml's documented signing identity changed: update the verification in the install scripts")
 	}
-	sh := readRepoFile(t, "website/install.sh")
-	for _, want := range []string{`$asset.sigstore.json`, `--certificate-identity-regexp "^https://github.com/$repo/"`, `https://token.actions.githubusercontent.com`} {
-		if !strings.Contains(sh, want) {
-			t.Errorf("install.sh does not contain %q", want)
+	for _, path := range []string{"website/install.sh", "website/install.ps1"} {
+		script := readRepoFile(t, path)
+		for _, want := range []string{`$asset.sigstore.json`, `--certificate-identity "https://github.com/$repo/.github/workflows/release.yml@refs/tags/$version"`, `https://token.actions.githubusercontent.com`} {
+			if !strings.Contains(script, want) {
+				t.Errorf("%s does not contain %q", path, want)
+			}
+		}
+		if strings.Contains(script, "--certificate-identity-regexp") {
+			t.Errorf("%s permits a regex certificate identity", path)
 		}
 	}
 }
@@ -270,7 +275,7 @@ func TestCosignOnThePathVerifiesTheSignatureAgainstTheReleaseIdentity(t *testing
 	}
 	mustContain(t, res.stdout, "Sigstore signature")
 	args := string(readFile(t, argsFile))
-	for _, want := range []string{"verify-blob", "--bundle", ".sigstore.json", "--certificate-identity-regexp", "^https://github.com/nitpick-oss/nitpick/", "--certificate-oidc-issuer", "https://token.actions.githubusercontent.com"} {
+	for _, want := range []string{"verify-blob", "--bundle", ".sigstore.json", "--certificate-identity https://github.com/nitpick-oss/nitpick/.github/workflows/release.yml@refs/tags/" + testVersion + " ", "--certificate-oidc-issuer", "https://token.actions.githubusercontent.com"} {
 		if !strings.Contains(args, want) {
 			t.Errorf("cosign was called without %q: %s", want, args)
 		}

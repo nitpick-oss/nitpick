@@ -20,12 +20,12 @@ type virtualVerifier struct {
 	entities map[string]verify.SignedEntity
 }
 
-func (v *virtualVerifier) Verify(bundle, digest []byte) error {
+func (v *virtualVerifier) Verify(bundle, digest []byte, version string) error {
 	entity, ok := v.entities[string(bundle)]
 	if !ok {
 		return errors.New("no such bundle")
 	}
-	return v.real.verifyEntity(entity, digest)
+	return v.real.verifyEntity(entity, digest, version)
 }
 
 // The whole upgrade with the real identity policy: a signature by the release
@@ -43,7 +43,8 @@ func TestOnlyTheReleaseWorkflowsSignatureInstallsAnUpgrade(t *testing.T) {
 		san, issuer string
 		installs    bool
 	}{
-		"the release workflow":  {releaseSAN, ReleaseIssuer, true},
+		"the release workflow":  {ReleaseIdentityFor("v2.0.0"), ReleaseIssuer, true},
+		"different release tag": {releaseSAN, ReleaseIssuer, false},
 		"another workflow":      {"https://github.com/nitpick-oss/nitpick/.github/workflows/ci.yml@refs/tags/v2.0.0", ReleaseIssuer, false},
 		"a fork of the project": {"https://github.com/someone/nitpick/.github/workflows/release.yml@refs/tags/v2.0.0", ReleaseIssuer, false},
 		"a person":              {"someone@example.com", "https://accounts.google.com", false},
