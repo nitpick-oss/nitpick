@@ -83,7 +83,7 @@ func CheckBody(kind string, fields map[string]json.RawMessage) (tierFactor int, 
 		}
 	}
 	if kind == "embeddings" {
-		return 1, nil
+		return 1, checkEmbeddingInput(fields["input"])
 	}
 	// The reservation reads these as whole numbers. A value it cannot read (1e6, 1000000.0, "1000000")
 	// would be ignored by it and honoured by a lenient provider, so each is refused unless it is one.
@@ -129,6 +129,52 @@ func CheckBody(kind string, fields map[string]json.RawMessage) (tierFactor int, 
 		return 1, err
 	}
 	return factor, nil
+}
+
+// checkEmbeddingInput lets through text and tokens: a string, a list of strings, a list of whole
+// numbers, or a list of those lists. Some providers also take an object that names an image or a
+// document to fetch, and bill for what they find in it.
+func checkEmbeddingInput(raw json.RawMessage) *ErrBody {
+	refused := refuse("input must be text, a list of texts, a list of tokens or a list of token lists: the gateway cannot count what anything else costs")
+	if isText(raw) {
+		return nil
+	}
+	list, ok := elements(raw)
+	if !ok {
+		return refused
+	}
+	if every(list, isText) || every(list, isToken) {
+		return nil
+	}
+	if every(list, func(e json.RawMessage) bool {
+		tokens, ok := elements(e)
+		return ok && every(tokens, isToken)
+	}) {
+		return nil
+	}
+	return refused
+}
+
+func elements(raw json.RawMessage) ([]json.RawMessage, bool) {
+	var list []json.RawMessage
+	err := json.Unmarshal(raw, &list)
+	return list, err == nil && list != nil
+}
+
+func every(list []json.RawMessage, is func(json.RawMessage) bool) bool {
+	for _, e := range list {
+		if !is(e) {
+			return false
+		}
+	}
+	return true
+}
+
+func isText(raw json.RawMessage) bool { return bytes.HasPrefix(bytes.TrimSpace(raw), []byte(`"`)) }
+
+func isToken(raw json.RawMessage) bool {
+	var n uint32
+	return !isNull(raw) && json.Unmarshal(raw, &n) == nil
 }
 
 // nestedRaw is a field of an object as the JSON it was sent in, and false when it is not there.

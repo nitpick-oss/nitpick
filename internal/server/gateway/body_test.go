@@ -246,7 +246,7 @@ func TestTheRefusalOfAnUnknownPartRepeatsItsTypeShortenedAndNothingElse(t *testi
 // accepts is the number the reservation uses, and one it refuses is read by the reservation as unset.
 func TestWhatTheCheckAcceptsIsExactlyWhatTheReservationReads(t *testing.T) {
 	values := []string{`1`, `2`, `16`, `4096`, `1000000`, `9223372036854775807`, `9223372036854775808`, `99999999999999999999999`, `0`, `-1`, `-0`, `1.0`, `2.0`, `2.5`, `1e2`, `1E2`, `"3"`, `"many"`, `true`, `null`, `[]`, `{}`, `[3]`}
-	route := Route{Price: Card{Input: 1, Output: 1}}
+	route := Route{Kind: KindOpenAI, Price: Card{Input: 1, Output: 1}}
 	for _, v := range values {
 		raw := json.RawMessage(v)
 		accepted := positiveInteger(raw)

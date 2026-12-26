@@ -150,10 +150,34 @@ func requestOf(r requestRow) Request {
 		Status: r.Status, DecidedBy: r.DecidedBy, DecisionNote: r.DecisionNote, RaiseID: r.RaiseID, CreatedAt: r.CreatedAt, DecidedAt: r.DecidedAt}
 }
 
-// AskForMore records a person's request for room in one of their windows. The person is the
-// subject the caller was identified as, never a name the request body gives.
+// AskForMore is AskForMoreAs for a person, who shares a budget with no one.
 func (s *Store) AskForMore(ctx context.Context, subject string, w Window, want Money, note string) (Request, error) {
-	if err := checkSlot(ScopePerson, subject, w); err != nil {
+	return s.AskForMoreAs(ctx, Payer{Subject: subject}, w, want, note)
+}
+
+// slot is whose budget a payer's request in one window is about: the one that names the payer, or
+// else the default counted for what it shares. A raise given on the request then lifts the cap that
+// refused the call, and a workload cannot pass MaxOpenRequests by asking under a new subject.
+func (p Payer) slot(db *gorm.DB, w Window) (string, error) {
+	own, err := p.ownBudgets(db)
+	if err != nil {
+		return "", err
+	}
+	for _, b := range own {
+		if b.Window == string(w) {
+			return b.Subject, nil
+		}
+	}
+	return p.budgetSubject(), nil
+}
+
+// AskForMoreAs records a request for room in one of the payer's windows. The payer is who the
+// caller was identified as, never a name the request body gives.
+func (s *Store) AskForMoreAs(ctx context.Context, payer Payer, w Window, want Money, note string) (Request, error) {
+	if err := payer.valid(); err != nil {
+		return Request{}, err
+	}
+	if err := checkSlot(ScopePerson, payer.Subject, w); err != nil {
 		return Request{}, err
 	}
 	if want <= 0 || want > MaxMoney {
@@ -164,6 +188,10 @@ func (s *Store) AskForMore(ctx context.Context, subject string, w Window, want M
 	}
 	var out requestRow
 	err := s.db.Transact(ctx, func(tx *gorm.DB) error {
+		subject, err := payer.slot(tx, w)
+		if err != nil {
+			return err
+		}
 		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&personRow{Subject: subject}).Error; err != nil {
 			return fmt.Errorf("record the person: %w", err)
 		}
@@ -187,7 +215,7 @@ func (s *Store) AskForMore(ctx context.Context, subject string, w Window, want M
 	if err != nil {
 		return Request{}, err
 	}
-	s.record(ctx, subject, "gateway.request.create", "request", fmt.Sprintf("%s +$%.2f", w, want.Dollars()))
+	s.record(ctx, payer.Subject, "gateway.request.create", "request", fmt.Sprintf("%s +$%.2f", w, want.Dollars()))
 	return requestOf(out), nil
 }
 
@@ -208,10 +236,10 @@ func (s *Store) Requests(ctx context.Context, status string) ([]Request, error) 
 	return out, nil
 }
 
-// MyRequests lists one person's requests, newest first.
-func (s *Store) MyRequests(ctx context.Context, subject string) ([]Request, error) {
+// MyRequests lists a payer's requests, and those of whoever shares its budget, newest first.
+func (s *Store) MyRequests(ctx context.Context, payer Payer) ([]Request, error) {
 	var rows []requestRow
-	if err := s.db.WithContext(ctx).Where("subject = ?", subject).Order("id DESC").Limit(50).Find(&rows).Error; err != nil {
+	if err := s.db.WithContext(ctx).Where("subject IN ?", []string{payer.Subject, payer.budgetSubject()}).Order("id DESC").Limit(50).Find(&rows).Error; err != nil {
 		return nil, fmt.Errorf("list the requests: %w", err)
 	}
 	out := make([]Request, 0, len(rows))

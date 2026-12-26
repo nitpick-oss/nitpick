@@ -64,7 +64,7 @@ func (c *Component) standing(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	st, err := c.store.Standings(r.Context(), who.Subject)
+	st, err := c.store.StandingsFor(r.Context(), who.payer())
 	if err != nil {
 		c.store.fail("read a standing", err)
 		openAIError(w, http.StatusInternalServerError, "server_error", "gateway_error", "the gateway could not read your budgets")
@@ -96,7 +96,7 @@ func (c *Component) askForMore(w http.ResponseWriter, r *http.Request) {
 		openAIError(w, http.StatusBadRequest, "invalid_request_error", "bad_amount", err.Error())
 		return
 	}
-	req, err := c.store.AskForMore(r.Context(), who.Subject, b.Window, want, b.Note)
+	req, err := c.store.AskForMoreAs(r.Context(), who.payer(), b.Window, want, b.Note)
 	switch {
 	case err == nil:
 		writeJSON(w, http.StatusCreated, req)
@@ -115,7 +115,7 @@ func (c *Component) myRequests(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	rs, err := c.store.MyRequests(r.Context(), who.Subject)
+	rs, err := c.store.MyRequests(r.Context(), who.payer())
 	if err != nil {
 		c.store.fail("list a person's requests", err)
 		openAIError(w, http.StatusInternalServerError, "server_error", "gateway_error", "the gateway could not list your requests")

@@ -16,6 +16,7 @@ import (
 	"unicode"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/nitpick-oss/nitpick/internal/database"
 	"github.com/nitpick-oss/nitpick/internal/server"
@@ -134,13 +135,9 @@ func NewStore(db *database.DB, sealer *seal.Sealer, audit server.Auditor) (*Stor
 // fetchListing asks a provider for its models with the key its row carries, so it reads nothing from
 // the database and cannot run inside a transaction.
 func (s *Store) fetchListing(ctx context.Context, p providerRow) ([]Listed, string) {
-	key := ""
-	if p.SealedKey != "" {
-		plain, err := s.sealer.Open(providerPurpose(p.Name), p.SealedKey)
-		if err != nil {
-			return nil, "the provider's key could not be opened"
-		}
-		key = string(plain)
+	key, err := s.openKey(p.Name, p.SealedKey)
+	if err != nil {
+		return nil, "the provider's key could not be opened"
 	}
 	return askForModels(ctx, p.BaseURL, key, p.AllowPrivate)
 }
@@ -378,14 +375,19 @@ type ProviderPatch struct {
 
 // UpdateProvider changes a provider and returns it. The fields are checked together as they
 // would be after the change, so marking a provider not private is refused while its base URL
-// is still a private one.
+// is still a private one. The row is locked for the length of the change, because the whole
+// row is written back: without it a change made beside this one would be undone.
+//
+// A stored key goes only where it was stored to go. Nobody can read it back, so a change of
+// address that kept it would let an administrator, or whoever holds their session, have it
+// sent to a host of their own.
 func (s *Store) UpdateProvider(ctx context.Context, id uint, p ProviderPatch, by string) (Provider, error) {
 	var out Provider
 	var changed []string
 	err := s.db.Transact(ctx, func(tx *gorm.DB) error {
 		changed = changed[:0]
 		var row providerRow
-		if err := tx.First(&row, "id = ?", id).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&row, "id = ?", id).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ErrNotFound
 			}
@@ -425,6 +427,13 @@ func (s *Store) UpdateProvider(ctx context.Context, id uint, p ProviderPatch, by
 		baseURL, err := checkProvider(row.Name, Kind(row.Kind), row.BaseURL, row.AllowPrivate)
 		if err != nil {
 			return err
+		}
+		if key == "" && row.SealedKey != "" && !sameOrigin(oldURL, baseURL) {
+			if p.APIKey == nil || !row.AllowPrivate {
+				return invalid("the stored API key belongs to the old address: give the key for the new one in the same change")
+			}
+			row.SealedKey, row.KeyHint = "", ""
+			changed = append(changed, "key cleared")
 		}
 		if err := checkKeyRule(key, row.SealedKey != "", row.AllowPrivate); err != nil {
 			return err
@@ -493,36 +502,32 @@ func (s *Store) DeleteProvider(ctx context.Context, id uint, by string) error {
 	return nil
 }
 
-// OpenKey returns a provider's API key in the clear. It is for the code that makes the upstream
+// openKey returns a provider's API key in the clear. It is for the code that makes the upstream
 // request and holds the key for the length of that call: nothing that answers an administrator
-// calls it. A provider with no key, such as a local model server, returns "".
-func (s *Store) OpenKey(ctx context.Context, id uint) (string, error) {
-	var row providerRow
-	if err := s.db.WithContext(ctx).First(&row, "id = ?", id).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return "", ErrNotFound
-		}
-		return "", fmt.Errorf("read the provider: %w", err)
-	}
-	if row.SealedKey == "" {
+// calls it. It takes the sealed key and not a provider's id, so the key is always the one read
+// in the same row as the address it is about to be sent to. A provider with no key, such as a
+// local model server, returns "".
+func (s *Store) openKey(provider, sealed string) (string, error) {
+	if sealed == "" {
 		return "", nil
 	}
-	plain, err := s.sealer.Open(providerPurpose(row.Name), row.SealedKey)
+	plain, err := s.sealer.Open(providerPurpose(provider), sealed)
 	if err != nil {
-		return "", fmt.Errorf("open the key of provider %s: %w", row.Name, err)
+		return "", fmt.Errorf("open the key of provider %s: %w", provider, err)
 	}
 	return string(plain), nil
 }
 
 // RotateKeys reseals every key under the current master key, in one transaction, so a key that
-// cannot be opened leaves every row as it was. It reports how many it moved and is harmless to
+// cannot be opened leaves every row as it was. The rows are locked, so a key replaced while this
+// runs is not put back to the one it replaced. It reports how many it moved and is harmless to
 // run again.
 func (s *Store) RotateKeys(ctx context.Context, by string) (int, error) {
 	moved := 0
 	err := s.db.Transact(ctx, func(tx *gorm.DB) error {
 		moved = 0
 		var rows []providerRow
-		if err := tx.Order("id").Find(&rows).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Order("id").Find(&rows).Error; err != nil {
 			return fmt.Errorf("read the providers: %w", err)
 		}
 		for _, r := range rows {

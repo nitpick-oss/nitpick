@@ -13,17 +13,36 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
+	"unicode"
+
+	"github.com/nitpick-oss/nitpick/internal/server/gateway/privateip"
 )
 
 const (
-	deliveryTimeout   = 10 * time.Second
-	dispatchQueueSize = 128
-	maxRespBodyBytes  = 4096
+	// deliveryTimeout bounds one delivery to one target.
+	deliveryTimeout = 10 * time.Second
+	// storeTimeout bounds each read of the targets and each write of a delivery.
+	storeTimeout = 5 * time.Second
+	// dispatchWorkers is how many events are delivered at once, and targetsAtOnce how many targets
+	// of one event.
+	dispatchWorkers = 4
+	targetsAtOnce   = 4
+	// maxWaiting bounds the events held. A repository holds at most one of each type.
+	maxWaiting = 128
+	// laneInterval is the least time between two events of one type about one repository. What
+	// arrives in between is delivered as one.
+	laneInterval = 5 * time.Second
+	// pruneEvery is how many deliveries are recorded between two prunings of the log.
+	pruneEvery       = 100
+	maxRespBodyBytes = 4096
 )
 
 // Event is one structured notification emitted by the server.
@@ -35,7 +54,19 @@ type Event struct {
 	Summary    string         `json:"summary"`
 	URL        string         `json:"url,omitempty"`
 	Details    map[string]any `json:"details,omitempty"`
+	// Merged is how many earlier events of this type and repository this one stands for. They came
+	// faster than they are sent, and are not delivered on their own.
+	Merged int `json:"merged,omitempty"`
 }
+
+// lane is the events of one type about one repository. They take turns, so a repository that
+// reports without end keeps a few workers busy and never the place of another repository's alert.
+type lane struct {
+	pending *Event
+	busy    bool
+}
+
+type laneKey struct{ repo, event string }
 
 // Dispatcher asynchronously delivers events to matching targets and exposes
 // synchronous test delivery for the admin UI.
@@ -44,28 +75,47 @@ type Dispatcher struct {
 	client *http.Client
 	log    *slog.Logger
 
-	queue  chan Event
-	stop   chan struct{}
-	wg     sync.WaitGroup
-	closed sync.Once
+	timeout  time.Duration
+	interval time.Duration
+
+	mu      sync.Mutex
+	lanes   map[laneKey]*lane
+	waiting int
+	// ready holds the lanes with an event to deliver, each once. It has room for every event that
+	// may wait, so a send on it never blocks.
+	ready chan laneKey
+
+	recorded atomic.Int64
+	stop     chan struct{}
+	wg       sync.WaitGroup
+	closed   sync.Once
 }
 
 // NewDispatcher builds a Dispatcher backed by store and starts its background
-// delivery worker. Call Close on server shutdown to stop accepting new events
+// delivery workers. Call Close on server shutdown to stop accepting new events
 // and wait for any in-flight delivery to finish.
 func NewDispatcher(store *Store, log *slog.Logger) *Dispatcher {
+	return newDispatcher(store, log, deliveryTimeout, laneInterval)
+}
+
+func newDispatcher(store *Store, log *slog.Logger, timeout, interval time.Duration) *Dispatcher {
 	if log == nil {
 		log = slog.Default()
 	}
 	d := &Dispatcher{
-		store:  store,
-		client: newSafeClient(store.allowPrivate),
-		log:    log,
-		queue:  make(chan Event, dispatchQueueSize),
-		stop:   make(chan struct{}),
+		store:    store,
+		client:   newSafeClient(store.allowPrivate),
+		log:      log,
+		timeout:  timeout,
+		interval: interval,
+		lanes:    map[laneKey]*lane{},
+		ready:    make(chan laneKey, maxWaiting),
+		stop:     make(chan struct{}),
 	}
-	d.wg.Add(1)
-	go d.run()
+	for range dispatchWorkers {
+		d.wg.Add(1)
+		go d.run()
+	}
 	return d
 }
 
@@ -80,22 +130,50 @@ func (d *Dispatcher) Close() {
 	d.wg.Wait()
 }
 
-// Emit enqueues ev for asynchronous delivery. If the queue is full or the
-// dispatcher is shutting down, the event is dropped rather than blocking the
-// caller (for example, review ingestion).
+func (d *Dispatcher) stopped() bool {
+	select {
+	case <-d.stop:
+		return true
+	default:
+		return false
+	}
+}
+
+// Emit takes ev for asynchronous delivery and never blocks the caller (for example, review
+// ingestion). An event that arrives while one of its type and repository still waits takes that
+// one's place and says how many it stands for. One that finds too many repositories waiting, or
+// the dispatcher shutting down, is dropped.
 func (d *Dispatcher) Emit(ev Event) {
 	if ev.OccurredAt.IsZero() {
 		ev.OccurredAt = d.store.now()
 	}
-	select {
-	case <-d.stop:
+	if d.stopped() {
 		return
-	default:
 	}
-	select {
-	case d.queue <- ev:
-	default:
-		d.log.Warn("notify: dispatch queue full, dropping event", "event", ev.Type, "repo", ev.Repo)
+	key := laneKey{repo: strings.ToLower(ev.Repo), event: ev.Type}
+	d.mu.Lock()
+	l := d.lanes[key]
+	if l != nil && l.pending != nil {
+		ev.Merged = l.pending.Merged + 1
+		l.pending = &ev
+		d.mu.Unlock()
+		return
+	}
+	if d.waiting >= maxWaiting {
+		d.mu.Unlock()
+		d.log.Warn("notify: too many events waiting, dropping one", "event", ev.Type, "repo", ev.Repo)
+		return
+	}
+	if l == nil {
+		l = &lane{}
+		d.lanes[key] = l
+	}
+	l.pending = &ev
+	d.waiting++
+	ready := !l.busy
+	d.mu.Unlock()
+	if ready {
+		d.ready <- key
 	}
 }
 
@@ -105,30 +183,92 @@ func (d *Dispatcher) run() {
 		select {
 		case <-d.stop:
 			return
-		case ev := <-d.queue:
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			d.deliverAll(ctx, ev)
-			cancel()
+		case key := <-d.ready:
+			d.deliverAll(d.take(key))
+			time.AfterFunc(d.interval, func() { d.release(key) })
 		}
 	}
 }
 
-func (d *Dispatcher) deliverAll(ctx context.Context, ev Event) {
+// take removes a lane's event and holds the lane, so the next one waits for release.
+func (d *Dispatcher) take(key laneKey) Event {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	l := d.lanes[key]
+	ev := *l.pending
+	l.pending, l.busy = nil, true
+	d.waiting--
+	if ev.Merged > 0 {
+		ev.Summary = strings.TrimSpace(fmt.Sprintf("%s (and %d earlier like it)", ev.Summary, ev.Merged))
+	}
+	return ev
+}
+
+// release lets a lane's next event through, or forgets a lane that has none.
+func (d *Dispatcher) release(key laneKey) {
+	d.mu.Lock()
+	l := d.lanes[key]
+	l.busy = false
+	if l.pending == nil {
+		delete(d.lanes, key)
+		d.mu.Unlock()
+		return
+	}
+	d.mu.Unlock()
+	d.ready <- key
+}
+
+// deliverAll sends ev to every target that wants it. Each has its own time to answer in, and
+// several are sent to at once, so one that hangs costs the others nothing.
+func (d *Dispatcher) deliverAll(ev Event) {
+	ctx, cancel := context.WithTimeout(context.Background(), storeTimeout)
 	rows, err := d.store.enabledTargetRows(ctx)
+	cancel()
 	if err != nil {
 		d.log.Error("notify: load enabled targets", "error", err)
 		return
 	}
+	slots := make(chan struct{}, targetsAtOnce)
+	var sending sync.WaitGroup
+	defer sending.Wait()
 	for _, row := range rows {
 		t := targetOf(row)
 		if !subscribes(t.Events, ev.Type) || !MatchRepo(t.RepoFilter, ev.Repo) {
 			continue
 		}
-		rec := d.deliverOne(ctx, row, ev)
-		if _, err := d.store.RecordDelivery(ctx, rec); err != nil {
-			d.log.Error("notify: record delivery", "target", row.Name, "error", err)
+		slots <- struct{}{}
+		if d.stopped() {
+			return
+		}
+		sending.Add(1)
+		go func() {
+			defer sending.Done()
+			defer func() { <-slots }()
+			if _, err := d.deliverAndRecord(context.Background(), row, ev); err != nil {
+				d.log.Error("notify: record delivery", "target", row.Name, "error", err)
+			}
+		}()
+	}
+}
+
+// deliverAndRecord makes one delivery and writes down how it went. The write has time of its own: a
+// delivery that used all of ctx, or whose caller left, is the one most worth a record.
+func (d *Dispatcher) deliverAndRecord(ctx context.Context, row targetRow, ev Event) (Delivery, error) {
+	sendCtx, cancel := context.WithTimeout(ctx, d.timeout)
+	rec := d.deliverOne(sendCtx, row, ev)
+	cancel()
+	ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), storeTimeout)
+	defer cancel()
+	saved, err := d.store.RecordDelivery(ctx, rec)
+	if err != nil {
+		return rec, err
+	}
+	if d.recorded.Add(1)%pruneEvery == 1 {
+		if err := d.store.PruneDeliveries(ctx, maxDeliveries); err != nil {
+			d.log.Error("notify: prune the delivery log", "error", err)
 		}
 	}
+	return saved, nil
 }
 
 // SendTest synchronously sends a test event to targetID, records the delivery,
@@ -145,12 +285,40 @@ func (d *Dispatcher) SendTest(ctx context.Context, targetID uint, publicURL stri
 		Summary:    "This is a test notification from nitpick-server confirming webhook delivery.",
 		URL:        strings.TrimRight(strings.TrimSpace(publicURL), "/"),
 	}
-	rec := d.deliverOne(ctx, row, ev)
-	saved, rerr := d.store.RecordDelivery(ctx, rec)
-	if rerr != nil {
-		return rec, rerr
+	return d.deliverAndRecord(ctx, row, ev)
+}
+
+// withoutURL is what went wrong with a request, less the address: a *url.Error repeats all of it, and
+// for a chat service the path is the credential.
+func withoutURL(err error) string {
+	var ue *url.Error
+	for errors.As(err, &ue) {
+		err = ue.Err
 	}
-	return saved, nil
+	return err.Error()
+}
+
+// scrub takes the parts of a webhook URL out of what its server said, since an error page commonly
+// repeats the path it was asked for.
+func scrub(said, webhook string) string {
+	u, err := url.Parse(webhook)
+	if err != nil {
+		return ""
+	}
+	parts := append(strings.Split(u.Path, "/"), strings.Split(u.EscapedPath(), "/")...)
+	for _, values := range u.Query() {
+		parts = append(parts, values...)
+	}
+	parts = append(parts, strings.FieldsFunc(u.RawQuery, func(r rune) bool { return r == '&' || r == '=' })...)
+	parts = append(parts, u.Fragment)
+	// The longest go first, so a part that is within another does not leave the rest of it behind.
+	slices.SortFunc(parts, func(a, b string) int { return len(b) - len(a) })
+	for _, p := range parts {
+		if len(p) >= 4 {
+			said = strings.ReplaceAll(said, p, "***")
+		}
+	}
+	return said
 }
 
 func (d *Dispatcher) deliverOne(ctx context.Context, row targetRow, ev Event) Delivery {
@@ -175,7 +343,7 @@ func (d *Dispatcher) deliverOne(ctx context.Context, row targetRow, ev Event) De
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, row.URL, bytes.NewReader(payload))
 	if err != nil {
-		out.Error = err.Error()
+		out.Error = withoutURL(err)
 		out.DurationMS = time.Since(start).Milliseconds()
 		return out
 	}
@@ -197,7 +365,7 @@ func (d *Dispatcher) deliverOne(ctx context.Context, row targetRow, ev Event) De
 	resp, err := d.client.Do(req)
 	out.DurationMS = time.Since(start).Milliseconds()
 	if err != nil {
-		out.Error = err.Error()
+		out.Error = withoutURL(err)
 		return out
 	}
 	defer func() { _ = resp.Body.Close() }()
@@ -207,7 +375,7 @@ func (d *Dispatcher) deliverOne(ctx context.Context, row targetRow, ev Event) De
 		out.OK = true
 		return out
 	}
-	msg := strings.TrimSpace(string(body))
+	msg := strings.TrimSpace(scrub(string(body), row.URL))
 	if msg == "" {
 		msg = http.StatusText(resp.StatusCode)
 	}
@@ -225,54 +393,101 @@ func SignPayload(secret string, ts int64, body []byte) string {
 	return "sha256=" + hex.EncodeToString(mac.Sum(nil))
 }
 
-// FormatPayload renders ev in the wire format expected by webhook, Slack,
-// Discord, or Microsoft Teams endpoints.
-func FormatPayload(format string, ev Event) ([]byte, error) {
-	text := ev.Title
+// oneLine replaces control characters with spaces, so a name cannot add lines of its own.
+func oneLine(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, s)
+}
+
+// slackText escapes the three characters Slack reads as markup. Every mention, link and channel
+// reference begins with one.
+var slackText = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
+
+// markdownText escapes what Markdown reads as markup. The colon and the at sign are not markup, but a
+// bare address or a mention is made into a link without any.
+var markdownText = strings.NewReplacer(`\`, `\\`, "`", "\\`", "*", `\*`, "_", `\_`, "~", `\~`, "|", `\|`, "[", `\[`, "]", `\]`,
+	"(", `\(`, ")", `\)`, "<", `\<`, ">", `\>`, "#", `\#`, "@", `\@`, ":", `\:`)
+
+// teamsText is markdownText for a card, whose text may hold HTML as well.
+func teamsText(s string) string {
+	return strings.NewReplacer(`\<`, "&lt;", `\>`, "&gt;", "&", "&amp;").Replace(markdownText.Replace(s))
+}
+
+// linkURL is a URL as it may stand beside markup, and "" for anything that is not a web address.
+func linkURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+		return ""
+	}
+	return strings.NewReplacer("<", "%3C", ">", "%3E", "|", "%7C", "(", "%28", ")", "%29", " ", "%20", `"`, "%22", "`", "%60", "*", "%2A").Replace(u.String())
+}
+
+// message is the text of an event with everything a reporter wrote passed through escape.
+func message(ev Event, escape func(string) string, link string) string {
+	text := escape(oneLine(ev.Title))
 	if ev.Repo != "" {
-		text = fmt.Sprintf("[%s] %s", ev.Repo, ev.Title)
+		text = escape("["+oneLine(ev.Repo)+"]") + " " + text
 	}
 	if ev.Summary != "" {
-		text += "\n" + ev.Summary
+		text += "\n" + escape(oneLine(ev.Summary))
 	}
-	if ev.URL != "" {
-		text += "\n" + ev.URL
+	if link != "" {
+		text += "\n" + link
 	}
+	return text
+}
+
+// FormatPayload renders ev in the wire format expected by webhook, Slack,
+// Discord, or Microsoft Teams endpoints. A repository's name comes from whoever reported the
+// review, so in a chat message it is only ever text: it cannot mention a channel or make a link.
+func FormatPayload(format string, ev Event) ([]byte, error) {
+	link := linkURL(ev.URL)
 	switch format {
 	case FormatSlack:
+		blockLink := ""
+		if link != "" {
+			blockLink = "<" + slackText.Replace(link) + ">"
+		}
 		return json.Marshal(map[string]any{
-			"text": text,
+			"text": message(ev, slackText.Replace, blockLink),
 			"blocks": []map[string]any{
 				{
 					"type": "section",
-					"text": map[string]string{"type": "mrkdwn", "text": text},
+					// verbatim stops Slack from making links of bare addresses and names.
+					"text": map[string]any{"type": "mrkdwn", "verbatim": true, "text": message(ev, slackText.Replace, blockLink)},
 				},
 			},
 		})
 	case FormatDiscord:
 		embed := map[string]any{
-			"title":       ev.Title,
-			"description": ev.Summary,
+			"title":       markdownText.Replace(oneLine(ev.Title)),
+			"description": markdownText.Replace(oneLine(ev.Summary)),
 			"color":       0xd97706,
 		}
-		if ev.URL != "" {
-			embed["url"] = ev.URL
+		if link != "" {
+			embed["url"] = link
 		}
 		if ev.Repo != "" {
-			embed["footer"] = map[string]string{"text": ev.Repo + " · " + ev.Type}
+			// A footer is shown as it is written, with no markup read from it.
+			embed["footer"] = map[string]string{"text": oneLine(ev.Repo) + " · " + ev.Type}
 		}
 		return json.Marshal(map[string]any{
-			"content": text,
-			"embeds":  []map[string]any{embed},
+			"content":          message(ev, markdownText.Replace, link),
+			"embeds":           []map[string]any{embed},
+			"allowed_mentions": map[string]any{"parse": []string{}},
 		})
 	case FormatTeams:
 		card := map[string]any{
 			"@type":      "MessageCard",
 			"@context":   "http://schema.org/extensions",
-			"summary":    ev.Title,
+			"summary":    oneLine(ev.Title),
 			"themeColor": "D97706",
-			"title":      ev.Title,
-			"text":       text,
+			"title":      teamsText(oneLine(ev.Title)),
+			"text":       message(ev, teamsText, link),
 		}
 		return json.Marshal(card)
 	default:
@@ -315,7 +530,7 @@ func newSafeClient(allowPrivate bool) *http.Client {
 				return errors.New("refused webhook connection: invalid address")
 			}
 			ip := net.ParseIP(host)
-			if ip == nil || isPrivateIP(ip) {
+			if ip == nil || privateip.Is(ip) {
 				return errors.New("refused webhook connection to private or link-local address")
 			}
 			return nil

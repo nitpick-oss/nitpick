@@ -28,9 +28,11 @@ import (
 	"math/big"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/nitpick-oss/nitpick/internal/server"
 	"github.com/nitpick-oss/nitpick/internal/server/access"
@@ -52,6 +54,9 @@ const (
 	// MaxPending bounds the grants kept, so callers who need no sign-in cannot
 	// fill the shared state.
 	MaxPending = 500
+	// MaxPerAddress bounds how many sign-ins one address may start in CodeTTL, so that no one
+	// client can use up MaxPending and leave everyone else unable to sign in.
+	MaxPerAddress = 20
 	// DefaultTokenDays is how long a minted token lasts when the server does not say.
 	DefaultTokenDays = 90
 
@@ -69,6 +74,7 @@ const (
 
 	codeKind = "device:code"
 	userKind = "device:user"
+	addrKind = "device:addr"
 )
 
 // Grant is one token a sign-in makes: the component it is for and the role it holds.
@@ -95,6 +101,10 @@ type Options struct {
 	// Investigation, when its URL is set, adds an ingest key made by Investigation to
 	// each sign-in. It is not a token of this server and is not revoked here.
 	Investigation Investigation
+	// Directory is asked again about the approver when the tokens are made. Nil asks no one.
+	Directory server.Directory
+	// TrustForwardedFor is server.Config.TrustForwardedFor, for the limit on each address.
+	TrustForwardedFor bool
 }
 
 // Component implements server.Component.
@@ -107,6 +117,9 @@ type Component struct {
 	grants   []Grant
 	days     int
 	guesses  *auth.Limiter
+
+	directory         server.Directory
+	trustForwardedFor bool
 
 	inv       Investigation
 	invClient *http.Client
@@ -136,7 +149,8 @@ func NewComponent(st *state.Store, mint Minter, audit server.Auditor, o Options,
 	}
 	g := auth.DefaultLimiter("device")
 	g.Use(st, func(op string, err error) { log.Error("device: "+op, "error", err) })
-	c := &Component{st: st, mint: mint, audit: audit, log: log, approver: o.Approver, grants: o.Grants, days: o.TokenDays, guesses: g}
+	c := &Component{st: st, mint: mint, audit: audit, log: log, approver: o.Approver, grants: o.Grants, days: o.TokenDays, guesses: g,
+		directory: o.Directory, trustForwardedFor: o.TrustForwardedFor}
 	if o.Investigation.URL != "" || o.Investigation.IssuerKeyFile != "" {
 		u, err := CheckInvestigation(o.Investigation)
 		if err != nil {
@@ -186,6 +200,13 @@ type grant struct {
 	ApprovedBy string `json:"a,omitempty"`
 	Interval   int    `json:"i"`
 	LastPoll   int64  `json:"p,omitempty"`
+
+	// Who approved, in the parts a directory is asked by, and the count of revocations their
+	// session was good for.
+	Provider     string `json:"op,omitempty"`
+	Subject      string `json:"os,omitempty"`
+	DirectoryKey string `json:"ok,omitempty"`
+	Generation   uint64 `json:"og,omitempty"`
 }
 
 func (g grant) entry(expires time.Time) *state.Entry {
@@ -220,7 +241,7 @@ func actor(r *http.Request) string {
 }
 
 // label keeps what a client says about itself to something a person can read on the
-// approval page: printable, one line, short. It is shown to the approver and kept in
+// approval page: printable, one line, and at most max bytes. It is shown to the approver and kept in
 // a token's name, so it must not carry markup-looking control characters or run long.
 func label(s string, max int) string {
 	var b strings.Builder
@@ -229,10 +250,10 @@ func label(s string, max int) string {
 		case unicode.IsControl(r), r == '<', r == '>', r == '"', r == '`':
 			continue
 		}
-		b.WriteRune(r)
-		if b.Len() >= max {
+		if b.Len()+utf8.RuneLen(r) > max {
 			break
 		}
+		b.WriteRune(r)
 	}
 	return strings.TrimSpace(b.String())
 }
@@ -275,7 +296,32 @@ func newDeviceCode() (string, error) {
 	return "npd_" + base64.RawURLEncoding.EncodeToString(b[:]), nil
 }
 
-var errTaken = errors.New("user code taken")
+var (
+	errTaken   = errors.New("user code taken")
+	errTooMany = errors.New("too many sign-ins from one address")
+)
+
+// countStart charges a sign-in to the address that asks for it, and is errTooMany when that address
+// has had its share. The times are in the shared state, so asking another replica gains nothing. A
+// refused request is not counted, or a client that keeps trying would never be let back in.
+func (c *Component) countStart(ctx context.Context, addr string) error {
+	return c.st.Update(ctx, state.Key(addrKind, addr), func(cur *state.Entry) (*state.Entry, error) {
+		var starts []int64
+		if cur != nil {
+			_ = json.Unmarshal(cur.Value, &starts) // what cannot be read counts as none
+		}
+		now := c.st.Now()
+		starts = slices.DeleteFunc(starts, func(at int64) bool { return at <= now.Add(-CodeTTL).UnixNano() })
+		if len(starts) >= MaxPerAddress {
+			return nil, errTooMany
+		}
+		b, err := json.Marshal(append(starts, now.UnixNano()))
+		if err != nil {
+			return nil, fmt.Errorf("encode the sign-ins of an address: %w", err)
+		}
+		return &state.Entry{Value: b, Expires: now.Add(CodeTTL)}, nil
+	})
+}
 
 type startRequest struct {
 	ClientName string `json:"client_name"`
@@ -283,7 +329,8 @@ type startRequest struct {
 }
 
 // start begins a sign-in. It takes no session and no secret, so what it can cost is
-// bounded: one small entry that expires, and no more than MaxPending of them.
+// bounded: one small entry that expires, no more than MaxPending of them, and no more than
+// MaxPerAddress of those from one address.
 func (c *Component) start(w http.ResponseWriter, r *http.Request) {
 	var req startRequest
 	if body, _ := io.ReadAll(io.LimitReader(r.Body, maxBody)); len(body) > 0 {
@@ -301,6 +348,15 @@ func (c *Component) start(w http.ResponseWriter, r *http.Request) {
 		return
 	} else if n >= MaxPending {
 		oauthError(w, http.StatusServiceUnavailable, "temporarily_unavailable")
+		return
+	}
+	switch err := c.countStart(ctx, server.ClientAddress(r, c.trustForwardedFor)); {
+	case errors.Is(err, errTooMany):
+		oauthError(w, http.StatusTooManyRequests, "slow_down")
+		return
+	case err != nil:
+		c.log.Error("device: count the sign-ins of an address", "error", err)
+		oauthError(w, http.StatusInternalServerError, "server_error")
 		return
 	}
 	g := grant{ClientName: label(req.ClientName, 60), Hostname: label(req.Hostname, 60), Status: statusPending, Interval: PollSeconds}
@@ -443,8 +499,20 @@ func (c *Component) poll(w http.ResponseWriter, r *http.Request) {
 // redeem makes the tokens. The grant is already gone, so a second poll finds nothing
 // and cannot make a second set. If making them fails the grant is put back for a
 // short while, so the client's next poll is a retry and the approval is not wasted.
+//
+// Whoever approved may have been switched off since, and a token outlives a session by months, so
+// they are looked up again first. If that cannot be done, nothing is made.
 func (c *Component) redeem(ctx context.Context, w http.ResponseWriter, codeKey string, g grant) {
-	made, err := c.mintAll(ctx, codeKey, g)
+	active, err := c.approverActive(ctx, g)
+	if err == nil && !active {
+		c.audit.Record(ctx, server.AuditEvent{Actor: g.ApprovedBy, Action: "device.redeem", Target: describe(g), Outcome: "denied", Detail: "whoever approved it may no longer use the server"})
+		oauthError(w, http.StatusBadRequest, "access_denied")
+		return
+	}
+	var made []MintedToken
+	if err == nil {
+		made, err = c.mintAll(ctx, codeKey, g)
+	}
 	if err != nil {
 		c.log.Error("device: make the tokens", "error", err)
 		c.audit.Record(ctx, server.AuditEvent{Actor: g.ApprovedBy, Action: "device.redeem", Target: describe(g), Outcome: "error"})
@@ -462,6 +530,27 @@ func (c *Component) redeem(ctx context.Context, w http.ResponseWriter, codeKey s
 	// The secrets are not in the event, and nor are their hashes.
 	c.audit.Record(ctx, server.AuditEvent{Actor: g.ApprovedBy, Action: "device.redeem", Target: describe(g), Outcome: "ok", Detail: fmt.Sprintf("%d tokens", len(made))})
 	writeJSON(w, http.StatusOK, map[string]any{"tokens": made, "approved_by": g.ApprovedBy})
+}
+
+// approverActive reports whether the person who approved may still use the server, and has not had
+// their sessions revoked since: the approval may be what a stolen session was used for.
+func (c *Component) approverActive(ctx context.Context, g grant) (bool, error) {
+	if g.Provider == "" || g.Subject == "" {
+		return false, nil
+	}
+	if c.directory == nil {
+		return true, nil
+	}
+	name := g.DirectoryKey
+	if name == "" {
+		name = g.Subject
+	}
+	entry, err := c.directory.Lookup(ctx, g.Provider, name)
+	if err != nil {
+		return false, fmt.Errorf("look up the approver: %w", err)
+	}
+	revoked := entry.Governed && entry.Generation > g.Generation
+	return entry.Allows() && !revoked, nil
 }
 
 // withInvestigation adds the ingest key. It cannot fail the sign-in: the tokens of this
@@ -483,17 +572,26 @@ func (c *Component) withInvestigation(ctx context.Context, g grant, made []Minte
 	return append(made, MintedToken{Component: InvestigationComponent, Secret: got.Key, ExpiresAt: got.ExpiresAt, URL: c.inv.URL})
 }
 
+// maxTokenName is the longest name a token may have, in bytes.
+const maxTokenName = 100
+
+// tokenName names a sign-in's tokens for the machine and the approver. The suffix tells two sign-ins
+// from one host and one person apart, and the name has to be unique for its component, so it is
+// what is before the suffix that is cut to fit.
+func tokenName(g grant, codeKey string) string {
+	suffix := " " + codeKey[len(codeKey)-12:]
+	return label(fmt.Sprintf("device %s %s", g.Hostname, g.ApprovedBy), maxTokenName-len(suffix)) + suffix
+}
+
 func (c *Component) mintAll(ctx context.Context, codeKey string, g grant) ([]MintedToken, error) {
-	// The suffix tells two sign-ins from one host and one person apart, and the name
-	// has to be unique for its component.
-	suffix := codeKey[len(codeKey)-6:]
-	name := label(fmt.Sprintf("device %s %s %s", g.Hostname, g.ApprovedBy, suffix), 100)
+	name := tokenName(g, codeKey)
 	var (
 		out  []MintedToken
 		made []access.Token
 	)
 	for _, want := range c.grants {
-		tok, secret, err := c.mint.CreateToken(ctx, access.NewTokenRequest{Component: want.Component, Name: name, Role: want.Role, ExpiresInDays: c.days, Owner: g.ApprovedBy}, g.ApprovedBy)
+		tok, secret, err := c.mint.CreateToken(ctx, access.NewTokenRequest{Component: want.Component, Name: name, Role: want.Role, ExpiresInDays: c.days, Owner: g.ApprovedBy,
+			OwnerProvider: g.Provider, OwnerSubject: g.Subject, OwnerDirectoryKey: g.DirectoryKey}, g.ApprovedBy)
 		if err != nil {
 			// A sign-in makes all its tokens or none: one that holds an insights token
 			// and no notary token has nothing the person was shown.
@@ -587,6 +685,7 @@ func (c *Component) decide(w http.ResponseWriter, r *http.Request) {
 		oauthError(w, http.StatusNotFound, "unknown_code")
 		return
 	}
+	id, _ := server.IdentityFrom(ctx)
 	var decided grant
 	moved := false
 	err := c.st.Update(ctx, codeKey, func(cur *state.Entry) (*state.Entry, error) {
@@ -598,6 +697,7 @@ func (c *Component) decide(w http.ResponseWriter, r *http.Request) {
 		now.Status = statusDenied
 		if req.Approve {
 			now.Status, now.ApprovedBy = statusApproved, who
+			now.Provider, now.Subject, now.DirectoryKey, now.Generation = id.Provider, id.Subject, id.DirectoryKey, id.DirectoryGen
 		}
 		decided, moved = now, true
 		return now.entry(cur.Expires), nil

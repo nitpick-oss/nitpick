@@ -42,12 +42,9 @@ func (c *Component) streamCall(w http.ResponseWriter, r *http.Request, cl *call,
 		c.endSpan(cl, http.StatusInternalServerError, "gateway_error", nil, err)
 		return
 	}
-	resp, err := upstreamClient(cl.route.AllowPrivate).Do(req)
+	resp, sent, err := callProvider(req, cl.route.AllowPrivate)
 	if err != nil {
-		c.store.fail("call the provider", err)
-		c.giveBack(cl)
-		openAIError(w, http.StatusBadGateway, "server_error", "provider_unreachable", "the gateway could not reach the provider")
-		c.endSpan(cl, http.StatusBadGateway, "provider_unreachable", nil, err)
+		c.noAnswer(w, cl, sent, err)
 		return
 	}
 	defer func() { _ = resp.Body.Close() }()

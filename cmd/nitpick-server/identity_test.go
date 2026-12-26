@@ -130,7 +130,7 @@ role_hierarchy:
 	if code, _ := do("GET", "/scim/v2/Users", "", ""); code != http.StatusUnauthorized {
 		t.Errorf("SCIM with no token = %d, want 401", code)
 	}
-	if code, body := do("POST", "/scim/v2/Users", "Bearer "+scimSecret, `{"userName":"ana"}`); code != http.StatusCreated {
+	if code, body := do("POST", "/scim/v2/Users", "Bearer "+scimSecret, `{"userName":"ana","externalId":"583231"}`); code != http.StatusCreated {
 		t.Fatalf("provisioning a user = %d %s", code, body)
 	}
 	if code, _ := do("GET", "/v1/admin/bindings", "", ""); code != http.StatusUnauthorized {

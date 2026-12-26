@@ -9,14 +9,16 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/netip"
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/nitpick-oss/nitpick/internal/database"
+	"github.com/nitpick-oss/nitpick/internal/server/gateway/privateip"
 	"github.com/nitpick-oss/nitpick/internal/server/gateway/seal"
 )
 
@@ -98,9 +100,10 @@ func Models() []any {
 // Target is the public view of a configured webhook target. It never carries
 // the signing secret or sealed ciphertext.
 type Target struct {
-	ID         uint      `json:"id"`
-	Name       string    `json:"name"`
-	Format     string    `json:"format"`
+	ID     uint   `json:"id"`
+	Name   string `json:"name"`
+	Format string `json:"format"`
+	// URL is masked: whoever has the path of a chat service's webhook can post to it.
 	URL        string    `json:"url"`
 	Events     []string  `json:"events"`
 	RepoFilter string    `json:"repo_filter"`
@@ -191,30 +194,43 @@ func ValidateTargetURL(raw string, allowPrivate bool) error {
 				return fmt.Errorf("%w: internal hostnames are not allowed", ErrInvalid)
 			}
 		}
-		if ip := net.ParseIP(host); ip != nil && isPrivateIP(ip) {
+		if ip := net.ParseIP(host); ip != nil && privateip.Is(ip) {
 			return fmt.Errorf("%w: private or link-local IP addresses are not allowed", ErrInvalid)
 		}
 	}
 	return nil
 }
 
-func isPrivateIP(ip net.IP) bool {
-	addr, ok := netip.AddrFromSlice(ip)
-	if !ok {
-		return true
+// maskedPath stands where the path of a webhook URL is not shown.
+const maskedPath = "/..."
+
+// maskURL shows where a webhook goes without what it takes to use it: the scheme, the host and,
+// when enough is left hidden, the last four characters.
+func maskURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
 	}
-	addr = addr.Unmap()
-	if addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() ||
-		addr.IsUnspecified() || addr.IsMulticast() {
-		return true
+	rest := strings.TrimPrefix(u.RequestURI(), "/")
+	if u.Fragment != "" {
+		rest += "#" + u.EscapedFragment()
 	}
-	if addr.Is4() {
-		b := addr.As4()
-		if b[0] == 100 && b[1]&0xc0 == 0x40 || b[0] == 0 {
-			return true
-		}
+	if rest == "" {
+		return raw
 	}
-	return false
+	masked := u.Scheme + "://" + u.Host + maskedPath
+	if len(rest) >= minSecretLen {
+		masked += rest[len(rest)-4:]
+	}
+	return masked
+}
+
+// refuseMasked catches a masked URL sent back as if it were an address.
+func refuseMasked(raw string) error {
+	if u, err := url.Parse(strings.TrimSpace(raw)); err == nil && strings.HasPrefix(u.Path, maskedPath) {
+		return fmt.Errorf("%w: give the whole URL; the one shown has its path hidden", ErrInvalid)
+	}
+	return nil
 }
 
 func validFormat(f string) bool {
@@ -251,26 +267,110 @@ func cleanEvents(events []string) ([]string, error) {
 
 const secretPurpose = "notify.target.secret"
 
-func (s *Store) sealSecret(plain string) (sealed, hint string, err error) {
-	plain = strings.TrimSpace(plain)
-	if plain == "" {
+// minSecretLen is the shortest signing secret taken. A receiver's copy of one delivery is
+// enough to try guesses against, offline and at any speed.
+const minSecretLen = 16
+
+// secretHint is the end of a secret, to tell two apart by, and nothing for one so short that
+// the hint would be much of it.
+func secretHint(plain string) string {
+	r := []rune(plain)
+	if len(r) < minSecretLen {
+		return ""
+	}
+	return string(r[len(r)-4:])
+}
+
+// sealSecret seals a signing secret. An empty one means the target has none. One that is only
+// spaces is refused: it was meant to be something, and taking it for none would leave the
+// deliveries unsigned.
+func (s *Store) sealSecret(given string) (sealed, hint string, err error) {
+	if given == "" {
 		return "", "", nil
 	}
+	plain := strings.TrimSpace(given)
 	if s.sealer == nil {
 		return "", "", fmt.Errorf("%w: a master key is required to store webhook signing secrets", ErrInvalid)
 	}
-	if len(plain) > 256 {
-		return "", "", fmt.Errorf("%w: signing secret must be 256 characters or fewer", ErrInvalid)
+	if utf8.RuneCountInString(plain) < minSecretLen || len(plain) > 256 {
+		return "", "", fmt.Errorf("%w: signing secret must be %d to 256 characters", ErrInvalid, minSecretLen)
 	}
 	ct, err := s.sealer.Seal(secretPurpose, []byte(plain))
 	if err != nil {
 		return "", "", fmt.Errorf("seal webhook secret: %w", err)
 	}
-	hint = plain
-	if len(hint) > 4 {
-		hint = hint[len(hint)-4:]
+	return ct, secretHint(plain), nil
+}
+
+// sealedTargets reads the targets that have a signing secret.
+func sealedTargets(db *gorm.DB) ([]targetRow, error) {
+	var rows []targetRow
+	if err := db.Where("secret_sealed <> ?", "").Order("id").Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("read the notification targets: %w", err)
 	}
-	return ct, hint, nil
+	return rows, nil
+}
+
+// Unreadable lists the targets whose signing secret is sealed under a master key sealer does not
+// have. Every delivery to one fails.
+func (s *Store) Unreadable(ctx context.Context, sealer *seal.Sealer) ([]string, error) {
+	rows, err := sealedTargets(s.db.WithContext(ctx))
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, r := range rows {
+		id, err := seal.KeyID(r.SecretSealed)
+		switch {
+		case err != nil:
+			out = append(out, r.Name+" (its secret is damaged)")
+		case !sealer.Knows(id):
+			out = append(out, fmt.Sprintf("%s (sealed under key %s)", r.Name, id))
+		}
+	}
+	return out, nil
+}
+
+// RotateSecrets reseals every signing secret under sealer's current key, in one transaction, so a
+// secret that cannot be opened leaves every row as it was. The rows are locked, so a secret replaced
+// while this runs is not put back. It reports how many it moved and is harmless to run again.
+func (s *Store) RotateSecrets(ctx context.Context, sealer *seal.Sealer) (int, error) {
+	moved := 0
+	err := s.db.Transact(ctx, func(tx *gorm.DB) error {
+		moved = 0
+		rows, err := sealedTargets(tx.Clauses(clause.Locking{Strength: "UPDATE"}))
+		if err != nil {
+			return err
+		}
+		for _, r := range rows {
+			need, err := sealer.NeedsRotation(r.SecretSealed)
+			if err != nil {
+				return fmt.Errorf("notification target %s: %w", r.Name, err)
+			}
+			if !need {
+				continue
+			}
+			plain, err := sealer.Open(secretPurpose, r.SecretSealed)
+			if err != nil {
+				return fmt.Errorf("notification target %s: %w", r.Name, err)
+			}
+			sealed, err := sealer.Seal(secretPurpose, plain)
+			if err != nil {
+				return fmt.Errorf("notification target %s: %w", r.Name, err)
+			}
+			// The hint is worked out again because an earlier release kept the whole of a short secret as one.
+			change := map[string]any{"secret_sealed": sealed, "secret_hint": secretHint(string(plain))}
+			if err := tx.Model(&targetRow{}).Where("id = ?", r.ID).Updates(change).Error; err != nil {
+				return fmt.Errorf("write notification target %s: %w", r.Name, err)
+			}
+			moved++
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	return moved, nil
 }
 
 func (s *Store) openSecret(sealed string) (string, error) {
@@ -297,7 +397,7 @@ func targetOf(row targetRow) Target {
 		ID:         row.ID,
 		Name:       row.Name,
 		Format:     row.Format,
-		URL:        row.URL,
+		URL:        maskURL(row.URL),
 		Events:     events,
 		RepoFilter: row.RepoFilter,
 		Enabled:    row.Enabled,
@@ -327,6 +427,9 @@ func (s *Store) CreateTarget(ctx context.Context, in TargetInput, actor string) 
 		return Target{}, fmt.Errorf("%w: unsupported format %q", ErrInvalid, format)
 	}
 	if err := ValidateTargetURL(in.URL, s.allowPrivate); err != nil {
+		return Target{}, err
+	}
+	if err := refuseMasked(in.URL); err != nil {
 		return Target{}, err
 	}
 	events, err := cleanEvents(in.Events)
@@ -376,55 +479,83 @@ func (s *Store) CreateTarget(ctx context.Context, in TargetInput, actor string) 
 }
 
 // UpdateTarget updates an existing notification target. Fields omitted or empty
-// in partial updates keep their existing values; Enabled is updated when non-nil.
+// in partial updates keep their existing values; Enabled is updated when non-nil. The URL as
+// ListTargets shows it is taken for no change, since a form sends back what it was given.
 func (s *Store) UpdateTarget(ctx context.Context, id uint, in TargetInput) (Target, error) {
-	var row targetRow
-	if err := s.db.WithContext(ctx).First(&row, "id = ?", id).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return Target{}, ErrNotFound
+	var out Target
+	err := s.db.Transact(ctx, func(tx *gorm.DB) error {
+		var row targetRow
+		// Locked, because the whole row is written back: a rotation or another change that landed
+		// in between would be undone.
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&row, "id = ?", id).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrNotFound
+			}
+			return fmt.Errorf("read notification target: %w", err)
 		}
-		return Target{}, fmt.Errorf("read notification target: %w", err)
+		if err := s.applyInput(&row, in); err != nil {
+			return err
+		}
+		if err := tx.Save(&row).Error; err != nil {
+			if database.IsDuplicate(err) {
+				return ErrDuplicateName
+			}
+			return fmt.Errorf("update notification target: %w", err)
+		}
+		out = targetOf(row)
+		return nil
+	})
+	if err != nil {
+		return Target{}, err
 	}
+	return out, nil
+}
+
+// applyInput checks what an update gives and sets it on row.
+func (s *Store) applyInput(row *targetRow, in TargetInput) error {
 	if name := strings.TrimSpace(in.Name); name != "" {
 		if len(name) > 100 {
-			return Target{}, fmt.Errorf("%w: name must be 100 characters or fewer", ErrInvalid)
+			return fmt.Errorf("%w: name must be 100 characters or fewer", ErrInvalid)
 		}
 		row.Name = name
 	}
 	if format := strings.ToLower(strings.TrimSpace(in.Format)); format != "" {
 		if !validFormat(format) {
-			return Target{}, fmt.Errorf("%w: unsupported format %q", ErrInvalid, format)
+			return fmt.Errorf("%w: unsupported format %q", ErrInvalid, format)
 		}
 		row.Format = format
 	}
-	if rawURL := strings.TrimSpace(in.URL); rawURL != "" {
+	if rawURL := strings.TrimSpace(in.URL); rawURL != "" && rawURL != maskURL(row.URL) {
 		if err := ValidateTargetURL(rawURL, s.allowPrivate); err != nil {
-			return Target{}, err
+			return err
+		}
+		if err := refuseMasked(rawURL); err != nil {
+			return err
 		}
 		row.URL = rawURL
 	}
 	if len(in.Events) > 0 {
 		events, err := cleanEvents(in.Events)
 		if err != nil {
-			return Target{}, err
+			return err
 		}
 		raw, err := json.Marshal(events)
 		if err != nil {
-			return Target{}, fmt.Errorf("encode events: %w", err)
+			return fmt.Errorf("encode events: %w", err)
 		}
 		row.EventsJSON = string(raw)
 	}
 	if in.RepoFilter != nil {
 		rf := strings.TrimSpace(*in.RepoFilter)
 		if len(rf) > 200 {
-			return Target{}, fmt.Errorf("%w: repository filter is too long", ErrInvalid)
+			return fmt.Errorf("%w: repository filter is too long", ErrInvalid)
 		}
 		row.RepoFilter = rf
 	}
 	if in.Secret != "" {
 		sealed, hint, err := s.sealSecret(in.Secret)
 		if err != nil {
-			return Target{}, err
+			return err
 		}
 		row.SecretSealed = sealed
 		row.SecretHint = hint
@@ -433,13 +564,7 @@ func (s *Store) UpdateTarget(ctx context.Context, id uint, in TargetInput) (Targ
 		row.Enabled = *in.Enabled
 	}
 	row.UpdatedAt = s.now()
-	if err := s.db.WithContext(ctx).Save(&row).Error; err != nil {
-		if database.IsDuplicate(err) {
-			return Target{}, ErrDuplicateName
-		}
-		return Target{}, fmt.Errorf("update notification target: %w", err)
-	}
-	return targetOf(row), nil
+	return nil
 }
 
 // DeleteTarget removes a notification target by ID.
@@ -486,12 +611,43 @@ func (s *Store) enabledTargetRows(ctx context.Context) ([]targetRow, error) {
 	return rows, nil
 }
 
+const (
+	// deliveryRetention is how long a delivery is kept, and maxDeliveries how many are, since how
+	// many are made is up to whoever reports reviews.
+	deliveryRetention = 30 * 24 * time.Hour
+	maxDeliveries     = 10_000
+)
+
+// PruneDeliveries deletes the deliveries that are too old to keep, and then the oldest of those left
+// over keep.
+func (s *Store) PruneDeliveries(ctx context.Context, keep int) error {
+	db := s.db.WithContext(ctx)
+	if err := db.Where("delivered_at < ?", s.now().Add(-deliveryRetention)).Delete(&deliveryRow{}).Error; err != nil {
+		return fmt.Errorf("delete old notification deliveries: %w", err)
+	}
+	var over []uint
+	if err := db.Model(&deliveryRow{}).Order("id DESC").Offset(keep).Limit(1).Pluck("id", &over).Error; err != nil {
+		return fmt.Errorf("count the notification deliveries: %w", err)
+	}
+	if len(over) == 0 {
+		return nil
+	}
+	if err := db.Where("id <= ?", over[0]).Delete(&deliveryRow{}).Error; err != nil {
+		return fmt.Errorf("delete notification deliveries over the limit: %w", err)
+	}
+	return nil
+}
+
+func clipRunes(s string, n int) string {
+	if r := []rune(s); len(r) > n {
+		return string(r[:n])
+	}
+	return s
+}
+
 // RecordDelivery stores one delivery attempt.
 func (s *Store) RecordDelivery(ctx context.Context, d Delivery) (Delivery, error) {
-	errMsg := strings.TrimSpace(d.Error)
-	if runes := []rune(errMsg); len(runes) > 480 {
-		errMsg = string(runes[:480])
-	}
+	errMsg := clipRunes(strings.TrimSpace(d.Error), 480)
 	at := d.DeliveredAt
 	if at.IsZero() {
 		at = s.now()
@@ -500,7 +656,7 @@ func (s *Store) RecordDelivery(ctx context.Context, d Delivery) (Delivery, error
 		TargetID:    d.TargetID,
 		TargetName:  d.TargetName,
 		Event:       d.Event,
-		Repo:        d.Repo,
+		Repo:        clipRunes(d.Repo, 200),
 		StatusCode:  d.StatusCode,
 		OK:          d.OK,
 		Error:       errMsg,

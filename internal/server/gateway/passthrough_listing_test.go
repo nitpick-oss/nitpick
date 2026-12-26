@@ -396,7 +396,7 @@ func TestEditingAProvidersKeyOrAddressDropsItsListing(t *testing.T) {
 		wantAuth string
 	}{
 		{"the key", func() ProviderPatch { return ProviderPatch{APIKey: &newKey} }, listedCard, "Bearer " + newKey},
-		{"the base url", func() ProviderPatch { u := other.URL + "/api/v1"; return ProviderPatch{BaseURL: &u} }, Card{Input: 2, Output: 4}, "Bearer " + liveKey},
+		{"the base url", func() ProviderPatch { u := other.URL + "/api/v1"; return ProviderPatch{BaseURL: &u, APIKey: &newKey} }, Card{Input: 2, Output: 4}, "Bearer " + newKey},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			eachRig(t, func(t *databasetest.Sub, r *rig) {
