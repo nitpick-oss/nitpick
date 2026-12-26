@@ -238,7 +238,7 @@ func (t *repoTools) loadFile(ctx context.Context, path string) ([]byte, error) {
 			return nil, err
 		}
 		if !info.Mode().IsRegular() {
-			return nil, errors.New("not a regular file")
+			return nil, fmt.Errorf("not a regular file: %w", errFileRefused)
 		}
 		f, err := checkout.Open(rel)
 		if err != nil {
