@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.26.4](https://github.com/nitpick-oss/nitpick/compare/v3.26.3...v3.26.4) (2026-12-26)
+
+
+### Fixes
+
+* **security:** remediate audited vulnerabilities across CLI, server, UI, and CI ([#654](https://github.com/nitpick-oss/nitpick/issues/654)) ([6c54d1f](https://github.com/nitpick-oss/nitpick/commit/6c54d1f3661b37728f36edbd8feb3746056a01f4))
+
 ## [3.26.3](https://github.com/nitpick-oss/nitpick/compare/v3.26.2...v3.26.3) (2026-12-25)
 
 
