@@ -326,14 +326,15 @@ func (b *Bitbucket) PublishReview(ctx context.Context, ref Ref, review Review) e
 		if want == "" {
 			want = strings.TrimSpace(ref.Head)
 		}
-		if want != "" {
-			pr, err := b.fetchPR(ctx, ref)
-			if err != nil {
-				return err
-			}
-			if pr.Source.Commit.Hash != "" && !strings.EqualFold(pr.Source.Commit.Hash, want) {
-				return fmt.Errorf("bitbucket: head moved from %s to %s: %w", want, pr.Source.Commit.Hash, ErrHeadMoved)
-			}
+		if want == "" {
+			return errors.New("bitbucket: approval requires a reviewed commit")
+		}
+		pr, err := b.fetchPR(ctx, ref)
+		if err != nil {
+			return err
+		}
+		if strings.TrimSpace(pr.Source.Commit.Hash) == "" || !strings.EqualFold(pr.Source.Commit.Hash, want) {
+			return fmt.Errorf("bitbucket: approval: %w", ErrHeadMoved)
 		}
 		data, status, err := b.do(ctx, http.MethodPost, basePath+"/approve", nil)
 		if err != nil {

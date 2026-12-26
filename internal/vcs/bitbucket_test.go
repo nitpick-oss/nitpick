@@ -107,6 +107,7 @@ func TestBitbucketProviderReadsPRDiffFilesAndPublishesReview(t *testing.T) {
 
 	err = bb.PublishReview(ctx, ref, Review{
 		Summary:  "Clean change.",
+		Head:     "deadbeef",
 		Event:    EventApprove,
 		Comments: []Comment{{Path: "retry.go", Line: 1, Side: SideRight, Body: "Check jitter", Fingerprint: "112233", Class: "correctness"}},
 	})

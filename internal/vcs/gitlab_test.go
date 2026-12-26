@@ -317,3 +317,30 @@ func TestGitLabGuardsHeadMovedActorErrorOrderingAndDivergence(t *testing.T) {
 		t.Fatalf("ChangedSince diverged = (ok=%v, err=%v), want ok=false nil", ok, err)
 	}
 }
+
+func TestGitLabRefusesCrossOriginTokenRedirect(t *testing.T) {
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("GitLab followed a cross-origin redirect")
+		if r.Header.Get("PRIVATE-TOKEN") != "" {
+			t.Error("off-origin GitLab request carried PRIVATE-TOKEN")
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(target.Close)
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("PRIVATE-TOKEN") != "fixture" {
+			t.Error("GitLab API did not receive its credential")
+		}
+		http.Redirect(w, r, target.URL, http.StatusFound)
+	}))
+	t.Cleanup(api.Close)
+	for _, client := range []*http.Client{nil, api.Client()} {
+		g, err := NewGitLab(GitLabOptions{BaseURL: api.URL, Token: "fixture", HTTPClient: client})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, _, err := g.do(t.Context(), http.MethodGet, "/user", nil); err == nil || !strings.Contains(err.Error(), "cross-origin redirect refused") {
+			t.Fatalf("expected cross-origin redirect refusal, got %v", err)
+		}
+	}
+}

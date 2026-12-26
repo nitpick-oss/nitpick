@@ -11,9 +11,9 @@ import (
 
 const secretText = "my-private-token-is-hunter2"
 
-func threadNode(resolved, outdated bool, by, root, body string) map[string]any {
+func threadNode(resolved, outdated bool, by, root string, id int, body string) map[string]any {
 	node := map[string]any{"isResolved": resolved, "isOutdated": outdated, "path": "a.go",
-		"comments": map[string]any{"nodes": []map[string]any{{"body": body, "author": map[string]any{"login": root}}}}}
+		"comments": map[string]any{"nodes": []map[string]any{{"body": body, "author": map[string]any{"login": root, "databaseId": id}}}}}
 	if by != "" {
 		node["resolvedBy"] = map[string]any{"login": by}
 	}
@@ -30,6 +30,7 @@ func factsServer(t *testing.T, prs ...map[string]any) *GitHub {
 		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"repository": map[string]any{
 			"pullRequests": map[string]any{"nodes": prs}}}})
 	})
+	gh.actorID = 42
 	gh.actorLogin = "nitpick[bot]"
 	return gh
 }
@@ -42,18 +43,19 @@ func pull(number int, fork, more bool, threads ...map[string]any) map[string]any
 func TestAThreadIsOursOnlyWhenTheReviewerWroteItAndItCarriesItsFingerprint(t *testing.T) {
 	finding := "A finding.\n" + DefaultBotMarker + "\n" + fingerprintMarker("aa11", "style")
 	gh := factsServer(t, pull(1, false, false,
-		threadNode(true, false, "maria", "nitpick", finding),
-		threadNode(true, false, "maria", "mallory", finding),
-		threadNode(true, false, "maria", "nitpick", "A comment the reviewer wrote with no fingerprint."),
+		threadNode(true, false, "maria", "nitpick", 42, finding),
+		threadNode(true, false, "maria", "nitpick", 43, finding),
+		threadNode(true, false, "maria", "nitpick", 42, fingerprintMarker("aa11", "style")),
+		threadNode(true, false, "maria", "nitpick", 42, "A comment the reviewer wrote with no fingerprint."),
 	))
 
 	got, err := gh.MergedThreadFacts(t.Context(), "o", "r", 10)
-	if err != nil || len(got.Facts) != 3 {
+	if err != nil || len(got.Facts) != 4 {
 		t.Fatalf("facts=%v err=%v", got, err)
 	}
-	ours := []bool{got.Facts[0].Ours, got.Facts[1].Ours, got.Facts[2].Ours}
-	if ours[0] != true || ours[1] != false || ours[2] != false {
-		t.Errorf("ours = %v, want [true false false]: a pasted copy and an unmarked comment are not the reviewer's findings", ours)
+	ours := []bool{got.Facts[0].Ours, got.Facts[1].Ours, got.Facts[2].Ours, got.Facts[3].Ours}
+	if ours[0] != true || ours[1] != false || ours[2] != false || ours[3] != false {
+		t.Errorf("ours = %v, want [true false false false]: a pasted copy and an unmarked comment are not the reviewer's findings", ours)
 	}
 	if got.Facts[0].Class != "style" || got.Facts[0].Fingerprint != "aa11" || got.Facts[0].ResolvedBy != "maria" || got.Facts[0].PRAuthor != "zelda" {
 		t.Errorf("fact = %+v", got.Facts[0])
@@ -62,7 +64,7 @@ func TestAThreadIsOursOnlyWhenTheReviewerWroteItAndItCarriesItsFingerprint(t *te
 
 func TestNoCommentTextSurvivesTheRead(t *testing.T) {
 	finding := secretText + "\n" + DefaultBotMarker + "\n" + fingerprintMarker("aa11", "style")
-	gh := factsServer(t, pull(1, false, false, threadNode(true, false, "maria", "nitpick", finding)))
+	gh := factsServer(t, pull(1, false, false, threadNode(true, false, "maria", "nitpick", 42, finding)))
 
 	got, err := gh.MergedThreadFacts(t.Context(), "o", "r", 10)
 	if err != nil {
@@ -76,7 +78,7 @@ func TestNoCommentTextSurvivesTheRead(t *testing.T) {
 
 func TestAForkAndATruncatedPullRequestAreMarkedAndOutdatedIsKept(t *testing.T) {
 	finding := "x\n" + DefaultBotMarker + "\n" + fingerprintMarker("aa11", "style")
-	gh := factsServer(t, pull(1, true, true, threadNode(true, true, "", "nitpick", finding)))
+	gh := factsServer(t, pull(1, true, true, threadNode(true, true, "", "nitpick", 42, finding)))
 
 	got, err := gh.MergedThreadFacts(t.Context(), "o", "r", 10)
 	if err != nil {

@@ -803,3 +803,75 @@ func TestTheAbuseRetryResendsTheRequestBody(t *testing.T) {
 		t.Errorf("bodies sent = %q, want the same payload twice", next.bodies)
 	}
 }
+
+type testInstallationBearer struct{}
+
+func (testInstallationBearer) RoundTrip(req *http.Request) (*http.Response, error) {
+	clone := req.Clone(req.Context())
+	clone.Header.Set("Authorization", "Bearer installation-fixture")
+	return http.DefaultTransport.RoundTrip(clone)
+}
+
+func TestGitHubKeepsCredentialsOnAPIOrigin(t *testing.T) {
+	for _, tc := range []struct {
+		name, token string
+		transport   http.RoundTripper
+	}{
+		{name: "static", token: "static-fixture"},
+		{name: "installation", token: "installation-fixture", transport: testInstallationBearer{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Authorization") != "" {
+					t.Error("off-origin GitHub request carried Authorization")
+				}
+				_, _ = io.WriteString(w, `{"login":"redirected"}`)
+			}))
+			t.Cleanup(target.Close)
+			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Authorization") != "Bearer "+tc.token {
+					t.Error("GitHub API did not receive its credential")
+				}
+				http.Redirect(w, r, target.URL, http.StatusFound)
+			}))
+			t.Cleanup(api.Close)
+			g, err := NewGitHub(GitHubOptions{BaseURL: api.URL, Token: tc.token, Installations: tc.transport})
+			if err != nil {
+				t.Fatal(err)
+			}
+			u, _, err := g.client.Users.Get(t.Context(), "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if u.GetLogin() != "redirected" {
+				t.Fatalf("login = %q, want redirected", u.GetLogin())
+			}
+		})
+	}
+}
+
+func TestGitHubRefusesHTTPSRedirectDowngrade(t *testing.T) {
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("GitHub followed an HTTPS to HTTP redirect")
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(target.Close)
+	api := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL, http.StatusFound)
+	}))
+	t.Cleanup(api.Close)
+	g, err := NewGitHub(GitHubOptions{BaseURL: api.URL, Token: "fixture"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := g.client.Client()
+	client.Transport = api.Client().Transport
+	resp, err := client.Get(api.URL)
+	if err == nil {
+		_ = resp.Body.Close()
+		t.Fatal("HTTPS downgrade was not refused")
+	}
+	if !strings.Contains(err.Error(), "HTTPS to HTTP redirect refused") {
+		t.Fatalf("unexpected redirect error: %v", err)
+	}
+}

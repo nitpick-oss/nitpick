@@ -14,6 +14,8 @@ import (
 // move it between the two reads.
 type proposeFake struct {
 	head      string
+	headRef   string
+	state     string
 	movedTo   string
 	headRepo  string
 	baseRepo  string
@@ -55,10 +57,15 @@ func (f *proposeFake) handler(t *testing.T) http.HandlerFunc {
 			if f.reads > 1 && f.movedTo != "" {
 				head = f.movedTo
 			}
+			headRef := f.headRef
+			if headRef == "" {
+				headRef = "topic"
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"number": 7,
+				"state":  f.state,
 				"base":   map[string]any{"ref": "main", "sha": "base01", "repo": map[string]any{"full_name": f.baseRepo}},
-				"head":   map[string]any{"ref": "topic", "sha": head, "repo": map[string]any{"full_name": f.headRepo}},
+				"head":   map[string]any{"ref": headRef, "sha": head, "repo": map[string]any{"full_name": f.headRepo}},
 			})
 
 		case r.Method == http.MethodGet && strings.Contains(p, "/git/trees/"):
@@ -529,5 +536,31 @@ func TestDeniedPathCoversWorkflowsHooksSecretsAndLockfilesInAnyCase(t *testing.T
 	}
 	if !DeniedPathBy("cfg/secrets/extra.txt", []string{"cfg/secrets/"}) || DeniedPathBy("cfg/other/extra.txt", []string{"cfg/secrets/"}) {
 		t.Error("an extra denied directory is not honoured exactly")
+	}
+}
+
+func TestProposeChangeRejectsClosedAndFixPullRequests(t *testing.T) {
+	for _, tc := range []struct{ name, state, headRef string }{
+		{name: "closed", state: "closed"},
+		{name: "fix branch", headRef: "nitpick/fix/another-review"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &proposeFake{head: "head01", headRepo: "o/r", baseRepo: "o/r", state: tc.state, headRef: tc.headRef}
+			_, err := propose(t, f, goodProposal())
+			if !errors.Is(err, ErrForbidden) || f.created != "" {
+				t.Fatalf("expected refusal before creating a branch; got %v, created %q", err, f.created)
+			}
+		})
+	}
+}
+
+func TestDeniedPathNormalizesPathsAndPatterns(t *testing.T) {
+	for _, p := range []string{"config/./secrets.yaml", "config//prod.yaml", "././config/secrets.yaml"} {
+		if !DeniedPathBy(p, []string{"./config//*.yaml"}) {
+			t.Errorf("%q was not denied", p)
+		}
+	}
+	if DeniedPathBy("other/config.txt", []string{"./config//*.yaml"}) {
+		t.Fatal("normalization denied an unrelated path")
 	}
 }
