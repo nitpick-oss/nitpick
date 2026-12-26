@@ -60,11 +60,12 @@ jobs:
     # stops. internal/converse/gates_test.go keeps this list and the parser in
     # step, and fails when one gains a trigger the other lacks.
     #
-    # Accepting a learning is answered by nitpick-learn.yml, which carries
-    # contents: write, so it is excluded here for the reason a fix is.
+    # Accepting a learning is answered by nitpick-learn.yml, which mints a
+    # token that writes contents, so it is excluded here for the reason a fix
+    # is.
     #
-    # A fix is answered by nitpick-fix.yml, which carries contents: write and
-    # a fork test this workflow does not need. Excluded here so one ask does
+    # A fix is answered by nitpick-fix.yml, which mints the same token and
+    # has a fork test this workflow does not need. Excluded here so one ask does
     # not start two runs that both try to create the same branch.
     if: >-
       (
@@ -105,9 +106,15 @@ jobs:
     env:
       NITPICK_APP_ID: ${{ secrets.NITPICK_APP_ID }}
     steps:
+      # The default branch, named. A review comment event would otherwise check
+      # out the pull request's merge commit, and the steps below build and run
+      # that checkout while holding the App key and the model key. The token is
+      # not left in .git/config for that code to read either.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.event.repository.default_branch }}
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Token for the review app
         id: app
@@ -116,6 +123,9 @@ jobs:
         with:
           app-id: ${{ env.NITPICK_APP_ID }}
           private-key: ${{ secrets.NITPICK_APP_PRIVATE_KEY }}
+          permission-contents: read
+          permission-pull-requests: write
+          permission-issues: write
 
       # Build the checkout, not the released Action binary: a response reads the
       # base policy, so it must understand every key the base branch accepts.
@@ -130,8 +140,7 @@ jobs:
       - name: Respond with the current source
         env:
           GITHUB_TOKEN: ${{ steps.app.outputs.token || github.token }}
-          NITPICK_APP_INSTALLATION_ID: ${{ steps.app.outputs.installation-id }}
-          NITPICK_APP_PRIVATE_KEY: ${{ secrets.NITPICK_APP_PRIVATE_KEY }}
+          NITPICK_APP_ID: ""
           NITPICK_BOT_LOGIN: >-
             ${{ steps.app.outputs.app-slug && format('{0}[bot]',
               steps.app.outputs.app-slug) || 'github-actions[bot]' }}

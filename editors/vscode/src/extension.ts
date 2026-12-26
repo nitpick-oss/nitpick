@@ -52,6 +52,7 @@ export function activate(context: vscode.ExtensionContext): void {
             mode,
             {
               repoRoot: folder.uri.fsPath,
+              workspaceRoots: workspaceRoots(),
               configPath: configPath || undefined,
               baseBranch,
               targetPaths,
@@ -127,6 +128,7 @@ export function activate(context: vscode.ExtensionContext): void {
       try {
         const result = await runNitpick(binaryPath, "slop", {
           repoRoot: folder.uri.fsPath,
+          workspaceRoots: workspaceRoots(),
           configPath: configPath || undefined,
           targetPaths: [doc.uri.fsPath],
         });
@@ -138,6 +140,10 @@ export function activate(context: vscode.ExtensionContext): void {
       }
     }),
   );
+}
+
+function workspaceRoots(): string[] {
+  return (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath);
 }
 
 function updateStatusBar(item: vscode.StatusBarItem, summary: RunSummary): void {

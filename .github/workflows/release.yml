@@ -46,8 +46,11 @@ jobs:
       # One Sigstore bundle per asset, checksums included, so a verifier
       # needs the asset, its bundle, and the identity below, nothing else:
       #   cosign verify-blob --bundle FILE.sigstore.json \
-      #     --certificate-identity-regexp '^https://github.com/nitpick-oss/nitpick/' \
+      #     --certificate-identity https://github.com/nitpick-oss/nitpick/.github/workflows/release.yml@refs/tags/TAG \
       #     --certificate-oidc-issuer https://token.actions.githubusercontent.com FILE
+      # The identity names this workflow and the tag. A prefix such as
+      # '^https://github.com/nitpick-oss/nitpick/' also accepts a bundle signed
+      # by any other workflow here, on any branch, so it is not a release check.
       - name: Sign
         run: |
           cd dist
@@ -55,6 +58,25 @@ jobs:
             case "$f" in *.sigstore.json) continue ;; esac
             cosign sign-blob --yes --bundle "$f.sigstore.json" "$f"
           done
+
+      # Nothing is published unless every bundle verifies against the identity
+      # a consumer is told to pin, so a release cannot ship a signature that
+      # the documented command refuses.
+      - name: Verify the signatures
+        env:
+          IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/release.yml@refs/tags/${{ github.ref_name }}
+        run: |
+          cd dist
+          checked=0
+          for f in *; do
+            case "$f" in *.sigstore.json) continue ;; esac
+            cosign verify-blob --bundle "$f.sigstore.json" \
+              --certificate-identity "$IDENTITY" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+              "$f"
+            checked=$((checked + 1))
+          done
+          [ "$checked" -gt 0 ] || { echo "no asset was verified" >&2; exit 1; }
 
       # The nitpick App owns both publishing the draft release and moving the
       # major tag: the tag ruleset lets only the App create or move a tag, and

@@ -117,10 +117,12 @@ inputs:
   version:
     description: >-
       Version of nitpick to install: a release tag such as v1.0.0, or
-      latest. The release binary for the runner is downloaded and its checksum
-      verified; when no release matches — or the repository is private and
-      its releases cannot be fetched — the binary is built from the Action's
-      own checkout, which is the ref the workflow named.
+      latest. The release binary for the runner is downloaded, and its checksum
+      and its Sigstore signature are verified against the release workflow at
+      that tag; when no release matches, the signature cannot be verified, or
+      the repository is private and its releases cannot be fetched, the binary
+      is built from the Action's own checkout, which is the ref the workflow
+      named.
     required: false
     default: latest
 
@@ -388,14 +390,50 @@ outputs:
 runs:
   using: composite
   steps:
-    - name: Install nitpick
-      id: install
+    - name: Resolve the nitpick release
+      id: resolve
       shell: bash
       env:
         VERSION: ${{ inputs.version }}
         GH_TOKEN: ${{ inputs.github-token }}
         REPO: nitpick-oss/nitpick
-        API: ${{ github.api_url }}
+      run: |
+        set -euo pipefail
+        version="$VERSION"
+        if [ "$version" = "latest" ]; then
+          # Releases live on github.com even when the workflow runs on GHES.
+          version="$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/$REPO/releases/latest" 2>/dev/null \
+            | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -n1 || true)"
+        fi
+        # The tag goes into the download URL and into the signing identity the
+        # binary is checked against, so "latest" is resolved first and anything
+        # that is not a release version is not downloaded at all.
+        if [[ ! "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+          if [ -n "$version" ]; then
+            echo "::warning::nitpick: the requested version is not a release tag; building from source instead"
+          fi
+          version=""
+        fi
+        echo "tag=$version" >> "$GITHUB_OUTPUT"
+        if command -v cosign >/dev/null 2>&1; then
+          echo "cosign=present" >> "$GITHUB_OUTPUT"
+        fi
+
+    # The pin release.yml signs with. A failed install is not fatal: without
+    # cosign the next step refuses the download and the Action builds from its
+    # own checkout.
+    - name: Install cosign
+      if: steps.resolve.outputs.tag != '' && steps.resolve.outputs.cosign != 'present'
+      continue-on-error: true
+      uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v3.10.1
+
+    - name: Install nitpick
+      id: install
+      shell: bash
+      env:
+        TAG: ${{ steps.resolve.outputs.tag }}
+        REPO: nitpick-oss/nitpick
       run: |
         set -euo pipefail
         bin="$RUNNER_TEMP/nitpick-bin"
@@ -408,28 +446,39 @@ runs:
           aarch64|arm64) arch=arm64 ;;
         esac
 
-        version="$VERSION"
-        if [ "$version" = "latest" ]; then
-          # Releases live on github.com even when the workflow runs on GHES.
-          version="$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
-            "https://api.github.com/repos/$REPO/releases/latest" 2>/dev/null \
-            | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -n1 || true)"
-        fi
-
-        if [ -n "$version" ]; then
-          asset="nitpick_${version}_${os}_${arch}"
-          base="https://github.com/$REPO/releases/download/$version"
-          if curl -fsSL -o "$bin/nitpick" "$base/$asset" && curl -fsSL -o "$bin/checksums.txt" "$base/checksums.txt"; then
-            expected="$(grep " $asset\$" "$bin/checksums.txt" | awk '{print $1}')"
+        # checksums.txt is published beside the binary, so it catches a corrupt
+        # download and not a replaced release. The Sigstore bundle is what ties
+        # the binary to release.yml running on this exact tag, and a binary
+        # that cannot be tied to it is never put on PATH.
+        if [ -n "$TAG" ]; then
+          asset="nitpick_${TAG}_${os}_${arch}"
+          base="https://github.com/$REPO/releases/download/$TAG"
+          identity="https://github.com/$REPO/.github/workflows/release.yml@refs/tags/$TAG"
+          if ! command -v cosign >/dev/null 2>&1; then
+            echo "::warning::nitpick: cosign is not available, so the release signature cannot be checked; building from source instead"
+          elif curl -fsSL -o "$bin/nitpick" "$base/$asset" \
+            && curl -fsSL -o "$bin/checksums.txt" "$base/checksums.txt" \
+            && curl -fsSL -o "$bin/nitpick.sigstore.json" "$base/$asset.sigstore.json"; then
+            expected="$(awk -v f="$asset" '$2 == f || $2 == "*" f { print $1 }' "$bin/checksums.txt" | head -n1)"
             actual="$(sha256sum "$bin/nitpick" | awk '{print $1}')"
-            if [ -n "$expected" ] && [ "$expected" = "$actual" ]; then
+            if [ -z "$expected" ] || [ "$expected" != "$actual" ]; then
+              echo "::warning::nitpick: checksum mismatch for $asset; building from source instead"
+            elif cosign verify-blob --bundle "$bin/nitpick.sigstore.json" \
+              --certificate-identity "$identity" \
+              --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+              "$bin/nitpick" >/dev/null; then
+              rm -f "$bin/checksums.txt" "$bin/nitpick.sigstore.json"
               chmod +x "$bin/nitpick"
               echo "$bin" >> "$GITHUB_PATH"
-              echo "source=release $version" >> "$GITHUB_OUTPUT"
+              echo "source=release $TAG" >> "$GITHUB_OUTPUT"
               exit 0
+            else
+              echo "::warning::nitpick: the Sigstore signature of $asset did not verify as $identity; building from source instead"
             fi
-            echo "::warning::nitpick: checksum mismatch for $asset; building from source instead"
+          else
+            echo "nitpick: no signed release asset $asset could be downloaded; building from source instead"
           fi
+          rm -f "$bin/nitpick" "$bin/checksums.txt" "$bin/nitpick.sigstore.json"
         fi
         echo "source=build" >> "$GITHUB_OUTPUT"
 

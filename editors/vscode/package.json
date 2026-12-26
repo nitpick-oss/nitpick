@@ -71,7 +71,8 @@
         "nitpick.binaryPath": {
           "type": "string",
           "default": "nitpick",
-          "description": "Path to the local nitpick CLI binary."
+          "scope": "machine",
+          "description": "Path to the local nitpick CLI binary. Set in user settings only; a binary inside the workspace is refused."
         },
         "nitpick.configPath": {
           "type": "string",
@@ -102,6 +103,9 @@
     "@types/vscode": "^1.85.0",
     "@vscode/vsce": "^4.1.1",
     "typescript": "^5.7.3",
-    "vitest": "^4.1.11"
+    "vitest": "^4.1.12"
+  },
+  "overrides": {
+    "minimatch": "^11.0.8"
   }
 }
