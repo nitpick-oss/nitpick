@@ -106,7 +106,7 @@ func TestTheSessionCookieAndSecurityHeaders(t *testing.T) {
 	resp, _ = e.do("GET", "/ui/", nil, nil)
 	for h, want := range map[string]string{
 		"X-Content-Type-Options":     "nosniff",
-		"Referrer-Policy":            "no-referrer",
+		"Referrer-Policy":            "same-origin",
 		"Content-Security-Policy":    ContentSecurityPolicy,
 		"Cross-Origin-Opener-Policy": "same-origin",
 		"Cache-Control":              "no-store",

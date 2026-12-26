@@ -363,7 +363,10 @@ func unclean(p string) bool {
 func setSecurityHeaders(w http.ResponseWriter) {
 	h := w.Header()
 	h.Set("X-Content-Type-Options", "nosniff")
-	h.Set("Referrer-Policy", "no-referrer")
+	// same-origin strips Referer on cross-origin navigations and downgrades so
+	// invite and reset tokens never leave this site, while letting browsers send
+	// the real Origin on same-origin form posts (no-referrer forces Origin: null).
+	h.Set("Referrer-Policy", "same-origin")
 	h.Set("Cross-Origin-Opener-Policy", "same-origin")
 	h.Set("Content-Security-Policy", ContentSecurityPolicy)
 }

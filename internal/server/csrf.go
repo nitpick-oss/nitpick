@@ -101,15 +101,19 @@ func isURLEncodedForm(r *http.Request) bool {
 }
 
 // PreSession returns the secret for a login form, setting the cookie that holds
-// it when the browser has none. The secret is the cookie's value, so a form
-// served to one browser is no use to another.
+// it when the browser has none and refreshing its lifetime when it does. The
+// secret is the cookie's value, so a form served to one browser is no use to
+// another.
 func (c *CSRF) PreSession(w http.ResponseWriter, r *http.Request) ([32]byte, error) {
+	var value string
 	if ck, err := r.Cookie(PreSessionCookie); err == nil && ck.Value != "" {
-		return sha256.Sum256([]byte(ck.Value)), nil
-	}
-	value, err := newToken()
-	if err != nil {
-		return [32]byte{}, err
+		value = ck.Value
+	} else {
+		var err error
+		value, err = newToken()
+		if err != nil {
+			return [32]byte{}, err
+		}
 	}
 	if err := SetCookie(w, &http.Cookie{
 		Name: PreSessionCookie, Value: value, Path: "/",

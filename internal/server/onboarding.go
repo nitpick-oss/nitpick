@@ -79,6 +79,7 @@ func (s *Server) mountOnboarding() {
 	s.mux.HandleFunc("GET /auth/invite/{token}", s.invitePage)
 	s.mux.HandleFunc("POST /auth/invite/{token}", s.inviteRedeemLocal)
 	s.mux.HandleFunc("POST /auth/invite/{token}/start-sso", s.inviteStartSSO)
+	s.mux.HandleFunc("GET /auth/invite/sso/{provider}", s.inviteSSORedirect)
 	s.mux.HandleFunc("POST /auth/invite/{token}/sso", s.inviteRedeemSSODirect)
 	s.mux.HandleFunc("GET /ui/invite", s.inviteSSOPage)
 	s.mux.HandleFunc("POST /ui/invite", s.inviteSSORedeem)
@@ -95,8 +96,10 @@ func (s *Server) selfService() PasswordSelfService {
 }
 
 func (s *Server) formCSRFToken(w http.ResponseWriter, r *http.Request) (string, error) {
-	if _, secret, ok := s.sessions.Lookup(r); ok {
-		return s.csrf.Token(secret), nil
+	if _, signedIn := IdentityFrom(r.Context()); signedIn {
+		if _, secret, ok := s.sessions.Lookup(r); ok {
+			return s.csrf.Token(secret), nil
+		}
 	}
 	secret, err := s.csrf.PreSession(w, r)
 	if err != nil {
@@ -269,7 +272,32 @@ func (s *Server) inviteStartSSO(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "could not start sign-in", http.StatusInternalServerError)
 		return
 	}
-	http.Redirect(w, r, "/auth/"+providerID+"/login?next="+url.QueryEscape("/ui/invite"), http.StatusSeeOther)
+	// Redirect to a same-origin page first so the form submission ends on
+	// 'self'; Chromium enforces form-action across redirects and would block
+	// a direct redirect chain to an external identity provider.
+	http.Redirect(w, r, "/auth/invite/sso/"+url.PathEscape(providerID), http.StatusSeeOther)
+}
+
+func (s *Server) inviteSSORedirect(w http.ResponseWriter, r *http.Request) {
+	provider, ok := s.redirectProvider(r.PathValue("provider"))
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	_, hasFlow, err := s.peekInviteFlow(r)
+	if err != nil {
+		s.log.Error("read invite SSO flow", "error", err)
+		http.Error(w, "could not continue sign-in", http.StatusServiceUnavailable)
+		return
+	}
+	if !hasFlow {
+		s.renderSSOInviteUnavailable(w)
+		return
+	}
+	data := s.page()
+	data.Next = "/auth/" + provider.ID + "/login?next=" + url.QueryEscape("/ui/invite")
+	data.ProviderLabel = provider.Label
+	s.write(w, "invite_sso_redirect.html", http.StatusOK, data)
 }
 
 func (s *Server) inviteRedeemSSODirect(w http.ResponseWriter, r *http.Request) {
@@ -493,12 +521,17 @@ func (s *Server) resetSubmit(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) hasRedirectProvider(id string) bool {
+	_, ok := s.redirectProvider(id)
+	return ok
+}
+
+func (s *Server) redirectProvider(id string) (providerEntry, bool) {
 	for _, p := range s.providers {
 		if p.ID() == id && p.Form() == FormRedirect {
-			return true
+			return providerEntry{ID: p.ID(), Label: p.Label()}, true
 		}
 	}
-	return false
+	return providerEntry{}, false
 }
 
 func randomFlowID() (string, error) {

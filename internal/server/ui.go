@@ -54,6 +54,7 @@ type pageData struct {
 	SignedIn              bool
 	SignedInName          string
 	SignedInProvider      string
+	ProviderLabel         string
 }
 
 // SessionInfo is what the web app is told about whoever is signed in. It is the

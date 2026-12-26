@@ -233,21 +233,34 @@ func TestInviteSSOFlowRedirectsThroughProviderAndAcceptsInvite(t *testing.T) {
 	}
 	w = httptest.NewRecorder()
 	srv.ServeHTTP(w, req)
-	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/auth/oauth2/login?next=%2Fui%2Finvite" {
+	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/auth/invite/sso/oauth2" {
 		t.Fatalf("start-sso status=%d location=%q", w.Code, w.Header().Get("Location"))
 	}
-	loc := w.Header().Get("Location")
+	continueLoc := w.Header().Get("Location")
 	flowCookies := w.Result().Cookies()
 
-	// 3. Follow redirect to fake GitHub login which signs user in and redirects to /ui/invite.
+	// 3. Same-origin interstitial finishes the form submission on 'self' and
+	// hands off to the provider login via meta refresh and fallback link.
+	req = httptest.NewRequest(http.MethodGet, "https://np.example.com"+continueLoc, nil)
+	for _, c := range flowCookies {
+		req.AddCookie(c)
+	}
 	w = httptest.NewRecorder()
-	srv.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "https://np.example.com"+loc, nil))
+	srv.ServeHTTP(w, req)
+	wantLogin := "/auth/oauth2/login?next=%2Fui%2Finvite"
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `content="0;url=`+wantLogin+`"`) || !strings.Contains(w.Body.String(), `href="`+wantLogin+`"`) {
+		t.Fatalf("GET %s status=%d body=%s", continueLoc, w.Code, w.Body.String())
+	}
+
+	// 4. Follow handoff to fake GitHub login which signs user in and redirects to /ui/invite.
+	w = httptest.NewRecorder()
+	srv.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "https://np.example.com"+wantLogin, nil))
 	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/ui/invite" {
 		t.Fatalf("oauth login status=%d location=%q", w.Code, w.Header().Get("Location"))
 	}
 	sessCookies := w.Result().Cookies()
 
-	// 4. Load /ui/invite with both session and invite flow cookies.
+	// 5. Load /ui/invite with both session and invite flow cookies.
 	req = httptest.NewRequest(http.MethodGet, "https://np.example.com/ui/invite", nil)
 	for _, c := range append(flowCookies, sessCookies...) {
 		req.AddCookie(c)
@@ -259,7 +272,7 @@ func TestInviteSSOFlowRedirectsThroughProviderAndAcceptsInvite(t *testing.T) {
 	}
 	sessCSRF := extractInputValue(t, w.Body.String(), "csrf_token")
 
-	// 5. POST /ui/invite accepts the invite for github#42.
+	// 6. POST /ui/invite accepts the invite for github#42.
 	acceptForm := url.Values{"csrf_token": {sessCSRF}}
 	req = httptest.NewRequest(http.MethodPost, "https://np.example.com/ui/invite", strings.NewReader(acceptForm.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -358,6 +371,149 @@ type stubDirectory struct {
 func (d stubDirectory) Lookup(_ context.Context, provider, _ string) (DirectoryEntry, error) {
 	if provider == d.provider {
 		return d.entry, nil
+	}
+	return DirectoryEntry{}, nil
+}
+
+func TestInvitePagePreservesSameOriginAndRefreshesPreSessionCookie(t *testing.T) {
+	ob := &stubOnboarding{
+		localEnabled: true,
+		invites: map[string]InviteInfo{
+			"npi_valid": {Email: "alice@example.com", Roles: []string{"insights"}, ExpiresAt: time.Now().Add(time.Hour)},
+		},
+	}
+	srv, err := New(Config{
+		DB:         testDB(t),
+		Providers:  []Provider{fakeProvider{id: "password"}},
+		Onboarding: ob,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Browser form POSTs from a Referrer-Policy: no-referrer page send Origin: null,
+	// which sameOrigin refuses; invite pages must send Referrer-Policy: same-origin.
+	req := httptest.NewRequest(http.MethodGet, "https://np.example.com/auth/invite/npi_valid", nil)
+	req.AddCookie(&http.Cookie{Name: PreSessionCookie, Value: "existing-pre-session-secret"})
+	w := httptest.NewRecorder()
+	srv.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET invite status = %d, want 200", w.Code)
+	}
+	if got := w.Header().Get("Referrer-Policy"); got != "same-origin" {
+		t.Fatalf("Referrer-Policy = %q, want same-origin", got)
+	}
+	var refreshed *http.Cookie
+	for _, c := range w.Result().Cookies() {
+		if c.Name == PreSessionCookie {
+			refreshed = c
+		}
+	}
+	if refreshed == nil || refreshed.Value != "existing-pre-session-secret" || refreshed.MaxAge != 3600 {
+		t.Fatalf("pre-session cookie = %+v, want refreshed MaxAge=3600 keeping existing value", refreshed)
+	}
+}
+
+func TestInviteFormFallsBackToPreSessionWhenAccessResolutionFails(t *testing.T) {
+	ob := &stubOnboarding{
+		localEnabled: true,
+		invites: map[string]InviteInfo{
+			"npi_valid": {Email: "alice@example.com", Roles: []string{"insights"}, ExpiresAt: time.Now().Add(time.Hour)},
+		},
+	}
+	dirErr := context.DeadlineExceeded
+	srv, err := New(Config{
+		DB:         testDB(t),
+		Providers:  []Provider{fakeProvider{id: "password"}},
+		Onboarding: ob,
+		Directory:  failingDirectory{err: &dirErr},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed a session cookie whose access check fails on GET, leaving IdentityFrom empty.
+	seedW := httptest.NewRecorder()
+	if err := srv.Sessions().Start(context.Background(), seedW, Identity{Provider: "password", Subject: "admin"}); err != nil {
+		t.Fatal(err)
+	}
+	var sessCookie *http.Cookie
+	for _, c := range seedW.Result().Cookies() {
+		if c.Name == SessionCookie {
+			sessCookie = c
+		}
+	}
+	if sessCookie == nil {
+		t.Fatal("missing session cookie")
+	}
+
+	getReq := httptest.NewRequest(http.MethodGet, "https://np.example.com/auth/invite/npi_valid", nil)
+	getReq.AddCookie(sessCookie)
+	getW := httptest.NewRecorder()
+	srv.ServeHTTP(getW, getReq)
+	if getW.Code != http.StatusOK {
+		t.Fatalf("GET invite status = %d, want 200", getW.Code)
+	}
+	csrfTok := extractInputValue(t, getW.Body.String(), "csrf_token")
+	preCookies := getW.Result().Cookies()
+
+	// POST with the emitted pre-session cookie and token must pass CSRF validation
+	// instead of returning 403 (SignIn hits the failing directory and returns 503).
+	form := url.Values{
+		"username":         {"alice"},
+		"password":         {"correct-horse-123"},
+		"confirm_password": {"correct-horse-123"},
+		"csrf_token":       {csrfTok},
+	}
+	postReq := httptest.NewRequest(http.MethodPost, "https://np.example.com/auth/invite/npi_valid", strings.NewReader(form.Encode()))
+	postReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	postReq.Header.Set("Origin", "https://np.example.com")
+	postReq.AddCookie(sessCookie)
+	for _, c := range preCookies {
+		postReq.AddCookie(c)
+	}
+	postW := httptest.NewRecorder()
+	srv.ServeHTTP(postW, postReq)
+	if postW.Code != http.StatusServiceUnavailable {
+		t.Fatalf("POST invite status = %d body=%q, want 503 (CSRF accepted, SignIn hit failing directory)", postW.Code, postW.Body.String())
+	}
+}
+
+func TestInviteSSORedirectRejectsMissingFlowAndUnknownProvider(t *testing.T) {
+	ob := &stubOnboarding{
+		localEnabled: true,
+		invites:      map[string]InviteInfo{},
+	}
+	sso := &fakeRedirectProvider{id: "oauth2", label: "GitHub"}
+	srv, err := New(Config{
+		DB:         testDB(t),
+		Providers:  []Provider{fakeProvider{id: "password"}, sso},
+		Onboarding: ob,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	w := httptest.NewRecorder()
+	srv.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "https://np.example.com/auth/invite/sso/unknown", nil))
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("unknown provider status = %d, want 404", w.Code)
+	}
+
+	w = httptest.NewRecorder()
+	srv.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "https://np.example.com/auth/invite/sso/oauth2", nil))
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("missing invite flow cookie status = %d, want 404", w.Code)
+	}
+}
+
+type failingDirectory struct {
+	err *error
+}
+
+func (d failingDirectory) Lookup(context.Context, string, string) (DirectoryEntry, error) {
+	if d.err != nil && *d.err != nil {
+		return DirectoryEntry{}, *d.err
 	}
 	return DirectoryEntry{}, nil
 }
