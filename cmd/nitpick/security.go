@@ -66,6 +66,9 @@ Flags:`)
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	if err := f.insights.check(); err != nil {
+		return err
+	}
 
 	log := newLogger(f.verbose, f.logFormat)
 	result, err := securityScan(ctx, &f, fs.Args(), noModel, failOnFlag, allowNone, log)
@@ -185,7 +188,8 @@ func securityScan(ctx context.Context, f *reviewFlags, paths []string, noModel b
 	f.insights.repoDir = repo
 	f.insights.useServer(cfg, log)
 	if err := f.insights.check(); err != nil {
-		return nil, err
+		log.Warn("insights unavailable for security scan", "error", err)
+		f.insights.url = ""
 	}
 
 	var (

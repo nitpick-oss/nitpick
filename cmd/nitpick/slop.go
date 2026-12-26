@@ -52,6 +52,14 @@ func runSlop(ctx context.Context, args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	if noModel && (f.insights.url != "" || f.insights.repo != "" || f.insights.oidcAudience != "") {
+		return errors.New("slop rejects -insights flags with -no-model: the tells-only pass reads no credentials and does not report to a server")
+	}
+	if !noModel {
+		if err := f.insights.check(); err != nil {
+			return err
+		}
+	}
 	log := newLogger(f.verbose, f.logFormat)
 
 	result, err := slopScore(ctx, &f, fs.Args(), budget, noModel, log)

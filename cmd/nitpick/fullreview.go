@@ -60,6 +60,9 @@ func runTreeReview(ctx context.Context, name string, args []string, score bool) 
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	if err := f.insights.check(); err != nil {
+		return err
+	}
 
 	log := newLogger(f.verbose, f.logFormat)
 	report, tree, err := treeReview(ctx, &f, fs.Args(), budget, log, os.Stdout)
@@ -152,7 +155,8 @@ func treeReviewWithOptions(ctx context.Context, f *reviewFlags, paths []string, 
 	f.insights.repoDir = repo
 	f.insights.useServer(cfg, log)
 	if err := f.insights.check(); err != nil {
-		return nil, nil, err
+		log.Warn("insights unavailable for tree review", "error", err)
+		f.insights.url = ""
 	}
 
 	log.Info("reviewing the tree", "repo", repo, "paths", strings.Join(paths, ","), "budget", budget)

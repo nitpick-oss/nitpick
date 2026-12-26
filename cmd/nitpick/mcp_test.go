@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -469,5 +470,38 @@ func TestMCPTreeAndSecurityScansPostLocalRepoToInsightsServer(t *testing.T) {
 		if p.Auth != "Bearer npt_STORED-I" || p.Repo != "nocturnium/salamander" || p.Ref != "main" || len(p.Commit) != 40 {
 			t.Fatalf("post %d = %+v, want stored insights token, repo=nocturnium/salamander, ref=main, and 40-char commit", i, p)
 		}
+	}
+}
+
+func TestTreeAndSecurityHelpersDowngradeInsightsCheckFailureToWarning(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	model := newFakeModel(t)
+	repo := gitRepo(t, model)
+	t.Setenv("NITPICK_NO_USER_CONFIG", "1")
+	t.Setenv("NITPICK_TRUST_CONFIG_ENDPOINTS", "1")
+	t.Setenv(EnvInsightsToken, "")
+
+	var logs bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&logs, nil))
+
+	treeFlags := &reviewFlags{repo: repo, noLinters: true, insights: insightsFlags{url: "https://np.example.com"}}
+	if _, _, err := treeReviewWithOptions(context.Background(), treeFlags, nil, 0, false, log, io.Discard); err != nil {
+		t.Fatalf("treeReviewWithOptions failed on missing insights token: %v", err)
+	}
+	if treeFlags.insights.url != "" {
+		t.Fatalf("treeReviewWithOptions kept invalid insights url %q", treeFlags.insights.url)
+	}
+
+	secFlags := &reviewFlags{repo: repo, insights: insightsFlags{url: "https://np.example.com"}}
+	if _, err := securityScan(context.Background(), secFlags, nil, true, "", false, log); err != nil {
+		t.Fatalf("securityScan failed on missing insights token: %v", err)
+	}
+	if secFlags.insights.url != "" {
+		t.Fatalf("securityScan kept invalid insights url %q", secFlags.insights.url)
+	}
+	if !strings.Contains(logs.String(), "insights unavailable for tree review") || !strings.Contains(logs.String(), "insights unavailable for security scan") {
+		t.Fatalf("expected downgrade warnings in logs:\n%s", logs.String())
 	}
 }
