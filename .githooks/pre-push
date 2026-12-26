@@ -1,0 +1,7 @@
+#!/usr/bin/env sh
+# Check commits against origin/main before pushing so CI commit policy stays green.
+set -eu
+
+repo=$(git --no-replace-objects rev-parse --show-toplevel)
+git rev-parse --verify origin/main >/dev/null 2>&1 || exit 0
+exec "$repo/scripts/check-commits.sh" origin/main..HEAD

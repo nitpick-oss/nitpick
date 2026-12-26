@@ -109,6 +109,10 @@ review: build
 clean:
 	rm -rf bin coverage.out
 
+.PHONY: hooks
+hooks:
+	git config core.hooksPath .githooks
+
 # --- Evaluation against real models -----------------------------------------
 # Calls real endpoints and costs money, so it is excluded from `make check`.
 # Requires OPENROUTER_API_KEY, read from .env if present.
