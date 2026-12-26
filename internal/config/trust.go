@@ -41,9 +41,7 @@ const EnvIgnoreUnknownKeys = "NITPICK_IGNORE_UNKNOWN_KEYS"
 // from the user-level file the change cannot reach; see user.go.
 
 // forbiddenAPIKeyEnv names environment variables that are never acceptable as
-// api_key_env, even in a trusted config. A model provider has no business
-// receiving the forge credential, and the most likely reason to ask for it is
-// exfiltration.
+// external service credentials, even in trusted config.
 var forbiddenAPIKeyEnv = map[string]bool{
 	"GITHUB_TOKEN":                   true,
 	"NITPICK_GITHUB_TOKEN":           true,
@@ -51,6 +49,18 @@ var forbiddenAPIKeyEnv = map[string]bool{
 	"GITHUB_ENTERPRISE_TOKEN":        true,
 	"ACTIONS_RUNTIME_TOKEN":          true,
 	"ACTIONS_ID_TOKEN_REQUEST_TOKEN": true,
+	"GITLAB_TOKEN":                   true,
+	"NITPICK_GITLAB_TOKEN":           true,
+	"CI_JOB_TOKEN":                   true,
+	"NITPICK_BITBUCKET_TOKEN":        true,
+	"NITPICK_BITBUCKET_APP_PASSWORD": true,
+	"NITPICK_AZURE_DEVOPS_TOKEN":     true,
+	"SYSTEM_ACCESSTOKEN":             true,
+	"NITPICK_APP_PRIVATE_KEY":        true,
+	"NITPICK_GATEWAY_TOKEN":          true,
+	"NITPICK_NOTARY_TOKEN":           true,
+	"NITPICK_INSIGHTS_TOKEN":         true,
+	"NITPICK_SCIM_TOKENS":            true,
 }
 
 // trustEndpointKeys reports whether the config file may supply endpoint keys.
@@ -170,8 +180,7 @@ func pruneUntrusted(root *yaml.Node) (dropped []string, changed bool) {
 		}
 	}
 
-	// Two keys that name no file and are not model specs, so neither the
-	// scrub above nor persona reaches them. See untrustedElsewhere.
+	// Operator-only settings outside model specs and persona.
 	for _, k := range untrustedElsewhere {
 		parent := root
 		if k.block != "" {
@@ -268,7 +277,11 @@ func nodeAsksForSomething(n *yaml.Node) bool {
 // Unlike the endpoint keys this is enforced even in a trusted config, because
 // there is no legitimate reason to send the forge token to a model endpoint.
 func (s ModelSpec) checkAPIKeyEnv() bool {
-	return !forbiddenAPIKeyEnv[strings.ToUpper(strings.TrimSpace(s.APIKeyEnv))]
+	return !reservedCredentialEnv(s.APIKeyEnv)
+}
+
+func reservedCredentialEnv(name string) bool {
+	return forbiddenAPIKeyEnv[strings.ToUpper(strings.TrimSpace(name))]
 }
 
 // modelRoleKeys is the yaml key of every single-model slot on Models.
@@ -400,6 +413,7 @@ func untrustedIn(v reflect.Value) []string {
 // docs/trust-model.md.
 var untrustedElsewhere = []struct{ block, key string }{
 	{"linters", "trusted"},
+	{"linters", "semgrep_config"},
 	{"review", "knowledge_index"},
 	{"review", "jev"},
 	{"review", "learnings"},

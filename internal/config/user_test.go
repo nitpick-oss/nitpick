@@ -13,8 +13,8 @@ import (
 //
 // Without it these tests read whatever the developer running them happens to
 // have in ~/.config/nitpick, and pass or fail accordingly. Clearing CI matters
-// for the same reason in the other direction: on a runner both variables are
-// set, and the resolution under test would take the branch that reads nothing.
+// for the same reason in the other direction: a runner would take the branch that
+// reads nothing.
 func TestMain(m *testing.M) {
 	home, err := os.MkdirTemp("", "nitpick-home-")
 	if err != nil {
@@ -22,7 +22,7 @@ func TestMain(m *testing.M) {
 	}
 	for k, v := range map[string]string{
 		"XDG_CONFIG_HOME": home, "HOME": home,
-		"CI": "", "GITHUB_ACTIONS": "", EnvUserConfig: "", EnvNoUserConfig: "",
+		"CI": "", "GITHUB_ACTIONS": "", "TF_BUILD": "", EnvUserConfig: "", EnvNoUserConfig: "",
 	} {
 		_ = os.Setenv(k, v)
 	}
@@ -220,7 +220,7 @@ func TestTheUserFileIsNotReadOnARunner(t *testing.T) {
 	t.Setenv(EnvProvider, "openai")
 	t.Setenv(EnvModel, "gpt-4o")
 
-	for _, name := range []string{"CI", "GITHUB_ACTIONS"} {
+	for _, name := range []string{"CI", "GITHUB_ACTIONS", "TF_BUILD"} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv(name, "true")
 			cfg, err := Load(t.TempDir())

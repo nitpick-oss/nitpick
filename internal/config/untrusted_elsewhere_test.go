@@ -129,6 +129,7 @@ func TestAMergedAnalyzerPathIsValidatedLikeAWrittenOne(t *testing.T) {
 				"x_paths: &paths\n  " + key + ": ./in-repo.yml\n" +
 				"linters:\n  <<: *paths\n"
 			t.Setenv(EnvIgnoreUnknownKeys, "1")
+			t.Setenv(EnvTrustConfigEndpoints, "1")
 			root := writeConfig(t, doc)
 
 			cfg, err := Load(root)
@@ -139,5 +140,32 @@ func TestAMergedAnalyzerPathIsValidatedLikeAWrittenOne(t *testing.T) {
 				t.Errorf("refused, but not for the path:\n%v", err)
 			}
 		})
+	}
+}
+
+func TestRepositorySemgrepConfigurationRequiresOperatorTrust(t *testing.T) {
+	t.Setenv(EnvTrustConfigEndpoints, "0")
+	writeUser(t, "linters: {semgrep_config: p/golang}\n")
+	const model = "models: {default: {provider: openai, model: fixture}}\n"
+	root := writeConfig(t, model+"linters: {semgrep_config: p/python}\n")
+	cfg, err := Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Linters.SemgrepConfig != "p/golang" || !strings.Contains(strings.Join(cfg.Dropped, ","), "linters.semgrep_config") {
+		t.Fatalf("semgrep_config = %q, dropped = %v", cfg.Linters.SemgrepConfig, cfg.Dropped)
+	}
+	merged := writeConfig(t, model+"linters: {<<: {semgrep_config: p/python}}\n")
+	if _, err := Load(merged); err == nil || !strings.Contains(err.Error(), "supplies semgrep_config after the untrusted-key prune") {
+		t.Fatalf("merge did not fail the trust check: %v", err)
+	}
+
+	t.Setenv(EnvTrustConfigEndpoints, "1")
+	cfg, err = Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Linters.SemgrepConfig != "p/python" {
+		t.Fatalf("trusted semgrep_config = %q", cfg.Linters.SemgrepConfig)
 	}
 }

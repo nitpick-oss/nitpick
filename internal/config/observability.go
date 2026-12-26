@@ -97,6 +97,16 @@ func (o Observability) validate() error {
 	if !o.Enabled {
 		return nil
 	}
+	for _, credential := range []struct{ field, env string }{
+		{"headers_env", o.HeadersEnv},
+		{"langfuse.public_key_env", o.Langfuse.PublicKeyEnv},
+		{"langfuse.secret_key_env", o.Langfuse.SecretKeyEnv},
+		{"investigation.key_env", o.Investigation.KeyEnv},
+	} {
+		if reservedCredentialEnv(credential.env) {
+			return fmt.Errorf("observability.%s must name a dedicated exporter credential", credential.field)
+		}
+	}
 	if o.SampleRatio < 0 || o.SampleRatio > 1 {
 		return fmt.Errorf("observability.sample_ratio %v must be between 0 and 1", o.SampleRatio)
 	}

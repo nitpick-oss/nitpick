@@ -126,12 +126,10 @@ func UserConfigPath(getenv func(string) string) (path string, found bool) {
 
 // inCI reports whether this looks like an automated runner.
 //
-// The two variables are the ones every forge sets and nothing else does. A
-// false negative here means a user-level file is read on a runner that has
-// one, which is the same outcome as NITPICK_USER_CONFIG; a false positive
-// means it is not read locally, which the run reports rather than hides.
+// An automatic fallback to the user file can load a runner account
+// configuration that the job did not select.
 func inCI(getenv func(string) string) bool {
-	for _, name := range []string{"CI", "GITHUB_ACTIONS"} {
+	for _, name := range []string{"CI", "GITHUB_ACTIONS", "TF_BUILD"} {
 		if v, err := strconv.ParseBool(strings.TrimSpace(getenv(name))); err == nil && v {
 			return true
 		}
