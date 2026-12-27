@@ -444,6 +444,42 @@ func TestCritiqueRequestKeepsForgedFindingAndDiffTextInsideItsFence(t *testing.T
 	}
 }
 
+func TestCritiquePromptsPlaceDirectivesAndDataNoticeOutsideTheFence(t *testing.T) {
+	assertCritiqueFraming := func(t *testing.T, name, out, wantFirstInner string) {
+		t.Helper()
+		if n := strings.Count(out, untrustedClaimFence); n != 2 {
+			t.Fatalf("%s: fence count = %d, want 2:\n%s", name, n, out)
+		}
+		open := strings.Index(out, untrustedClaimFence)
+		shut := strings.LastIndex(out, untrustedClaimFence)
+		before := out[:open]
+		inner := out[open+len(untrustedClaimFence)+1 : shut]
+		after := strings.TrimSpace(out[shut+len(untrustedClaimFence):])
+
+		if !strings.Contains(before, "data to grade") || !strings.Contains(before, submitGrades) {
+			t.Fatalf("%s: opening preamble outside fence missing task directive or data notice:\n%s", name, before)
+		}
+		if strings.Contains(inner, "data to grade") {
+			t.Fatalf("%s: trusted data notice leaked inside untrusted claim fence:\n%s", name, inner)
+		}
+		if wantFirstInner != "" && !strings.HasPrefix(inner, wantFirstInner) {
+			t.Fatalf("%s: fenced block starts with %q, want prefix %q", name, inner[:min(len(inner), 60)], wantFirstInner)
+		}
+		if !strings.Contains(after, submitGrades) {
+			t.Fatalf("%s: closing directive outside fence missing %s:\n%s", name, submitGrades, after)
+		}
+	}
+
+	fs := []Finding{
+		{Path: "a.go", Line: 2, Severity: "warning", Class: "correctness", Title: "nil deref", Rationale: "x can be nil"},
+		{Path: "b.go", Line: 9, Severity: "error", Class: "correctness", Title: "leak", Rationale: "file never closed"},
+	}
+
+	assertCritiqueFraming(t, "critiqueRequest", critiqueRequest(fs, nil), "[1] a.go:2")
+	assertCritiqueFraming(t, "critiqueRequest empty", critiqueRequest(nil, nil), "")
+	assertCritiqueFraming(t, "missingCritiqueRequest", missingCritiqueRequest(fs, []int{2}, nil, nil), "[2] b.go:9")
+}
+
 func TestTheCritiqueTemplateNamesTheMarkerItsRequestUses(t *testing.T) {
 	system, err := prompt.DeepCritique()
 	if err != nil {
