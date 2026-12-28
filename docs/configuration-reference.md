@@ -1389,6 +1389,96 @@ Temperature is passed through unchanged. Unset leaves the role's default, which 
 duration, default `10m0s`.
 Timeout bounds one call, retries excluded.
 
+### `models.validate_ensemble[].allow_private_endpoint`
+
+boolean, default `false`.
+AllowPrivateEndpoint permits base_url to use plain HTTP or resolve to a loopback or private address.
+
+### `models.validate_ensemble[].api_key_env`
+
+string, default `none`.
+APIKeyEnv names the environment variable holding the credential.
+
+### `models.validate_ensemble[].api_key_keyring`
+
+string, default `none`.
+APIKeyKeyring names a secret in the operating system's keystore as "service/account", for example "open-nitpick/synthetic". Empty still consults the keystore under a default name; see internal/llm/credential.go.
+
+### `models.validate_ensemble[].base_url`
+
+string, default `none`.
+BaseURL points at an alternate endpoint.
+
+### `models.validate_ensemble[].credential_command`
+
+list of string, default `none`.
+CredentialCommand is a command whose standard output is the credential, for a secret manager the keystore cannot reach: 1Password, AWS Secrets Manager, Vault.
+
+### `models.validate_ensemble[].extra`
+
+map of string, default `none`.
+Extra carries provider-specific construction parameters (for example runpod's endpoint_id) straight through to the SDK.
+
+### `models.validate_ensemble[].fallback`
+
+same keys as models.validate_ensemble[], default `none`.
+Fallback is the model a role escalates to when this one cannot answer: a request cut at the output cap because the model looped, or structured output that never parsed.
+
+### `models.validate_ensemble[].max_retries`
+
+integer, default `none`.
+MaxRetries bounds two loops, not one, and they multiply.
+
+### `models.validate_ensemble[].max_tokens`
+
+integer, default `0`.
+MaxTokens caps the response. Zero lets the provider decide, with one exception: an OpenRouter request that leaves reasoning on is capped at 16384 tokens, because a reasoning model with no cap can think past the call timeout (docs/findings.md).
+
+### `models.validate_ensemble[].model`
+
+string, default `none`.
+Model is the model id as that provider spells it, which is not a name this project validates: an id the vendor does not serve fails at the call, not at load.
+
+### `models.validate_ensemble[].provider`
+
+string, default `none`.
+Provider names the vendor or gateway the call goes to. "nitpick providers" prints the list.
+
+### `models.validate_ensemble[].providers`
+
+list of string, default `none`.
+Providers pins a router to these upstream providers, tried in order, with no fallback beyond them.
+
+### `models.validate_ensemble[].reasoning`
+
+string, default `none`.
+Reasoning bounds how much a reasoning model thinks before it answers: "minimal", "low", "medium", "high", "xhigh", "max", or "off" to ask for none. Unset leaves the model's own default, which is the shipped behaviour and the only setting any measurement here was taken under.
+
+### `models.validate_ensemble[].retry_max_tokens`
+
+integer, default `0`.
+RetryMaxTokens is the most a retry may raise max_tokens to when a model cannot turn reasoning off and spent its whole cap thinking.
+
+### `models.validate_ensemble[].service_tier`
+
+string, default `none`.
+ServiceTier routes an OpenRouter request to a capacity grade: "default" for the standard tier, "flex" for discounted capacity that trades latency and availability for price, "priority" (alias "fast") for premium capacity at a higher rate. Empty is the provider's own default and sends no field.
+
+### `models.validate_ensemble[].structured_output`
+
+string, default `auto`.
+StructuredOutput selects how findings are constrained to the schema: "auto" (default) prefers a JSON-Schema response format and falls back to JSON mode and then to prompt-carried text, "schema" forces the schema path, "json" forces JSON mode, "text" forces the text path, where the schema rides in the prompt and the reply is parsed leniently.
+
+### `models.validate_ensemble[].temperature`
+
+number, default `0`.
+Temperature is passed through unchanged. Unset leaves the role's default, which is 0 for every role here: a review that varies between runs on the same diff is one nobody can hold to a measurement.
+
+### `models.validate_ensemble[].timeout`
+
+duration, default `10m0s`.
+Timeout bounds one call, retries excluded.
+
 ## observability
 
 ### `observability.capture_content`

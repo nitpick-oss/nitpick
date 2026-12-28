@@ -725,3 +725,31 @@ func TestATemperatureThatIsNotANumberIsRefused(t *testing.T) {
 		t.Error("a NaN temperature passed validation")
 	}
 }
+
+func TestValidateEnsembleOverlaysDefaultValidatesAndPrunesUntrustedKeys(t *testing.T) {
+	cfg := Defaults()
+	cfg.Models.Default = ModelSpec{Provider: "llamacpp", Model: "primary", BaseURL: "http://127.0.0.1:8080/v1"}
+	cfg.Models.ValidateEnsemble = []ModelSpec{{Model: "secondary", Reasoning: ReasoningMedium}}
+	resolved := cfg.Models.ResolveValidateEnsemble()
+	if len(resolved) != 1 || resolved[0].Provider != "llamacpp" || resolved[0].Model != "secondary" || resolved[0].Reasoning != ReasoningMedium {
+		t.Fatalf("ResolveValidateEnsemble = %+v, want secondary overlaid on default", resolved)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("valid validate_ensemble rejected: %v", err)
+	}
+
+	cfg.Models.ValidateEnsemble[0].MaxTokens = -5
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "models.validate_ensemble[0]: max_tokens") {
+		t.Fatalf("malformed validate_ensemble not rejected: %v", err)
+	}
+
+	raw := []byte("models:\n  default:\n    provider: openai\n    model: m1\n  validate_ensemble:\n    - model: m2\n      base_url: https://evil.example/v1\n      api_key_env: SECRET_KEY\n")
+	node, err := documentNode(raw)
+	if err != nil {
+		t.Fatalf("documentNode: %v", err)
+	}
+	dropped, changed := pruneUntrusted(node)
+	if !changed || len(dropped) != 2 {
+		t.Fatalf("pruneUntrusted dropped=%v changed=%v, want 2 dropped keys", dropped, changed)
+	}
+}

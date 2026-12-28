@@ -708,23 +708,26 @@ func TestApplyGradesForWithholdsLowImpactFindingsEvenWhenProven(t *testing.T) {
 func TestApplyGradesForUsesMultiAgentCorroborationForMediumImpactFindings(t *testing.T) {
 	intPtr := func(n int) *int { return &n }
 
-	t.Run("withholds uncorroborated medium finding below 0.85 in multi-agent mode", func(t *testing.T) {
+	t.Run("withholds uncorroborated medium finding below 0.75 in multi-agent mode", func(t *testing.T) {
 		fs := apart([]Finding{
-			finding("solo low-conf medium", "warning", 0.75),
-			finding("solo high-conf medium", "info", 0.85),
+			finding("solo low-conf medium", "warning", 0.74),
+			finding("solo calibrated medium", "info", 0.75),
+			finding("solo plausible medium", "warning", 0.80),
 		})
 		fs[0].deepAgents = []string{"sweep:0"}
 		fs[1].deepAgents = []string{"sweep:0"}
+		fs[2].deepAgents = []string{"sweep:0"}
 		grades := []critiqueGrade{
 			{Number: 0, Evidence: "proven", Impact: "medium", Reason: "localized defect"},
 			{Number: 1, Evidence: "proven", Impact: "medium", Reason: "misspelled exported symbol"},
+			{Number: 2, Evidence: "plausible", Impact: "medium", Reason: "unproven edge case"},
 		}
 		kept, withheld, _ := applyGradesFor(fs, grades, true)
-		if got := keptTitles(kept); !slices.Equal(got, []string{"solo high-conf medium"}) {
-			t.Errorf("kept = %v, want only 0.85 medium finding", got)
+		if got := keptTitles(kept); !slices.Equal(got, []string{"solo calibrated medium"}) {
+			t.Errorf("kept = %v, want only 0.75 proven medium finding", got)
 		}
-		if len(withheld) != 1 || !strings.Contains(withheld[0].Reason, "single-agent confidence") {
-			t.Errorf("withheld = %+v, want single-agent confidence reason", withheld)
+		if len(withheld) != 2 || !strings.Contains(withheld[0].Reason, "single-agent confidence") || !strings.Contains(withheld[1].Reason, "plausible with medium impact") {
+			t.Errorf("withheld = %+v, want single-agent confidence and plausible-medium reasons", withheld)
 		}
 	})
 
@@ -1792,4 +1795,211 @@ func TestApplyGradesPreservesDistinctLocationsOnCritiqueDuplicates(t *testing.T)
 	if strings.Contains(got, "bogus.go:99") {
 		t.Errorf("rationale must not append unsupported finding:\n%s", got)
 	}
+}
+
+func TestCombineCritiqueGradesEnforcesUnsupportedVetoAndConsensus(t *testing.T) {
+	dup0 := 0
+	cases := []struct {
+		name         string
+		a, b         critiqueGrade
+		wantEvidence string
+		wantImpact   string
+		wantDup      bool
+	}{
+		{
+			name:         "unsupported veto overrides proven high",
+			a:            critiqueGrade{Number: 0, Evidence: "proven", Impact: "high", Reason: "looks broken"},
+			b:            critiqueGrade{Number: 0, Evidence: "unsupported", Impact: "low", Reason: "guarded by caller"},
+			wantEvidence: "unsupported",
+			wantImpact:   "low",
+		},
+		{
+			name:         "unanimous proven medium stays proven medium",
+			a:            critiqueGrade{Number: 0, Evidence: "proven", Impact: "medium", Reason: "a"},
+			b:            critiqueGrade{Number: 0, Evidence: "proven", Impact: "medium", Reason: "b"},
+			wantEvidence: "proven",
+			wantImpact:   "medium",
+		},
+		{
+			name:         "proven medium plus plausible downgrades to plausible",
+			a:            critiqueGrade{Number: 0, Evidence: "proven", Impact: "medium", Reason: "a"},
+			b:            critiqueGrade{Number: 0, Evidence: "plausible", Impact: "medium", Reason: "b"},
+			wantEvidence: "plausible",
+			wantImpact:   "medium",
+		},
+		{
+			name:         "proven high plus plausible medium survives as proven medium",
+			a:            critiqueGrade{Number: 0, Evidence: "proven", Impact: "high", Reason: "a"},
+			b:            critiqueGrade{Number: 0, Evidence: "plausible", Impact: "medium", Reason: "b"},
+			wantEvidence: "proven",
+			wantImpact:   "medium",
+		},
+		{
+			name:         "proven medium plus proven low downgrades to proven low",
+			a:            critiqueGrade{Number: 0, Evidence: "proven", Impact: "medium", Reason: "a"},
+			b:            critiqueGrade{Number: 0, Evidence: "proven", Impact: "low", Reason: "b"},
+			wantEvidence: "proven",
+			wantImpact:   "low",
+		},
+		{
+			name:         "proven high plus proven low settles at proven medium",
+			a:            critiqueGrade{Number: 0, Evidence: "proven", Impact: "high", Reason: "a"},
+			b:            critiqueGrade{Number: 0, Evidence: "proven", Impact: "low", Reason: "b"},
+			wantEvidence: "proven",
+			wantImpact:   "medium",
+		},
+		{
+			name:         "duplicate target propagates when only one validator marks it",
+			a:            critiqueGrade{Number: 1, Evidence: "proven", Impact: "high", Reason: "a", VerifiedVia: "a.go:10"},
+			b:            critiqueGrade{Number: 1, Evidence: "proven", Impact: "high", Reason: "b", VerifiedVia: "b.go:20", DuplicateOf: &dup0},
+			wantEvidence: "proven",
+			wantImpact:   "high",
+			wantDup:      true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fwd := combineCritiqueGrades([][]critiqueGrade{{tc.a}, {tc.b}}, 2)
+			rev := combineCritiqueGrades([][]critiqueGrade{{tc.b}, {tc.a}}, 2)
+			if len(fwd) != 1 || len(rev) != 1 {
+				t.Fatalf("got len(fwd)=%d len(rev)=%d, want 1", len(fwd), len(rev))
+			}
+			for dir, got := range map[string]critiqueGrade{"fwd": fwd[0], "rev": rev[0]} {
+				if got.Evidence != tc.wantEvidence || got.Impact != tc.wantImpact {
+					t.Errorf("%s: got (%s, %s), want (%s, %s)", dir, got.Evidence, got.Impact, tc.wantEvidence, tc.wantImpact)
+				}
+				if tc.wantDup && (got.DuplicateOf == nil || *got.DuplicateOf != 0) {
+					t.Errorf("%s: duplicate_of = %v, want 0", dir, got.DuplicateOf)
+				}
+				if tc.a.VerifiedVia != "" && tc.b.VerifiedVia != "" && (!strings.Contains(got.VerifiedVia, tc.a.VerifiedVia) || !strings.Contains(got.VerifiedVia, tc.b.VerifiedVia)) {
+					t.Errorf("%s: verified_via = %q, want both %q and %q", dir, got.VerifiedVia, tc.a.VerifiedVia, tc.b.VerifiedVia)
+				}
+			}
+		})
+	}
+}
+
+type recordingCriticLLM struct {
+	llms.LLM
+	mu      sync.Mutex
+	reply   llms.Response
+	err     error
+	efforts []llms.ReasoningEffort
+}
+
+func (r *recordingCriticLLM) Model() string           { return "critic" }
+func (r *recordingCriticLLM) Provider() llms.Provider { return "test" }
+
+func (r *recordingCriticLLM) GenerateContent(_ context.Context, _ []llms.Message, opts ...llms.CallOption) (*llms.Response, error) {
+	applied := llms.ApplyOptions(opts...)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if applied.Reasoning != nil {
+		r.efforts = append(r.efforts, applied.Reasoning.Effort)
+	}
+	if r.err != nil {
+		return nil, r.err
+	}
+	cp := r.reply
+	return &cp, nil
+}
+
+func TestDeepCritiqueWithValidateEnsembleRunsBothCriticsAndVetoesContradictions(t *testing.T) {
+	gradesReply := func(t *testing.T, gs []critiqueGrade) llms.Response {
+		t.Helper()
+		b, err := json.Marshal(map[string]any{"grades": gs})
+		if err != nil {
+			t.Fatalf("marshal grades: %v", err)
+		}
+		return llms.Response{
+			ToolCalls: []llms.ToolCall{{
+				ID:       "call_grades",
+				Function: &llms.FunctionCall{Name: submitGrades, Arguments: string(b)},
+			}},
+		}
+	}
+
+	t.Run("vetoes contradictions and uses each validator reasoning level", func(t *testing.T) {
+		fs := apart([]Finding{
+			finding("consensus proven medium", "warning", 0.75),
+			finding("vetoed by second critic", "error", 0.90),
+			finding("disputed medium noise", "warning", 0.85),
+		})
+		for i := range fs {
+			fs[i].deepAgents = []string{"general"}
+		}
+		primaryMock := &recordingCriticLLM{
+			reply: gradesReply(t, []critiqueGrade{
+				{Number: 1, Evidence: "proven", Impact: "medium", Reason: "confirmed bug"},
+				{Number: 2, Evidence: "proven", Impact: "high", Reason: "looks unchecked"},
+				{Number: 3, Evidence: "proven", Impact: "medium", Reason: "possible issue"},
+			}),
+		}
+		secondaryMock := &recordingCriticLLM{
+			reply: gradesReply(t, []critiqueGrade{
+				{Number: 1, Evidence: "proven", Impact: "medium", Reason: "confirmed bug too"},
+				{Number: 2, Evidence: "unsupported", Impact: "low", Reason: "guarded in helper"},
+				{Number: 3, Evidence: "plausible", Impact: "medium", Reason: "not proven"},
+			}),
+		}
+
+		e, _ := deepEngine(t, &deepLLM{}, appRepo(t))
+		valSpec := config.ModelSpec{Provider: "test", Model: "nemo-critic", Reasoning: config.ReasoningHigh}
+		extraSpec := config.ModelSpec{Provider: "test", Model: "muse-critic", Reasoning: config.ReasoningMedium}
+		e.Config.Models.Validate = &valSpec
+		e.Config.Models.ValidateEnsemble = []config.ModelSpec{extraSpec}
+		e.Roles.Validate = llm.NewClientForTest(primaryMock, valSpec)
+		e.Roles.Build = func(spec config.ModelSpec) (*llm.Client, error) {
+			if spec.Model == extraSpec.Model {
+				return llm.NewClientForTest(secondaryMock, spec), nil
+			}
+			return nil, fmt.Errorf("unexpected build for %s", spec.Model)
+		}
+
+		kept, withheld, failed := e.deepCritique(context.Background(), fs, nil)
+		if failed != nil {
+			t.Fatalf("unexpected failure: %+v", failed)
+		}
+		if got := keptTitles(kept); !slices.Equal(got, []string{"consensus proven medium"}) {
+			t.Errorf("kept = %v, want only consensus proven medium", got)
+		}
+		if len(withheld) != 2 {
+			t.Fatalf("withheld = %d, want 2 (%+v)", len(withheld), withheld)
+		}
+		if !slices.Contains(primaryMock.efforts, llms.ReasoningEffortHigh) {
+			t.Errorf("primary efforts = %v, want high", primaryMock.efforts)
+		}
+		if !slices.Contains(secondaryMock.efforts, llms.ReasoningEffortMedium) {
+			t.Errorf("secondary efforts = %v, want medium", secondaryMock.efforts)
+		}
+	})
+
+	t.Run("falls back to surviving validator when peer validator fails", func(t *testing.T) {
+		fs := apart([]Finding{finding("real defect", "error", 0.85)})
+		primaryMock := &recordingCriticLLM{
+			reply: gradesReply(t, []critiqueGrade{
+				{Number: 1, Evidence: "proven", Impact: "high", Reason: "confirmed"},
+			}),
+		}
+		brokenMock := &recordingCriticLLM{err: errors.New("backend unavailable")}
+
+		e, _ := deepEngine(t, &deepLLM{}, appRepo(t))
+		valSpec := config.ModelSpec{Provider: "test", Model: "nemo-critic", Reasoning: config.ReasoningHigh}
+		extraSpec := config.ModelSpec{Provider: "test", Model: "muse-critic", Reasoning: config.ReasoningMedium}
+		e.Config.Models.Validate = &valSpec
+		e.Config.Models.ValidateEnsemble = []config.ModelSpec{extraSpec}
+		e.Roles.Validate = llm.NewClientForTest(primaryMock, valSpec)
+		e.Roles.Build = func(spec config.ModelSpec) (*llm.Client, error) {
+			return llm.NewClientForTest(brokenMock, spec), nil
+		}
+
+		kept, _, failed := e.deepCritique(context.Background(), fs, nil)
+		if failed != nil {
+			t.Fatalf("expected graceful fallback, got failure: %+v", failed)
+		}
+		if got := keptTitles(kept); !slices.Equal(got, []string{"real defect"}) {
+			t.Errorf("kept = %v, want surviving validator verdict", got)
+		}
+	})
 }

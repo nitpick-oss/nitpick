@@ -49,7 +49,7 @@ const (
 	// deepMediumSoloConfidence is the confidence a single-agent proven finding
 	// with medium impact needs in multi-agent mode when no second agent
 	// corroborated it.
-	deepMediumSoloConfidence = 0.85
+	deepMediumSoloConfidence = 0.75
 
 	// deepConsensusConfidence is the confidence floor at which a proven finding
 	// independently corroborated by two or more agents overrides a low-impact
@@ -664,7 +664,7 @@ func (e *Engine) deepCritiqueChunk(ctx context.Context, findings []Finding, file
 }
 
 func (e *Engine) deepCritiqueChunkWith(ctx context.Context, findings []Finding, files map[string]*diff.File, sources map[string]string, boardDigest string, ge *grounding.Verifier, snap *grounding.Snapshot) ([]Finding, []Overruled, *StageStatus) {
-	grades, failed := e.gradeCritiqueChunkWith(ctx, findings, files, sources, boardDigest, ge, snap, true)
+	grades, failed := e.gradeCritiqueChunk(ctx, findings, files, sources, boardDigest, ge, snap, true)
 	if failed != nil {
 		return findings, nil, failed
 	}
@@ -675,7 +675,8 @@ func (e *Engine) deepCritiqueChunkWith(ctx context.Context, findings []Finding, 
 // critique chunks without re-applying evidence, impact, or missing-grade gates
 // to findings that already passed their chunk critique.
 func (e *Engine) deepConsolidateCrossChunk(ctx context.Context, findings []Finding, files map[string]*diff.File, sources map[string]string, boardDigest string) ([]Finding, []Overruled, *StageStatus) {
-	grades, failed := e.gradeCritiqueChunkWith(ctx, findings, files, sources, boardDigest, nil, nil, false)
+	client := e.critiqueClient()
+	grades, failed := e.gradeCritiqueChunkWith(ctx, client, e.critiqueReasoningFor(client), findings, files, sources, boardDigest, nil, nil, false)
 	if failed != nil {
 		return findings, nil, failed
 	}
@@ -683,13 +684,57 @@ func (e *Engine) deepConsolidateCrossChunk(ctx context.Context, findings []Findi
 	return kept, withheld, nil
 }
 
-func (e *Engine) gradeCritiqueChunkWith(ctx context.Context, findings []Finding, files map[string]*diff.File, sources map[string]string, boardDigest string, ge *grounding.Verifier, snap *grounding.Snapshot, enforceVerify bool) ([]critiqueGrade, *StageStatus) {
+func (e *Engine) gradeCritiqueChunk(ctx context.Context, findings []Finding, files map[string]*diff.File, sources map[string]string, boardDigest string, ge *grounding.Verifier, snap *grounding.Snapshot, enforceVerify bool) ([]critiqueGrade, *StageStatus) {
+	clients := e.critiqueClients()
+	if len(clients) <= 1 {
+		client := e.critiqueClient()
+		return e.gradeCritiqueChunkWith(ctx, client, e.critiqueReasoningFor(client), findings, files, sources, boardDigest, ge, snap, enforceVerify)
+	}
+
+	type criticOutcome struct {
+		grades []critiqueGrade
+		failed *StageStatus
+	}
+	outcomes := make([]criticOutcome, len(clients))
+	var wg sync.WaitGroup
+	for idx, client := range clients {
+		wg.Add(1)
+		go func(idx int, client *llm.Client) {
+			defer wg.Done()
+			g, f := e.gradeCritiqueChunkWith(ctx, client, e.critiqueReasoningFor(client), findings, files, sources, boardDigest, ge, snap, enforceVerify)
+			outcomes[idx] = criticOutcome{grades: g, failed: f}
+		}(idx, client)
+	}
+	wg.Wait()
+
+	gradeSets := make([][]critiqueGrade, 0, len(outcomes))
+	var firstFailed *StageStatus
+	for idx, out := range outcomes {
+		if out.failed != nil {
+			if firstFailed == nil {
+				firstFailed = out.failed
+			}
+			e.log().Warn("one validator in validate_ensemble failed; continuing with remaining critics",
+				"validator", clients[idx].String(), "reason", out.failed.Reason)
+			continue
+		}
+		gradeSets = append(gradeSets, out.grades)
+	}
+	if len(gradeSets) == 0 {
+		return nil, firstFailed
+	}
+	if len(gradeSets) == 1 {
+		return gradeSets[0], nil
+	}
+	return combineCritiqueGrades(gradeSets, len(findings)), nil
+}
+
+func (e *Engine) gradeCritiqueChunkWith(ctx context.Context, client *llm.Client, critiqueLevel config.ReasoningLevel, findings []Finding, files map[string]*diff.File, sources map[string]string, boardDigest string, ge *grounding.Verifier, snap *grounding.Snapshot, enforceVerify bool) ([]critiqueGrade, *StageStatus) {
 	ctx = llm.WithCallRole(ctx, "deep_critique")
 	system, err := prompt.DeepCritique()
 	if err != nil {
 		return nil, &StageStatus{Stage: "critique", Reason: "unavailable"}
 	}
-	client := e.critiqueClient()
 	zero := 0.0
 	tools := e.repositoryTools(vcs.Ref{})
 	canLookup := tools.canRead()
@@ -706,7 +751,6 @@ func (e *Engine) gradeCritiqueChunkWith(ctx context.Context, findings []Finding,
 		}
 	}
 
-	critiqueLevel := e.critiqueReasoning()
 	activeLevel := critiqueLevel
 	stripReasoning := false
 	var loopOpts []llms.CallOption
@@ -984,11 +1028,6 @@ func (e *Engine) gradeCritiqueChunkWith(ctx context.Context, findings []Finding,
 	return grades, nil
 }
 
-// critiqueReasoning returns the reasoning level for deepCritique. Under
-// everyday CompactDeep review, exploration agents run with reasoning off for
-// fast low-cost repo scanning while critique keeps medium reasoning for
-// verification, precision, and duplicate consolidation, unless the operator
-// explicitly set review.deep.reasoning or models.*.reasoning.
 // critiqueClient returns the dedicated validator model when models.validate is
 // configured, falling back to the review model otherwise.
 func (e *Engine) critiqueClient() *llm.Client {
@@ -998,6 +1037,192 @@ func (e *Engine) critiqueClient() *llm.Client {
 	return e.Roles.Review
 }
 
+// critiqueClients returns the primary validator followed by any distinct
+// validators named in models.validate_ensemble.
+func (e *Engine) critiqueClients() []*llm.Client {
+	primary := e.critiqueClient()
+	if primary == nil {
+		return nil
+	}
+	clients := []*llm.Client{primary}
+	if e.Config == nil || e.Roles == nil || len(e.Config.Models.ValidateEnsemble) == 0 {
+		return clients
+	}
+	seen := map[*llm.Client]bool{primary: true}
+	for _, spec := range e.Config.Models.ResolveValidateEnsemble() {
+		extra, err := e.Roles.For(spec)
+		if err != nil {
+			e.log().Warn("skipping validate_ensemble model that failed to build", "model", spec.Model, "error", err)
+			continue
+		}
+		if extra == nil || seen[extra] {
+			continue
+		}
+		seen[extra] = true
+		clients = append(clients, extra)
+	}
+	return clients
+}
+
+func (e *Engine) critiqueReasoningFor(client *llm.Client) config.ReasoningLevel {
+	if client != nil && client.Spec.Reasoning != "" {
+		return client.Spec.Reasoning
+	}
+	return e.critiqueReasoning()
+}
+
+func impactFromRank(rank int) string {
+	switch rank {
+	case 3:
+		return "high"
+	case 2:
+		return "medium"
+	case 1:
+		return "low"
+	default:
+		return ""
+	}
+}
+
+// combineCritiqueGrades merges normalized 0-based grade sets from two or more
+// independent validators. Any validator proving a finding unsupported vetoes
+// it; otherwise unanimous proven verdicts survive at conservative impact, while
+// single-validator proven high-impact findings survive at medium impact only
+// when no peer validator downgraded them to unsupported or low impact.
+func combineCritiqueGrades(gradeSets [][]critiqueGrade, n int) []critiqueGrade {
+	if len(gradeSets) == 0 || n <= 0 {
+		return nil
+	}
+	if len(gradeSets) == 1 {
+		return gradeSets[0]
+	}
+	byIdx := make([][]critiqueGrade, n)
+	for _, gs := range gradeSets {
+		seen := make(map[int]bool, len(gs))
+		for _, g := range gs {
+			if g.Number < 0 || g.Number >= n || seen[g.Number] {
+				continue
+			}
+			seen[g.Number] = true
+			byIdx[g.Number] = append(byIdx[g.Number], g)
+		}
+	}
+
+	out := make([]critiqueGrade, 0, n)
+	for i := range n {
+		gs := byIdx[i]
+		if len(gs) == 0 {
+			continue
+		}
+		if len(gs) == 1 {
+			out = append(out, gs[0])
+			continue
+		}
+		out = append(out, mergeValidatorGrades(i, gs, n))
+	}
+	return out
+}
+
+func mergeValidatorGrades(idx int, gs []critiqueGrade, n int) critiqueGrade {
+	var dupTarget *int
+	for _, g := range gs {
+		if g.DuplicateOf != nil && *g.DuplicateOf >= 0 && *g.DuplicateOf < n && *g.DuplicateOf != idx {
+			d := *g.DuplicateOf
+			dupTarget = &d
+			break
+		}
+	}
+
+	for _, g := range gs {
+		if normalizeEvidence(g.Evidence) == "unsupported" {
+			return critiqueGrade{
+				Number:      idx,
+				Evidence:    "unsupported",
+				Impact:      "low",
+				Reason:      g.Reason,
+				VerifiedVia: g.VerifiedVia,
+				DuplicateOf: dupTarget,
+			}
+		}
+	}
+
+	allProven := true
+	anyProvenHigh := false
+	minImp := 0
+	maxImp := 0
+	reason := gs[0].Reason
+	verifiedVia := ""
+	for _, g := range gs {
+		ev := normalizeEvidence(g.Evidence)
+		imp := impactRank(g.Impact)
+		if ev != "proven" {
+			allProven = false
+		}
+		if ev == "proven" && imp == 3 {
+			anyProvenHigh = true
+		}
+		if imp > 0 {
+			if minImp == 0 || imp < minImp {
+				minImp = imp
+			}
+			if imp > maxImp {
+				maxImp = imp
+			}
+		}
+		if strings.TrimSpace(reason) == "" && strings.TrimSpace(g.Reason) != "" {
+			reason = g.Reason
+		}
+		if v := strings.TrimSpace(g.VerifiedVia); v != "" {
+			if verifiedVia == "" {
+				verifiedVia = v
+			} else if !strings.Contains(verifiedVia, v) {
+				verifiedVia += "; " + v
+			}
+		}
+	}
+
+	switch {
+	case allProven:
+		imp := minImp
+		if imp == 1 && maxImp == 3 {
+			// A high-impact proven defect downgraded to low by one validator
+			// drops to medium rather than being silently silenced as a nit.
+			imp = 2
+		}
+		return critiqueGrade{
+			Number:      idx,
+			Evidence:    "proven",
+			Impact:      impactFromRank(imp),
+			Reason:      reason,
+			VerifiedVia: verifiedVia,
+			DuplicateOf: dupTarget,
+		}
+	case anyProvenHigh && minImp >= 2:
+		return critiqueGrade{
+			Number:      idx,
+			Evidence:    "proven",
+			Impact:      "medium",
+			Reason:      reason,
+			VerifiedVia: verifiedVia,
+			DuplicateOf: dupTarget,
+		}
+	default:
+		return critiqueGrade{
+			Number:      idx,
+			Evidence:    "plausible",
+			Impact:      impactFromRank(minImp),
+			Reason:      reason,
+			VerifiedVia: verifiedVia,
+			DuplicateOf: dupTarget,
+		}
+	}
+}
+
+// critiqueReasoning returns the reasoning level for deepCritique. Under
+// everyday CompactDeep review, exploration agents run with reasoning off for
+// fast low-cost repo scanning while critique keeps medium reasoning for
+// verification, precision, and duplicate consolidation, unless the operator
+// explicitly set review.deep.reasoning or models.*.reasoning.
 func (e *Engine) critiqueReasoning() config.ReasoningLevel {
 	if e.Config != nil && e.Config.Models.Validate != nil && e.Config.Models.Validate.Reasoning != "" {
 		return e.Config.Models.Validate.Reasoning
@@ -1657,7 +1882,7 @@ func critiqueFindingBlockWithGrounding(num int, f Finding, files map[string]*dif
 			Rationale: f.Rationale,
 			Citation:  f.Citation,
 		}); facts != "" {
-			fmt.Fprintf(&b, "    Deterministic grounding:\n%s", defang(clip(facts, 1800)))
+			fmt.Fprintf(&b, "    Deterministic grounding:\n%s\n", strings.TrimRight(defang(clip(facts, 1800)), "\n"))
 		}
 	}
 	if file := files[f.Path]; file != nil {

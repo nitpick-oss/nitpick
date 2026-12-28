@@ -440,6 +440,7 @@ func securityTreeReview(ctx context.Context, f *reviewFlags, cfg *config.Config,
 	runCfg.Models.Review = &sec
 	runCfg.Models.Routes = nil
 	runCfg.Models.Ensemble = nil
+	runCfg.Models.ValidateEnsemble = nil
 	engine, err := newEngine(ctx, f, repo, &runCfg, tree, ref, log)
 	if err != nil {
 		return nil, nil, err

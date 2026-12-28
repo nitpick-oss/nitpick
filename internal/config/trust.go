@@ -161,6 +161,9 @@ func pruneUntrusted(root *yaml.Node) (dropped []string, changed bool) {
 		for i, spec := range sequence(mapValue(models, "ensemble")) {
 			scrub(fmt.Sprintf("models.ensemble[%d]", i), spec)
 		}
+		for i, spec := range sequence(mapValue(models, "validate_ensemble")) {
+			scrub(fmt.Sprintf("models.validate_ensemble[%d]", i), spec)
+		}
 	}
 
 	// persona.custom is free text that lands in the SYSTEM prompt, which is the

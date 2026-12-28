@@ -91,6 +91,9 @@ func (m Models) validate() []error {
 	if m.Validate != nil {
 		errs = append(errs, prefixAll("models.validate", m.Validate.validate(false))...)
 	}
+	for i := range m.ValidateEnsemble {
+		errs = append(errs, prefixAll(fmt.Sprintf("models.validate_ensemble[%d]", i), m.ValidateEnsemble[i].validate(false))...)
+	}
 	if m.Fix != nil {
 		errs = append(errs, prefixAll("models.fix", m.Fix.validate(false))...)
 		if strings.TrimSpace(m.Fix.Model) == "" {

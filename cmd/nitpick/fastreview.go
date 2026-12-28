@@ -112,6 +112,7 @@ func applyFastReviewScope(cfg *config.Config) {
 	}
 	cfg.Models.Routes = nil
 	cfg.Models.Ensemble = nil
+	cfg.Models.ValidateEnsemble = nil
 	cfg.Review.Concurrency = fastReviewConcurrency(reviewModel.Provider)
 	// Preserve the configured provider, model, and timeout; bound tokens and
 	// reasoning so each request returns quickly.

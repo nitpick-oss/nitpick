@@ -325,6 +325,12 @@ type Models struct {
 	// weights re-reading their own claim.
 	Validate *ModelSpec `yaml:"validate"`
 
+	// ValidateEnsemble names additional models that critique deep-review
+	// candidates alongside Validate. Each validator grades the same draft
+	// comments independently, and a finding vetoed as unsupported by any
+	// validator is withheld.
+	ValidateEnsemble []ModelSpec `yaml:"validate_ensemble"`
+
 	// Router classifies each batch of files by what the change does, a
 	// security-sensitive edit, a cross-file contract change, a migration,
 	// so a route can match on that rather than only on which languages the
@@ -481,6 +487,19 @@ func (m Models) ResolveEnsemble(r *Route) []ModelSpec {
 	}
 	out := make([]ModelSpec, 0, len(specs))
 	for _, s := range specs {
+		out = append(out, m.Default.overlay(s))
+	}
+	return out
+}
+
+// ResolveValidateEnsemble returns the additional validator specs overlaid on
+// Default so each entry inherits endpoint, credential, and timeout defaults.
+func (m Models) ResolveValidateEnsemble() []ModelSpec {
+	if len(m.ValidateEnsemble) == 0 {
+		return nil
+	}
+	out := make([]ModelSpec, 0, len(m.ValidateEnsemble))
+	for _, s := range m.ValidateEnsemble {
 		out = append(out, m.Default.overlay(s))
 	}
 	return out
