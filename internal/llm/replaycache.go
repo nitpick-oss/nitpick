@@ -110,6 +110,7 @@ func (r *replayLLM) GenerateContent(ctx context.Context, msgs []llms.Message, op
 	if resp := r.read(key); resp != nil {
 		r.hits.Add(1)
 		r.trace.hit(ctx, "replay")
+		recordTraceDump(ctx, string(r.purchaseProvider()), r.Model(), true, msgs, opts, resp, time.Now().UTC(), nil)
 		return resp, nil
 	}
 	path := r.path(key)
@@ -131,6 +132,7 @@ func (r *replayLLM) GenerateContent(ctx context.Context, msgs []llms.Message, op
 	if resp := r.read(key); resp != nil {
 		r.hits.Add(1)
 		r.trace.hit(ctx, "replay")
+		recordTraceDump(ctx, string(r.purchaseProvider()), r.Model(), true, msgs, opts, resp, time.Now().UTC(), nil)
 		return resp, nil
 	}
 	if err := ctx.Err(); err != nil {

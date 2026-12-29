@@ -287,6 +287,9 @@ subtracts them from the ceiling so cumulative spend across pushes stays bounded.
   messages, and options. It records dispatch intent before calling providers so
   interrupted requests do not double-charge silently. Override one interrupted request
   via `NITPICK_LLM_RETRY_REQUEST=<hash>:<token>`.
+- `NITPICK_TRACE_DIR` enables an operator-only JSONL model trajectory exporter writing
+  each model request (`messages`, `tools`, `tool_choice`, sampling/reasoning options) and
+  response (`content`, `reasoning`, `tool_calls`, `usage`) to `<dir>/traces.jsonl`.
 
 ## Keys this version does not recognise
 

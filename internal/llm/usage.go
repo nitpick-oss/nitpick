@@ -87,6 +87,7 @@ func (o *observedLLM) GenerateContent(ctx context.Context, msgs []llms.Message, 
 	ctx, span := o.trace.generation(ctx, o.providerName(), o.model)
 	resp, err := o.inner.GenerateContent(ctx, msgs, opts...)
 	o.trace.finishGeneration(span, msgs, resp, err)
+	recordTraceDump(ctx, o.providerName(), o.model, false, msgs, opts, resp, started, err)
 	if len(observers) == 0 {
 		return resp, err
 	}
