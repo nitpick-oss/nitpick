@@ -551,15 +551,16 @@ func (e *Engine) verifyOneWith(ctx context.Context, system string, tools *repoTo
 				if lookups > verifyMaxLookups {
 					result = "the lookup budget is spent: call submit_verdict now"
 				} else {
-					if isGroundingTool(name) {
+					switch {
+					case isGroundingTool(name):
 						var ok bool
 						result, ok = runGroundingTool(ctx, ge, name, args)
 						if !ok {
 							result = "the grounding tool is unavailable"
 						}
-					} else if i < len(answers) {
+					case i < len(answers):
 						result = answers[i]
-					} else {
+					default:
 						result, _ = runLookup(ctx, tools, name, args)
 					}
 					recordLookup(&seen, name, call.Function.Arguments, result)

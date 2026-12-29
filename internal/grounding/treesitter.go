@@ -480,7 +480,7 @@ func rankSymbolMatches(recv, name string, candidatePaths []string, load func(str
 		}
 	}
 
-	out := append(exact, loose...)
+	out := slices.Concat(exact, loose)
 	if len(out) > 12 {
 		out = out[:12]
 	}

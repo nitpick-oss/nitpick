@@ -121,7 +121,7 @@ type Snapshot struct {
 
 // Prepass runs cheap deterministic grounding over changedPaths and claim
 // symbols, collecting diagnostics, test-file context, and resolved definitions.
-func (e *Verifier) Prepass(ctx context.Context, changedPaths []string, sources map[string]string, claims []ClaimInput) *Snapshot {
+func (v *Verifier) Prepass(ctx context.Context, changedPaths []string, sources map[string]string, claims []ClaimInput) *Snapshot {
 	snap := &Snapshot{
 		Diagnostics:  map[string][]Diagnostic{},
 		CoverageBy:   map[Language]Coverage{},
@@ -129,19 +129,19 @@ func (e *Verifier) Prepass(ctx context.Context, changedPaths []string, sources m
 		Symbols:      map[string][]SymbolDef{},
 		TestContexts: map[string]TestFileContext{},
 	}
-	if !e.Enabled() {
+	if !v.Enabled() {
 		snap.Digest = "grounding:off"
 		return snap
 	}
 
 	// 1. Pure-Go tree-sitter indexing over in-memory changed files and test files.
-	if e.symbols != nil {
+	if v.symbols != nil {
 		for _, p := range changedPaths {
 			var fi *FileIndex
 			if content, ok := sources[p]; ok && content != "" {
-				fi = e.symbols.IndexContentFull(p, []byte(content))
-			} else if e.reader != nil {
-				fi = e.symbols.FileIndexFor(ctx, p)
+				fi = v.symbols.IndexContentFull(p, []byte(content))
+			} else if v.reader != nil {
+				fi = v.symbols.FileIndexFor(ctx, p)
 			}
 			if fi != nil && !fi.HasSyntaxError {
 				snap.CleanFiles[p] = true
@@ -151,7 +151,7 @@ func (e *Verifier) Prepass(ctx context.Context, changedPaths []string, sources m
 				}
 			}
 			if IsTestPath(p) {
-				if tc, ok := e.symbols.TestContext(ctx, p); ok {
+				if tc, ok := v.symbols.TestContext(ctx, p); ok {
 					snap.TestContexts[p] = tc
 				}
 			}
@@ -160,8 +160,8 @@ func (e *Verifier) Prepass(ctx context.Context, changedPaths []string, sources m
 
 	// 2. Bundled Go go/types + optional flag-isolated CLI typecheckers on
 	// changed production and test files.
-	if e.goTypes != nil && len(changedPaths) > 0 {
-		goRep := e.goTypes.CheckFiles(ctx, changedPaths, sources)
+	if v.goTypes != nil && len(changedPaths) > 0 {
+		goRep := v.goTypes.CheckFiles(ctx, changedPaths, sources)
 		if goRep.Coverage != CoverageUnavailable {
 			snap.Reports = append(snap.Reports, goRep)
 			snap.CoverageBy[LangGo] = strongerCoverage(snap.CoverageBy[LangGo], goRep.Coverage)
@@ -170,9 +170,9 @@ func (e *Verifier) Prepass(ctx context.Context, changedPaths []string, sources m
 			}
 		}
 	}
-	if e.typecheck != nil && len(changedPaths) > 0 {
+	if v.typecheck != nil && len(changedPaths) > 0 {
 		tcCtx, cancel := context.WithTimeout(ctx, prepassTypecheckBudget)
-		reports := e.typecheck.CheckFiles(tcCtx, changedPaths)
+		reports := v.typecheck.CheckFiles(tcCtx, changedPaths)
 		cancel()
 		snap.Reports = append(snap.Reports, reports...)
 		for _, rep := range reports {
@@ -195,23 +195,23 @@ func (e *Verifier) Prepass(ctx context.Context, changedPaths []string, sources m
 	// 3. Pre-resolve claim symbols against already-indexed changed files and
 	// import-scoped in-repo targets so in_repo_complete proofs can see imported
 	// declarations without running repo-wide greps.
-	if e.symbols != nil {
+	if v.symbols != nil {
 		for _, claim := range claims {
 			for _, sym := range ExtractClaimSymbols(claim) {
 				if _, seen := snap.Symbols[sym]; seen {
 					continue
 				}
-				defs := e.symbols.ResolveIndexedSymbol(sym, claim.Path)
+				defs := v.symbols.ResolveIndexedSymbol(sym, claim.Path)
 				if len(defs) == 0 && claim.Path != "" {
-					if fi := e.symbols.FileIndexFor(ctx, claim.Path); fi != nil && len(fi.Imports) > 0 {
+					if fi := v.symbols.FileIndexFor(ctx, claim.Path); fi != nil && len(fi.Imports) > 0 {
 						recv, name := splitSymbolQuery(sym)
-						defs = e.resolveImportScopedDefs(ctx, claim.Path, fi, recv, recv, name)
+						defs = v.resolveImportScopedDefs(ctx, claim.Path, fi, recv, recv, name)
 					}
 				}
 				if len(defs) > 0 {
 					snap.Symbols[sym] = defs
 					for _, d := range defs {
-						if dfi := e.symbols.FileIndexFor(ctx, d.Path); dfi != nil && !dfi.HasSyntaxError {
+						if dfi := v.symbols.FileIndexFor(ctx, d.Path); dfi != nil && !dfi.HasSyntaxError {
 							snap.CleanFiles[d.Path] = true
 						}
 					}
@@ -221,10 +221,10 @@ func (e *Verifier) Prepass(ctx context.Context, changedPaths []string, sources m
 	}
 
 	// 4. Run zero-FP base-vs-head structural checks over changed files.
-	snap.Impact = e.AnalyzeImpact(ctx, changedPaths, sources)
+	snap.Impact = v.AnalyzeImpact(ctx, changedPaths, sources)
 
-	if e.lsp != nil {
-		for _, st := range e.lsp.Statuses() {
+	if v.lsp != nil {
+		for _, st := range v.lsp.Statuses() {
 			if st.Degraded {
 				snap.Statuses = append(snap.Statuses, st)
 			}
@@ -237,15 +237,15 @@ func (e *Verifier) Prepass(ctx context.Context, changedPaths []string, sources m
 
 // ResolveSymbolTool answers the resolve_symbol(symbol, path_hint) tool call
 // for deep_critique and verifyFindings.
-func (e *Verifier) ResolveSymbolTool(ctx context.Context, symbol, pathHint string) string {
+func (v *Verifier) ResolveSymbolTool(ctx context.Context, symbol, pathHint string) string {
 	symbol = strings.TrimSpace(symbol)
 	if symbol == "" {
 		return "no symbol given"
 	}
-	if !e.Enabled() {
+	if !v.Enabled() {
 		return "deterministic grounding is disabled"
 	}
-	defs := e.resolveSymbolDefs(ctx, symbol, pathHint, 0, "")
+	defs := v.resolveSymbolDefs(ctx, symbol, pathHint, 0, "")
 	if len(defs) == 0 {
 		return fmt.Sprintf("no definition found for %q in repository AST/LSP (may be external stdlib/third-party; inspect callers or imports with read_file/grep_repo)", symbol)
 	}
@@ -263,8 +263,8 @@ func (e *Verifier) ResolveSymbolTool(ctx context.Context, symbol, pathHint strin
 
 // CheckTypesTool answers the check_types(paths) tool call for deep_critique
 // and verifyFindings, returning explicit coverage status alongside diagnostics.
-func (e *Verifier) CheckTypesTool(ctx context.Context, paths []string) string {
-	if !e.Enabled() {
+func (v *Verifier) CheckTypesTool(ctx context.Context, paths []string) string {
+	if !v.Enabled() {
 		return "deterministic grounding is disabled"
 	}
 	if len(paths) == 0 {
@@ -273,13 +273,13 @@ func (e *Verifier) CheckTypesTool(ctx context.Context, paths []string) string {
 
 	var b strings.Builder
 	var reports []TypecheckReport
-	if e.goTypes != nil {
-		if goRep := e.goTypes.CheckFiles(ctx, paths, nil); goRep.Coverage != CoverageUnavailable {
+	if v.goTypes != nil {
+		if goRep := v.goTypes.CheckFiles(ctx, paths, nil); goRep.Coverage != CoverageUnavailable {
 			reports = append(reports, goRep)
 		}
 	}
-	if e.typecheck != nil {
-		reports = append(reports, e.typecheck.CheckFiles(ctx, paths)...)
+	if v.typecheck != nil {
+		reports = append(reports, v.typecheck.CheckFiles(ctx, paths)...)
 	}
 	if len(reports) > 0 {
 		for _, rep := range reports {
@@ -322,9 +322,9 @@ func (e *Verifier) CheckTypesTool(ctx context.Context, paths []string) string {
 		}
 	}
 
-	if e.lsp != nil {
+	if v.lsp != nil {
 		for _, p := range paths {
-			diags, cov := e.lsp.Diagnostics(ctx, p, "")
+			diags, cov := v.lsp.Diagnostics(ctx, p, "")
 			if cov == CoverageUnavailable {
 				continue
 			}
@@ -346,15 +346,15 @@ func (e *Verifier) CheckTypesTool(ctx context.Context, paths []string) string {
 	return out
 }
 
-func (e *Verifier) resolveSymbolDefs(ctx context.Context, symbol, pathHint string, lineHint int, contentHint string) []SymbolDef {
+func (v *Verifier) resolveSymbolDefs(ctx context.Context, symbol, pathHint string, lineHint int, contentHint string) []SymbolDef {
 	var out []SymbolDef
 	// 1. Try LSP hover/definition whenever pathHint locates the symbol
 	// (falling back to auto-locating the identifier in pathHint if lineHint is omitted).
-	if e.lsp != nil && pathHint != "" {
+	if v.lsp != nil && pathHint != "" {
 		ln, col := findSymbolPosition(contentHint, lineHint, symbol)
 		if ln > 0 && col > 0 {
-			if locs, ok := e.lsp.Definition(ctx, pathHint, ln, col, contentHint); ok {
-				hoverSig, _ := e.lsp.Hover(ctx, pathHint, ln, col, contentHint)
+			if locs, ok := v.lsp.Definition(ctx, pathHint, ln, col, contentHint); ok {
+				hoverSig, _ := v.lsp.Hover(ctx, pathHint, ln, col, contentHint)
 				recv, name := splitSymbolQuery(symbol)
 				for _, loc := range locs {
 					sig := strings.Join(strings.Fields(hoverSig), " ")
@@ -379,12 +379,12 @@ func (e *Verifier) resolveSymbolDefs(ctx context.Context, symbol, pathHint strin
 		}
 	}
 	// 2. Try bundled Go go/types for exact Go type signatures and definitions.
-	if e.goTypes != nil && pathHint != "" && DetectLanguage(pathHint) == LangGo {
+	if v.goTypes != nil && pathHint != "" && DetectLanguage(pathHint) == LangGo {
 		var srcs map[string]string
 		if contentHint != "" {
 			srcs = map[string]string{pathHint: contentHint}
 		}
-		if goDefs := e.goTypes.ResolveDefinition(ctx, symbol, pathHint, lineHint, srcs); len(goDefs) > 0 {
+		if goDefs := v.goTypes.ResolveDefinition(ctx, symbol, pathHint, lineHint, srcs); len(goDefs) > 0 {
 			seen := map[string]bool{}
 			for _, d := range out {
 				seen[fmt.Sprintf("%s:%d:%s", d.Path, d.Line, d.Name)] = true
@@ -399,8 +399,8 @@ func (e *Verifier) resolveSymbolDefs(ctx context.Context, symbol, pathHint strin
 		}
 	}
 	// 3. Always enrich or fall back with pure-Go tree-sitter resolution.
-	if e.symbols != nil {
-		tsDefs := e.symbols.ResolveSymbol(ctx, symbol, pathHint)
+	if v.symbols != nil {
+		tsDefs := v.symbols.ResolveSymbol(ctx, symbol, pathHint)
 		seen := map[string]bool{}
 		for _, d := range out {
 			seen[fmt.Sprintf("%s:%d:%s", d.Path, d.Line, d.Name)] = true

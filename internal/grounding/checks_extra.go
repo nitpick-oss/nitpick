@@ -337,11 +337,12 @@ func (v *Verifier) resolveImportScopedDefs(ctx context.Context, fromPath string,
 				continue
 			}
 			seen[key] = true
-			if wantRecv != "" && s.Receiver != "" && strings.EqualFold(cleanReceiver(s.Receiver), cleanReceiver(wantRecv)) {
+			switch {
+			case wantRecv != "" && s.Receiver != "" && strings.EqualFold(cleanReceiver(s.Receiver), cleanReceiver(wantRecv)):
 				exact = append(exact, s)
-			} else if rawRecv == "" && s.Receiver == "" {
+			case rawRecv == "" && s.Receiver == "":
 				plain = append(plain, s)
-			} else if rawRecv != "" && s.Receiver == "" && p != fromPath {
+			case rawRecv != "" && s.Receiver == "" && p != fromPath:
 				// Module/namespace-qualified call (e.g. pkg.Helper() or mod.func()).
 				plain = append(plain, s)
 			}
