@@ -2,7 +2,6 @@ package review
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os/exec"
 	"regexp"
@@ -558,12 +557,42 @@ func (t *critiqueVerifyTracker) symbolInspected(sym string) bool {
 		return true
 	}
 	base := strings.ToLower(symbolBaseName(sym))
+	if len(base) < 3 {
+		return false
+	}
 	for k := range t.inspectedSymbols {
-		if k == base || strings.Contains(k, base) || strings.Contains(base, k) {
+		if k == base || containsIdentToken(k, base) {
 			return true
 		}
 	}
 	return false
+}
+
+func containsIdentToken(haystack, needle string) bool {
+	if needle == "" || len(haystack) < len(needle) {
+		return false
+	}
+	isWord := func(b byte) bool {
+		return (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_'
+	}
+	off := 0
+	for {
+		idx := strings.Index(haystack[off:], needle)
+		if idx < 0 {
+			return false
+		}
+		pos := off + idx
+		end := pos + len(needle)
+		leftOK := pos == 0 || !isWord(haystack[pos-1])
+		rightOK := end == len(haystack) || !isWord(haystack[end])
+		if leftOK && rightOK {
+			return true
+		}
+		off = pos + 1
+		if off >= len(haystack) {
+			return false
+		}
+	}
 }
 
 // unverifiedPrompt lists individual comments whose proposed grade contradicts
@@ -674,12 +703,4 @@ func applyGroundingOverrides(findings []Finding, grades []critiqueGrade, overrid
 		}
 	}
 	return out, applied
-}
-
-func formatGroundingArgs(args map[string]any) string {
-	raw, err := json.Marshal(args)
-	if err != nil {
-		return "{}"
-	}
-	return string(raw)
 }

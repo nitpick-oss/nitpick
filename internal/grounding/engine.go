@@ -589,7 +589,7 @@ func ExtractClaimSymbols(claim ClaimInput) []string {
 }
 
 var (
-	compileErrorClaimRe = regexp.MustCompile(`(?i)\b(compile\s+error|compilation\s+error|does\s+not\s+compile|won'?t\s+compile|cannot\s+compile|type\s+error|type\s+mismatch|undefined\s+(?:symbol|method|function|identifier)|no\s+such\s+method|does\s+not\s+exist|wrong\s+number\s+of\s+arguments|too\s+(?:many|few)\s+arguments|arity\s+mismatch|missing\s+argument|signature\s+mismatch|cannot\s+find\s+symbol)\b`)
+	compileErrorClaimRe  = regexp.MustCompile(`(?i)\b(compile\s+error|compilation\s+error|does\s+not\s+compile|won'?t\s+compile|cannot\s+compile|type\s+error|type\s+mismatch|undefined\s+(?:symbol|method|function|identifier)|no\s+such\s+method|does\s+not\s+exist|wrong\s+number\s+of\s+arguments|too\s+(?:many|few)\s+arguments|arity\s+mismatch|missing\s+argument|signature\s+mismatch|cannot\s+find\s+symbol)\b`)
 	missingMethodClaimRe = regexp.MustCompile(`(?i)\b(does\s+not\s+exist|no\s+such\s+method|undefined\s+(?:method|function|symbol)|cannot\s+find\s+symbol|won'?t\s+compile|does\s+not\s+compile|compile\s+error)\b`)
 )
 
@@ -664,20 +664,18 @@ func EvaluateOverrides(snap *Snapshot, claim ClaimInput) OverrideDecision {
 		if d.Path == "" {
 			continue
 		}
-		if cov == CoverageInRepoComplete {
-			// Strict two-part in-repo proof: owning file must have parsed cleanly,
-			// and if the claim specifies a receiver (e.g. Foo.bar), the declaration
-			// must belong to that receiver.
-			if !snap.CleanFiles[d.Path] {
-				continue
-			}
-			claimRecv, _ := splitSymbolQuery(sym)
-			if claimRecv != "" && d.Receiver != "" && !strings.EqualFold(cleanReceiver(claimRecv), cleanReceiver(d.Receiver)) {
-				continue
-			}
-			if claimRecv != "" && d.Receiver == "" && d.Path == claim.Path {
-				continue
-			}
+		// Enforce receiver matching under both CoverageComplete and
+		// CoverageInRepoComplete so a qualified claim like Foo.bar does not
+		// falsely refute against an unrelated plain function bar.
+		claimRecv, _ := splitSymbolQuery(sym)
+		if claimRecv != "" && d.Receiver != "" && !strings.EqualFold(cleanReceiver(claimRecv), cleanReceiver(d.Receiver)) {
+			continue
+		}
+		if claimRecv != "" && d.Receiver == "" && d.Path == claim.Path {
+			continue
+		}
+		if cov == CoverageInRepoComplete && !snap.CleanFiles[d.Path] {
+			continue
 		}
 		return OverrideDecision{
 			Kind: OverrideRefute,

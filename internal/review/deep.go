@@ -86,10 +86,22 @@ type deepAgent struct {
 // deepToolNote is appended to every agent's system prompt. It adds the means
 // and the one instruction about using them, and leaves what counts as a finding
 // to the prompt it extends.
-func deepToolNote(maxTurns int, canSearch bool) string {
-	tools, pronoun := "read_file(path, start_line, end_line), grep_repo(pattern, path_glob), list_files(path), goto_definition(symbol, path, line), find_references(symbol, path), and find_implementations(type_name, path)", "them"
-	if !canSearch {
-		tools, pronoun = "read_file(path, start_line, end_line) and goto_definition(symbol, path, line)", "them"
+func deepToolNote(maxTurns int, canSearch, canLSP bool) string {
+	var tools, pronoun, lspHint string
+	switch {
+	case canSearch && canLSP:
+		tools = "read_file(path, start_line, end_line), grep_repo(pattern, path_glob), list_files(path), goto_definition(symbol, path, line), find_references(symbol, path), and find_implementations(type_name, path)"
+		pronoun = "them"
+		lspHint = ": prefer goto_definition (returns file:line, signature, and implementation body in one call), find_references (AST-verified callers with arg counts), and find_implementations (subclasses/interface impls with missing methods) over raw grep_repo when tracing callees, callers, or interface contracts"
+	case canSearch:
+		tools = "read_file(path, start_line, end_line), grep_repo(pattern, path_glob), and list_files(path)"
+		pronoun = "them"
+	case canLSP:
+		tools = "read_file(path, start_line, end_line) and goto_definition(symbol, path, line)"
+		pronoun = "them"
+	default:
+		tools = "read_file(path, start_line, end_line)"
+		pronoun = "it"
 	}
 	return fmt.Sprintf(`
 
@@ -97,17 +109,13 @@ func deepToolNote(maxTurns int, canSearch bool) string {
 
 You can inspect the repository before you file anything:
 %s. Use %s
-to check a claim that depends on code outside the diff before you file it: prefer
-goto_definition (returns file:line, signature, and implementation body in one call),
-find_references (AST-verified callers with arg counts), and find_implementations
-(subclasses/interface impls with missing methods) over raw grep_repo when tracing
-callees, callers, or interface contracts.
+to check a claim that depends on code outside the diff before you file it%s.
 Batch multiple independent lookups in the same turn instead of issuing one call
 per turn so you inspect every changed file without running out of turns, and skip
 %s when the diff settles the question. You have at most %d turns; when they run
 out you will be asked to file what you have. Finish by calling submit_findings
 once with every finding you can defend, or with an empty list when there is none.
-A finding written in prose is lost.`, tools, pronoun, pronoun, maxTurns)
+A finding written in prose is lost.`, tools, pronoun, lspHint, pronoun, maxTurns)
 }
 
 // deepAgents builds the configured agents over the review's system prompt.
@@ -123,7 +131,7 @@ func (e *Engine) deepAgents(client *llm.Client, system string, canSearch bool) (
 		if err != nil {
 			return nil, err
 		}
-		agents = append(agents, deepAgent{name: name, system: text + deepToolNote(deep.MaxTurns, canSearch)})
+		agents = append(agents, deepAgent{name: name, system: text + deepToolNote(deep.MaxTurns, canSearch, e.groundingConfig().IsEnabled())})
 	}
 	return agents, nil
 }
@@ -697,7 +705,7 @@ func (e *Engine) deepMicroscopeJobs(
 		maxSweepTurns = compactSweepMaxTurns
 	}
 	sweepTurns := min(e.Config.Review.Deep.MaxTurns, maxSweepTurns)
-	sweepSystem := sweepPrompt + deepToolNote(sweepTurns, canSearch)
+	sweepSystem := sweepPrompt + deepToolNote(sweepTurns, canSearch, e.groundingConfig().IsEnabled())
 	var shards []bundle.Batch
 	if e.CompactDeep {
 		shards = shardForMicroscope(b, compactSweepShardFiles, 0, compactSweepMaxShards)
@@ -863,15 +871,11 @@ func publishableClasses(classes []string, level config.NitpickLevel, slop bool) 
 	return out
 }
 
-// runDeepAgent runs one agent's tool loop over a batch.
+// runDeepAgentWith runs one agent's tool loop over a batch.
 //
 // An agent that stops calling tools, runs out of turns, or whose later turn
 // fails is asked to submit over the transcript it has, because what it read is
 // in that transcript. Only a first turn that fails outright fails the agent.
-func (e *Engine) runDeepAgent(ctx context.Context, client *llm.Client, name string, msgs []llms.Message, classes []string, tools *repoTools, maxTurns int, reasoning config.ReasoningLevel) (Result, error) {
-	return e.runDeepAgentWith(ctx, client, name, msgs, classes, tools, nil, maxTurns, reasoning)
-}
-
 func (e *Engine) runDeepAgentWith(ctx context.Context, client *llm.Client, name string, msgs []llms.Message, classes []string, tools *repoTools, ge *grounding.Verifier, maxTurns int, reasoning config.ReasoningLevel) (Result, error) {
 	ctx = llm.WithCallRole(ctx, "deep_agent")
 	allowed := publishableClasses(classes, e.Config.Persona.Nitpick, e.Config.Review.Slop)

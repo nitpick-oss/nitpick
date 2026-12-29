@@ -230,7 +230,10 @@ func (p *LSPPool) Diagnostics(ctx context.Context, relPath, content string) ([]D
 		return nil, CoverageUnavailable
 	}
 	waitCh, openedNow, err := client.ensureOpenWaitDiag(ctx, relPath, content)
-	if err == nil && openedNow && waitCh != nil {
+	if err != nil {
+		return nil, CoverageUnavailable
+	}
+	if openedNow && waitCh != nil {
 		wait := min(p.queryTimeout, 800*time.Millisecond)
 		timer := time.NewTimer(wait)
 		select {
@@ -240,7 +243,10 @@ func (p *LSPPool) Diagnostics(ctx context.Context, relPath, content string) ([]D
 		}
 		timer.Stop()
 	}
-	diags := client.diagnosticsFor(relPath)
+	diags, received := client.diagnosticsStatus(relPath)
+	if !received {
+		return diags, CoverageUnavailable
+	}
 	return diags, CoverageComplete
 }
 
@@ -377,9 +383,10 @@ type lspClient struct {
 	pendingMu sync.Mutex
 	pending   map[int64]chan rpcResponse
 
-	diagMu      sync.RWMutex
-	diagnostics map[string][]Diagnostic
-	diagWaiters map[string]chan struct{}
+	diagMu       sync.RWMutex
+	diagnostics  map[string][]Diagnostic
+	diagReceived map[string]bool
+	diagWaiters  map[string]chan struct{}
 
 	openMu sync.Mutex
 	opened map[string]bool
@@ -425,15 +432,16 @@ func startLSPClient(ctx context.Context, repoRoot, bin string, spec LSPServerSpe
 	}
 
 	c := &lspClient{
-		name:        spec.Name,
-		repoRoot:    repoRoot,
-		cmd:         cmd,
-		stdin:       stdin,
-		pending:     map[int64]chan rpcResponse{},
-		diagnostics: map[string][]Diagnostic{},
-		diagWaiters: map[string]chan struct{}{},
-		opened:      map[string]bool{},
-		done:        make(chan struct{}),
+		name:         spec.Name,
+		repoRoot:     repoRoot,
+		cmd:          cmd,
+		stdin:        stdin,
+		pending:      map[int64]chan rpcResponse{},
+		diagnostics:  map[string][]Diagnostic{},
+		diagReceived: map[string]bool{},
+		diagWaiters:  map[string]chan struct{}{},
+		opened:       map[string]bool{},
+		done:         make(chan struct{}),
 	}
 	go c.readLoop(stdout)
 
@@ -756,6 +764,7 @@ func (c *lspClient) recordDiagnostics(raw json.RawMessage) {
 	}
 	c.diagMu.Lock()
 	c.diagnostics[rel] = out
+	c.diagReceived[rel] = true
 	if ch, ok := c.diagWaiters[rel]; ok {
 		close(ch)
 		delete(c.diagWaiters, rel)
@@ -763,17 +772,18 @@ func (c *lspClient) recordDiagnostics(raw json.RawMessage) {
 	c.diagMu.Unlock()
 }
 
-func (c *lspClient) diagnosticsFor(relPath string) []Diagnostic {
+func (c *lspClient) diagnosticsStatus(relPath string) ([]Diagnostic, bool) {
 	relPath = filepath.ToSlash(filepath.Clean(relPath))
 	c.diagMu.RLock()
 	defer c.diagMu.RUnlock()
+	received := c.diagReceived[relPath]
 	src := c.diagnostics[relPath]
 	if len(src) == 0 {
-		return nil
+		return nil, received
 	}
 	out := make([]Diagnostic, len(src))
 	copy(out, src)
-	return out
+	return out, received
 }
 
 func (c *lspClient) close() {

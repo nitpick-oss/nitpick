@@ -552,7 +552,11 @@ func (e *Engine) verifyOneWith(ctx context.Context, system string, tools *repoTo
 					result = "the lookup budget is spent: call submit_verdict now"
 				} else {
 					if isGroundingTool(name) {
-						result, _ = runGroundingTool(ctx, ge, name, args)
+						var ok bool
+						result, ok = runGroundingTool(ctx, ge, name, args)
+						if !ok {
+							result = "the grounding tool is unavailable"
+						}
 					} else if i < len(answers) {
 						result = answers[i]
 					} else {

@@ -683,10 +683,6 @@ func (e *Engine) deepConsolidateCrossChunk(ctx context.Context, findings []Findi
 	return kept, withheld, nil
 }
 
-func (e *Engine) gradeCritiqueChunk(ctx context.Context, findings []Finding, files map[string]*diff.File, sources map[string]string, boardDigest string) ([]critiqueGrade, *StageStatus) {
-	return e.gradeCritiqueChunkWith(ctx, findings, files, sources, boardDigest, nil, nil, true)
-}
-
 func (e *Engine) gradeCritiqueChunkWith(ctx context.Context, findings []Finding, files map[string]*diff.File, sources map[string]string, boardDigest string, ge *grounding.Verifier, snap *grounding.Snapshot, enforceVerify bool) ([]critiqueGrade, *StageStatus) {
 	ctx = llm.WithCallRole(ctx, "deep_critique")
 	system, err := prompt.DeepCritique()

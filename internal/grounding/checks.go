@@ -9,14 +9,14 @@ import (
 )
 
 const (
-	impactCheckBudget      = 2500 * time.Millisecond
-	impactTypecheckBudget  = 6 * time.Second
-	maxImpactBriefChars    = 3200
-	maxImpactChecksPerPR   = 6
-	maxImpactCallerFiles   = 15
-	maxImpactImplFiles     = 15
-	maxImpactTypeDiags     = 8
-	maxPrefetchedCallees   = 5
+	impactCheckBudget     = 2500 * time.Millisecond
+	impactTypecheckBudget = 6 * time.Second
+	maxImpactBriefChars   = 3200
+	maxImpactChecksPerPR  = 6
+	maxImpactCallerFiles  = 15
+	maxImpactImplFiles    = 15
+	maxImpactTypeDiags    = 8
+	maxPrefetchedCallees  = 5
 )
 
 // AnalyzeImpact runs the zero-FP base-vs-head structural checks over

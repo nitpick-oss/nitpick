@@ -2,6 +2,7 @@ package grounding
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/build/constraint"
@@ -129,7 +130,7 @@ func (a *GoTypeAnalyzer) CheckFiles(ctx context.Context, paths []string, sources
 			break
 		}
 		checked := a.checkDirLocked(runCtx, dir, sources, true)
-		if checked == nil {
+		if checked == nil || checked.pkg == nil {
 			continue
 		}
 		anyChecked = true
@@ -453,6 +454,7 @@ func (a *GoTypeAnalyzer) checkDirLocked(ctx context.Context, dir string, sources
 
 	fileNames := a.listGoFilesInDir(dir, sources)
 	if len(fileNames) == 0 {
+		delete(a.pkgs, cacheKey)
 		return nil
 	}
 
@@ -492,6 +494,7 @@ func (a *GoTypeAnalyzer) checkDirLocked(ctx context.Context, dir string, sources
 		mainFiles = append(mainFiles, af)
 	}
 	if len(mainFiles) == 0 {
+		delete(a.pkgs, cacheKey)
 		return nil
 	}
 
@@ -510,7 +513,8 @@ func (a *GoTypeAnalyzer) checkDirLocked(ctx context.Context, dir string, sources
 		Importer:                 imp,
 		DisableUnusedImportCheck: true,
 		Error: func(err error) {
-			if te, ok := err.(types.Error); ok {
+			var te types.Error
+			if errors.As(err, &te) {
 				placeholder.errors = append(placeholder.errors, te)
 			}
 		},

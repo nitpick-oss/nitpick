@@ -119,8 +119,8 @@ def run():
     return a
     dead = 42
 `,
-		"pkg/broken.py": "def ok(\n    return 1\n",
-		"web/sub.js":    baseFiles["web/sub.js"],
+		"pkg/broken.py":      "def ok(\n    return 1\n",
+		"web/sub.js":         baseFiles["web/sub.js"],
 		"dist/bundle.min.js": strings.Repeat("function a(x){return x}", 80),
 	}
 

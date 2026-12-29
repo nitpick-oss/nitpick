@@ -128,7 +128,7 @@ func TestExtractSymbolsCoversAllSixCoreLanguages(t *testing.T) {
 func TestSymbolIndexResolvesQualifiedCrossFileSymbols(t *testing.T) {
 	reader := memReader{
 		files: map[string]string{
-			"sentry/net/http.py": "def safe_urlopen(url, timeout=30):\n    return fetch(url)\n",
+			"sentry/net/http.py":   "def safe_urlopen(url, timeout=30):\n    return fetch(url)\n",
 			"crypto/KeyStore.java": "public class KeyStore {\n  public final Provider getProvider() { return provider; }\n}\n",
 		},
 	}
