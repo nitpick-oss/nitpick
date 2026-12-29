@@ -665,6 +665,11 @@ type Review struct {
 	// commands.
 	Deep DeepReview `yaml:"deep"`
 
+	// Grounding configures deterministic symbol resolution, CLI typechecking,
+	// LSP queries, and targeted verification turns during critique and
+	// verification. See grounding.go.
+	Grounding Grounding `yaml:"grounding"`
+
 	// MinSeverity drops findings below this severity before publishing.
 	MinSeverity Severity `yaml:"min_severity"`
 

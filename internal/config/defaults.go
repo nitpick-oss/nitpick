@@ -139,6 +139,7 @@ func Defaults() *Config {
 				TokenBudgetPerRequest: 120000,
 				Timeout:               15 * time.Minute,
 			},
+			Grounding: DefaultGrounding(),
 			Approve: Approve{
 				// Residual max_severity is stated so an operator who turns
 				// residual on without naming a floor gets info, not zero.

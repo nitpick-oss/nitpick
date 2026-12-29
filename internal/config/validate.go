@@ -316,6 +316,7 @@ func (r Review) validate() []error {
 		errs = append(errs, fmt.Errorf("review.votes must be from 0 to %d, got %d", maxVotes, r.Votes))
 	}
 	errs = append(errs, r.Deep.validate()...)
+	errs = append(errs, r.Grounding.validate()...)
 	switch r.Verify {
 	case "", VerifyConfirmed, VerifyNotRefuted:
 	default:
