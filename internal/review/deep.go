@@ -17,6 +17,7 @@ import (
 	"github.com/nitpick-oss/nitpick/internal/bundle"
 	"github.com/nitpick-oss/nitpick/internal/config"
 	"github.com/nitpick-oss/nitpick/internal/diff"
+	"github.com/nitpick-oss/nitpick/internal/grounding"
 	"github.com/nitpick-oss/nitpick/internal/llm"
 	"github.com/nitpick-oss/nitpick/internal/prompt"
 	"github.com/nitpick-oss/nitpick/internal/vcs"
@@ -86,9 +87,9 @@ type deepAgent struct {
 // and the one instruction about using them, and leaves what counts as a finding
 // to the prompt it extends.
 func deepToolNote(maxTurns int, canSearch bool) string {
-	tools, pronoun := "read_file(path, start_line, end_line), grep_repo(pattern, path_glob), and list_files(path)", "them"
+	tools, pronoun := "read_file(path, start_line, end_line), grep_repo(pattern, path_glob), list_files(path), goto_definition(symbol, path, line), find_references(symbol, path), and find_implementations(type_name, path)", "them"
 	if !canSearch {
-		tools, pronoun = "read_file(path, start_line, end_line)", "it"
+		tools, pronoun = "read_file(path, start_line, end_line) and goto_definition(symbol, path, line)", "them"
 	}
 	return fmt.Sprintf(`
 
@@ -96,9 +97,11 @@ func deepToolNote(maxTurns int, canSearch bool) string {
 
 You can inspect the repository before you file anything:
 %s. Use %s
-to check a claim that depends on code outside the diff before you file it: whether
-the function it calls behaves that way, whether every caller and implementer
-followed the change, whether the code that receives a new value handles it.
+to check a claim that depends on code outside the diff before you file it: prefer
+goto_definition (returns file:line, signature, and implementation body in one call),
+find_references (AST-verified callers with arg counts), and find_implementations
+(subclasses/interface impls with missing methods) over raw grep_repo when tracing
+callees, callers, or interface contracts.
 Batch multiple independent lookups in the same turn instead of issuing one call
 per turn so you inspect every changed file without running out of turns, and skip
 %s when the diff settles the question. You have at most %d turns; when they run
@@ -430,6 +433,17 @@ func (e *Engine) deepReviewBatch(ctx context.Context, client *llm.Client, msgs [
 	compactPartition := e.CompactDeep && e.Config.Review.Deep.CoverageSweep && len(b.Entries) > compactSweepShardFiles
 	runSweep := e.Config.Review.Deep.CoverageSweep && len(b.Entries) > 0 && (!e.CompactDeep || compactPartition)
 
+	ge, closeGE := e.activeGrounding(tools)
+	defer closeGE()
+	impact := e.batchImpactBrief(ctx, ge, b)
+	fullImpactText := grounding.FormatImpactBrief(impact, nil)
+
+	userAt := slices.IndexFunc(msgs, func(m llms.Message) bool { return m.Role == llms.RoleUser })
+	baseUser := ""
+	if userAt >= 0 {
+		baseUser = msgs[userAt].Content
+	}
+
 	jobs := make([]deepJob, 0, len(agents)+deepSweepMaxShards)
 	for _, agent := range agents {
 		if compactPartition && agent.name == config.DeepAgentGeneral {
@@ -442,6 +456,8 @@ func (e *Engine) deepReviewBatch(ctx context.Context, client *llm.Client, msgs [
 		body := ""
 		if agent.name == config.DeepAgentSecurity && secBody != "" {
 			body = secBody
+		} else if agent.name == config.DeepAgentGeneral && fullImpactText != "" && baseUser != "" {
+			body = baseUser + fullImpactText
 		}
 		jobs = append(jobs, deepJob{
 			name:     agent.name,
@@ -450,11 +466,10 @@ func (e *Engine) deepReviewBatch(ctx context.Context, client *llm.Client, msgs [
 			maxTurns: e.Config.Review.Deep.MaxTurns,
 		})
 	}
-	userAt := slices.IndexFunc(msgs, func(m llms.Message) bool { return m.Role == llms.RoleUser })
 
 	degraded := false
 	if runSweep {
-		sweepJobs, err := e.deepMicroscopeJobs(client, prContext, b, trailing, tools.canSearch())
+		sweepJobs, err := e.deepMicroscopeJobs(client, prContext, b, trailing, tools.canSearch(), impact)
 		if err != nil {
 			e.log().Warn("deep-review microscope prompt unavailable; running whole-PR agents only", "error", err)
 			e.notes(ctx).agentFailed("sweep", err)
@@ -505,7 +520,7 @@ func (e *Engine) deepReviewBatch(ctx context.Context, client *llm.Client, msgs [
 		if userAt >= 0 && job.userBody != "" {
 			convo[userAt].Content = job.userBody
 		}
-		results[i], errs[i] = e.runDeepAgent(ctx, client, job.name, convo, classes, tools, job.maxTurns, job.reasoning)
+		results[i], errs[i] = e.runDeepAgentWith(ctx, client, job.name, convo, classes, tools, ge, job.maxTurns, job.reasoning)
 	}
 	for i, job := range jobs {
 		wg.Add(1)
@@ -667,6 +682,7 @@ func (e *Engine) deepMicroscopeJobs(
 	b bundle.Batch,
 	trailing string,
 	canSearch bool,
+	impact *grounding.ImpactBrief,
 ) ([]deepJob, error) {
 	base, err := prompt.DeepSweep()
 	if err != nil {
@@ -701,10 +717,14 @@ func (e *Engine) deepMicroscopeJobs(
 		if len(shards) > 1 {
 			name = fmt.Sprintf("sweep-%d", i+1)
 		}
+		shardBody := e.deepSweepUserBody(prContext, shard, allPaths, trailing)
+		if brief := grounding.FormatImpactBrief(impact, shard.Paths()); brief != "" {
+			shardBody += brief
+		}
 		jobs = append(jobs, deepJob{
 			name:      name,
 			system:    sweepSystem,
-			userBody:  e.deepSweepUserBody(prContext, shard, allPaths, trailing),
+			userBody:  shardBody,
 			maxTurns:  sweepTurns,
 			reasoning: sweepReasoning,
 		})
@@ -849,6 +869,10 @@ func publishableClasses(classes []string, level config.NitpickLevel, slop bool) 
 // fails is asked to submit over the transcript it has, because what it read is
 // in that transcript. Only a first turn that fails outright fails the agent.
 func (e *Engine) runDeepAgent(ctx context.Context, client *llm.Client, name string, msgs []llms.Message, classes []string, tools *repoTools, maxTurns int, reasoning config.ReasoningLevel) (Result, error) {
+	return e.runDeepAgentWith(ctx, client, name, msgs, classes, tools, nil, maxTurns, reasoning)
+}
+
+func (e *Engine) runDeepAgentWith(ctx context.Context, client *llm.Client, name string, msgs []llms.Message, classes []string, tools *repoTools, ge *grounding.Verifier, maxTurns int, reasoning config.ReasoningLevel) (Result, error) {
 	ctx = llm.WithCallRole(ctx, "deep_agent")
 	allowed := publishableClasses(classes, e.Config.Persona.Nitpick, e.Config.Review.Slop)
 	schema, err := findingsSchemaFor(allowed, e.Config.Review.MinSeverity)
@@ -863,7 +887,8 @@ func (e *Engine) runDeepAgent(ctx context.Context, client *llm.Client, name stri
 		reasoning = deep.Reasoning
 	}
 	temperature := deep.Temperature
-	offered := llms.WithTools(deepTools(tools.canSearch(), schema))
+	canLSP := ge != nil && ge.Enabled() && tools.canRead()
+	offered := llms.WithTools(deepToolsWithLSP(tools.canSearch(), canLSP, schema))
 	opts := client.CallOptionsWith(&temperature, reasoning)
 	turnMaxTokens := deep.MaxTokens
 	if turnMaxTokens == 0 {
@@ -938,10 +963,13 @@ func (e *Engine) runDeepAgent(ctx context.Context, client *llm.Client, name stri
 			}
 			run.lookups++
 			var result string
-			ok := i < len(answers)
-			if ok {
-				result = answers[i]
-			} else {
+			var ok bool
+			switch {
+			case isGroundingTool(fn):
+				result, ok = runGroundingTool(ctx, ge, fn, args)
+			case i < len(answers):
+				result, ok = answers[i], true
+			default:
 				result, ok = runLookup(ctx, tools, fn, args)
 			}
 			switch {
@@ -1013,7 +1041,12 @@ func (e *Engine) generateDeep(ctx context.Context, client *llm.Client, msgs []ll
 
 // deepTools are the lookups plus the one way to finish.
 func deepTools(canSearch bool, schema json.RawMessage) []llms.Tool {
-	return append(lookupTools(canSearch), toolDef(submitFindings,
+	return deepToolsWithLSP(canSearch, false, schema)
+}
+
+func deepToolsWithLSP(canSearch, canLSP bool, schema json.RawMessage) []llms.Tool {
+	out := append(lookupTools(canSearch), lspNavigationTools(canLSP)...)
+	return append(out, toolDef(submitFindings,
 		"Finish. Submit every finding, or an empty list.", string(schema)))
 }
 

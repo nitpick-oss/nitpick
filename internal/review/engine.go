@@ -22,6 +22,7 @@ import (
 	"github.com/nitpick-oss/nitpick/internal/bundle"
 	"github.com/nitpick-oss/nitpick/internal/config"
 	"github.com/nitpick-oss/nitpick/internal/diff"
+	"github.com/nitpick-oss/nitpick/internal/grounding"
 	"github.com/nitpick-oss/nitpick/internal/fence"
 	"github.com/nitpick-oss/nitpick/internal/flow"
 	indentation "github.com/nitpick-oss/nitpick/internal/indent"
@@ -228,6 +229,9 @@ type Engine struct {
 
 	// notarySess is this review's notary session, set on the per-review copy.
 	notarySess *notarySession
+
+	// grounding holds this review's shared symbol/typecheck/LSP grounding verifier.
+	grounding *grounding.Verifier
 }
 
 // LinterRunner produces deterministic findings for the changed files.
@@ -1031,6 +1035,8 @@ func (e *Engine) runReview(ctx context.Context, ref vcs.Ref) (*Report, error) {
 	// review on it would read what the first left here. These are set only when a
 	// review plans and routes, and one that plans nothing never overwrites them.
 	e.routeDecisions, e.assessedDesignTasks, e.notarySess = nil, nil, nil
+	e.grounding = e.buildGroundingVerifier(e.lookups)
+	defer e.grounding.Close()
 
 	report := &Report{Policy: policy, Incomplete: unrenderable, Head: pr.HeadSHA, PullRequest: pr, FastReview: e.FastReview, FastLimit: e.FastLimit}
 	e.executions = &executionRun{enabled: e.Config.Execution.Enabled}

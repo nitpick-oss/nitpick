@@ -16,6 +16,7 @@ import (
 
 	"github.com/nitpick-oss/nitpick/internal/bundle"
 	"github.com/nitpick-oss/nitpick/internal/config"
+	"github.com/nitpick-oss/nitpick/internal/grounding"
 	"github.com/nitpick-oss/nitpick/internal/llm"
 	"github.com/nitpick-oss/nitpick/internal/prompt"
 	"github.com/nitpick-oss/nitpick/internal/vcs"
@@ -859,7 +860,11 @@ func swarmBoardTools() []llms.Tool {
 }
 
 func swarmTools(canSearch bool, schema json.RawMessage) []llms.Tool {
-	out := lookupTools(canSearch)
+	return swarmToolsWithLSP(canSearch, false, schema)
+}
+
+func swarmToolsWithLSP(canSearch, canLSP bool, schema json.RawMessage) []llms.Tool {
+	out := append(lookupTools(canSearch), lspNavigationTools(canLSP)...)
 	out = append(out, swarmBoardTools()...)
 	out = append(out, toolDef(submitFindings,
 		"Finish. Submit every verified finding you can defend, or an empty list.", string(schema)))
@@ -883,9 +888,9 @@ func swarmPeerLens(peerIndex, peerCount int) (string, string) {
 }
 
 func swarmPeerAddendum(peerName string, peerIndex, peerCount, maxTurns int, focusByPeer [][]string, canSearch bool) string {
-	repoTools := "read_file(path, start_line, end_line), grep_repo(pattern, path_glob), and list_files(path)"
+	repoTools := "read_file(path, start_line, end_line), grep_repo(pattern, path_glob), list_files(path), goto_definition(symbol, path, line), find_references(symbol, path), and find_implementations(type_name, path)"
 	if !canSearch {
-		repoTools = "read_file(path, start_line, end_line)"
+		repoTools = "read_file(path, start_line, end_line) and goto_definition(symbol, path, line)"
 	}
 	var focusFiles []string
 	if peerIndex >= 0 && peerIndex < len(focusByPeer) {
@@ -940,9 +945,9 @@ and finish by calling submit_findings once.`, peerName, peerCount, peerName, pee
 }
 
 func swarmOverseerAddendum(workerCount, maxTurns int, allPaths []string, canSearch bool) string {
-	repoTools := "read_file(path, start_line, end_line), grep_repo(pattern, path_glob), and list_files(path)"
+	repoTools := "read_file(path, start_line, end_line), grep_repo(pattern, path_glob), list_files(path), goto_definition(symbol, path, line), find_references(symbol, path), and find_implementations(type_name, path)"
 	if !canSearch {
-		repoTools = "read_file(path, start_line, end_line)"
+		repoTools = "read_file(path, start_line, end_line) and goto_definition(symbol, path, line)"
 	}
 	var files strings.Builder
 	if len(allPaths) > 0 {
@@ -1183,6 +1188,11 @@ func (e *Engine) swarmReviewBatchWith(ctx context.Context, clients []*llm.Client
 		return reasoning, temp, maxTok
 	}
 
+	ge, closeGE := e.activeGrounding(tools)
+	defer closeGE()
+	impactText := grounding.FormatImpactBrief(e.batchImpactBrief(ctx, ge, b), nil)
+	userAt := slices.IndexFunc(msgs, func(m llms.Message) bool { return m.Role == llms.RoleUser })
+
 	results := make([]Result, peers)
 	errs := make([]error, peers)
 	peerClients := make([]*llm.Client, peers)
@@ -1200,7 +1210,10 @@ func (e *Engine) swarmReviewBatchWith(ctx context.Context, clients []*llm.Client
 		reasoning, temp, maxTok := peerParams(peerClient)
 		convo := slices.Clone(msgs)
 		convo[at].Content = promptFor(peerClient) + swarmPeerAddendum(peerName, idx, peers, maxTurns, focusByPeer, tools.canSearch())
-		results[idx], errs[idx] = e.runSwarmPeer(callCtx, peerClient, peerName, convo, classes, tools, board, maxTurns, reasoning, temp, maxTok)
+		if userAt >= 0 && impactText != "" {
+			convo[userAt].Content += impactText
+		}
+		results[idx], errs[idx] = e.runSwarmPeerWith(callCtx, peerClient, peerName, convo, classes, tools, ge, board, maxTurns, reasoning, temp, maxTok)
 	}
 	runOverseer := func() {
 		defer wg.Done()
@@ -1211,7 +1224,10 @@ func (e *Engine) swarmReviewBatchWith(ctx context.Context, clients []*llm.Client
 		}
 		convo := slices.Clone(msgs)
 		convo[at].Content = promptFor(overseerClient) + swarmOverseerAddendum(peers, maxTurns, b.Paths(), tools.canSearch())
-		overseerResult, overseerErr = e.runSwarmPeer(callCtx, overseerClient, swarmOverseerName, convo, classes, tools, board, maxTurns, e.swarmOverseerReasoning(), e.swarmOverseerTemperature(), maxTok)
+		if userAt >= 0 && impactText != "" {
+			convo[userAt].Content += impactText
+		}
+		overseerResult, overseerErr = e.runSwarmPeerWith(callCtx, overseerClient, swarmOverseerName, convo, classes, tools, ge, board, maxTurns, e.swarmOverseerReasoning(), e.swarmOverseerTemperature(), maxTok)
 	}
 	for i := range peers {
 		wg.Add(1)
@@ -1341,6 +1357,23 @@ func (e *Engine) runSwarmPeer(
 	temperature float64,
 	maxTok int,
 ) (Result, error) {
+	return e.runSwarmPeerWith(ctx, client, name, msgs, classes, tools, nil, board, maxTurns, reasoning, temperature, maxTok)
+}
+
+func (e *Engine) runSwarmPeerWith(
+	ctx context.Context,
+	client *llm.Client,
+	name string,
+	msgs []llms.Message,
+	classes []string,
+	tools *repoTools,
+	ge *grounding.Verifier,
+	board *swarmBoard,
+	maxTurns int,
+	reasoning config.ReasoningLevel,
+	temperature float64,
+	maxTok int,
+) (Result, error) {
 	ctx = llm.WithCallRole(ctx, "deep_agent")
 	allowed := publishableClasses(classes, e.Config.Persona.Nitpick, e.Config.Review.Slop)
 	schema, err := findingsSchemaFor(allowed, e.Config.Review.MinSeverity)
@@ -1348,7 +1381,8 @@ func (e *Engine) runSwarmPeer(
 		return Result{}, err
 	}
 	deep := e.Config.Review.Deep
-	offered := llms.WithTools(swarmTools(tools.canSearch(), schema))
+	canLSP := ge != nil && ge.Enabled() && tools.canRead()
+	offered := llms.WithTools(swarmToolsWithLSP(tools.canSearch(), canLSP, schema))
 	opts := client.CallOptionsWith(&temperature, reasoning)
 	turnCap := deepTurnMaxTokens
 	if maxTok > 0 {
@@ -1486,6 +1520,12 @@ func (e *Engine) runSwarmPeer(
 				switch {
 				case run.bytes >= deepToolBytes:
 					result = "the lookup budget is spent: call " + submitFindings + " now"
+				case isGroundingTool(fn):
+					if out, ok := runGroundingTool(ctx, ge, fn, args); ok {
+						result = out
+					} else {
+						result = "unknown tool " + fn
+					}
 				case i < len(answers) && answers[i] != "":
 					result = answers[i]
 				default:

@@ -1511,6 +1511,8 @@ func TestDeepCritiqueConsolidatesCrossChunkSurvivorsAndSkipsSingleChunkSurvivors
 		}
 		e := critiqueEngine(t, reviewer)
 		e.Config.Review.Concurrency = 1
+		off := false
+		e.Config.Review.Grounding.Enabled = &off
 
 		kept, _, failed := e.deepCritique(context.Background(), fs, nil)
 		if failed != nil {
@@ -1557,6 +1559,8 @@ func TestDeepCritiqueConsolidatesCrossChunkSurvivorsAndSkipsSingleChunkSurvivors
 		}
 		e := critiqueEngine(t, reviewer)
 		e.Config.Review.Concurrency = 1
+		off := false
+		e.Config.Review.Grounding.Enabled = &off
 
 		kept, _, failed := e.deepCritique(context.Background(), fs, nil)
 		if failed != nil {

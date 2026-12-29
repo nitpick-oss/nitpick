@@ -17,6 +17,7 @@ import (
 	"github.com/nitpick-oss/nitpick/internal/bundle"
 	"github.com/nitpick-oss/nitpick/internal/config"
 	"github.com/nitpick-oss/nitpick/internal/diff"
+	"github.com/nitpick-oss/nitpick/internal/grounding"
 	"github.com/nitpick-oss/nitpick/internal/llm"
 	"github.com/nitpick-oss/nitpick/internal/prompt"
 	"github.com/nitpick-oss/nitpick/internal/vcs"
@@ -142,9 +143,14 @@ func toolDef(name, desc, params string) llms.Tool {
 	}}
 }
 
-// verifyTools are the three functions the checker can call.
+// verifyTools are the functions the checker can call without grounding tools.
 func verifyTools(canSearch bool) []llms.Tool {
-	return append(lookupTools(canSearch), toolDef("submit_verdict",
+	return verifyToolsWithGrounding(canSearch, false)
+}
+
+func verifyToolsWithGrounding(canSearch, canGround bool) []llms.Tool {
+	tools := append(lookupTools(canSearch), groundingTools(canGround)...)
+	return append(tools, toolDef("submit_verdict",
 		"Finish. confirmed: the code you read shows the claimed defect is real and reachable. refuted: the code you read contradicts the claim. uncertain: you could not establish either.",
 		`{"type":"object","properties":{"verdict":{"type":"string","enum":["confirmed","refuted","uncertain"]},"reason":{"type":"string","description":"One sentence naming the file and line you decided on."}},"required":["verdict","reason"]}`))
 }
@@ -251,7 +257,11 @@ func (e *Engine) verifyFindings(ctx context.Context, ref vcs.Ref, findings []Fin
 	if !tools.canSearch() {
 		e.log().Warn("verification has no git checkout to search; the checker can read files but not grep")
 	}
+	ge, closeGE := e.activeGrounding(tools)
+	defer closeGE()
 	files := filesByPath(plan)
+	sources := sourcesByPath(plan)
+	snap := ge.Prepass(ctx, changedPathsForGrounding(plan, findings), sources, claimInputsFor(findings))
 
 	var todo []int
 	for i, f := range findings {
@@ -274,7 +284,8 @@ func (e *Engine) verifyFindings(ctx context.Context, ref vcs.Ref, findings []Fin
 				return
 			}
 			defer release()
-			outcomes[i] = e.verifyCached(ctx, ref, system, tools, findings[i], files[findings[i].Path])
+			outcomes[i] = e.verifyCachedWith(ctx, ref, system, tools, ge, snap, findings[i], files[findings[i].Path])
+			outcomes[i] = applyVerifyOverride(snap, findings[i], outcomes[i])
 			outcomes[i] = e.executeClaim(ctx, ref, findings[i], outcomes[i])
 		}(i)
 	}
@@ -332,6 +343,7 @@ func (e *Engine) verifyFindings(ctx context.Context, ref vcs.Ref, findings []Fin
 	if failure != "" {
 		stages = append(stages, StageStatus{Stage: "verify", Reason: failure})
 	}
+	e.logDegradedGrounding(snap)
 	return kept, withheld, evidence, stages
 }
 
@@ -356,6 +368,10 @@ func lookupDigest(result string) string {
 }
 
 func (stored storedVerdict) matches(ctx context.Context, tools *repoTools) bool {
+	return stored.matchesWith(ctx, tools, nil)
+}
+
+func (stored storedVerdict) matchesWith(ctx context.Context, tools *repoTools, ge *grounding.Verifier) bool {
 	if !stored.Complete || !validVerdict(stored.Verdict) {
 		return false
 	}
@@ -365,7 +381,13 @@ func (stored storedVerdict) matches(ctx context.Context, tools *repoTools) bool 
 		if unmarshalToolJSON(lookup.Arguments, &args) != nil {
 			return false
 		}
-		result, ok := runLookup(ctx, tools, lookup.Tool, args)
+		var result string
+		var ok bool
+		if isGroundingTool(lookup.Tool) {
+			result, ok = runGroundingTool(ctx, ge, lookup.Tool, args)
+		} else {
+			result, ok = runLookup(ctx, tools, lookup.Tool, args)
+		}
 		if !ok || lookupDigest(result) != lookup.Digest {
 			return false
 		}
@@ -378,29 +400,65 @@ func (stored storedVerdict) matches(ctx context.Context, tools *repoTools) bool 
 // check that ended in a submitted verdict is kept: a failure, or a checker that
 // stopped without one, is exactly what a retry exists to repeat.
 func (e *Engine) verifyCached(ctx context.Context, ref vcs.Ref, system string, tools *repoTools, f Finding, file *diff.File) verifyOutcome {
+	return e.verifyCachedWith(ctx, ref, system, tools, nil, nil, f, file)
+}
+
+func (e *Engine) verifyCachedWith(ctx context.Context, ref vcs.Ref, system string, tools *repoTools, ge *grounding.Verifier, snap *grounding.Snapshot, f Finding, file *diff.File) verifyOutcome {
 	client := e.Roles.Validator()
-	identity, err := json.Marshal([]any{ref, tools.ref, tools.canSearch(), verifyRequest(f, file)})
+	canGround := ge != nil && ge.Enabled() && tools.canRead()
+	digest := ""
+	if snap != nil {
+		digest = snap.Digest
+	}
+	identity, err := json.Marshal([]any{ref, tools.ref, tools.canSearch(), canGround, digest, verifyRequestWithGrounding(f, file, snap)})
 	key := ""
 	if err == nil {
-		key = e.stageKeyFor("verify", client, system, string(identity), []string{f.Path}, verifyOptions(client, tools)...)
+		key = e.stageKeyFor("verify", client, system, string(identity), []string{f.Path}, verifyOptions(client, tools, canGround)...)
 	}
 	stored, reused := loadStageChecked[storedVerdict](e.progress, key, rankVerify, func(s storedVerdict) bool {
-		return s.matches(ctx, tools)
+		return s.matchesWith(ctx, tools, ge)
 	})
 	if reused {
 		e.log().Info("reusing completed verification", "path", f.Path, "line", f.Line)
 		return verifyOutcome{verdict: stored.Verdict, reason: stored.Reason, evidence: stored.Evidence, submitted: true, complete: true, lookups: stored.Lookups}
 	}
-	outcome := e.verifyOne(ctx, system, tools, f, file)
+	outcome := e.verifyOneWith(ctx, system, tools, ge, snap, f, file)
 	if outcome.failed == "" && outcome.submitted && outcome.complete {
 		saveStage(e.progress, key, rankVerify, storedVerdict{Verdict: outcome.verdict, Reason: outcome.reason, Evidence: outcome.evidence, Lookups: outcome.lookups, Complete: true})
 	}
 	return outcome
 }
 
-func verifyOptions(client *llm.Client, tools *repoTools) []llms.CallOption {
+func verifyOptions(client *llm.Client, tools *repoTools, canGround bool) []llms.CallOption {
 	return append(client.NoReasoningOptions(),
-		llms.WithTools(verifyTools(tools.canSearch())), llms.WithToolChoiceAuto())
+		llms.WithTools(verifyToolsWithGrounding(tools.canSearch(), canGround)), llms.WithToolChoiceAuto())
+}
+
+func applyVerifyOverride(snap *grounding.Snapshot, f Finding, prior verifyOutcome) verifyOutcome {
+	if snap == nil {
+		return prior
+	}
+	dec := grounding.EvaluateOverrides(snap, grounding.ClaimInput{
+		Path:      f.Path,
+		Line:      f.Line,
+		EndLine:   f.EndLine,
+		Title:     f.Title,
+		Rationale: f.Rationale,
+		Citation:  f.Citation,
+	})
+	switch dec.Kind {
+	case grounding.OverrideFloorProven:
+		if prior.verdict == verdictRefuted || prior.verdict == verdictUncertain {
+			prior.verdict = verdictConfirmed
+			prior.failed = ""
+			prior.reason = dec.Reason
+		}
+	case grounding.OverrideRefute:
+		prior.verdict = verdictRefuted
+		prior.failed = ""
+		prior.reason = dec.Reason
+	}
+	return prior
 }
 
 func validVerdict(v string) bool {
@@ -410,17 +468,22 @@ func validVerdict(v string) bool {
 // findingKey names a finding across stages that reorder and drop them.
 func findingKey(f Finding) string { return fmt.Sprintf("%s|%d|%s", f.Path, f.Line, f.Title) }
 
-// verifyOne runs one finding's tool loop.
+// verifyOne runs one finding's tool loop without grounding tools.
 func (e *Engine) verifyOne(ctx context.Context, system string, tools *repoTools, f Finding, file *diff.File) verifyOutcome {
+	return e.verifyOneWith(ctx, system, tools, nil, nil, f, file)
+}
+
+func (e *Engine) verifyOneWith(ctx context.Context, system string, tools *repoTools, ge *grounding.Verifier, snap *grounding.Snapshot, f Finding, file *diff.File) verifyOutcome {
 	ctx = llm.WithCallRole(ctx, "verification")
 	ctx, cancel := context.WithTimeout(ctx, verifyTimeout)
 	defer cancel()
 	client := e.Roles.Validator()
-	opts := verifyOptions(client, tools)
+	canGround := ge != nil && ge.Enabled() && tools.canRead()
+	opts := verifyOptions(client, tools, canGround)
 
 	msgs := []llms.Message{
 		{Role: llms.RoleSystem, Content: system},
-		{Role: llms.RoleUser, Content: verifyRequest(f, file)},
+		{Role: llms.RoleUser, Content: verifyRequestWithGrounding(f, file, snap)},
 	}
 	lookups := 0
 	malformed := false
@@ -459,12 +522,7 @@ func (e *Engine) verifyOne(ctx context.Context, system string, tools *repoTools,
 			if c.Function == nil {
 				return false
 			}
-			switch c.Function.Name {
-			case "read_file", "grep_repo", "list_files":
-				return true
-			default:
-				return false
-			}
+			return isLookupTool(c.Function.Name) || isGroundingTool(c.Function.Name)
 		})
 		for i, call := range resp.ToolCalls {
 			name, args := "", map[string]any{}
@@ -488,12 +546,14 @@ func (e *Engine) verifyOne(ctx context.Context, system string, tools *repoTools,
 				malformed = true
 				result = fmt.Sprintf("that is not a verdict: call submit_verdict again with verdict set to %s, %s or %s",
 					verdictConfirmed, verdictRefuted, verdictUncertain)
-			case "read_file", "grep_repo", "list_files":
+			case "read_file", "grep_repo", "list_files", "goto_definition", "find_references", "find_implementations", "resolve_symbol", "check_types":
 				lookups++
 				if lookups > verifyMaxLookups {
 					result = "the lookup budget is spent: call submit_verdict now"
 				} else {
-					if i < len(answers) {
+					if isGroundingTool(name) {
+						result, _ = runGroundingTool(ctx, ge, name, args)
+					} else if i < len(answers) {
 						result = answers[i]
 					} else {
 						result, _ = runLookup(ctx, tools, name, args)
@@ -539,11 +599,27 @@ func intArg(v any) int {
 
 // verifyRequest shows the checker one finding and the diff around its line.
 func verifyRequest(f Finding, file *diff.File) string {
+	return verifyRequestWithGrounding(f, file, nil)
+}
+
+func verifyRequestWithGrounding(f Finding, file *diff.File, snap *grounding.Snapshot) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Comment: %s:%d (%s)\nTitle: %s\nClaim: %s\n", defang(bundle.PromptSafe(f.Path)), f.Line, f.Sev(),
 		defang(oneLineTitle(f.Title)), defang(oneLineTitle(f.Rationale)))
 	if c := strings.TrimSpace(f.Citation); c != "" {
 		fmt.Fprintf(&b, "Cites: %s\n", defang(oneLineTitle(c)))
+	}
+	if snap != nil {
+		if facts := grounding.FormatPrepassForClaim(snap, grounding.ClaimInput{
+			Path:      f.Path,
+			Line:      f.Line,
+			EndLine:   f.EndLine,
+			Title:     f.Title,
+			Rationale: f.Rationale,
+			Citation:  f.Citation,
+		}); facts != "" {
+			fmt.Fprintf(&b, "Deterministic grounding:\n%s", defang(clip(facts, 1800)))
+		}
 	}
 	if w := diffWindow(file, f.Line, verifyWindow); w != "" {
 		fmt.Fprintf(&b, "Diff around the cited line, new-file line numbers in the margin:\n```\n%s```\n", defang(w))

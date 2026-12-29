@@ -82,13 +82,21 @@ whether it is defensive, speculative, or incidental noise.
     micro-optimizations, or generic "this test does not cover case X"
     coverage-gap complaints.
 
-## 3. Repository Lookups
+## 3. Repository Lookups & Built-In LSP
 
-When repository tools (`read_file`, `grep_repo`, `list_files`) are available
-and a comment's claim depends on code outside the shown diff window (a callee,
-interface implementer, caller, sibling file, or upstream guard), batch
-independent lookups in one turn to verify it before grading. Skip lookups for
-comments already settled by the code shown.
+When repository tools (`read_file`, `grep_repo`, `list_files`,
+`goto_definition`, `find_references`, `find_implementations`, `check_types`)
+are available:
+- Prefer `goto_definition` (returns file:line, signature, and implementation
+  body in one call), `find_references`, and `find_implementations` over raw
+  `grep_repo` when checking callees, callers, or interface implementers.
+- Skip lookups for comments already settled by the shown diff, surrounding
+  source window, or attached deterministic grounding facts. Respect `coverage=`:
+  a `coverage=partial` or `coverage=unavailable` check never proves a compile
+  or type error is absent.
+- Batch independent lookups into 1–2 turns so you submit grades cleanly before
+  running out of turns. Populate `verified_via` with the `path:line` or tool
+  check you relied on when verifying cross-file claims or rejecting a comment.
 
 ## 4. Root-Cause and Pattern Consolidation (`duplicate_of`)
 

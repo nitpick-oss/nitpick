@@ -16,12 +16,25 @@ import (
 // agents that precede it. It is the production stage over a plan built from the given files, and
 // exists because the stage is unexported and an end-to-end review reaches it only in deep mode.
 func CritiqueFindings(ctx context.Context, cfg *config.Config, client *llm.Client, findings []Finding, files diff.Files) (kept []Finding, withheld []Overruled, status *StageStatus) {
+	return CritiqueFindingsInRepo(ctx, cfg, client, "", findings, files)
+}
+
+// CritiqueFindingsInRepo runs the deep-review critique stage against a real
+// repository checkout at repoRoot so offline critique evaluations exercise
+// read_file, grep_repo, symbol resolution, and deterministic typechecking.
+func CritiqueFindingsInRepo(ctx context.Context, cfg *config.Config, client *llm.Client, repoRoot string, findings []Finding, files diff.Files) (kept []Finding, withheld []Overruled, status *StageStatus) {
 	roles := &llm.Roles{Review: client}
 	// The critique reads neither the provider nor the policy; they are given real values so the
 	// engine is built the way every other is, and a nil one is not a way to a panic here.
-	e := NewEngine(cfg, vcs.NewLocal("", io.Discard), NoPolicy("a critique evaluation has no forge base"),
+	e := NewEngine(cfg, vcs.NewLocal(repoRoot, io.Discard), NoPolicy("a critique evaluation has no forge base"),
 		func(*config.Config) (*llm.Roles, error) { return roles, nil }, nil)
 	e.Roles = roles
+	e.RepoRoot = repoRoot
+	if repoRoot != "" {
+		e.lookups = newRepoTools(repoRoot, e.Provider, vcs.Ref{})
+		e.grounding = e.buildGroundingVerifier(e.lookups)
+		defer e.grounding.Close()
+	}
 	entries := make([]bundle.Entry, 0, len(files))
 	for _, f := range files {
 		entries = append(entries, bundle.Entry{File: f})
