@@ -1,5 +1,17 @@
 # Changelog
 
+## [3.27.0](https://github.com/nitpick-oss/nitpick/compare/v3.26.5...v3.27.0) (2026-12-29)
+
+
+### Features
+
+* **grounding:** add bundled pure-Go LSP, go/types, and grounded critique ([#681](https://github.com/nitpick-oss/nitpick/issues/681)) ([4d1be6d](https://github.com/nitpick-oss/nitpick/commit/4d1be6de666b18243735f6628415331826d2d77e))
+
+
+### Fixes
+
+* **deep-review:** move critique directives and data notice outside claim fence ([#670](https://github.com/nitpick-oss/nitpick/issues/670)) ([f7bef99](https://github.com/nitpick-oss/nitpick/commit/f7bef9960f00ecbd2f564b4263506cebbcb914bd))
+
 ## [3.26.5](https://github.com/nitpick-oss/nitpick/compare/v3.26.4...v3.26.5) (2026-12-26)
 
 
