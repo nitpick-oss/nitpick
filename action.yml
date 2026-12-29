@@ -136,6 +136,13 @@ inputs:
     required: false
     default: ""
 
+  lsp-cache:
+    description: >-
+      Cache the built-in LSP's per-blob AST symbol/import index across
+      GitHub Actions runs so repeated reviews skip re-parsing unchanged files.
+    required: false
+    default: "true"
+
   command:
     description: >-
       What to run: "review" (the default: general agent, up to 6 repository-reading
@@ -629,6 +636,17 @@ runs:
         done
         exit 0
 
+    - name: Cache built-in LSP index
+      if: >-
+        inputs.lsp-cache == 'true' &&
+        (inputs.command == 'review' || inputs.command == 'deep-review' || inputs.command == 'swarm-review')
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/nitpick-lsp-cache
+        key: nitpick-lsp-v1-${{ runner.os }}-${{ github.repository }}-${{ github.sha }}
+        restore-keys: |
+          nitpick-lsp-v1-${{ runner.os }}-${{ github.repository }}-
+
     - name: Review
       id: review
       shell: bash
@@ -637,6 +655,7 @@ runs:
       # into a run block lets an input containing shell metacharacters execute
       # arbitrary commands in this step.
       env:
+        NITPICK_LSP_CACHE_DIR: ${{ inputs.lsp-cache == 'true' && format('{0}/nitpick-lsp-cache', runner.temp) || '' }}
         GITHUB_TOKEN: ${{ inputs.github-token }}
         NITPICK_APP_INSTALLATION_ID: ${{ inputs.app-installation-id }}
         NITPICK_APP_PRIVATE_KEY: ${{ inputs.app-private-key }}

@@ -1857,6 +1857,56 @@ Flow draws, in the walkthrough, how the functions a change edits are reached and
 boolean, default `false`.
 GenerationLookups permits one bounded repository lookup round in ordinary review generation.
 
+### `review.grounding.analysis_timeout`
+
+duration, default `20s`.
+AnalysisTimeout bounds the bundled in-process Go (go/types) and AST semantic analysis per review.
+
+### `review.grounding.cache`
+
+boolean, default `true`.
+Cache persists parsed per-blob AST symbol/import/call summaries under $XDG_CACHE_HOME/nitpick/lsp (overridable via NITPICK_LSP_CACHE_DIR).
+
+### `review.grounding.enabled`
+
+boolean, default `true`.
+Enabled turns deterministic claim grounding on or off.
+
+### `review.grounding.init_timeout`
+
+duration, default `15s`.
+InitTimeout bounds cold-start initialization of a single LSP server.
+
+### `review.grounding.lsp`
+
+string, default `auto`.
+LSP controls lazy per-language JSON-RPC LSP clients (gopls, typescript-language-server, pyright-langserver, jdtls, solargraph). One of: auto, off.
+
+### `review.grounding.query_timeout`
+
+duration, default `5s`.
+QueryTimeout bounds one on-demand LSP or symbol resolution query.
+
+### `review.grounding.tree_sitter`
+
+boolean, default `true`.
+TreeSitter enables pure-Go tree-sitter AST symbol resolution across Go, TypeScript/TSX, JavaScript, Python, Java, Ruby, C#, and Rust.
+
+### `review.grounding.typecheck`
+
+string, default `auto`.
+Typecheck controls flag-isolated CLI typecheckers (go vet, tsc, pyright). One of: auto, off.
+
+### `review.grounding.typecheck_timeout`
+
+duration, default `30s`.
+TypecheckTimeout bounds one CLI typechecker invocation.
+
+### `review.grounding.verify_turns`
+
+integer, default `3`.
+VerifyTurns caps targeted verification lookup turns enforced in deep_critique before a submission is accepted.
+
 ### `review.ignore`
 
 list of string, default `[**/vendor/** **/node_modules/** **/testdata/** **/dist/** **/build/** **/*.pb.go **/*.gen.go **/*_generated.go **/*.min.js **/*.map **/go.sum **/package-lock.json **/pnpm-lock.yaml **/yarn.lock **/Cargo.lock **/poetry.lock **/*.snap **/*.svg **/*.png **/*.jpg **/*.gif **/*.ico **/*.pdf]`.

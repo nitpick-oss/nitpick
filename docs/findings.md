@@ -4775,3 +4775,32 @@ Cohort B no-regression checks against `main` (`b3b0832` baselines, one pass each
 | `review` (`deepseek-v4.1-flash-1214`, `27` PRs, `80` bugs) | **`fixed`** | **58.2** *(67.2 / 51.2, 41/20)* | **60.6** *(69.4 / 53.8, 43/19)* | 31.2 s / **25.9 s** | **$0.023** |
 
 All three modes improved on both judges (with precision rising `+5.1` to `+8.4` points across all three), clearing no-regression cleanly. Limits: baselines came from the earlier Cohort B runs on the same commit rather than same-hour interleaved pairs, the swarm slice is `10` large PRs (`30` bugs), and single-shot local checks do not exercise remote PR deduplication, resume rehydration, or approval/round governance paths (covered by unit tests).
+
+### Bundled pure-Go LSP, `go/types`, and tool-equipped critique grounding (2026-12-28)
+
+Added `internal/grounding` (`CGO_ENABLED=0`, `gotreesitter` v0.59.0 + Go stdlib `go/parser`/`go/types` + sharded blob-SHA disk cache + optional silent external stdio LSP and CLI typecheckers) and wired three single-turn navigation tools (`goto_definition`, `find_references`, `find_implementations`), a diff-anchored Semantic Impact Brief (base-vs-head structural checks, `go/types` diagnostics, and cross-file callee signature prefetch), targeted critique verification turns (`verify_turns: 3`), and Rule 10-guarded `in_repo_complete` overrides into `deep-review`, `swarm-review`, and `verifyFindings`.
+
+**Zero-LLM false-positive audit (47 real checkouts: Martian Dev 10 + Blind `h3` + Qodo Cohort B, `typecheck: off`, `lsp: off`).** Completed in `17.3 s` (`0.37 s/PR` mean, `6.18 s` slowest on `grafana#103633`), prefetched `56` cross-file callee signatures, and hit `0` false positives after skipping minified single-line bundles (`bundle.global.js`) before disk-cache lookup, skipping JS/TS `constructor` in `incompatible_override`, tightening Go structural interface checks to require all base methods (`TestPrettyLogger` on `grafana#76186`), and requiring proven receiver bindings on `callsite_arity_mismatch`.
+
+**Paired shuffled `swarm-x-helium` confirmation (`budget-het4` + `google/gemini-helium`, `reasoning: low`, `max_turns: 10`, `coverage_sweep: false`, one pass each of `openai/gpt-6.1-terra` and `openai/gpt-6.2-sol`, `2,000`-resample paired bootstrap, `0` timeouts):**
+
+| Slice | Arm | Terra F1 (P / R, TP/FP) | Sol F1 (P / R, TP/FP) | Mean / Med Time | Cost / PR |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Martian Dev 10 (`10` PRs, `35` golden) | `main` (`v3.26.3`) | 60.9 *(61.8 / 60.0, 21/13)* | 60.9 *(61.8 / 60.0, 21/13)* | 168.7 s / 152.4 s | $0.312 |
+| Martian Dev 10 (`10` PRs, `35` golden) | **`bundled_go` (0 ext deps)** | **69.7** *(74.2 / 65.7, 23/8)* | **70.8** *(76.7 / 65.7, 23/7)* | **162.3 s** / 171.9 s | $0.360 |
+| Martian Blind `h3` (`10` PRs, `36` golden) | `main` (`v3.26.3`) | 46.7 *(58.3 / 38.9, 14/10)* | 50.0 *(62.5 / 41.7, 15/9)* | 94.4 s / 97.1 s | $0.241 |
+| Martian Blind `h3` (`10` PRs, `36` golden) | **`bundled_go` (0 ext deps)** | **50.0** *(62.5 / 41.7, 15/9)* | 50.0 *(62.5 / 41.7, 15/9)* | 121.9 s / 121.9 s | $0.271 |
+| Combined Dev 10 + `h3` (`20` PRs, `71` golden) | `main` (`v3.26.3`) | 54.3 *(60.3 / 49.3, 35/23)* | 55.8 *(62.1 / 50.7, 36/22)* | 131.6 s / 109.4 s | $0.277 |
+| Combined Dev 10 + `h3` (`20` PRs, `71` golden) | **`bundled_go` (0 ext deps)** | **60.3** *(69.1 / 53.5, 38/17)* | **60.8** *(70.4 / 53.5, 38/16)* | 142.1 s / 141.5 s | $0.315 |
+
+Paired deltas for pure-Go `bundled_go` vs `main` (`v3.26.3`):
+- Dev 10 (`10` PRs): Terra **`+8.8`** (`+4.5` to `+14.4`, P **`+12.4`** [`+3.3` to `+22.9`]), Sol **`+9.9`** (`+5.1` to `+16.1`, P **`+14.9`** [`+7.1` to `+25.2`]).
+- Untouched Blind `h3` (`10` PRs): Terra `+3.3` (`-8.6` to `+15.1`, P `+4.2`, R `+2.8`), Sol `+0.0` (`-8.6` to `+6.8`).
+- Combined (`20` PRs): Terra `+6.1` (`-0.0` to `+12.1`, **P `+8.7` [`+0.4` to `+16.9`]**), Sol `+5.0` (`-0.3` to `+10.0`, **P `+8.3` [`+0.6` to `+17.1`]**). An earlier v1 built-in LSP pass without callee prefetch scored `70.8 / 72.7` on Dev 10 and `50.7 / 52.3` on Blind `h3` (`60.6 / 62.6` combined, Sol R **`+7.0`** [`+1.2` to `+14.3`]).
+
+**Single-model `deep-review` (`deepseek/deepseek-v4.1-flash-1214`, `reasoning: low`) and bare-checkout external-tool spot-check:**
+- `deep-review` Martian Dev 10 (`10` PRs): `49.3 / 52.1` → **`59.2 / 59.2`** (`+9.8` [`-2.7` to `+21.9`] Terra, `+7.1` [`-7.4` to `+20.6`] Sol, `-11.9 s` median, `+$0.004/PR`).
+- `deep-review` Qodo Cohort B (`27` PRs, `80` bugs): `59.5 / 59.5` → `56.9 / 57.9` (`-2.5` [`-8.9` to `+3.9`] Terra, `-1.5` [`-8.5` to `+5.3`] Sol, `-13.0 s` median, `+$0.006/PR`; Large PRs `>10` files `45.9` → `47.5` Sol F1, `+1.6`).
+- `6`-PR bare-checkout external-tools spot-check (`3` Python, `1` TS, `2` Go; `19` golden, no `node_modules`/venv): `main` `58.8` (`10` TP / `5` FP), pure-Go **`bundled_go` `62.9`** (`11` TP / `5` FP, `147.4 s`), `bundled_ext` (`pyright`/`tsc`/`gopls` on `PATH`) `50.0` (`9` TP / `8` FP). Injecting `CoveragePartial` external diagnostics (`td=8` from `tsc` without `node_modules` on `grafana#107534`, going `0:1` to `0:3`) caused FP bait; `filterDiffTypeDiagnostics` is therefore gated to `CoverageComplete` and `CoverageInRepoComplete` only so external tools only inject generation diagnostics when dependencies are complete.
+
+Limits: Dev 10 was inspected during prompt/grounding iteration (Blind `h3` and Cohort B were held out), `bundled_go` was compared against same-day `main` runs from the paired confirmation pass, and single-pass judging on `n=10` blind slices retains wide bootstrap intervals. External LSP/typecheck lift on warm-dependency CI runners (with `node_modules`, Python venv, and Go modcache populated) was smoke-verified against real `gopls` v0.25.0 and `pyright` but not separately F1-benchmarked.

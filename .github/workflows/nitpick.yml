@@ -80,11 +80,20 @@ jobs:
         working-directory: tools
         run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint
 
+      - name: Cache built-in LSP index
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/nitpick-lsp-cache
+          key: nitpick-lsp-v1-${{ runner.os }}-${{ github.repository }}-${{ github.sha }}
+          restore-keys: |
+            nitpick-lsp-v1-${{ runner.os }}-${{ github.repository }}-
+
       # Build this checkout so the review exercises the policy implementation in CI.
       # Only the scoped installation token reaches PR code; NITPICK_APP_ID is
       # cleared so the process never asks for or receives the App private key.
       - name: Review with the current source
         env:
+          NITPICK_LSP_CACHE_DIR: ${{ runner.temp }}/nitpick-lsp-cache
           GITHUB_TOKEN: ${{ steps.app.outputs.token || github.token }}
           NITPICK_APP_ID: ""
           NITPICK_BOT_LOGIN: ${{ steps.app.outputs.app-slug && format('{0}[bot]', steps.app.outputs.app-slug) || 'github-actions[bot]' }}
