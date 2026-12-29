@@ -173,8 +173,8 @@ func (r *TypecheckRunner) runGoVet(ctx context.Context, files []string) Typechec
 		args := append([]string{"vet", "-mod=readonly", "-json"}, pkgs...)
 		cmd := exec.CommandContext(runCtx, bin, args...)
 		cmd.Dir = modRoot
-		// Disable network module downloads and cgo toolchain surprises on PR code.
-		cmd.Env = append(os.Environ(), "GOPROXY=off", "GOSUMDB=off")
+		// Disable network module downloads and auto-toolchain lookups under GOSUMDB=off.
+		cmd.Env = append(os.Environ(), "GOPROXY=off", "GOSUMDB=off", "GOTOOLCHAIN=local")
 		var stdout, stderr bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &stdout, &stderr
 		runErr := cmd.Run()
