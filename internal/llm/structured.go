@@ -394,6 +394,12 @@ func (c *Client) mandatoryRetryOptions(call []llms.CallOption) []llms.CallOption
 	if strings.EqualFold(strings.TrimSpace(c.Spec.Provider), "openrouter") {
 		next = append(next, llms.WithExtraBodyParam("reasoning", map[string]any{"effort": "low"}))
 	}
+	if strings.EqualFold(strings.TrimSpace(c.Spec.Provider), "llamacpp") {
+		next = append(next,
+			llms.WithExtraBodyParam("chat_template_kwargs", map[string]any{"enable_thinking": true}),
+			llms.WithExtraBodyParam("reasoning_effort", "low"),
+		)
+	}
 	return append(next, llms.WithMaxTokens(c.nextRetryCap(call)))
 }
 
