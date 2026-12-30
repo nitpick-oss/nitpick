@@ -483,6 +483,28 @@ func unprovenReason(g critiqueGrade, f Finding) string {
 		confidenceOf(f), deepPlausibleCorrobConfidence, oneLine(g.Reason))
 }
 
+// isConcreteLowImpactClass reports whether f belongs to a concrete defect class
+// whose high-confidence proven findings should survive even when rated low
+// impact in multi-agent mode (while keeping style/maintainability/slop nits gated).
+func isConcreteLowImpactClass(f Finding) bool {
+	cls := config.Class(strings.ToLower(strings.TrimSpace(f.Class)))
+	if cls == "" {
+		cls = config.Class(strings.ToLower(strings.TrimSpace(f.Category)))
+	}
+	switch cls {
+	case config.ClassCorrectness,
+		config.ClassContract,
+		config.ClassTests,
+		config.ClassResource,
+		config.ClassDataLoss,
+		config.ClassConcurrency,
+		config.ClassSecurity:
+		return true
+	default:
+		return false
+	}
+}
+
 // deepEditorialKeeps decides whether a factually valid, consolidated finding
 // clears the editorial bar for publication and returns a concise withhold
 // reason when it does not.
@@ -493,7 +515,7 @@ func deepEditorialKeeps(g critiqueGrade, f Finding, multiAgent bool) (bool, stri
 	corrob := corroborationsOf(f)
 
 	if imp == "low" {
-		if ev == "proven" && ((multiAgent && corrob >= 2 && conf >= deepConsensusConfidence) || (!multiAgent && conf >= 0.90)) {
+		if ev == "proven" && ((multiAgent && corrob >= 2 && conf >= deepConsensusConfidence) || (!multiAgent && conf >= 0.90) || (multiAgent && conf >= 0.90 && isConcreteLowImpactClass(f))) {
 			return true, ""
 		}
 		return false, fmt.Sprintf("graded %s with low impact (%s)", ev, oneLine(g.Reason))
@@ -1085,10 +1107,11 @@ func impactFromRank(rank int) string {
 }
 
 // combineCritiqueGrades merges normalized 0-based grade sets from two or more
-// independent validators. Any validator proving a finding unsupported vetoes
-// it; otherwise unanimous proven verdicts survive at conservative impact, while
-// single-validator proven high-impact findings survive at medium impact only
-// when no peer validator downgraded them to unsupported or low impact.
+// independent validators. Unanimous unsupported verdicts, unsupported verdicts
+// with no proven peer, or a tool-verified unsupported refutation against an
+// unverified proven claim veto the finding; bare unverified unsupported claims
+// downgrade proven to plausible rather than silently vetoing. Proven medium/high
+// verdicts preserve medium impact when paired with plausible medium or proven low.
 func combineCritiqueGrades(gradeSets [][]critiqueGrade, n int) []critiqueGrade {
 	if len(gradeSets) == 0 || n <= 0 {
 		return nil
@@ -1133,33 +1156,57 @@ func mergeValidatorGrades(idx int, gs []critiqueGrade, n int) critiqueGrade {
 		}
 	}
 
-	for _, g := range gs {
-		if normalizeEvidence(g.Evidence) == "unsupported" {
-			return critiqueGrade{
-				Number:      idx,
-				Evidence:    "unsupported",
-				Impact:      "low",
-				Reason:      g.Reason,
-				VerifiedVia: g.VerifiedVia,
-				DuplicateOf: dupTarget,
-			}
-		}
-	}
-
 	allProven := true
-	anyProvenHigh := false
+	allUnsupported := true
+	anyUnsupported := false
+	anyUnsupportedVerified := false
+	anyProven := false
+	anyProvenVerified := false
+	anyProvenMediumOrHigh := false
 	minImp := 0
 	maxImp := 0
-	reason := gs[0].Reason
+	provenMaxImp := 0
+	reason := ""
+	unsupportedReason := ""
+	verifiedUnsupportedReason := ""
+	verifiedUnsupportedVia := ""
 	verifiedVia := ""
+
 	for _, g := range gs {
 		ev := normalizeEvidence(g.Evidence)
 		imp := impactRank(g.Impact)
+		v := strings.TrimSpace(g.VerifiedVia)
+		hasVerified := v != ""
 		if ev != "proven" {
 			allProven = false
 		}
-		if ev == "proven" && imp == 3 {
-			anyProvenHigh = true
+		if ev != "unsupported" {
+			allUnsupported = false
+		}
+		if ev == "unsupported" {
+			anyUnsupported = true
+			if unsupportedReason == "" {
+				unsupportedReason = g.Reason
+			}
+			if hasVerified {
+				anyUnsupportedVerified = true
+				if verifiedUnsupportedReason == "" {
+					verifiedUnsupportedReason = g.Reason
+					verifiedUnsupportedVia = v
+				}
+			}
+		}
+		if ev == "proven" {
+			anyProven = true
+			if hasVerified {
+				anyProvenVerified = true
+			}
+			if imp >= 2 {
+				anyProvenMediumOrHigh = true
+			}
+			if imp > provenMaxImp {
+				provenMaxImp = imp
+			}
 		}
 		if imp > 0 {
 			if minImp == 0 || imp < minImp {
@@ -1172,7 +1219,7 @@ func mergeValidatorGrades(idx int, gs []critiqueGrade, n int) critiqueGrade {
 		if strings.TrimSpace(reason) == "" && strings.TrimSpace(g.Reason) != "" {
 			reason = g.Reason
 		}
-		if v := strings.TrimSpace(g.VerifiedVia); v != "" {
+		if hasVerified {
 			if verifiedVia == "" {
 				verifiedVia = v
 			} else if !strings.Contains(verifiedVia, v) {
@@ -1181,12 +1228,41 @@ func mergeValidatorGrades(idx int, gs []critiqueGrade, n int) critiqueGrade {
 		}
 	}
 
+	if anyUnsupported {
+		// Unanimous unsupported, unsupported with no proven peer, or a
+		// tool-verified refutation against an unverified proven claim vetoes.
+		if allUnsupported || !anyProven || (anyUnsupportedVerified && !anyProvenVerified) {
+			r := unsupportedReason
+			via := verifiedVia
+			if verifiedUnsupportedReason != "" {
+				r = verifiedUnsupportedReason
+				via = verifiedUnsupportedVia
+			}
+			return critiqueGrade{
+				Number:      idx,
+				Evidence:    "unsupported",
+				Impact:      "low",
+				Reason:      r,
+				VerifiedVia: via,
+				DuplicateOf: dupTarget,
+			}
+		}
+		return critiqueGrade{
+			Number:      idx,
+			Evidence:    "plausible",
+			Impact:      impactFromRank(provenMaxImp),
+			Reason:      reason,
+			VerifiedVia: verifiedVia,
+			DuplicateOf: dupTarget,
+		}
+	}
+
 	switch {
 	case allProven:
 		imp := minImp
-		if imp == 1 && maxImp == 3 {
-			// A high-impact proven defect downgraded to low by one validator
-			// drops to medium rather than being silently silenced as a nit.
+		if imp == 1 && maxImp >= 2 {
+			// A medium/high proven defect downgraded to low by one validator
+			// settles at medium rather than being silently silenced as a nit.
 			imp = 2
 		}
 		return critiqueGrade{
@@ -1197,7 +1273,7 @@ func mergeValidatorGrades(idx int, gs []critiqueGrade, n int) critiqueGrade {
 			VerifiedVia: verifiedVia,
 			DuplicateOf: dupTarget,
 		}
-	case anyProvenHigh && minImp >= 2:
+	case anyProvenMediumOrHigh && minImp >= 2:
 		return critiqueGrade{
 			Number:      idx,
 			Evidence:    "proven",
