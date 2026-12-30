@@ -55,6 +55,29 @@ review:
 	}
 }
 
+func TestDefaultIgnoreExcludesLocaleBundlesWhileKeepingLocaleCode(t *testing.T) {
+	cfg := Defaults()
+	for _, ignored := range []string{
+		"locales/en/common.json",
+		"apps/web/public/static/locales/en/common.json",
+		"config/locales/en.yml",
+		"i18n/locales/fr/messages.yaml",
+	} {
+		if !cfg.Ignored(ignored) {
+			t.Errorf("Ignored(%q) = false, want true for locale bundle", ignored)
+		}
+	}
+	for _, kept := range []string{
+		"pkg/locales/loader.go",
+		"src/locales/index.ts",
+		"app/locales/resolver.py",
+	} {
+		if cfg.Ignored(kept) {
+			t.Errorf("Ignored(%q) = true, want false for executable code under locales/", kept)
+		}
+	}
+}
+
 func TestLoadMissingFileUsesEnv(t *testing.T) {
 	root := t.TempDir()
 

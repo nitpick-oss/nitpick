@@ -1065,7 +1065,7 @@ func TestDeepCoverageSweepRunsParallelMicroscopeAndMergesFindings(t *testing.T) 
 	}
 }
 
-func TestDeepCoverageSweepFailureKeepsPass1FindingsAndMarksReviewDegraded(t *testing.T) {
+func TestDeepCoverageSweepFailureAfterGeneralSucceedsRecordsWarningWithoutPoisoningCompletion(t *testing.T) {
 	fs := confident(twoFindings(), 0.9)
 	reviewer := &deepLLM{
 		general:  []llms.Response{submit(t, fs[:1])},
@@ -1081,10 +1081,129 @@ func TestDeepCoverageSweepFailureKeepsPass1FindingsAndMarksReviewDegraded(t *tes
 		t.Fatal(err)
 	}
 	if got := titles(report); !slices.Equal(got, []string{fs[0].Title}) {
-		t.Errorf("findings = %v, want telescope finding preserved when microscope shard fails", got)
+		t.Errorf("findings = %v, want telescope finding preserved when auxiliary sweep fails", got)
 	}
-	if len(report.FailedStages()) == 0 {
-		t.Fatal("failed microscope shard did not report a degraded stage (Rule 10 silence check)")
+	if !report.PipelineComplete() || len(report.FailedStages()) != 0 {
+		t.Fatalf("auxiliary sweep failure poisoned PipelineComplete: complete=%v failed=%v", report.PipelineComplete(), report.FailedStages())
+	}
+	if len(report.StageWarnings) != 1 || report.StageWarnings[0].Stage != "deep-review sweep agent" {
+		t.Fatalf("stage warnings = %+v, want non-fatal sweep warning (Rule 10 silence check)", report.StageWarnings)
+	}
+}
+
+func TestDeepCoverageSweepFailureWithoutGeneralStillMarksReviewIncomplete(t *testing.T) {
+	fs := confident(twoFindings(), 0.9)
+	reviewer := &deepLLM{
+		generalErr: errors.New("upstream 503"),
+		security:   []llms.Response{submit(t, fs[:1])},
+		sweepErr:   errors.New("upstream 503"),
+		grades:     gradeAll(t, "proven"),
+	}
+	e, _ := deepEngine(t, reviewer, appRepo(t))
+	e.Config.Review.Deep.CoverageSweep = true
+
+	report, err := e.Review(context.Background(), vcs.Ref{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.PipelineComplete() {
+		t.Fatal("general and sweep failures must keep PipelineComplete false")
+	}
+	failed := report.FailedStages()
+	if !slices.Contains(failed, "deep-review general agent") || !slices.Contains(failed, "deep-review sweep agent") {
+		t.Fatalf("failed stages = %v, want both general and sweep named", failed)
+	}
+}
+
+func TestDeepForcedSubmissionEscalatesConfiguredMaxTokensAfterLengthCutoff(t *testing.T) {
+	fs := confident(twoFindings(), 0.9)
+	reviewer := &deepLLM{
+		general: []llms.Response{
+			{
+				ToolCalls: []llms.ToolCall{{
+					ID:       "cut-submit",
+					Type:     "function",
+					Function: &llms.FunctionCall{Name: submitFindings, Arguments: `{"findings":[{"path":"app.go"`},
+				}},
+				FinishReason: llms.FinishReasonLength,
+			},
+		},
+		security: []llms.Response{submit(t, nil)},
+		forcedReplies: []llms.Response{
+			{FinishReason: llms.FinishReasonLength},
+			submit(t, fs[:1]),
+		},
+		grades: gradeAll(t, "proven"),
+	}
+	e, _ := deepEngine(t, reviewer, appRepo(t))
+	e.Config.Review.Deep.Agents = []string{config.DeepAgentGeneral}
+	e.Config.Review.Deep.MaxTokens = 6144
+	e.Config.Review.Deep.MaxTurns = 4
+	e.Config.Review.Deep.CoverageSweep = false
+
+	report, err := e.Review(context.Background(), vcs.Ref{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Findings) != 1 {
+		t.Fatalf("findings = %d, want 1 salvaged via escalated forced rung", len(report.Findings))
+	}
+	wantCaps := []int{6144, deepTurnMaxTokens}
+	if !slices.Equal(reviewer.forcedMaxTokens, wantCaps) {
+		t.Fatalf("forced max tokens = %v, want %v", reviewer.forcedMaxTokens, wantCaps)
+	}
+}
+
+func TestDeepAgentsRespectPerModelTemperatureOnEnsembleSpecs(t *testing.T) {
+	primary := &deepLLM{general: []llms.Response{submit(t, nil)}}
+	ensemble := &deepLLM{general: []llms.Response{submit(t, nil)}}
+
+	e, _ := deepEngine(t, primary, appRepo(t))
+	e.Config.Review.Deep.Agents = []string{config.DeepAgentGeneral}
+	e.Config.Review.Deep.Temperature = 0.2
+	e.Config.Review.Deep.CoverageSweep = false
+	e.Config.Review.Deep.Critique = false
+
+	ensembleTemp := 0.65
+	ensembleZero := 0.0
+	e.Config.Models.Ensemble = []config.ModelSpec{
+		{Provider: "test", Model: "ensemble-temp", Temperature: &ensembleTemp},
+		{Provider: "test", Model: "ensemble-zero", Temperature: &ensembleZero},
+		{Provider: "test", Model: "ensemble-inherit"},
+	}
+	resolved := e.Config.Models.ResolveEnsemble(nil)
+	if len(resolved) != 3 {
+		t.Fatalf("resolved ensemble len = %d, want 3", len(resolved))
+	}
+	ensembleZeroLLM := &deepLLM{general: []llms.Response{submit(t, nil)}}
+	ensembleInherit := &deepLLM{general: []llms.Response{submit(t, nil)}}
+	e.Roles.Build = func(spec config.ModelSpec) (*llm.Client, error) {
+		switch spec.Model {
+		case "ensemble-temp":
+			return llm.NewClientForTest(ensemble, spec), nil
+		case "ensemble-zero":
+			return llm.NewClientForTest(ensembleZeroLLM, spec), nil
+		case "ensemble-inherit":
+			return llm.NewClientForTest(ensembleInherit, spec), nil
+		default:
+			return nil, fmt.Errorf("unexpected build for %s", spec.Model)
+		}
+	}
+
+	if _, err := e.Review(context.Background(), vcs.Ref{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(primary.sampling) == 0 || primary.sampling[0].Temperature == nil || *primary.sampling[0].Temperature != 0.2 {
+		t.Fatalf("primary temperature = %+v, want deep default 0.2", primary.sampling)
+	}
+	if len(ensemble.sampling) == 0 || ensemble.sampling[0].Temperature == nil || *ensemble.sampling[0].Temperature != 0.65 {
+		t.Fatalf("ensemble explicit temperature = %+v, want per-model 0.65", ensemble.sampling)
+	}
+	if len(ensembleZeroLLM.sampling) == 0 || ensembleZeroLLM.sampling[0].Temperature == nil || *ensembleZeroLLM.sampling[0].Temperature != 0.0 {
+		t.Fatalf("ensemble explicit zero temperature = %+v, want per-model 0.0", ensembleZeroLLM.sampling)
+	}
+	if len(ensembleInherit.sampling) == 0 || ensembleInherit.sampling[0].Temperature == nil || *ensembleInherit.sampling[0].Temperature != 0.2 {
+		t.Fatalf("ensemble inherited temperature = %+v, want deep default 0.2", ensembleInherit.sampling)
 	}
 }
 
@@ -1355,12 +1474,16 @@ func TestCompactSweepReasoningDropsHigherEffortWithoutUpgradingOff(t *testing.T)
 	}
 }
 
-func TestSweepRelevantBatchExcludesTestsDocsAndLockfilesWhileKeepingStyles(t *testing.T) {
+func TestSweepRelevantBatchIncludesTestsAndStylesWhileExcludingDocsLockfilesAndLocales(t *testing.T) {
 	paths := []string{
 		"pkg/handler.go",
 		"pkg/handler_test.go",
 		"tests/test_queue.py",
+		"testsuite/test_worker.py",
+		"web/widget.spec.ts",
+		"web/widget.test.tsx",
 		"app/assets/stylesheets/header.scss",
+		"apps/web/public/static/locales/en/common.json",
 		"go.sum",
 		"go.work.sum",
 		"README.md",
@@ -1370,9 +1493,23 @@ func TestSweepRelevantBatchExcludesTestsDocsAndLockfilesWhileKeepingStyles(t *te
 		entries[i] = bundle.Entry{File: &diff.File{Path: p}}
 	}
 	got := sweepRelevantBatch(bundle.Batch{Entries: entries})
-	want := []string{"pkg/handler.go", "app/assets/stylesheets/header.scss"}
+	want := []string{
+		"pkg/handler.go",
+		"pkg/handler_test.go",
+		"tests/test_queue.py",
+		"testsuite/test_worker.py",
+		"web/widget.spec.ts",
+		"web/widget.test.tsx",
+		"app/assets/stylesheets/header.scss",
+	}
 	if !slices.Equal(got.Paths(), want) {
 		t.Errorf("sweepRelevantBatch paths = %v, want %v", got.Paths(), want)
+	}
+	// Security agent must still exclude test files.
+	for _, testPath := range []string{"pkg/handler_test.go", "tests/test_queue.py", "testsuite/test_worker.py", "web/widget.spec.ts"} {
+		if securityRelevantPath(testPath) {
+			t.Errorf("securityRelevantPath(%q) = true, want false", testPath)
+		}
 	}
 }
 

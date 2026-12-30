@@ -673,6 +673,11 @@ type Report struct {
 	// list of paths should be able to open every one of them.
 	Stages []StageStatus
 
+	// StageWarnings records non-fatal partial degradation, such as an auxiliary
+	// microscope sweep shard failing after the whole-PR general agent already
+	// reviewed the batch. Unlike Stages, warnings do not fail PipelineComplete.
+	StageWarnings []StageStatus
+
 	// Policy records the configuration this review ran under, and whether that
 	// is the change's own. Callers gate on it rather than on the configuration
 	// they loaded: a change that edits .nitpick.yaml had its configuration set
@@ -1230,6 +1235,7 @@ func (e *Engine) runReview(ctx context.Context, ref vcs.Ref) (*Report, error) {
 		return nil, err
 	}
 	report.Stages = append(report.Stages, e.deepNotes.stages()...)
+	report.StageWarnings = append(report.StageWarnings, e.deepNotes.stageWarnings()...)
 
 	if styleErr != nil {
 		e.log().Warn("style pass failed; the review is complete for defects "+

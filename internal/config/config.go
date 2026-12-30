@@ -189,6 +189,10 @@ type ModelSpec struct {
 	// same diff is one nobody can hold to a measurement.
 	Temperature *float64 `yaml:"temperature"`
 
+	// explicitTemperature records that a role, route, or ensemble overlay
+	// supplied Temperature itself rather than inheriting Default's built-in 0.
+	explicitTemperature bool
+
 	// MaxTokens caps the response. Zero lets the provider decide, with one
 	// exception: an OpenRouter request that leaves reasoning on is capped at
 	// 16384 tokens, because a reasoning model with no cap can think past the
@@ -1621,6 +1625,7 @@ func (s ModelSpec) overlay(over ModelSpec) ModelSpec {
 	}
 	if over.Temperature != nil {
 		out.Temperature = over.Temperature
+		out.explicitTemperature = true
 	}
 	if over.MaxTokens != 0 {
 		out.MaxTokens = over.MaxTokens
@@ -1703,6 +1708,10 @@ func ReasoningLevels() []string {
 		string(ReasoningHigh), string(ReasoningXHigh), string(ReasoningMax), string(ReasoningOff),
 	}
 }
+
+// HasExplicitTemperature reports whether Temperature was set on this role,
+// route, or ensemble spec rather than inherited from Default's built-in zero.
+func (s ModelSpec) HasExplicitTemperature() bool { return s.explicitTemperature }
 
 // ReasoningValues reports the same, for the generated reference.
 func (s ModelSpec) ReasoningValues() []string { return ReasoningLevels() }

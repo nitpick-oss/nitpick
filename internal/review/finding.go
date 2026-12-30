@@ -85,6 +85,10 @@ type Finding struct {
 	// and one finding gets one anchor.
 	AlsoAt []LineSpan `json:"also_at,omitempty"`
 
+	// RelatedLocations records secondary path:line sites merged from duplicate
+	// findings (including cross-file occurrences that AlsoAt cannot carry).
+	RelatedLocations []string `json:"related_locations,omitempty"`
+
 	// Severity is one of nit, info, warning, error, critical.
 	Severity string `json:"severity"`
 

@@ -677,31 +677,50 @@ func TestPublishableClassesExcludesUnpublishableStyleAtNormalLevel(t *testing.T)
 }
 
 func TestApplyGradesForWithholdsLowImpactFindingsEvenWhenProven(t *testing.T) {
+	nit := finding("defensive nit", "warning", 0.95)
+	nit.Class, nit.Category = "maintainability", "maintainability"
+	lowConfDefect := finding("low-conf concrete defect", "warning", 0.89)
+	highConfDefect := finding("high-conf concrete defect", "info", 0.90)
+	highConfContract := finding("high-conf contract typo", "info", 0.92)
+	highConfContract.Class, highConfContract.Category = "contract", "contract"
+	consensusDeadCode := finding("consensus dead code", "info", 0.90)
+	consensusDeadCode.Class, consensusDeadCode.Category = "maintainability", "maintainability"
+
 	fs := apart([]Finding{
-		finding("defensive nit", "warning", 0.95),
-		finding("consensus dead code", "info", 0.90),
+		nit,
+		lowConfDefect,
+		highConfDefect,
+		highConfContract,
+		consensusDeadCode,
 		finding("concrete crash", "error", 0.70),
 		finding("uncorroborated weak high", "warning", 0.60),
 	})
 	fs[0].deepAgents = []string{"sweep:0"}
-	fs[1].deepAgents = []string{"general", "sweep:0"}
+	fs[1].deepAgents = []string{"sweep:0"}
 	fs[2].deepAgents = []string{"sweep:0"}
-	fs[3].deepAgents = []string{"sweep:0"}
+	fs[3].deepAgents = []string{"general"}
+	fs[4].deepAgents = []string{"general", "sweep:0"}
+	fs[5].deepAgents = []string{"sweep:0"}
+	fs[6].deepAgents = []string{"sweep:0"}
 	grades := []critiqueGrade{
 		{Number: 0, Evidence: "proven", Impact: "low", Reason: "defensive hardening only"},
-		{Number: 1, Evidence: "proven", Impact: "low", Reason: "discarded encoder work"},
-		{Number: 2, Evidence: "proven", Impact: "high", Reason: "nil dereference on normal path"},
-		{Number: 3, Evidence: "proven", Impact: "high", Reason: "speculative single-agent edge case"},
+		{Number: 1, Evidence: "proven", Impact: "low", Reason: "below 0.90 confidence"},
+		{Number: 2, Evidence: "proven", Impact: "low", Reason: "concrete test sleep bug"},
+		{Number: 3, Evidence: "proven", Impact: "low", Reason: "misspelled exported key"},
+		{Number: 4, Evidence: "proven", Impact: "low", Reason: "discarded encoder work"},
+		{Number: 5, Evidence: "proven", Impact: "high", Reason: "nil dereference on normal path"},
+		{Number: 6, Evidence: "proven", Impact: "high", Reason: "speculative single-agent edge case"},
 	}
 	kept, withheld, status := applyGradesFor(fs, grades, true)
 	if status != nil {
 		t.Fatalf("status = %+v, want nil", status)
 	}
-	if got := keptTitles(kept); !slices.Equal(got, []string{"consensus dead code", "concrete crash"}) {
-		t.Errorf("kept = %v, want high-impact crash and multi-agent high-confidence consensus", got)
+	wantKept := []string{"high-conf concrete defect", "high-conf contract typo", "consensus dead code", "concrete crash"}
+	if got := keptTitles(kept); !slices.Equal(got, wantKept) {
+		t.Errorf("kept = %v, want %v", got, wantKept)
 	}
-	if len(withheld) != 2 || !strings.Contains(withheld[0].Reason, "low impact") || !strings.Contains(withheld[1].Reason, "single-agent confidence") {
-		t.Errorf("withheld = %+v, want low-impact and single-agent confidence reasons", withheld)
+	if len(withheld) != 3 || !strings.Contains(withheld[0].Reason, "low impact") || !strings.Contains(withheld[1].Reason, "low impact") || !strings.Contains(withheld[2].Reason, "single-agent confidence") {
+		t.Errorf("withheld = %+v, want two low-impact and one single-agent confidence reasons", withheld)
 	}
 }
 
@@ -1780,14 +1799,19 @@ func TestApplyGradesPreservesDistinctLocationsOnCritiqueDuplicates(t *testing.T)
 		t.Errorf("withheld = %d, want 5", len(withheld))
 	}
 	got := kept[0].Rationale
-	if !strings.Contains(got, "Also occurs at `dualwriter_mode3.go:166`: Legacy DeleteCollection duration recorded in storage histogram") {
-		t.Errorf("rationale missing distant same-file site:\n%s", got)
+	wantNote := "(also at `dualwriter_mode3.go:166`, `dualwriter_mode4.go:20`)"
+	if !strings.Contains(got, wantNote) {
+		t.Errorf("rationale missing concise inline duplicate sites %q:\n%s", wantNote, got)
+	}
+	if strings.Contains(got, "Also occurs at") || strings.Contains(got, fDistant.Title) || strings.Contains(got, fOtherFile.Title) {
+		t.Errorf("rationale should not append standalone duplicate claim sentences:\n%s", got)
+	}
+	wantRelated := []string{"dualwriter_mode3.go:166", "dualwriter_mode4.go:20"}
+	if !slices.Equal(kept[0].RelatedLocations, wantRelated) {
+		t.Errorf("RelatedLocations = %v, want %v", kept[0].RelatedLocations, wantRelated)
 	}
 	if strings.Count(got, "dualwriter_mode3.go:166") != 1 {
 		t.Errorf("rationale duplicated site dualwriter_mode3.go:166:\n%s", got)
-	}
-	if !strings.Contains(got, "Also occurs at `dualwriter_mode4.go:20`: Update failure also uses legacy histogram") {
-		t.Errorf("rationale missing cross-file site:\n%s", got)
 	}
 	if strings.Contains(got, "dualwriter_mode3.go:47") {
 		t.Errorf("rationale should not append nearby same-bug line 47:\n%s", got)
@@ -1807,9 +1831,37 @@ func TestCombineCritiqueGradesEnforcesUnsupportedVetoAndConsensus(t *testing.T) 
 		wantDup      bool
 	}{
 		{
-			name:         "unsupported veto overrides proven high",
+			name:         "verified unsupported overrides unverified proven high",
 			a:            critiqueGrade{Number: 0, Evidence: "proven", Impact: "high", Reason: "looks broken"},
-			b:            critiqueGrade{Number: 0, Evidence: "unsupported", Impact: "low", Reason: "guarded by caller"},
+			b:            critiqueGrade{Number: 0, Evidence: "unsupported", Impact: "low", Reason: "guarded by caller", VerifiedVia: "caller.go:42"},
+			wantEvidence: "unsupported",
+			wantImpact:   "low",
+		},
+		{
+			name:         "unverified unsupported downgrades proven high to plausible instead of vetoing",
+			a:            critiqueGrade{Number: 0, Evidence: "proven", Impact: "high", Reason: "looks broken"},
+			b:            critiqueGrade{Number: 0, Evidence: "unsupported", Impact: "low", Reason: "bare assertion without lookup"},
+			wantEvidence: "plausible",
+			wantImpact:   "high",
+		},
+		{
+			name:         "verified proven against verified unsupported downgrades to plausible",
+			a:            critiqueGrade{Number: 0, Evidence: "proven", Impact: "high", Reason: "reaches nil", VerifiedVia: "handler.go:25"},
+			b:            critiqueGrade{Number: 0, Evidence: "unsupported", Impact: "low", Reason: "guarded", VerifiedVia: "caller.go:42"},
+			wantEvidence: "plausible",
+			wantImpact:   "high",
+		},
+		{
+			name:         "unanimous unverified unsupported vetoes",
+			a:            critiqueGrade{Number: 0, Evidence: "unsupported", Impact: "low", Reason: "not in diff"},
+			b:            critiqueGrade{Number: 0, Evidence: "unsupported", Impact: "low", Reason: "false positive"},
+			wantEvidence: "unsupported",
+			wantImpact:   "low",
+		},
+		{
+			name:         "plausible plus unverified unsupported vetoes",
+			a:            critiqueGrade{Number: 0, Evidence: "plausible", Impact: "high", Reason: "might fail"},
+			b:            critiqueGrade{Number: 0, Evidence: "unsupported", Impact: "low", Reason: "cannot happen"},
 			wantEvidence: "unsupported",
 			wantImpact:   "low",
 		},
@@ -1821,11 +1873,18 @@ func TestCombineCritiqueGradesEnforcesUnsupportedVetoAndConsensus(t *testing.T) 
 			wantImpact:   "medium",
 		},
 		{
-			name:         "proven medium plus plausible downgrades to plausible",
+			name:         "proven medium plus plausible medium preserves proven medium",
 			a:            critiqueGrade{Number: 0, Evidence: "proven", Impact: "medium", Reason: "a"},
 			b:            critiqueGrade{Number: 0, Evidence: "plausible", Impact: "medium", Reason: "b"},
-			wantEvidence: "plausible",
+			wantEvidence: "proven",
 			wantImpact:   "medium",
+		},
+		{
+			name:         "proven medium plus plausible low downgrades to plausible low",
+			a:            critiqueGrade{Number: 0, Evidence: "proven", Impact: "medium", Reason: "a"},
+			b:            critiqueGrade{Number: 0, Evidence: "plausible", Impact: "low", Reason: "b"},
+			wantEvidence: "plausible",
+			wantImpact:   "low",
 		},
 		{
 			name:         "proven high plus plausible medium survives as proven medium",
@@ -1835,8 +1894,15 @@ func TestCombineCritiqueGradesEnforcesUnsupportedVetoAndConsensus(t *testing.T) 
 			wantImpact:   "medium",
 		},
 		{
-			name:         "proven medium plus proven low downgrades to proven low",
+			name:         "proven medium plus proven low settles at proven medium",
 			a:            critiqueGrade{Number: 0, Evidence: "proven", Impact: "medium", Reason: "a"},
+			b:            critiqueGrade{Number: 0, Evidence: "proven", Impact: "low", Reason: "b"},
+			wantEvidence: "proven",
+			wantImpact:   "medium",
+		},
+		{
+			name:         "unanimous proven low stays proven low",
+			a:            critiqueGrade{Number: 0, Evidence: "proven", Impact: "low", Reason: "a"},
 			b:            critiqueGrade{Number: 0, Evidence: "proven", Impact: "low", Reason: "b"},
 			wantEvidence: "proven",
 			wantImpact:   "low",
@@ -1920,11 +1986,12 @@ func TestDeepCritiqueWithValidateEnsembleRunsBothCriticsAndVetoesContradictions(
 		}
 	}
 
-	t.Run("vetoes contradictions and uses each validator reasoning level", func(t *testing.T) {
+	t.Run("vetoes verified contradictions and preserves calibrated medium consensus", func(t *testing.T) {
 		fs := apart([]Finding{
 			finding("consensus proven medium", "warning", 0.75),
-			finding("vetoed by second critic", "error", 0.90),
-			finding("disputed medium noise", "warning", 0.85),
+			finding("vetoed by verified second critic", "error", 0.90),
+			finding("proven medium plus plausible medium survives", "warning", 0.85),
+			finding("proven medium plus plausible low withheld", "warning", 0.85),
 		})
 		for i := range fs {
 			fs[i].deepAgents = []string{"general"}
@@ -1933,14 +2000,16 @@ func TestDeepCritiqueWithValidateEnsembleRunsBothCriticsAndVetoesContradictions(
 			reply: gradesReply(t, []critiqueGrade{
 				{Number: 1, Evidence: "proven", Impact: "medium", Reason: "confirmed bug"},
 				{Number: 2, Evidence: "proven", Impact: "high", Reason: "looks unchecked"},
-				{Number: 3, Evidence: "proven", Impact: "medium", Reason: "possible issue"},
+				{Number: 3, Evidence: "proven", Impact: "medium", Reason: "confirmed regression"},
+				{Number: 4, Evidence: "proven", Impact: "medium", Reason: "minor edge case"},
 			}),
 		}
 		secondaryMock := &recordingCriticLLM{
 			reply: gradesReply(t, []critiqueGrade{
 				{Number: 1, Evidence: "proven", Impact: "medium", Reason: "confirmed bug too"},
-				{Number: 2, Evidence: "unsupported", Impact: "low", Reason: "guarded in helper"},
-				{Number: 3, Evidence: "plausible", Impact: "medium", Reason: "not proven"},
+				{Number: 2, Evidence: "unsupported", Impact: "low", Reason: "guarded in helper", VerifiedVia: "helper.go:18"},
+				{Number: 3, Evidence: "plausible", Impact: "medium", Reason: "likely regression"},
+				{Number: 4, Evidence: "plausible", Impact: "low", Reason: "low impact speculation"},
 			}),
 		}
 
@@ -1961,8 +2030,9 @@ func TestDeepCritiqueWithValidateEnsembleRunsBothCriticsAndVetoesContradictions(
 		if failed != nil {
 			t.Fatalf("unexpected failure: %+v", failed)
 		}
-		if got := keptTitles(kept); !slices.Equal(got, []string{"consensus proven medium"}) {
-			t.Errorf("kept = %v, want only consensus proven medium", got)
+		wantKept := []string{"consensus proven medium", "proven medium plus plausible medium survives"}
+		if got := keptTitles(kept); !slices.Equal(got, wantKept) {
+			t.Errorf("kept = %v, want %v", got, wantKept)
 		}
 		if len(withheld) != 2 {
 			t.Fatalf("withheld = %d, want 2 (%+v)", len(withheld), withheld)

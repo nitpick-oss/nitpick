@@ -734,6 +734,14 @@ func callOptions(spec config.ModelSpec, omitTemperature bool) []llms.CallOption 
 	if r, ok := reasoningOption(spec.Reasoning); ok {
 		opts = append(opts, r)
 	}
+	if strings.EqualFold(strings.TrimSpace(spec.Provider), "llamacpp") && spec.Reasoning == config.ReasoningOff {
+		// llama-server ignores the SDK's thinking.type switch and reads
+		// chat_template_kwargs.enable_thinking and reasoning_effort instead.
+		opts = append(opts,
+			llms.WithExtraBodyParam("chat_template_kwargs", map[string]any{"enable_thinking": false}),
+			llms.WithExtraBodyParam("reasoning_effort", "none"),
+		)
+	}
 	if strings.EqualFold(spec.Provider, "openrouter") {
 		if spec.Reasoning == config.ReasoningOff {
 			// The SDK's neutral switch emits thinking.type, while OpenRouter

@@ -263,8 +263,8 @@ func TestCrossChunkConsolidationPreservesSurvivorsWithoutReapplyingCritiqueGate(
 	if len(kept) != 2 {
 		t.Fatalf("kept = %d (%+v), want 2 (survivors [1] and [2] preserved while [3] merged)", len(kept), kept)
 	}
-	if !strings.Contains(kept[0].Rationale, "Also occurs at `b.go:40`") {
-		t.Fatalf("survivor rationale did not record cross-chunk duplicate site: %q", kept[0].Rationale)
+	if !strings.Contains(kept[0].Rationale, "(also at `b.go:40`)") || len(kept[0].RelatedLocations) != 1 || kept[0].RelatedLocations[0] != "b.go:40" {
+		t.Fatalf("survivor did not record cross-chunk duplicate site concisely: rationale=%q related=%v", kept[0].Rationale, kept[0].RelatedLocations)
 	}
 	if len(withheld) == 0 {
 		t.Fatal("expected withheld entries for chunk rejects and merged duplicate")
@@ -305,7 +305,7 @@ func TestHeuristicDedupePreservesDistantAndCrossFileSites(t *testing.T) {
 		{Path: "service.go", Line: 220, Class: "correctness", Severity: "error", Title: "Missing nil check on order before dereference", Rationale: "Panics when order is nil.", Confidence: floatPtr(0.85)},
 	}
 	kept, _ := deepDedupeWithThresholds(sameFile, deepSameLineOverlap, deepNearTextThreshold)
-	if len(kept) != 1 || !strings.Contains(kept[0].Rationale, "Also occurs at `service.go:220`") {
+	if len(kept) != 1 || !strings.Contains(kept[0].Rationale, "(also at `service.go:220`)") || len(kept[0].RelatedLocations) != 1 || kept[0].RelatedLocations[0] != "service.go:220" {
 		t.Fatalf("same-file heuristic dedupe dropped distant site: kept=%+v", kept)
 	}
 
@@ -319,7 +319,7 @@ func TestHeuristicDedupePreservesDistantAndCrossFileSites(t *testing.T) {
 		{Number: 1, Evidence: "proven", Impact: "high", Reason: "confirmed high impact"},
 	}
 	postKept, _, _ := applyNormalizedGradesFor(crossFile, grades, false)
-	if len(postKept) != 1 || !strings.Contains(postKept[0].Rationale, "Also occurs at `a.go:10`") {
+	if len(postKept) != 1 || !strings.Contains(postKept[0].Rationale, "(also at `a.go:10`)") || len(postKept[0].RelatedLocations) != 1 || postKept[0].RelatedLocations[0] != "a.go:10" {
 		t.Fatalf("post-critique heuristic merge dropped replaced site: kept=%+v", postKept)
 	}
 }

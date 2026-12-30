@@ -57,18 +57,19 @@ type jsonReport struct {
 
 // jsonFinding is one published finding.
 type jsonFinding struct {
-	Path       string   `json:"path"`
-	Line       int      `json:"line"`
-	EndLine    int      `json:"end_line,omitempty"`
-	Severity   string   `json:"severity"`
-	Class      string   `json:"class"`
-	Category   string   `json:"category,omitempty"`
-	Title      string   `json:"title"`
-	Rationale  string   `json:"rationale"`
-	Suggestion string   `json:"suggestion,omitempty"`
-	Confidence *float64 `json:"confidence,omitempty"`
-	Citation   string   `json:"citation,omitempty"`
-	Source     string   `json:"source,omitempty"`
+	Path             string   `json:"path"`
+	Line             int      `json:"line"`
+	EndLine          int      `json:"end_line,omitempty"`
+	RelatedLocations []string `json:"related_locations,omitempty"`
+	Severity         string   `json:"severity"`
+	Class            string   `json:"class"`
+	Category         string   `json:"category,omitempty"`
+	Title            string   `json:"title"`
+	Rationale        string   `json:"rationale"`
+	Suggestion       string   `json:"suggestion,omitempty"`
+	Confidence       *float64 `json:"confidence,omitempty"`
+	Citation         string   `json:"citation,omitempty"`
+	Source           string   `json:"source,omitempty"`
 	// Unresolved is why a check could not decide about the finding or did not run. A
 	// report that is complete can still hold a finding no expert looked at, and this is
 	// what tells the two apart.
@@ -103,7 +104,7 @@ func toJSONFinding(f review.Finding) jsonFinding {
 	unchecked := f.Unchecked()
 	security.RedactFinding(&f)
 	return jsonFinding{
-		Path: f.Path, Line: f.Line, EndLine: f.EndLine,
+		Path: f.Path, Line: f.Line, EndLine: f.EndLine, RelatedLocations: f.RelatedLocations,
 		Severity: f.Sev().String(), Class: f.Class, Category: f.Category,
 		Title: f.Title, Rationale: f.Rationale, Suggestion: f.Suggestion,
 		Confidence: f.Confidence, Citation: f.Citation, Source: f.Source,
