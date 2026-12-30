@@ -1059,7 +1059,7 @@ func partitionPeerFocusFiles(b bundle.Batch, peers int) ([][]string, bool) {
 		switch {
 		case isTrivialNonCodePath(p):
 			otherFiles = append(otherFiles, p)
-		case isSweepExcludedPath(p):
+		case isTestPath(p):
 			testFiles = append(testFiles, p)
 		default:
 			prodFiles = append(prodFiles, p)

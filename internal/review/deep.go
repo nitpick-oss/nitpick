@@ -168,7 +168,7 @@ func (e *Engine) deepAgentPrompt(client *llm.Client, agent, system string) (stri
 // securitySkipSegments are directory segments whose files are test fixtures or
 // test suites rather than production attack surface.
 var securitySkipSegments = []string{
-	"/tests/", "/test/", "/spec/", "/__tests__/", "/__fixtures__/", "/fixtures/",
+	"/tests/", "/test/", "/testsuite/", "/spec/", "/__tests__/", "/__fixtures__/", "/fixtures/",
 }
 
 // securitySkipSuffixes are file extensions and test suffixes excluded from the
@@ -793,9 +793,9 @@ func (e *Engine) deepMicroscopeJobs(
 	return jobs, nil
 }
 
-// sweepRelevantBatch keeps non-test source files (including styles and configs)
-// for dedicated microscope shards so test files stay reviewed by the whole-PR
-// general agent in full context rather than isolated solo shards.
+// sweepRelevantBatch keeps source, style, config, and changed test files for
+// dedicated microscope shards while dropping docs, lockfiles, and locale
+// translation bundles.
 func sweepRelevantBatch(b bundle.Batch) bundle.Batch {
 	out := b
 	out.Entries = make([]bundle.Entry, 0, len(b.Entries))
@@ -807,7 +807,7 @@ func sweepRelevantBatch(b bundle.Batch) bundle.Batch {
 	return out
 }
 
-func isSweepExcludedPath(p string) bool {
+func isTestPath(p string) bool {
 	lower := strings.ToLower(strings.TrimPrefix(path.Clean(strings.ReplaceAll(p, "\\", "/")), "./"))
 	wrapped := "/" + lower
 	for _, seg := range securitySkipSegments {
@@ -819,17 +819,29 @@ func isSweepExcludedPath(p string) bool {
 		"_test.go", "_test.py", "_spec.rb", "_spec.js", "_spec.ts",
 		".test.js", ".test.jsx", ".test.ts", ".test.tsx",
 		".spec.js", ".spec.jsx", ".spec.ts", ".spec.tsx",
-		".md", ".rst", ".txt", ".lock",
 	} {
 		if strings.HasSuffix(lower, suffix) {
 			return true
 		}
 	}
 	base := path.Base(lower)
-	if strings.HasPrefix(base, "test_") && strings.HasSuffix(base, ".py") {
+	return strings.HasPrefix(base, "test_") && strings.HasSuffix(base, ".py")
+}
+
+func isSweepExcludedPath(p string) bool {
+	lower := strings.ToLower(strings.TrimPrefix(path.Clean(strings.ReplaceAll(p, "\\", "/")), "./"))
+	wrapped := "/" + lower
+	if strings.Contains(wrapped, "/locales/") && (strings.HasSuffix(lower, ".yml") || strings.HasSuffix(lower, ".yaml") || strings.HasSuffix(lower, ".json")) {
 		return true
 	}
-	switch base {
+	for _, suffix := range []string{
+		".md", ".rst", ".txt", ".lock",
+	} {
+		if strings.HasSuffix(lower, suffix) {
+			return true
+		}
+	}
+	switch path.Base(lower) {
 	case "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "pipfile.lock", "poetry.lock", "go.sum", "go.work.sum", "cargo.lock":
 		return true
 	}

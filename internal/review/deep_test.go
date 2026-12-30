@@ -1474,12 +1474,16 @@ func TestCompactSweepReasoningDropsHigherEffortWithoutUpgradingOff(t *testing.T)
 	}
 }
 
-func TestSweepRelevantBatchExcludesTestsDocsAndLockfilesWhileKeepingStyles(t *testing.T) {
+func TestSweepRelevantBatchIncludesTestsAndStylesWhileExcludingDocsLockfilesAndLocales(t *testing.T) {
 	paths := []string{
 		"pkg/handler.go",
 		"pkg/handler_test.go",
 		"tests/test_queue.py",
+		"testsuite/test_worker.py",
+		"web/widget.spec.ts",
+		"web/widget.test.tsx",
 		"app/assets/stylesheets/header.scss",
+		"apps/web/public/static/locales/en/common.json",
 		"go.sum",
 		"go.work.sum",
 		"README.md",
@@ -1489,9 +1493,23 @@ func TestSweepRelevantBatchExcludesTestsDocsAndLockfilesWhileKeepingStyles(t *te
 		entries[i] = bundle.Entry{File: &diff.File{Path: p}}
 	}
 	got := sweepRelevantBatch(bundle.Batch{Entries: entries})
-	want := []string{"pkg/handler.go", "app/assets/stylesheets/header.scss"}
+	want := []string{
+		"pkg/handler.go",
+		"pkg/handler_test.go",
+		"tests/test_queue.py",
+		"testsuite/test_worker.py",
+		"web/widget.spec.ts",
+		"web/widget.test.tsx",
+		"app/assets/stylesheets/header.scss",
+	}
 	if !slices.Equal(got.Paths(), want) {
 		t.Errorf("sweepRelevantBatch paths = %v, want %v", got.Paths(), want)
+	}
+	// Security agent must still exclude test files.
+	for _, testPath := range []string{"pkg/handler_test.go", "tests/test_queue.py", "testsuite/test_worker.py", "web/widget.spec.ts"} {
+		if securityRelevantPath(testPath) {
+			t.Errorf("securityRelevantPath(%q) = true, want false", testPath)
+		}
 	}
 }
 
