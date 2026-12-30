@@ -1830,6 +1830,7 @@ const (
 	// surviving comment rather than dropping silently.
 	deepDuplicateSiteGap    = 10
 	deepDuplicateSiteMaxAdd = 4
+	duplicateSitePrefix     = "(also at `"
 )
 
 func appendDuplicateSite(survivor *Finding, dup Finding) {
@@ -1843,26 +1844,41 @@ func appendDuplicateSite(survivor *Finding, dup Finding) {
 	if dup.Line > 0 {
 		loc = fmt.Sprintf("%s:%d", dup.Path, dup.Line)
 	}
-	if strings.Contains(survivor.Rationale, loc) || strings.Contains(survivor.Title, loc) {
+	base := stripDuplicateSiteSuffix(survivor.Rationale)
+	if strings.Contains(base, loc) || strings.Contains(survivor.Title, loc) || slices.Contains(survivor.RelatedLocations, loc) {
 		return
 	}
-	if strings.Count(survivor.Rationale, "Also occurs at `") >= deepDuplicateSiteMaxAdd {
+	if len(survivor.RelatedLocations) >= deepDuplicateSiteMaxAdd {
 		return
 	}
-	title := oneLine(dup.Title)
-	note := fmt.Sprintf("Also occurs at `%s`", loc)
-	if title != "" {
-		note = fmt.Sprintf("%s: %s", note, title)
+	survivor.RelatedLocations = append(survivor.RelatedLocations, loc)
+	survivor.Rationale = formatDuplicateSiteRationale(base, survivor.RelatedLocations)
+}
+
+func stripDuplicateSiteSuffix(rationale string) string {
+	trimmed := strings.TrimSpace(rationale)
+	if idx := strings.LastIndex(trimmed, " "+duplicateSitePrefix); idx >= 0 && strings.HasSuffix(trimmed, ")") {
+		return trimmed[:idx]
 	}
-	if strings.TrimSpace(survivor.Rationale) == "" {
-		survivor.Rationale = note
-		return
+	if strings.HasPrefix(trimmed, duplicateSitePrefix) && strings.HasSuffix(trimmed, ")") {
+		return ""
 	}
-	sep := "\n\n"
-	if strings.Contains(survivor.Rationale, "Also occurs at `") {
-		sep = "\n"
+	return trimmed
+}
+
+func formatDuplicateSiteRationale(base string, locs []string) string {
+	if len(locs) == 0 {
+		return base
 	}
-	survivor.Rationale += sep + note
+	quoted := make([]string, len(locs))
+	for i, loc := range locs {
+		quoted[i] = "`" + loc + "`"
+	}
+	note := "(also at " + strings.Join(quoted, ", ") + ")"
+	if base == "" {
+		return note
+	}
+	return base + " " + note
 }
 
 const critiqueSchema = `{"type":"object","properties":{"grades":{"type":"array","items":{"type":"object","properties":{` +

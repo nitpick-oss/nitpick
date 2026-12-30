@@ -1799,14 +1799,19 @@ func TestApplyGradesPreservesDistinctLocationsOnCritiqueDuplicates(t *testing.T)
 		t.Errorf("withheld = %d, want 5", len(withheld))
 	}
 	got := kept[0].Rationale
-	if !strings.Contains(got, "Also occurs at `dualwriter_mode3.go:166`: Legacy DeleteCollection duration recorded in storage histogram") {
-		t.Errorf("rationale missing distant same-file site:\n%s", got)
+	wantNote := "(also at `dualwriter_mode3.go:166`, `dualwriter_mode4.go:20`)"
+	if !strings.Contains(got, wantNote) {
+		t.Errorf("rationale missing concise inline duplicate sites %q:\n%s", wantNote, got)
+	}
+	if strings.Contains(got, "Also occurs at") || strings.Contains(got, fDistant.Title) || strings.Contains(got, fOtherFile.Title) {
+		t.Errorf("rationale should not append standalone duplicate claim sentences:\n%s", got)
+	}
+	wantRelated := []string{"dualwriter_mode3.go:166", "dualwriter_mode4.go:20"}
+	if !slices.Equal(kept[0].RelatedLocations, wantRelated) {
+		t.Errorf("RelatedLocations = %v, want %v", kept[0].RelatedLocations, wantRelated)
 	}
 	if strings.Count(got, "dualwriter_mode3.go:166") != 1 {
 		t.Errorf("rationale duplicated site dualwriter_mode3.go:166:\n%s", got)
-	}
-	if !strings.Contains(got, "Also occurs at `dualwriter_mode4.go:20`: Update failure also uses legacy histogram") {
-		t.Errorf("rationale missing cross-file site:\n%s", got)
 	}
 	if strings.Contains(got, "dualwriter_mode3.go:47") {
 		t.Errorf("rationale should not append nearby same-bug line 47:\n%s", got)
