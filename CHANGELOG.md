@@ -1,5 +1,17 @@
 # Changelog
 
+## [3.28.0](https://github.com/nitpick-oss/nitpick/compare/v3.27.0...v3.28.0) (2026-12-30)
+
+
+### Features
+
+* **deep-review:** proven medium floor, validate_ensemble, and NITPICK_TRACE_DIR ([#680](https://github.com/nitpick-oss/nitpick/issues/680)) ([9762afa](https://github.com/nitpick-oss/nitpick/commit/9762afac90ae17b7aab5a8a35d3ea7f4c763dec1))
+
+
+### Fixes
+
+* **deep-review:** calibrate local reasoning, critique, and sweeps ([#683](https://github.com/nitpick-oss/nitpick/issues/683)) ([f484f12](https://github.com/nitpick-oss/nitpick/commit/f484f12555259a43f788d67d070cbb9c0ce36a32))
+
 ## [3.27.0](https://github.com/nitpick-oss/nitpick/compare/v3.26.5...v3.27.0) (2026-12-29)
 
 
