@@ -283,13 +283,18 @@ type deepOutcome struct {
 type deepNotes struct {
 	mu               sync.Mutex
 	failures         map[string]string
+	warnings         map[string]string
 	fellBack         map[string]bool
 	batchesRecorded  int
 	maxAgentsSucceed int
 }
 
 func newDeepNotes() *deepNotes {
-	return &deepNotes{failures: map[string]string{}, fellBack: map[string]bool{}}
+	return &deepNotes{
+		failures: map[string]string{},
+		warnings: map[string]string{},
+		fellBack: map[string]bool{},
+	}
 }
 
 // deepNotesKey carries one attempt's notes, so a batch that a second model or
@@ -317,6 +322,11 @@ func (n *deepNotes) add(attempt *deepNotes) {
 	for agent, reason := range attempt.failures {
 		if _, ok := n.failures[agent]; !ok {
 			n.failures[agent] = reason
+		}
+	}
+	for agent, reason := range attempt.warnings {
+		if _, ok := n.warnings[agent]; !ok {
+			n.warnings[agent] = reason
 		}
 	}
 	maps.Copy(n.fellBack, attempt.fellBack)
@@ -369,6 +379,19 @@ func (n *deepNotes) agentFailed(agent string, err error) {
 	}
 }
 
+// agentWarning records a non-fatal failure on an auxiliary shard after the
+// batch already received primary coverage.
+func (n *deepNotes) agentWarning(agent string, err error) {
+	if n == nil {
+		return
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if _, ok := n.warnings[agent]; !ok {
+		n.warnings[agent] = errorKind(err)
+	}
+}
+
 // ranWithoutTools records that a batch was reviewed in one call without tools.
 func (n *deepNotes) ranWithoutTools(why string) {
 	if n == nil {
@@ -395,6 +418,23 @@ func (n *deepNotes) stages() []StageStatus {
 		out = append(out, StageStatus{Stage: "deep-review", Reason: why})
 	}
 	return out
+}
+
+func (n *deepNotes) stageWarnings() []StageStatus {
+	if n == nil {
+		return nil
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	var out []StageStatus
+	for _, agent := range slices.Sorted(maps.Keys(n.warnings)) {
+		out = append(out, StageStatus{Stage: "deep-review " + agent + " agent", Reason: n.warnings[agent]})
+	}
+	return out
+}
+
+func isSweepJob(name string) bool {
+	return name == "sweep" || strings.HasPrefix(name, "sweep-")
 }
 
 // deepJob is one agent invocation scheduled in deepReviewBatch's parallel wave.
@@ -552,8 +592,21 @@ func (e *Engine) deepReviewBatch(ctx context.Context, client *llm.Client, msgs [
 	var merged Result
 	var budgetErr error
 	finished := 0
+	generalSucceeded := false
+	for i, job := range jobs {
+		if job.name == config.DeepAgentGeneral && errs[i] == nil {
+			generalSucceeded = true
+			break
+		}
+	}
 	for i, job := range jobs {
 		if errs[i] != nil {
+			if generalSucceeded && isSweepJob(job.name) {
+				e.log().Warn("auxiliary deep-review sweep shard failed after general succeeded; recording non-fatal warning",
+					"agent", job.name, "error", errs[i])
+				e.notes(ctx).agentWarning(job.name, errs[i])
+				continue
+			}
 			e.log().Warn("a deep-review agent failed; keeping the other agents' findings", "agent", job.name, "error", errs[i])
 			e.notes(ctx).agentFailed(job.name, errs[i])
 			if budgetErr == nil {
@@ -890,7 +943,7 @@ func (e *Engine) runDeepAgentWith(ctx context.Context, client *llm.Client, name 
 	if reasoning == "" {
 		reasoning = deep.Reasoning
 	}
-	temperature := deep.Temperature
+	temperature := e.deepAgentTemperature(client)
 	canLSP := ge != nil && ge.Enabled() && tools.canRead()
 	offered := llms.WithTools(deepToolsWithLSP(tools.canSearch(), canLSP, schema))
 	opts := client.CallOptionsWith(&temperature, reasoning)
@@ -1079,27 +1132,44 @@ func hasSubmitFindingsCall(calls []llms.ToolCall) bool {
 	return false
 }
 
+// deepAgentTemperature keeps a model-specific temperature configured on a
+// role, route, or ensemble entry while letting Models.Default's built-in 0.0
+// yield to review.deep.temperature.
+func (e *Engine) deepAgentTemperature(client *llm.Client) float64 {
+	deep := e.Config.Review.Deep
+	if client == nil || client.Spec.Temperature == nil {
+		return deep.Temperature
+	}
+	if client.Spec.HasExplicitTemperature() {
+		return *client.Spec.Temperature
+	}
+	if *client.Spec.Temperature != 0 && (e.Roles == nil || client != e.Roles.Review) {
+		return *client.Spec.Temperature
+	}
+	return deep.Temperature
+}
+
 // forcedSubmissionLadder builds the reasoning-off calls for a forced
 // submit_findings turn. Investigation turns already ran with reasoning enabled,
-// so emitting findings without reasoning avoids length-limit stalls. When
-// maxTokens is unset, a second rung at deepTurnMaxTokens backs up the initial
-// compact cap so large submissions that truncate at 8,192 tokens can still file.
+// so emitting findings without reasoning avoids length-limit stalls. A second
+// escalated rung backs up the initial cap so large submissions that truncate at
+// the configured cap can still file instead of failing on a single-rung ladder.
 func forcedSubmissionLadder(client *llm.Client, temperature float64, offered, submit llms.CallOption, maxTokens int) []forcedRung {
 	offCap := compactForcedOffMaxTokens
 	if maxTokens > 0 {
 		offCap = maxTokens
 	}
-	rungs := []forcedRung{{
-		opts: append(client.CallOptionsWith(&temperature, config.ReasoningOff), offered, submit, llms.WithMaxTokens(offCap)),
-		off:  true,
-	}}
-	if maxTokens == 0 && offCap < deepTurnMaxTokens {
-		rungs = append(rungs, forcedRung{
-			opts: append(client.CallOptionsWith(&temperature, config.ReasoningOff), offered, submit, llms.WithMaxTokens(deepTurnMaxTokens)),
+	escalatedCap := max(offCap*2, deepTurnMaxTokens)
+	return []forcedRung{
+		{
+			opts: append(client.CallOptionsWith(&temperature, config.ReasoningOff), offered, submit, llms.WithMaxTokens(offCap)),
 			off:  true,
-		})
+		},
+		{
+			opts: append(client.CallOptionsWith(&temperature, config.ReasoningOff), offered, submit, llms.WithMaxTokens(escalatedCap)),
+			off:  true,
+		},
 	}
-	return rungs
 }
 
 // forceSubmission makes the model call submit_findings over the transcript. A
